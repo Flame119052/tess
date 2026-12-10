@@ -2,6 +2,7 @@ import type {
   HostPressure,
   HostPressureLevel,
   LoadGuardLevel,
+  LoadGuardMeasure,
   LoadGuardReason,
   LoadGuardSettings,
 } from "@t3tools/contracts";
@@ -22,29 +23,17 @@ export const EVENT_LOOP_STALL_MAX_AGE_MS = 2 * 60_000;
 
 export interface LoadSignals {
   readonly pressure: Pick<HostPressure, "memory" | "cpu" | "io">;
+  /** Share of memory still free, 0 to 1; null where it cannot be read. */
+  readonly memoryFreeShare: number | null;
   /** Null where swap cannot be read. */
   readonly swapGrowthBytesPerMinute: number | null;
   /** The longest recent stall of the server's own event loop; null when none. */
   readonly eventLoopStallMs: number | null;
   /** Lowest load-average-per-core ratio across the recent sample window; null until sustained. */
-  readonly sustainedCpuLoadRatio?: number | null;
+  readonly sustainedCpuLoadRatio: number | null;
   /** Free bytes on the data volume; null when unreadable. */
-  readonly diskFreeBytes?: number | null;
+  readonly diskFreeBytes: number | null;
 }
-
-export interface LoadThresholds {
-  readonly cpuElevatedRatio: number;
-  readonly cpuSevereRatio: number;
-  readonly diskElevatedBytes: number;
-  readonly diskSevereBytes: number;
-}
-
-export const DEFAULT_LOAD_THRESHOLDS: LoadThresholds = {
-  cpuElevatedRatio: 2,
-  cpuSevereRatio: 4,
-  diskElevatedBytes: 20 * GiB,
-  diskSevereBytes: 8 * GiB,
-};
 
 /**
  * Load average counts disk waits and stays high after a spike, so it grades CPU pressure
@@ -73,16 +62,6 @@ export function sustainedLoadRatio(
   return Math.min(...recent.map((sample) => sample.ratio));
 }
 
-const gradeBelow = (
-  freeBytes: number | null,
-  elevatedBytes: number,
-  severeBytes: number,
-): LoadGuardLevel => {
-  if (freeBytes === null) return "calm";
-  if (freeBytes < Math.min(severeBytes, elevatedBytes)) return "severe";
-  return freeBytes < elevatedBytes ? "elevated" : "calm";
-};
-
 const RANK: Record<LoadGuardLevel, number> = { calm: 0, elevated: 1, severe: 2 };
 const FROM_HOST: Record<HostPressureLevel, LoadGuardLevel> = {
   none: "calm",
@@ -90,66 +69,93 @@ const FROM_HOST: Record<HostPressureLevel, LoadGuardLevel> = {
   severe: "severe",
 };
 
+const worst = (...levels: ReadonlyArray<LoadGuardLevel>): LoadGuardLevel =>
+  levels.reduce((left, right) => (RANK[right] > RANK[left] ? right : left), "calm");
+
 const gradeAbove = (value: number | null, elevated: number, severe: number): LoadGuardLevel =>
   value === null || value < elevated ? "calm" : value < severe ? "elevated" : "severe";
+
+/** A criterion that held, with the reading that crossed its threshold when there is one. */
+export interface LoadCause {
+  readonly reason: LoadGuardReason;
+  readonly level: LoadGuardLevel;
+  readonly measure?: LoadGuardMeasure;
+}
 
 export interface LoadGrade {
   readonly level: LoadGuardLevel;
   /** Busiest first. */
-  readonly reasons: ReadonlyArray<LoadGuardReason>;
+  readonly causes: ReadonlyArray<LoadCause>;
 }
 
-export function gradeLoad(
-  signals: LoadSignals,
-  thresholds: LoadThresholds = DEFAULT_LOAD_THRESHOLDS,
-): LoadGrade {
-  const cpuFromLoad = gradeAbove(
-    signals.sustainedCpuLoadRatio ?? null,
-    thresholds.cpuElevatedRatio,
-    Math.max(thresholds.cpuSevereRatio, thresholds.cpuElevatedRatio),
-  );
-  const cpuLevel =
-    RANK[cpuFromLoad] > RANK[FROM_HOST[signals.pressure.cpu]]
-      ? cpuFromLoad
-      : FROM_HOST[signals.pressure.cpu];
-  const graded: ReadonlyArray<readonly [LoadGuardReason, LoadGuardLevel]> = [
-    ["memory", FROM_HOST[signals.pressure.memory]],
-    [
-      "eventLoop",
-      gradeAbove(
-        signals.eventLoopStallMs,
-        EVENT_LOOP_STALL_ELEVATED_MS,
-        EVENT_LOOP_STALL_SEVERE_MS,
-      ),
-    ],
-    [
-      "swap",
-      gradeAbove(
-        signals.swapGrowthBytesPerMinute,
-        SWAP_GROWTH_ELEVATED_BYTES_PER_MINUTE,
-        SWAP_GROWTH_SEVERE_BYTES_PER_MINUTE,
-      ),
-    ],
-    // Raw load average alone is no guide (400 while an idle timer ran on time); only the
-    // sustained floor across the sample window counts, against the configured ratios.
-    ["cpu", cpuLevel],
-    ["io", FROM_HOST[signals.pressure.io]],
-    [
-      "disk",
-      gradeBelow(
-        signals.diskFreeBytes ?? null,
-        thresholds.diskElevatedBytes,
-        thresholds.diskSevereBytes,
-      ),
-    ],
-  ];
-  const busy = graded
-    .filter(([, level]) => level !== "calm")
-    .toSorted(([, left], [, right]) => RANK[right] - RANK[left]);
-  return {
-    level: busy[0]?.[1] ?? "calm",
-    reasons: busy.map(([reason]) => reason),
+/**
+ * Every criterion that is on and over its threshold, plus the signals that always count. A
+ * criterion's own measurement is severe, which holds starts; the system's pressure grade only
+ * raises the level clients see.
+ */
+export function gradeLoad(signals: LoadSignals, settings: LoadGuardSettings): LoadGrade {
+  const causes: Array<LoadCause> = [];
+  const add = (
+    reason: LoadGuardReason,
+    level: LoadGuardLevel,
+    measure?: LoadGuardMeasure,
+  ): void => {
+    if (level === "calm") return;
+    causes.push(measure === undefined ? { reason, level } : { reason, level, measure });
   };
+
+  if (settings.memoryEnabled) {
+    const freePercent = signals.memoryFreeShare === null ? null : signals.memoryFreeShare * 100;
+    const short = freePercent !== null && freePercent < settings.memoryFreePercent;
+    add(
+      "memory",
+      worst(FROM_HOST[signals.pressure.memory], short ? "severe" : "calm"),
+      short && freePercent !== null
+        ? { value: Math.round(freePercent), unit: "percentFree" }
+        : undefined,
+    );
+  }
+  if (settings.cpuEnabled) {
+    const ratio = signals.sustainedCpuLoadRatio;
+    const over = ratio !== null && ratio >= settings.cpuLoadPerCore;
+    // Raw load average alone is no guide (400 while an idle timer ran on time); only the
+    // sustained floor across the sample window counts, against the configured threshold.
+    add(
+      "cpu",
+      worst(FROM_HOST[signals.pressure.cpu], over ? "severe" : "calm"),
+      over && ratio !== null ? { value: ratio, unit: "loadPerCore" } : undefined,
+    );
+  }
+  if (settings.diskEnabled) {
+    const free = signals.diskFreeBytes;
+    const threshold = settings.diskFreeGiB * GiB;
+    add(
+      "disk",
+      free !== null && free < threshold ? "severe" : "calm",
+      free !== null && free < threshold ? { value: free / GiB, unit: "gibibytesFree" } : undefined,
+    );
+  }
+  const growth = signals.swapGrowthBytesPerMinute;
+  const swapLevel = gradeAbove(
+    growth,
+    SWAP_GROWTH_ELEVATED_BYTES_PER_MINUTE,
+    SWAP_GROWTH_SEVERE_BYTES_PER_MINUTE,
+  );
+  add(
+    "swap",
+    swapLevel,
+    growth !== null && swapLevel !== "calm"
+      ? { value: growth / GiB, unit: "gibibytesPerMinute" }
+      : undefined,
+  );
+  add(
+    "eventLoop",
+    gradeAbove(signals.eventLoopStallMs, EVENT_LOOP_STALL_ELEVATED_MS, EVENT_LOOP_STALL_SEVERE_MS),
+  );
+  add("io", FROM_HOST[signals.pressure.io]);
+
+  const busy = causes.toSorted((left, right) => RANK[right.level] - RANK[left.level]);
+  return { level: busy[0]?.level ?? "calm", causes: busy };
 }
 
 export interface Waiter {
@@ -157,6 +163,7 @@ export interface Waiter {
   /** Arrival number: first come, first served even when two arrive in the same millisecond. */
   readonly order: number;
   readonly reason: LoadGuardReason;
+  readonly measure?: LoadGuardMeasure;
   readonly lastAskedAt: number;
 }
 
@@ -190,7 +197,6 @@ export function admits(context: AdmissionContext): boolean {
     return spaced;
   }
   if (level === "severe") return false;
-  if (level === "elevated") return settings.pauseAt === "severe" && spaced;
-  // Calm again: the waiting queue drains one at a time so the pressure does not return at once.
+  // Only just over, or calm again: the waiting queue drains one at a time.
   return context.anyoneWaiting ? spaced : true;
 }

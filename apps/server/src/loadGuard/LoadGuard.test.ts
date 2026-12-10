@@ -36,12 +36,16 @@ const withGuard = <A, E>(
     guard: LoadGuard.LoadGuardService,
     loadSample: Ref.Ref<LoadSample>,
     failReads: Ref.Ref<boolean>,
+    memoryFreeShare: Ref.Ref<number | null>,
+    diskFreeBytes: Ref.Ref<number | null>,
   ) => Effect.Effect<A, E>,
 ) =>
   Effect.gen(function* () {
     const pressure = yield* Ref.make<HostPressure>(CALM_HOST_PRESSURE);
     const loadSample = yield* Ref.make<LoadSample>({ loadPerCpu: 0, cpuIdle: 1 });
     const failReads = yield* Ref.make(false);
+    const memoryFreeShare = yield* Ref.make<number | null>(0.8);
+    const diskFreeBytes = yield* Ref.make<number | null>(100 * 1024 ** 3);
     const layer = LoadGuard.layer.pipe(
       Layer.provide(
         Layer.mergeAll(
@@ -53,6 +57,8 @@ const withGuard = <A, E>(
               return yield* Ref.get(pressure);
             }),
             readLoadSample: Ref.get(loadSample),
+            readMemoryFreeShare: Ref.get(memoryFreeShare),
+            readDiskFreeBytes: Ref.get(diskFreeBytes),
           }),
           ServerSettings.layerTest(settings),
           Layer.succeed(HostProcess.Platform, "linux"),
@@ -65,7 +71,7 @@ const withGuard = <A, E>(
     );
     return yield* Effect.gen(function* () {
       const guard = yield* LoadGuard.LoadGuard;
-      return yield* use(pressure, guard, loadSample, failReads);
+      return yield* use(pressure, guard, loadSample, failReads, memoryFreeShare, diskFreeBytes);
     }).pipe(Effect.provide(layer));
   });
 
@@ -375,6 +381,105 @@ describe("LoadGuard", () => {
         yield* Ref.set(loadSample, { loadPerCpu: 5, cpuIdle: 0.85 });
         yield* TestClock.adjust("40 seconds");
         assert.strictEqual((yield* guard.state).level, "calm");
+        assert.strictEqual(yield* guard.request(first), "admit");
+      }),
+    ),
+  );
+
+  it.effect("holds only work an agent started when only agents wait", () =>
+    withGuard({ loadGuard: { scope: "agentStarted" } }, (pressure, guard) =>
+      Effect.gen(function* () {
+        yield* Ref.set(pressure, SEVERE_MEMORY);
+        yield* resample;
+        assert.strictEqual(
+          yield* guard.request({ ...first, origin: Effect.succeed("user" as const) }),
+          "admit",
+        );
+        assert.strictEqual(
+          yield* guard.request({ ...second, origin: Effect.succeed("agent" as const) }),
+          "hold",
+        );
+        assert.deepStrictEqual(
+          (yield* guard.state).held.map((held) => [held.runId, held.reason]),
+          [[second.runId, "memory"]],
+        );
+      }),
+    ),
+  );
+
+  it.effect("holds every thread by default, including one the user started", () =>
+    withGuard({}, (pressure, guard) =>
+      Effect.gen(function* () {
+        yield* Ref.set(pressure, SEVERE_MEMORY);
+        yield* resample;
+        assert.strictEqual(
+          yield* guard.request({ ...first, origin: Effect.succeed("user" as const) }),
+          "hold",
+        );
+      }),
+    ),
+  );
+
+  it.effect("holds while little memory is free, naming the share", () =>
+    withGuard({}, (_pressure, guard, _loadSample, _failReads, memoryFreeShare) =>
+      Effect.gen(function* () {
+        yield* Ref.set(memoryFreeShare, 0.05);
+        yield* resample;
+        assert.strictEqual(yield* guard.request(first), "hold");
+        const held = yield* guard.state;
+        assert.deepStrictEqual(held.reasons, ["memory"]);
+        assert.deepStrictEqual(held.held[0]?.measure, { value: 5, unit: "percentFree" });
+        yield* Ref.set(memoryFreeShare, 0.2);
+        yield* resample;
+        assert.strictEqual(yield* guard.request(first), "admit");
+      }),
+    ),
+  );
+
+  it.effect("holds while disk space is low, naming the space left", () =>
+    withGuard({}, (_pressure, guard, _loadSample, _failReads, _memoryFreeShare, diskFreeBytes) =>
+      Effect.gen(function* () {
+        yield* Ref.set(diskFreeBytes, 4 * 1024 ** 3);
+        yield* resample;
+        assert.strictEqual(yield* guard.request(first), "hold");
+        const held = yield* guard.state;
+        assert.deepStrictEqual(held.reasons, ["disk"]);
+        assert.deepStrictEqual(held.held[0]?.measure, { value: 4, unit: "gibibytesFree" });
+      }),
+    ),
+  );
+
+  it.effect("starts work while memory is switched off, however little is free", () =>
+    withGuard(
+      { loadGuard: { memoryEnabled: false } },
+      (pressure, guard, _ls, _fr, memoryFreeShare) =>
+        Effect.gen(function* () {
+          yield* Ref.set(pressure, SEVERE_MEMORY);
+          yield* Ref.set(memoryFreeShare, 0.02);
+          yield* resample;
+          assert.deepStrictEqual((yield* guard.state).reasons, []);
+          assert.strictEqual(yield* guard.request(first), "admit");
+        }),
+    ),
+  );
+
+  it.effect("starts work while processor load is switched off", () =>
+    withGuard({ loadGuard: { cpuEnabled: false } }, (_pressure, guard, loadSample) =>
+      Effect.gen(function* () {
+        yield* Ref.set(loadSample, { loadPerCpu: 9, cpuIdle: 0.02 });
+        yield* TestClock.adjust("40 seconds");
+        assert.deepStrictEqual((yield* guard.state).reasons, []);
+        assert.strictEqual(yield* guard.request(first), "admit");
+      }),
+    ),
+  );
+
+  it.effect("starts work while disk space is switched off", () =>
+    withGuard({ loadGuard: { diskEnabled: false } }, (_p, guard, _ls, _fr, _mf, diskFreeBytes) =>
+      Effect.gen(function* () {
+        yield* Ref.set(diskFreeBytes, 2 * 1024 ** 3);
+        yield* resample;
+        assert.deepStrictEqual((yield* guard.state).reasons, []);
         assert.strictEqual(yield* guard.request(first), "admit");
       }),
     ),

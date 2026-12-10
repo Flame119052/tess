@@ -16,6 +16,21 @@ export const LoadGuardReason = Schema.Literals([
 ]);
 export type LoadGuardReason = typeof LoadGuardReason.Type;
 
+/** How a client words the reading behind a hold; it formats the number itself. */
+export const LoadGuardMeasureUnit = Schema.Literals([
+  "percentFree",
+  "loadPerCore",
+  "gibibytesFree",
+  "gibibytesPerMinute",
+]);
+export type LoadGuardMeasureUnit = typeof LoadGuardMeasureUnit.Type;
+
+export const LoadGuardMeasure = Schema.Struct({
+  value: Schema.Number,
+  unit: LoadGuardMeasureUnit,
+});
+export type LoadGuardMeasure = typeof LoadGuardMeasure.Type;
+
 /** A run that has not started because the machine is busy. */
 export const LoadGuardHeldRun = Schema.Struct({
   threadId: ThreadId,
@@ -24,6 +39,8 @@ export const LoadGuardHeldRun = Schema.Struct({
   since: NonNegativeInt,
   /** What was busiest when it began waiting. */
   reason: LoadGuardReason,
+  /** The reading that crossed its threshold, such as 4 GiB free, when the criterion measures one. */
+  measure: Schema.optional(LoadGuardMeasure),
 });
 export type LoadGuardHeldRun = typeof LoadGuardHeldRun.Type;
 

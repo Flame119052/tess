@@ -143,6 +143,8 @@ type PreparationInput = Pick<
   readonly reusedWorktree?: { readonly baseRef: string };
   /** Set when an agent asked for this run, with the thread it asked from if it has one. */
   readonly askedByAgent?: { readonly threadId: ThreadId | undefined };
+  /** Who started this work; only an agent's launch may wait for the machine to calm down. */
+  readonly origin?: LoadGuard.LoadGuardRunOrigin;
 };
 
 export interface ThreadLaunchPreparationInput {
@@ -1460,7 +1462,12 @@ const make = Effect.gen(function* () {
       }
       // A busy machine should not also check out and set up a worktree it will not use yet.
       const admitted = loadGuard
-        .awaitAdmission({ threadId, runId, preparation: true })
+        .awaitAdmission({
+          threadId,
+          runId,
+          preparation: true,
+          origin: Effect.succeed(input.origin ?? "agent"),
+        })
         .pipe(Effect.andThen(prepare));
       const afterSequence = yield* threads.getThreadEventSequence(threadId);
       const projection = yield* threads.getThreadRecords(threadId, ["runs"], { runIds: [runId] });
@@ -1783,6 +1790,8 @@ const make = Effect.gen(function* () {
                 ...preparation,
                 ...askedBy,
                 workspaceStrategy: preparationStrategy,
+                origin:
+                  (current?.thread.createdBy ?? input.createdBy) === "agent" ? "agent" : "user",
                 ...(committedThread.linkOrigin === undefined
                   ? {}
                   : { linkOrigin: committedThread.linkOrigin }),
@@ -1899,6 +1908,7 @@ const make = Effect.gen(function* () {
         workspaceStrategy: reuse?.strategy ?? workspacePreparation,
         ...(thread.linkOrigin === undefined ? {} : { linkOrigin: thread.linkOrigin }),
         ...askedByAgent(thread, message),
+        origin: thread.createdBy === "agent" ? "agent" : "user",
         ...(reuse === null ? {} : { reusedWorktree: reuse.reusedWorktree }),
         ...(message === undefined
           ? {}

@@ -48,18 +48,21 @@ history at startup, not just live RPC traffic.
 
 ## Load guard
 
-When the host is short of memory, new turns wait instead of starting. The
-[load guard](../../apps/server/src/loadGuard/LoadGuard.ts) holds a `provider-turn.start` effect by
-deferring it in the outbox (`defer` puts the claim back without counting an attempt, so a wait is never
-a failure that burns retries) and holds worktree preparation before it checks anything out. The queue
-lives in memory, not in events: after a restart every start effect asks again, and runs already going
-are never touched. Continuations and results a waiting parent is owed are exempt, because they finish
-work that already started.
+When the host is short of memory, disk space, or processor time, new turns wait instead of starting.
+The [load guard](../../apps/server/src/loadGuard/LoadGuard.ts) holds a `provider-turn.start` effect
+by deferring it in the outbox (`defer` puts the claim back without counting an attempt, so a wait is
+never a failure that burns retries) and holds worktree preparation before it checks anything out. The
+queue lives in memory, not in events: after a restart every start effect asks again, and runs already
+going are never touched. Continuations and results a waiting parent is owed are exempt, because they
+finish work that already started. A turn the user starts from a client is only held when the setting
+covers all threads; the setting can restrict the guard to work an agent started.
 
-Signals are macOS memory pressure, swap growth, and the server's own event-loop stalls. Load average is
-not one: on a thrashing Mac it climbs past 400 while a tiny process still runs on time. A deferred start
-blocks later effects on the same thread (the outbox is FIFO per thread); Stop is not stuck behind it
-because it cancels unsettled `provider-turn.start` effects.
+Settings give memory (the share still free), processor load (sustained load average per core, counted
+only while the CPUs are nearly all busy) and free disk on the data volume their own switch and
+threshold. Swap growth, the server's own event-loop stalls and system I/O pressure always count. Load
+average alone is no guide: on a thrashing Mac it climbs past 400 while a tiny process still runs on
+time. A deferred start blocks later effects on the same thread (the outbox is FIFO per thread); Stop is
+not stuck behind it because it cancels unsettled `provider-turn.start` effects.
 
 ## Turn completion and checkpoints
 

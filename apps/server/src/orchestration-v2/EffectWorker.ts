@@ -152,6 +152,15 @@ export const layerExecutor: Layer.Layer<
       },
       Effect.orElseSucceed(() => false),
     );
+    // Only threads another agent created count as its work; a user's thread, or the empty one the
+    // server opens at startup, is the user's own.
+    const runOrigin = Effect.fn("EffectWorker.runOrigin")(
+      function* (threadId: ThreadId) {
+        const thread = yield* projectionStore.getThreadShell(threadId);
+        return thread?.createdBy === "agent" ? ("agent" as const) : ("user" as const);
+      },
+      Effect.orElseSucceed(() => "agent" as const),
+    );
     const startRun = (
       effect: EffectOutbox.OrchestrationEffectV2,
       runId: RunId,
@@ -321,6 +330,7 @@ export const layerExecutor: Layer.Layer<
                 runId,
                 effectId: effect.id,
                 exempt: startsNothingNew(effect.threadId, runId),
+                origin: runOrigin(effect.threadId),
               })
               .pipe(
                 Effect.onInterrupt(() => loadGuard.releaseEffects([effect.id])),
