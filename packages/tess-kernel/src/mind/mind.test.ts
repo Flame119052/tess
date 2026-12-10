@@ -1231,6 +1231,10 @@ describe("recall gap regression primitives", () => {
     // Assistant-directed requests are rejected lexically, not by the embedding margin.
     expect(semanticPreferenceCandidates("I want you to make this answer shorter.")).toEqual([]);
     expect(extractPreferences("I want you to make this answer shorter.")).toEqual([]);
+    // A request to be told something is still a stated preference, not a request about output.
+    expect(
+      extractPreferences("I want you to know I hate loud venues.").map((p) => p.key),
+    ).toContain("loud venues");
     // A negation with an adverb after the auxiliary still counts as a stance prefix.
     expect(
       semanticPreferenceCandidates(
@@ -1398,6 +1402,27 @@ describe("recall gap regression primitives", () => {
     // The forgotten row left its meta behind; a bare erase must not reach the live sibling.
     mind.erase({});
     expect(memory.locate(survivor)?.text).toContain("survivor");
+    // The production shape: a scoped forget reports its ids and the erase stays inside that scope.
+    const second = memory.remember({
+      text: "Typed: forgotten again",
+      kind: "episodic",
+      scope: "s",
+      provenance: "test",
+      subject: "owner",
+    });
+    retriever.setMeta(second, { eventAt: clock + 2, sessionId: "s1", messageId: "m2" });
+    retriever.setMeta(survivor, { eventAt: clock + 1, sessionId: "s1", messageId: "m2" });
+    let reported: readonly string[] = [];
+    const next = memory.forget("s", { id: second }, { phase: "preview" }, "test");
+    if (next.phase !== "preview") throw new Error("Expected preview");
+    memory.forget("s", { id: second }, { phase: "confirm", token: next.token }, "test", (ids) => {
+      reported = ids;
+    });
+    mind.erase({ memoryIds: reported, scopes: ["s"] });
+    expect(
+      db.sql.prepare("SELECT COUNT(*) AS n FROM mind_memory_meta WHERE memory_id=?").get(survivor)
+        ?.n,
+    ).toBe(1);
     expect(
       db.sql.prepare("SELECT COUNT(*) AS n FROM mind_memory_meta WHERE memory_id=?").get(survivor)
         ?.n,

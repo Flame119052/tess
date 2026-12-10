@@ -496,7 +496,9 @@ export class MemoryStore {
       onDeleted?.(rows.map((row) => String(row.id)));
       return { phase: "confirm" as const, deleted: rows.length };
     });
-    if (result.phase === "confirm") this.#db.checkpoint();
+    // No checkpoint here: it can be blocked by a reader, and a throw between the commit and the
+    // caller's prune would strand derived rows for memories that are already gone. Callers
+    // checkpoint once the pruned state is written.
     return result;
   }
 

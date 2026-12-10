@@ -299,6 +299,7 @@ export const layer = Layer.effect(
         if (result.phase === "confirm") {
           if (deletedIds.length > 0)
             yield* run((stores) => stores.mind.erase({ memoryIds: deletedIds }));
+          yield* run((stores) => stores.database.checkpoint());
           yield* publish({ reason: "forgotten", memoryId: null, deleted: result.deleted });
         }
         return result;
