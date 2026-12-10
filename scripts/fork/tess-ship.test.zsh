@@ -332,6 +332,32 @@ print(main, flush=True)
   /usr/bin/pkill -P "$main_pid" 2>/dev/null; kill "$main_pid" 2>/dev/null || true
 }
 
+scenario_app_pids_skips_outside_bridge() {
+  local root="$1"
+  setup_case "$root"
+  # The Nightly itself runs with no arguments; an agent's bridge re-runs the executable from outside the app.
+  /usr/bin/python3 -c '
+import os, sys
+exe = sys.argv[1]
+r, w = os.pipe()
+main = os.fork()
+if main == 0:
+    os.close(w); os.dup2(r, 0)
+    os.execv("/bin/cat", [exe])
+holder = os.fork()
+if holder == 0:
+    os.close(r); os.set_inheritable(w, True); os.execv("/bin/sleep", ["sleep", "30"])
+os.close(w)
+bridge = os.posix_spawn("/bin/sh", [exe, "-c", "sleep 30; :", "acp-mcp-bridge"], os.environ)
+print(main, bridge, holder, flush=True)
+' "$APP_EXEC" >"$root/pids"
+  local main_pid bridge_pid holder_pid; read -r main_pid bridge_pid holder_pid <"$root/pids"
+  sleep 1
+  print -r -- "$main_pid" >"$root/expected"
+  app_pids >"$root/matched"
+  kill "$main_pid" "$bridge_pid" "$holder_pid" 2>/dev/null || true
+}
+
 if [[ "${1:-}" == __scenario ]]; then
   scenario_name="$2"
   scenario_root="$3"
@@ -352,6 +378,7 @@ if [[ "${1:-}" == __scenario ]]; then
     neither-app) scenario_neither_app "$scenario_root" ;;
     app-pids-both-names) scenario_app_pids_both_names "$scenario_root" ;;
     app-pids-skips-children) scenario_app_pids_skips_children "$scenario_root" ;;
+    app-pids-skips-outside-bridge) scenario_app_pids_skips_outside_bridge "$scenario_root" ;;
     unverified) scenario_unverified "$scenario_root" ;;
     unverified-logins) scenario_unverified_logins "$scenario_root" ;;
     identity-change-with-verified-logins) scenario_identity_change_with_verified_logins "$scenario_root" ;;
@@ -1116,6 +1143,7 @@ run_case "two-installed-app-identities-are-refused" dual-installed-refusal valid
 run_case "neither-installed-app-name-is-a-loud-error" neither-app validate_neither_app_case || failed=1
 run_case "app-pids-matches-both-bundle-executables" app-pids-both-names validate_app_pids_both_names_case || failed=1
 run_case "app-pids-ignores-the-apps-own-children" app-pids-skips-children validate_app_pids_skips_children_case || failed=1
+run_case "app-pids-ignores-a-bridge-started-outside-the-app" app-pids-skips-outside-bridge validate_app_pids_skips_children_case || failed=1
 test_root=$(mktemp -d)
 if /bin/zsh "$SELF_TEST" __scenario unverified-logins "$test_root"; then
   print 'PASS a prepared identity change is refused without verified logins'
