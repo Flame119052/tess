@@ -1831,6 +1831,54 @@ run_instabox_subcommand_case() {
   return 0
 }
 
+run_unshipped_case() {
+  local name="tess-ship-unshipped-lists-only-stale-plus-branches"
+  local root="$TEST_ROOT/$name"
+  local repo="$root/repo"
+  mkdir -p "$repo" "$root/home"
+  git -C "$repo" init -b main --quiet
+  git -C "$repo" config user.email test@example.com
+  git -C "$repo" config user.name Test
+  print -r -- base >"$repo/file.txt"
+  git -C "$repo" add .
+  git -C "$repo" commit -q -m "base"
+
+  local old_date; old_date=$(date -r $(( $(date +%s) - 259200 )) '+%Y-%m-%d %H:%M:%S +0000')
+  # Old branch: one commit main has never seen, dated 3 days ago. Must be listed.
+  git -C "$repo" checkout -q -b old-wip
+  print -r -- old >"$repo/old.txt"
+  git -C "$repo" add .
+  GIT_AUTHOR_DATE="$old_date" GIT_COMMITTER_DATE="$old_date" git -C "$repo" commit -q -m "old fix subject"
+  # Fresh branch: same shape, dated now. Must not be listed.
+  git -C "$repo" checkout -q -b fresh-wip main
+  print -r -- fresh >"$repo/fresh.txt"
+  git -C "$repo" add .
+  git -C "$repo" commit -q -m "fresh fix subject"
+  # Applied branch: commit cherry-picked onto main, so cherry reports '-'. Must not be listed.
+  git -C "$repo" checkout -q -b applied-wip main
+  print -r -- applied >"$repo/applied.txt"
+  git -C "$repo" add .
+  GIT_AUTHOR_DATE="$old_date" GIT_COMMITTER_DATE="$old_date" git -C "$repo" commit -q -m "applied fix subject"
+  git -C "$repo" checkout -q main
+  git -C "$repo" cherry-pick applied-wip >/dev/null
+
+  local output
+  output=$(HOME="$root/home" /bin/zsh -c '
+    source "$1"
+    REPO_DIR="$2"
+    cmd_unshipped
+  ' zsh "$SCRIPT" "$repo" 2>&1) || { case_failed "$root" "$name" "unshipped command failed"; return 1; }
+  print -r -- "$output" >"$root/output"
+  [[ "$output" == *"old-wip"*"old fix subject"* ]] ||
+    { case_failed "$root" "$name" "the 3-day-old plus branch was not listed with its subject"; return 1; }
+  [[ "$output" != *"fresh-wip"* ]] ||
+    { case_failed "$root" "$name" "a fresh branch was listed"; return 1; }
+  [[ "$output" != *"applied-wip"* ]] ||
+    { case_failed "$root" "$name" "a branch main already carries (cherry-picked) was listed"; return 1; }
+  print -r -- "ok - $name"
+  return 0
+}
+
 failed=0
 run_case "ordinary-quit-leaves-the-update-staged" ordinary-quit validate_missing_staged_case || failed=1
 run_case "superseded-selection-cannot-install-another-build" superseded-selection validate_missing_staged_case || failed=1
@@ -1878,5 +1926,6 @@ run_instabox_wrapper_service_case || failed=1
 run_instabox_hook_case || failed=1
 run_instabox_hook_failure_case || failed=1
 run_instabox_subcommand_case || failed=1
+run_unshipped_case || failed=1
 
 exit "$failed"
