@@ -17,7 +17,7 @@ import * as Stream from "effect/Stream";
 
 import * as Environment from "../../../environment/ServerEnvironment.ts";
 import * as LoadGuard from "../../../loadGuard/LoadGuard.ts";
-import { CALM_LOAD_GUARD_STATE } from "@t3tools/contracts";
+import { CALM_LOAD_GUARD_STATE, type LoadGuardState } from "@t3tools/contracts";
 import * as HostResources from "../../../resourceTelemetry/HostResources.ts";
 import * as ThreadCommandExecutor from "../../../orchestration-v2/ThreadCommandExecutor.ts";
 import * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
@@ -312,7 +312,7 @@ it.effect("t3_environment_read reports the real load guard's state and held coun
                   { threadId, runId: RunId.make("run:held-1"), since: 1, reason: "memory" },
                   { threadId, runId: RunId.make("run:held-2"), since: 2, reason: "memory" },
                 ],
-              }),
+              } satisfies LoadGuardState),
             }),
           ),
         ),
