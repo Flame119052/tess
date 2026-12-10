@@ -106,10 +106,13 @@ verify_both_names() {
 # InstaADE has not (yet): update a symlinked ExecStart, or rewrite a versioned
 # ExecStart path in the unit, then restart and confirm on port 3774 that the
 # service now reports this version. A service that is not running is left for
-# InstaADE to start.
+# InstaADE to start. A service started through a wrapper script runs the t3 on
+# PATH, so the /opt/t3 links in BIN_DIR move to this version too.
+BIN_DIR="${INSTABOX_BIN_DIR:-/usr/local/bin}"
 SVC_SNIPPET="if ! systemctl cat t3-instabox.service >/dev/null 2>&1; then echo \"instabox-setup: no t3-instabox service in $SANDBOX yet; InstaADE links and starts it on Retry\"; exit 0; fi; \
 EXE=\$(systemctl show t3-instabox.service -p ExecStart --value 2>/dev/null | sed -n 's/.*path=\([^ ;]*\).*/\1/p' | head -n 1); \
 if [ -n \"\$EXE\" ] && [ -L \"\$EXE\" ]; then sudo ln -sfn /opt/t3/$VERSION/t3 \"\$EXE\"; echo \"instabox-setup: relinked \$EXE -> /opt/t3/$VERSION/t3\"; fi; \
+for L in $BIN_DIR/t3 $BIN_DIR/tess; do case \"\$(readlink \"\$L\" 2>/dev/null)\" in /opt/t3/$VERSION/*) ;; /opt/t3/*) sudo ln -sfn /opt/t3/$VERSION/\$(basename \"\$L\") \"\$L\"; echo \"instabox-setup: relinked \$L -> /opt/t3/$VERSION\";; esac; done; \
 case \"\$EXE\" in \
 /opt/t3/*/t3|/opt/t3/*/tess) \
 case \"\$EXE\" in \
@@ -122,16 +125,27 @@ CUR=\$(curl -fsS --max-time 5 http://127.0.0.1:3774/.well-known/t3/environment 2
 CURV=\$(printf %s \"\$CUR\" | sed 's/.*:\"//; s/\"$//'); \
 if [ \"\$CURV\" = \"$VERSION\" ]; then echo \"instabox-setup: t3-instabox already runs $VERSION\"; exit 0; fi; \
 echo \"instabox-setup: t3-instabox is not on $VERSION (running: \${CURV:-unknown}); restarting it onto $VERSION\"; \
-sudo systemctl restart t3-instabox.service || { echo \"instabox-setup: restarting t3-instabox failed\"; exit 4; }; \
-for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do CUR=\$(curl -fsS --max-time 5 http://127.0.0.1:3774/.well-known/t3/environment 2>/dev/null | grep -o '\"serverVersion\":\"[^\"]*\"' | head -n 1 || true); CURV=\$(printf %s \"\$CUR\" | sed 's/.*:\"//; s/\"$//'); if [ \"\$CURV\" = \"$VERSION\" ]; then echo \"instabox-setup: t3-instabox restarted onto $VERSION\"; exit 0; fi; sleep 2; done; \
-echo \"instabox-setup: WARNING t3-instabox did not come up on $VERSION after restart\"; exit 4; \
+sudo systemctl restart --no-block t3-instabox.service || { echo \"instabox-setup: restarting t3-instabox failed\"; exit 4; }; \
+exit 3; \
 fi; \
 echo \"instabox-setup: t3-instabox is not running; InstaADE will start it on $VERSION when you click Retry\"; exit 0"
 
+# instabox exec stops a command after 30s, so the restart above returns at once
+# (exit 3) and the version is polled here with short separate calls.
+POLL_SNIPPET="curl -fsS --max-time 5 http://127.0.0.1:3774/.well-known/t3/environment 2>/dev/null | grep -o '\"serverVersion\":\"[^\"]*\"' | head -n 1 | sed 's/.*:\"//; s/\"$//'"
+
 check_and_restart_service() {
-  local out="" rc=0
+  local out="" rc=0 cur="" i
   out="$(exec_box "$SVC_SNIPPET")" || rc=$?
   [ -n "$out" ] && printf '%s\n' "$out"
+  if [ "$rc" = 3 ]; then
+    rc=4
+    for i in $(seq 1 "${INSTABOX_POLL_TRIES:-20}"); do
+      cur="$(exec_box "$POLL_SNIPPET" 2>/dev/null || true)"
+      if [ "$cur" = "$VERSION" ]; then echo "instabox-setup: t3-instabox restarted onto $VERSION"; rc=0; break; fi
+      sleep "${INSTABOX_POLL_SLEEP:-3}"
+    done
+  fi
   if [ "$rc" != 0 ]; then
     echo "instabox-setup: WARNING: /opt/t3/$VERSION is planted in $SANDBOX, but t3-instabox was not confirmed running on $VERSION (exit $rc). Open InstaADE and click Retry / Open in T3 Code; if it stays on the old version, restart t3-instabox in the sandbox." >&2
     return 1

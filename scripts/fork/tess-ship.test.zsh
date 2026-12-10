@@ -1423,7 +1423,7 @@ SERVEREOF
   FAKE_RELEASE_PID=$!
   local tries=0
   while (( tries < 200 )); do
-    [[ -f "$2/release-port" ]] && break
+    [[ -s "$2/release-port" ]] && break
     sleep 0.1
     tries=$(( tries + 1 ))
   done
@@ -1461,6 +1461,8 @@ run_real_plant() {
   TESS_REPO="${FAKE_PLANT_REPO:-$root/no-repo}" \
   TESS_RELEASE_BASE_URL="$base_url" \
   INSTABOX_SKIP_PROBE=1 \
+  INSTABOX_BIN_DIR="$root/sandboxes/$sandbox/usr/local/bin" \
+  INSTABOX_POLL_SLEEP=0 \
   PATH="$root/fake-bin:$PATH" \
     /bin/bash "${SELF_TEST:h}/instabox-setup.sh" "$sandbox" >"$output" 2>&1
 }
@@ -1620,6 +1622,38 @@ EOF
     { case_failed "$root" "$name" "the service symlink now points at $target_link"; return 1; }
   grep -Fxq "version=$INSTABOX_TEST_VERSION" "$root/sandboxes/box-a/service-state" ||
     { case_failed "$root" "$name" "the running service is not on the new version afterwards"; return 1; }
+  print -r -- "ok - $name"
+  return 0
+}
+
+run_instabox_wrapper_service_case() {
+  local name="instabox-wrapper-service-moves-path-t3-onto-new-version"
+  local root="$TEST_ROOT/$name"
+  local box="$root/sandboxes/box-a"
+  mkdir -p "$root/home" "$box/usr/local/bin" "$box/data/home/.local/share/t3-instabox"
+  make_fake_instabox "$root"
+  print -r -- '[{"name":"box-a","state":"running"}]' >"$root/registry.json"
+  make_fake_tess_cli "$root/tess-cli" "$INSTABOX_TEST_VERSION"
+  make_fake_release "$root/releases" "$INSTABOX_TEST_VERSION" x64 ok
+  print -r -- '#!/bin/sh
+exec t3 serve --port 3774' >"$box/data/home/.local/share/t3-instabox/start"
+  ln -s "$box/opt/t3/$INSTABOX_TEST_OLD/t3" "$box/usr/local/bin/t3"
+  ln -s "$box/opt/t3/$INSTABOX_TEST_OLD/tess" "$box/usr/local/bin/tess"
+  print -l -- "exe=$box/data/home/.local/share/t3-instabox/start" active=1 \
+    "version=$INSTABOX_TEST_OLD" "target=$INSTABOX_TEST_VERSION" >"$box/service-state"
+  start_fake_release_server "$root/releases" "$root" ||
+    { case_failed "$root" "$name" "fake release server did not start"; return 1; }
+
+  local rc=0
+  run_real_plant "$root" box-a "$root/output" "http://127.0.0.1:$FAKE_RELEASE_PORT" || rc=$?
+  stop_fake_release_server
+
+  (( rc == 0 )) || { case_failed "$root" "$name" "plant exited $rc"; return 1; }
+  [[ "$(readlink "$box/usr/local/bin/t3")" == "$box/opt/t3/$INSTABOX_TEST_VERSION/t3" &&
+     "$(readlink "$box/usr/local/bin/tess")" == "$box/opt/t3/$INSTABOX_TEST_VERSION/tess" ]] ||
+    { case_failed "$root" "$name" "the PATH t3/tess links were not moved to the new version"; return 1; }
+  grep -Fq "t3-instabox restarted onto $INSTABOX_TEST_VERSION" "$root/output" ||
+    { case_failed "$root" "$name" "the service did not restart onto the new version"; return 1; }
   print -r -- "ok - $name"
   return 0
 }
@@ -1840,6 +1874,7 @@ run_instabox_checksum_case || failed=1
 run_instabox_already_planted_case || failed=1
 run_instabox_fallback_case || failed=1
 run_instabox_service_restart_case || failed=1
+run_instabox_wrapper_service_case || failed=1
 run_instabox_hook_case || failed=1
 run_instabox_hook_failure_case || failed=1
 run_instabox_subcommand_case || failed=1
