@@ -19,7 +19,8 @@ const executable =
   );
 
 const layerConfig = ServerConfig.layerTest(process.cwd(), {
-  prefix: "t3-tess-browser-service-",
+  // Short on purpose: Chromium's singleton socket path must stay under the OS limit.
+  prefix: "t3tb-",
 }).pipe(Layer.provide(NodeServices.layer));
 const layerTest = tessBrowserLayer.pipe(Layer.provide(layerConfig));
 

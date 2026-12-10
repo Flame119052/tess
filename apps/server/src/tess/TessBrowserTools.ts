@@ -110,7 +110,7 @@ export const makeTessBrowserTools = (
   {
     name: "browser_read",
     description:
-      "Read the active page as a compact accessibility tree with refs. Pass since with a previous snapshot ID to read only changes since that snapshot.",
+      "Read the active page as a compact accessibility tree with refs. Pass since with a previous snapshot ID to get only the changes since that snapshot in diff.changes (tree is empty in that case); each change is marked type insert or delete.",
     parameters: schema({
       since: { type: "string", description: "Previous snapshot ID for a diff." },
     }),
@@ -128,9 +128,16 @@ export const makeTessBrowserTools = (
   },
   {
     name: "browser_find",
-    description: "Find page elements matching a text query and return their refs with context.",
+    description:
+      "Find page elements matching a text query and return their refs with context. Matching is case-insensitive against each element's accessible name and role separately, so 'Save', 'Save button', and 'button Save' all find a button named Save.",
     parameters: schema(
-      { query: { type: "string", description: "Text to find on the active page." } },
+      {
+        query: {
+          type: "string",
+          description:
+            "Text to find on the active page, matched against accessible name and role (e.g. 'Save button').",
+        },
+      },
       ["query"],
     ),
     riskLevel: "read",

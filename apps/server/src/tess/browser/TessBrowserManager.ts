@@ -13,7 +13,104 @@ export type BrowserOptions = {
   executable?: string;
 };
 type Target = { targetId: string; type: string; url: string; title: string };
-type TabRefs = { refs: Map<string, number>; snapshots: Map<string, string[]>; loaderId?: string };
+type TabRefs = {
+  refs: Map<string, number>;
+  snapshots: Map<string, SnapshotEntry[]>;
+  loaderId?: string;
+};
+
+export type SnapshotEntry = {
+  line: string;
+  depth: number;
+  role: string;
+  name: string;
+  value: string;
+};
+
+export type SnapshotChange =
+  | { type: "insert"; index: number; before: string; after: string }
+  | { type: "delete"; index: number; before: string };
+
+export function diffSnapshotLines(
+  before: readonly string[],
+  after: readonly string[],
+): SnapshotChange[] {
+  // Suffix LCS lengths: lengths[i][j] is the LCS of before[i:] and after[j:].
+  const lengths: number[][] = Array.from({ length: before.length + 1 }, () =>
+    Array.from({ length: after.length + 1 }, () => 0),
+  );
+  for (let i = before.length - 1; i >= 0; i--) {
+    for (let j = after.length - 1; j >= 0; j--) {
+      lengths[i]![j] =
+        before[i] === after[j]
+          ? lengths[i + 1]![j + 1]! + 1
+          : Math.max(lengths[i + 1]![j]!, lengths[i]![j + 1]!);
+    }
+  }
+  const changes: SnapshotChange[] = [];
+  let i = 0;
+  let j = 0;
+  while (i < before.length && j < after.length) {
+    if (before[i] === after[j]) {
+      i++;
+      j++;
+    } else if (lengths[i + 1]![j]! >= lengths[i]![j + 1]!) {
+      changes.push({ type: "delete", index: i, before: before[i]! });
+      i++;
+    } else {
+      changes.push({ type: "insert", index: j, before: "", after: after[j]! });
+      j++;
+    }
+  }
+  for (; i < before.length; i++) changes.push({ type: "delete", index: i, before: before[i]! });
+  for (; j < after.length; j++)
+    changes.push({ type: "insert", index: j, before: "", after: after[j]! });
+  return changes;
+}
+
+const normalizeSearchText = (value: string) =>
+  value.toLocaleLowerCase().replace(/\s+/g, " ").trim();
+
+export function snapshotEntryMatches(entry: SnapshotEntry, query: string): boolean {
+  const normalized = normalizeSearchText(query);
+  if (!normalized) return false;
+  const role = normalizeSearchText(entry.role);
+  const name = normalizeSearchText(entry.name);
+  const value = normalizeSearchText(entry.value);
+  const candidates = [
+    name,
+    role,
+    value,
+    `${role} ${name}`,
+    `${name} ${role}`,
+    value ? `${role} ${name} = ${value}` : "",
+    value ? `${name} = ${value}` : "",
+  ];
+  if (candidates.some((candidate) => candidate.includes(normalized))) return true;
+  // "Save button" and "button Save" both match a button named Save: every word
+  // of the query is either part of the name/value or the role itself.
+  return normalized
+    .split(" ")
+    .every((word) => name.includes(word) || value.includes(word) || role.includes(word));
+}
+
+export function findSnapshotEntries(
+  entries: readonly SnapshotEntry[],
+  query: string,
+): SnapshotEntry[] {
+  const ancestors: { index: number; depth: number }[] = [];
+  const selected = new Set<number>();
+  for (const [index, entry] of entries.entries()) {
+    while (ancestors.length && ancestors[ancestors.length - 1]!.depth >= entry.depth)
+      ancestors.pop();
+    if (snapshotEntryMatches(entry, query)) {
+      for (const ancestor of ancestors) selected.add(ancestor.index);
+      selected.add(index);
+    }
+    ancestors.push({ index, depth: entry.depth });
+  }
+  return entries.filter((_entry, index) => selected.has(index));
+}
 type AxNode = {
   nodeId: string;
   childIds?: string[];
@@ -202,6 +299,14 @@ export class TessBrowserManager {
     try {
       const url = await this.#endpoint(child, bin);
       this.#client = await CdpClient.connect(url, 45000);
+      // A tab closed outside Tess-browser (in Chromium's own UI, say) never
+      // passes through closeTab, so drop its refs and snapshots here instead
+      // of leaking them for the life of the browser. Chromium only reports
+      // targetDestroyed to clients that enabled target discovery.
+      this.#client.on("Target.targetDestroyed", undefined, (params) => {
+        if (typeof params.targetId === "string") this.#dropDestroyedTab(params.targetId);
+      });
+      await this.#client.send("Target.setDiscoverTargets", { discover: true });
       const [tab] = await this.listTabs();
       if (tab) await this.switchTab(tab.id);
       else await this.newTab();
@@ -272,6 +377,17 @@ export class TessBrowserManager {
     this.#tabRefs.clear();
     this.#contexts.clear();
     this.#target = this.#session = this.#child = undefined;
+  }
+  #dropDestroyedTab(targetId: string) {
+    this.#tabRefs.delete(targetId);
+    this.#contexts.delete(targetId);
+    if (targetId === this.#target) {
+      this.#refs.clear();
+      this.#clearRefs?.();
+      this.#clearRefs = undefined;
+      this.#target = undefined;
+      this.#session = undefined;
+    }
   }
   async listTabs() {
     const { targetInfos } = await this.#cdp().send<{ targetInfos: Target[] }>("Target.getTargets");
@@ -400,14 +516,16 @@ export class TessBrowserManager {
     });
     let timer: NodeJS.Timeout | undefined;
     try {
-      this.#refs.clear();
-      if (this.#target) this.#tabRefs.get(this.#target)?.snapshots.clear();
       const nav = await this.#page<{
         loaderId?: string;
         frameId: string;
         errorText?: string;
       }>("Page.navigate", { url: allowedUrl(url) });
       if (nav.errorText) throw new Error(`Navigation failed: ${nav.errorText}`);
+      // Clear only once the navigation has succeeded, so a failed load keeps
+      // the refs and snapshot baseline of the page that is still showing.
+      this.#refs.clear();
+      if (this.#target) this.#tabRefs.get(this.#target)?.snapshots.clear();
       expected = `${nav.frameId}:${nav.loaderId}`;
       if (nav.loaderId && !seen.has(expected))
         await Promise.race([
@@ -455,6 +573,16 @@ export class TessBrowserManager {
     return r.result.value;
   }
   async read({ since }: { since?: string } = {}) {
+    const snapshot = await this.#readSnapshot({ since });
+    return {
+      ...snapshot.doc,
+      tree: snapshot.diff ? "" : snapshot.entries.map((entry) => entry.line).join("\n"),
+      truncated: snapshot.truncated,
+      snapshotId: snapshot.snapshotId,
+      ...(snapshot.diff ? { diff: snapshot.diff } : {}),
+    };
+  }
+  async #readSnapshot({ since }: { since?: string } = {}) {
     const state = this.#target ? this.#tabRefs.get(this.#target) : undefined;
     if (!state) throw new Error("No active tab");
     const previous = since === undefined ? undefined : state.snapshots.get(since);
@@ -480,9 +608,9 @@ export class TessBrowserManager {
     }
     const refsByNode = new Map([...this.#refs].map(([ref, node]) => [node, ref]));
     const byId = new Map(nodes.map((n) => [n.nodeId, n]));
-    const lines: string[] = [];
+    const entries: SnapshotEntry[] = [];
     const walk = (node: AxNode, depth: number, parentName = "") => {
-      if (lines.length >= 350) return;
+      if (entries.length >= 350) return;
       const role = node.role?.value ?? "",
         name = message(node.name?.value);
       const value = message(node.value?.value);
@@ -504,9 +632,15 @@ export class TessBrowserManager {
             ? (refsByNode.get(node.backendDOMNodeId) ?? `b${++this.#refSeq}`)
             : "";
         if (ref) this.#refs.set(ref, node.backendDOMNodeId!);
-        lines.push(
-          `${"  ".repeat(Math.min(depth, 6))}${ref ? `[${ref}] ` : ""}${role} ${name}${value ? ` = ${value}` : ""}${disabled ? " (disabled)" : ""}`.trimEnd(),
-        );
+        entries.push({
+          // The printed indent stays capped for display, but the entry keeps
+          // the tree depth so find can still walk ancestors past six levels.
+          line: `${"  ".repeat(Math.min(depth, 6))}${ref ? `[${ref}] ` : ""}${role} ${name}${value ? ` = ${value}` : ""}${disabled ? " (disabled)" : ""}`.trimEnd(),
+          depth,
+          role,
+          name,
+          value,
+        });
       }
       for (const id of node.childIds ?? []) {
         const child = byId.get(id);
@@ -515,42 +649,36 @@ export class TessBrowserManager {
     };
     if (nodes[0]) walk(nodes[0], 0);
     const snapshotId = `s${++this.#snapshotSeq}`;
-    state.snapshots.set(snapshotId, lines);
+    state.snapshots.set(snapshotId, entries);
     if (state.snapshots.size > 10) state.snapshots.delete(state.snapshots.keys().next().value!);
-    const changes = previous?.flatMap((before, index) => {
-      const after = lines[index];
-      return before === after ? [] : [{ index, before, ...(after === undefined ? {} : { after }) }];
-    });
-    if (previous && changes) {
-      for (let index = previous.length; index < lines.length; index++) {
-        changes.push({ index, before: "", after: lines[index]! });
-      }
-    }
+    const lines = entries.map((entry) => entry.line);
     return {
-      ...doc,
-      tree: previous ? "" : lines.join("\n"),
+      doc,
+      entries,
       truncated: lines.length >= 350,
       snapshotId,
-      ...(previous && changes ? { diff: { from: since!, changes } } : {}),
+      diff: previous
+        ? {
+            from: since!,
+            changes: diffSnapshotLines(
+              previous.map((entry) => entry.line),
+              lines,
+            ),
+          }
+        : undefined,
     };
   }
   async find(query: string) {
-    const normalized = query.trim().toLocaleLowerCase();
-    if (!normalized) throw new Error("Search query is required");
-    const result = await this.read();
-    const lines = result.tree.split("\n");
-    const ancestors: { index: number; depth: number }[] = [];
-    const selected = new Set<number>();
-    for (const [index, line] of lines.entries()) {
-      const depth = line.length - line.trimStart().length;
-      while (ancestors.length && ancestors[ancestors.length - 1]!.depth >= depth) ancestors.pop();
-      if (line.toLocaleLowerCase().includes(normalized)) {
-        for (const ancestor of ancestors) selected.add(ancestor.index);
-        selected.add(index);
-      }
-      ancestors.push({ index, depth });
-    }
-    return { ...result, tree: lines.filter((_line, index) => selected.has(index)).join("\n") };
+    if (!query.trim()) throw new Error("Search query is required");
+    const snapshot = await this.#readSnapshot();
+    return {
+      ...snapshot.doc,
+      tree: findSnapshotEntries(snapshot.entries, query)
+        .map((entry) => entry.line)
+        .join("\n"),
+      truncated: snapshot.truncated,
+      snapshotId: snapshot.snapshotId,
+    };
   }
   #backend(ref: string) {
     const id = this.#refs.get(ref);

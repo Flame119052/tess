@@ -74,6 +74,26 @@ describe("TessBrowserTools", () => {
     }),
   );
 
+  it.effect("says snapshot changes come back in diff.changes, not the tree", () =>
+    Effect.sync(() => {
+      const tool = makeTessBrowserTools(serviceWith()).find(
+        (candidate) => candidate.name === "browser_read",
+      );
+      expect(tool?.description).toContain("diff.changes");
+    }),
+  );
+
+  it.effect("says find matches the accessible name and role separately", () =>
+    Effect.sync(() => {
+      const tool = makeTessBrowserTools(serviceWith()).find(
+        (candidate) => candidate.name === "browser_find",
+      );
+      expect(tool?.description).toContain("accessible name");
+      expect(tool?.description).toContain("role");
+      expect(tool?.description).toContain("Save button");
+    }),
+  );
+
   it.effect("opens a page through the browser service", () =>
     Effect.gen(function* () {
       let command: unknown;
