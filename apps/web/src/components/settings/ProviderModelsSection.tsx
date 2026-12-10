@@ -665,7 +665,7 @@ const ProviderModelRow = memo(function ProviderModelRow({
                   size="icon-micro"
                   variant="ghost-muted"
                   disabled={!canManageCustomModels}
-                  aria-label={gt`Edit ${{ name: model.slug }}`}
+                  aria-label={gt`Edit ${{ name: model.name }}`}
                   onClick={() => onToggleEdit(model.slug)}
                 />
               }
@@ -683,7 +683,7 @@ const ProviderModelRow = memo(function ProviderModelRow({
                   size="icon-micro"
                   variant="ghost-muted"
                   disabled={!canManageCustomModels}
-                  aria-label={gt`Remove ${{ name: model.slug }}`}
+                  aria-label={gt`Remove ${{ name: model.name }}`}
                   onClick={() => onRemove(model.slug)}
                 />
               }

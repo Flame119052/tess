@@ -88,6 +88,7 @@ import {
   getProviderSummary,
   getProviderVersionLabel,
   providerAuthLabel,
+  providerDriverLabel,
 } from "./providerStatus";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
@@ -915,7 +916,7 @@ export function ProviderInstanceCard({
       : onRunUpdate;
   const urlAuthAction = liveProvider?.auth.action;
   const displayName =
-    instance.displayName?.trim() || driverOption?.label || String(instance.driver);
+    instance.displayName?.trim() || driverOption?.label || providerDriverLabel(instance.driver);
   const accentColor = normalizeProviderAccentColor(instance.accentColor);
   const managedPolicy = useManagedPolicy(environmentId);
   const instanceLocks = managedInstanceLocks(managedPolicy, instance.driver, m);
@@ -923,7 +924,7 @@ export function ProviderInstanceCard({
     ? undefined
     : disallowedProviderMessage(
         managedPolicy?.organization,
-        driverOption?.label ?? String(instance.driver),
+        driverOption?.label ?? providerDriverLabel(instance.driver),
       );
   const { copyToClipboard } = useCopyToClipboard<{ providerName: string }>({
     onCopy: ({ providerName }) => {
