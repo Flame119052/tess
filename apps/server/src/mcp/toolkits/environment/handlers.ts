@@ -11,6 +11,7 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Environment from "../../../environment/ServerEnvironment.ts";
 import * as HostResources from "../../../resourceTelemetry/HostResources.ts";
+import * as LoadGuard from "../../../loadGuard/LoadGuard.ts";
 import * as ThreadCommandExecutor from "../../../orchestration-v2/ThreadCommandExecutor.ts";
 import * as McpSignIn from "../../../mcpApps/McpSignIn.ts";
 import * as Project from "../../../project/ProjectService.ts";
@@ -250,6 +251,7 @@ const gigabytes = (bytes: number) => Math.round((bytes / GB) * 10) / 10;
 
 const machine = Effect.gen(function* () {
   const hostResources = yield* HostResources.HostResources;
+  const guardState = yield* LoadGuard.LoadGuard.pipe(Effect.flatMap((guard) => guard.state));
   const [snapshot, pressure] = yield* Effect.all([hostResources.read, hostResources.readPressure], {
     concurrency: "unbounded",
   });
@@ -269,22 +271,14 @@ const machine = Effect.gen(function* () {
       snapshot.diskFreeBytes === undefined || snapshot.diskFreeBytes === null
         ? null
         : gigabytes(snapshot.diskFreeBytes),
-    // Until the ported load guard reports its own queue, pressure is the
-    // guard view placement reads.
     loadGuard: {
       state:
-        pressure.memory === "severe" ||
-        pressure.cpu === "severe" ||
-        pressure.io === "severe" ||
-        pressure.disk === "severe"
+        guardState.level === "severe"
           ? ("queueing" as const)
-          : pressure.memory === "elevated" ||
-              pressure.cpu === "elevated" ||
-              pressure.io === "elevated" ||
-              pressure.disk === "elevated"
+          : guardState.level === "elevated" || guardState.held.length > 0
             ? ("busy" as const)
             : ("calm" as const),
-      queuedCount: 0,
+      queuedCount: guardState.held.length,
     },
   };
 });

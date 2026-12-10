@@ -6,6 +6,7 @@ import {
   type Project,
   ProjectId,
   ProviderInstanceId,
+  RunId,
   SecretRef,
   type ServerSettingsPatch,
   ThreadId,
@@ -15,6 +16,8 @@ import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
 
 import * as Environment from "../../../environment/ServerEnvironment.ts";
+import * as LoadGuard from "../../../loadGuard/LoadGuard.ts";
+import { CALM_LOAD_GUARD_STATE } from "@t3tools/contracts";
 import * as HostResources from "../../../resourceTelemetry/HostResources.ts";
 import * as ThreadCommandExecutor from "../../../orchestration-v2/ThreadCommandExecutor.ts";
 import * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
@@ -27,6 +30,17 @@ import * as McpToolAccess from "../../McpToolAccess.ts";
 import { liveThreadShell } from "../../McpToolAccess.testkit.ts";
 import * as EnvironmentHandlers from "./handlers.ts";
 import { EnvironmentToolkit } from "./tools.ts";
+
+const LoadGuardDefault: LoadGuard.LoadGuardService = {
+  state: Effect.succeed(CALM_LOAD_GUARD_STATE),
+  changes: Stream.make(CALM_LOAD_GUARD_STATE),
+  request: () => Effect.succeed("admit" as const),
+  awaitAdmission: () => Effect.void,
+  holdReason: () => Effect.succeed(null),
+  release: () => Effect.void,
+  releaseEffects: () => Effect.void,
+  startNow: () => Effect.succeed(false),
+};
 
 const environmentId = EnvironmentId.make("environment:preferences");
 const threadId = ThreadId.make("thread:preferences");
@@ -270,3 +284,61 @@ it.effect("t3_mcp_server_update with projectId switches the environment's server
     ),
   );
 });
+
+it.effect("t3_environment_read reports the real load guard's state and held count", () =>
+  Effect.gen(function* () {
+    const toolkit = yield* EnvironmentToolkit;
+    const result = yield* toolkit
+      .handle("t3_environment_read", {})
+      .pipe(Stream.unwrap, Stream.runCollect);
+    expect(result.at(-1)?.result).toMatchObject({
+      machine: { loadGuard: { state: "queueing", queuedCount: 2 } },
+    });
+  }).pipe(
+    Effect.provide(
+      McpToolAccess.HandlersLayer.layer(EnvironmentHandlers.layer).pipe(
+        Layer.provideMerge(
+          Layer.mergeAll(
+            layerEnvironment({
+              getThreadShell: () => Effect.succeed(liveThreadShell(threadId)),
+            }),
+            Layer.succeed(LoadGuard.LoadGuard, {
+              ...LoadGuardDefault,
+              state: Effect.succeed({
+                enabled: true,
+                level: "severe",
+                reasons: ["memory"],
+                held: [
+                  { threadId, runId: RunId.make("run:held-1"), since: 1, reason: "memory" },
+                  { threadId, runId: RunId.make("run:held-2"), since: 2, reason: "memory" },
+                ],
+              }),
+            }),
+          ),
+        ),
+      ),
+    ),
+  ),
+);
+
+it.effect("t3_environment_read reports calm when the load guard holds nothing", () =>
+  Effect.gen(function* () {
+    const toolkit = yield* EnvironmentToolkit;
+    const result = yield* toolkit
+      .handle("t3_environment_read", {})
+      .pipe(Stream.unwrap, Stream.runCollect);
+    expect(result.at(-1)?.result).toMatchObject({
+      machine: { loadGuard: { state: "calm", queuedCount: 0 } },
+    });
+  }).pipe(
+    Effect.provide(
+      McpToolAccess.HandlersLayer.layer(EnvironmentHandlers.layer).pipe(
+        Layer.provideMerge(
+          layerEnvironment({
+            getThreadShell: () => Effect.succeed(liveThreadShell(threadId)),
+          }),
+        ),
+      ),
+    ),
+  ),
+);
