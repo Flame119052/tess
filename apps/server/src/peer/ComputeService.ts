@@ -14,6 +14,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Ref from "effect/Ref";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
@@ -164,6 +165,12 @@ export class ComputeService extends Context.Service<
     }>;
     /** Removes a pending result, its worktree, and its fork record. */
     readonly discard: (resultId: string) => Effect.Effect<boolean>;
+    /**
+     * Removes orphaned compute worktrees, branches, and bundles past the
+     * age bound with no live job. Returns what it removed; never touches a
+     * worktree that is not marked ours.
+     */
+    readonly sweepOrphans: () => Effect.Effect<ReadonlyArray<string>>;
     /** Watches forked threads: prepares and delivers results as runs end. */
     readonly start_: () => Effect.Effect<void, never, Scope.Scope>;
   }
@@ -755,12 +762,121 @@ const make = Effect.gen(function* () {
     }
   });
 
+  const ORPHAN_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+
+  const listForks = Effect.fn("ComputeService.listForks")(function* () {
+    const names = yield* fileSystem
+      .readDirectory(forksDir)
+      .pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []));
+    const records = yield* Effect.forEach(
+      names.filter((name) => name.endsWith(".json")),
+      (name) => readFork(path.join(forksDir, name)),
+      { concurrency: 4 },
+    );
+    return records.filter(Option.isSome).map((record) => record.value);
+  });
+
+  const sweepOrphans: ComputeService["Service"]["sweepOrphans"] = Effect.fn(
+    "ComputeService.sweepOrphans",
+  )(function* () {
+    const removed: Array<string> = [];
+    const now = yield* DateTime.now;
+    const nowMs = DateTime.toEpochMillis(now);
+    const records = yield* listForks();
+    const ageOf = (iso: string) => {
+      const parsed = DateTime.make(iso);
+      return Option.isSome(parsed) ? nowMs - DateTime.toEpochMillis(parsed.value) : 0;
+    };
+    for (const record of records) {
+      if (!record.branch.startsWith("compute/")) continue;
+      if (ageOf(record.createdAt) < ORPHAN_AGE_MS) continue;
+      const entry = yield* readStored(record.computeId);
+      if (Option.isSome(entry)) continue;
+      if (Option.isSome(threadsSvc)) {
+        const reads = yield* threadsSvc.value
+          .getThreadRecords(ThreadIdValue.make(record.threadId), ["runs"])
+          .pipe(Effect.option);
+        const latest =
+          Option.isSome(reads) && reads.value.runs.length > 0 ? reads.value.runs.at(-1) : undefined;
+        if (
+          latest !== undefined &&
+          !["completed", "failed", "cancelled", "interrupted", "rolled_back"].includes(
+            latest.status,
+          )
+        ) {
+          continue;
+        }
+      }
+      const marker = yield* fileSystem
+        .readFileString(path.join(record.worktreePath, ".tess-compute-worktree"))
+        .pipe(Effect.orElseSucceed(() => null));
+      if (marker !== null && marker.trim() !== record.computeId) continue;
+      if (Option.isSome(handoffGit)) {
+        yield* handoffGit.value
+          .removeComputeWorktree({
+            repoRoot: record.repoRoot,
+            worktreePath: record.worktreePath,
+            branch: record.branch,
+          })
+          .pipe(Effect.ignore);
+      }
+      yield* removeFork(record.computeId);
+      removed.push(record.computeId);
+    }
+    if (Option.isSome(handoffGit)) {
+      const knownBranches = new Set(records.map((record) => record.branch));
+      const repos = [...new Set(records.map((record) => record.repoRoot))];
+      for (const repoRoot of repos) {
+        const branches = yield* handoffGit.value
+          .listComputeBranches(repoRoot)
+          .pipe(
+            Effect.orElseSucceed((): ReadonlyArray<{ branch: string; createdAtMs: number }> => []),
+          );
+        for (const branch of branches) {
+          if (knownBranches.has(branch.branch)) continue;
+          if (nowMs - branch.createdAtMs < ORPHAN_AGE_MS) continue;
+          yield* handoffGit.value
+            .removeComputeWorktree({
+              repoRoot,
+              worktreePath: path.join(repoRoot, ".tess-compute-missing-worktree"),
+              branch: branch.branch,
+            })
+            .pipe(Effect.ignore);
+          removed.push(branch.branch);
+        }
+      }
+    }
+    const referencedBundles = new Set((yield* listStored()).map((entry) => entry.bundlePath));
+    const bundleNames = yield* fileSystem
+      .readDirectory(outboxDir)
+      .pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []));
+    for (const name of bundleNames.filter((candidate) => candidate.endsWith(".bundle"))) {
+      const bundlePath = path.join(outboxDir, name);
+      if (referencedBundles.has(bundlePath)) continue;
+      const info = yield* fileSystem.stat(bundlePath).pipe(Effect.option);
+      if (Option.isNone(info)) continue;
+      const mtimeMs = Option.match(info.value.mtime, {
+        onNone: () => nowMs,
+        onSome: (mtime) => mtime.getTime(),
+      });
+      if (nowMs - mtimeMs < ORPHAN_AGE_MS) continue;
+      yield* fileSystem.remove(bundlePath, { force: true }).pipe(Effect.ignore);
+      removed.push(name);
+    }
+    if (removed.length > 0) {
+      yield* Effect.logWarning("compute janitor removed orphans", { removed });
+    }
+    return removed;
+  });
+
   const start_: ComputeService["Service"]["start_"] = () =>
     forkParked(
       Effect.gen(function* () {
         yield* pruneExpired().pipe(Effect.ignoreCause({ log: true }));
         yield* sweepRecovered().pipe(Effect.ignoreCause({ log: true }));
+        yield* sweepOrphans().pipe(Effect.ignoreCause({ log: true }));
         yield* deliverDue().pipe(Effect.ignoreCause({ log: true }));
+        const lastJanitor = yield* Ref.make(DateTime.toEpochMillis(yield* DateTime.now));
         yield* Stream.merge(
           Option.isSome(threadsSvc)
             ? threadsSvc.value.streamDomainEvents.pipe(
@@ -777,7 +893,16 @@ const make = Effect.gen(function* () {
           Stream.tick("30 seconds").pipe(Stream.map(() => null)),
         ).pipe(
           Stream.runForEach((event) =>
-            event === null ? deliverDue() : prepareAndDeliver(event.threadId, event.status),
+            event === null
+              ? Effect.gen(function* () {
+                  yield* deliverDue();
+                  const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+                  if (nowMs - (yield* Ref.get(lastJanitor)) > 24 * 60 * 60 * 1000) {
+                    yield* Ref.set(lastJanitor, nowMs);
+                    yield* sweepOrphans();
+                  }
+                })
+              : prepareAndDeliver(event.threadId, event.status),
           ),
           Effect.ignoreCause({ log: true }),
         );
@@ -799,6 +924,7 @@ const make = Effect.gen(function* () {
     listOutbox,
     deliver,
     discard,
+    sweepOrphans,
     start_,
   });
 });

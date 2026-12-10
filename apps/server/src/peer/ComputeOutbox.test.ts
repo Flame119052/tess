@@ -419,6 +419,49 @@ it.effect("an unreachable host keeps the result pending; ack cleans up", () =>
       assert.isTrue(yield* compute.discard("c5"));
       assert.isTrue((yield* compute.deliver("c5")).error?.startsWith("Discarded result") ?? false);
       assert.equal((yield* compute.listOutbox()).length, 0);
+
+      // Failure and cancel exits clean up exactly like success: worktree and
+      // compute branch gone, nothing left in the outbox. The landed
+      // remote/ branch on the host stays until the user merges or drops it.
+      const countWorktrees = (repo: string) =>
+        sh(repo, ["worktree", "list", "--porcelain"]).pipe(
+          Effect.map(
+            (out) => out.split("\n").filter((line) => line.startsWith("worktree ")).length,
+          ),
+        );
+      for (const [suffix, status] of [
+        ["c6", "failed"],
+        ["c7", "cancelled"],
+      ] as const) {
+        const wt = path.join(root, `box-compute-${suffix}`);
+        yield* git.applyCommit({
+          repoRoot: box,
+          worktreePath: wt,
+          branch: `compute/${suffix}`,
+          bundlePath: packedBase.bundlePath,
+          tip: packedBase.tip,
+        });
+        yield* fileSystem.writeFileString(path.join(wt, "app.ts"), "export const v = 8;\n");
+        yield* sh(wt, ["commit", "--quiet", "-am", `${status} exit`]);
+        const exitRecord: ComputeService.ComputeForkRecord = {
+          ...record,
+          computeId: suffix,
+          threadId: recoveryThreadId,
+          worktreePath: wt,
+          branch: `compute/${suffix}`,
+          resultBranch: `remote/host/${suffix}`,
+        };
+        yield* compute.registerFork(exitRecord);
+        const worktreesBefore = yield* countWorktrees(box);
+        yield* compute.prepareResult(exitRecord, status, `${status} summary`);
+        const delivered = yield* compute.deliver(suffix);
+        assert.isTrue(delivered.delivered);
+        assert.isFalse(yield* fileSystem.exists(wt));
+        assert.equal(yield* sh(box, ["branch", "--list", `compute/${suffix}`]), "");
+        assert.equal(yield* countWorktrees(box), worktreesBefore - 1);
+        assert.equal((yield* compute.listOutbox()).length, 0);
+      }
+      assert.equal(yield* sh(host, ["rev-parse", "refs/heads/remote/host/c1"]), entry.snapshot);
     }),
   ).pipe(
     Effect.scoped,

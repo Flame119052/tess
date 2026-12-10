@@ -707,7 +707,7 @@ const make = Effect.gen(function* () {
                 message: `Could not fork the task into ${target.environmentId}: ${error.message}`,
               }),
           ),
-          Effect.ensuring(Effect.void),
+          Effect.ensuring(cleanupTmp),
         );
         if (packed === null) {
           yield* cleanupTmp;
@@ -788,6 +788,15 @@ const make = Effect.gen(function* () {
           baseRemoteUrl: packed.baseRemoteUrl,
         };
       });
+      if (computeFork !== undefined && Option.isSome(computeSvc)) {
+        yield* computeSvc.value
+          .registerDelegation({
+            computeId: computeFork.computeId,
+            environmentId: target.environmentId,
+            resultBranch: computeFork.resultBranch,
+          })
+          .pipe(Effect.ignore);
+      }
       const launched = yield* forwarding.call(
         scope,
         ProjectToolkit.tools.t3_thread_launch,
@@ -884,15 +893,6 @@ const make = Effect.gen(function* () {
           code: "orchestration_error",
           message: "The delegated task was not recorded.",
         });
-      }
-      if (computeFork !== undefined && Option.isSome(computeSvc)) {
-        yield* computeSvc.value
-          .registerDelegation({
-            computeId: computeFork.computeId,
-            environmentId: target.environmentId,
-            resultBranch: computeFork.resultBranch,
-          })
-          .pipe(Effect.ignore);
       }
       yield* followOne(scope.thread.threadId, taskId).pipe(Effect.forkIn(followers));
       return { taskId };

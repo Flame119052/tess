@@ -212,6 +212,13 @@ export class HandoffGit extends Context.Service<
       { readonly branch: string; readonly alreadyLanded: boolean },
       HandoffGitError
     >;
+    /** `compute/…` branches in `repoRoot` with their creation times (epoch ms). */
+    readonly listComputeBranches: (
+      repoRoot: string,
+    ) => Effect.Effect<
+      ReadonlyArray<{ readonly branch: string; readonly createdAtMs: number }>,
+      HandoffGitError
+    >;
     /** Removes a compute worktree and its branch; missing pieces are fine. */
     readonly removeComputeWorktree: (input: {
       readonly repoRoot: string;
@@ -2113,7 +2120,34 @@ const make = Effect.gen(function* () {
     }).pipe(Effect.ignore);
   });
 
-  return HandoffGit.of({ pack, apply, packCommit, applyCommit, landBundle, removeComputeWorktree });
+  const listComputeBranches: HandoffGit["Service"]["listComputeBranches"] = Effect.fn(
+    "HandoffGit.listComputeBranches",
+  )(function* (repoRoot) {
+    const topLevel = yield* outPath(repoRoot, ["rev-parse", "--show-toplevel"]);
+    const listed = yield* git(topLevel, [
+      "for-each-ref",
+      "--format=%(refname:short)%00%(creatordate:unix)",
+      "refs/heads/compute",
+    ]);
+    return listed.stdout
+      .split("\n")
+      .map((line) => line.split("\0"))
+      .filter((parts) => parts.length === 2 && parts[0] !== "")
+      .map(([branch, seconds]) => ({
+        branch: branch!,
+        createdAtMs: Number(seconds) * 1000,
+      }));
+  });
+
+  return HandoffGit.of({
+    pack,
+    apply,
+    packCommit,
+    applyCommit,
+    landBundle,
+    listComputeBranches,
+    removeComputeWorktree,
+  });
 });
 
 export const layer = Layer.effect(HandoffGit, make);
