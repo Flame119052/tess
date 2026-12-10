@@ -48,6 +48,7 @@ import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../
 import { Switch } from "../ui/switch";
 import { toastManager } from "../ui/toast";
 import { SettingsRow, SettingsSection } from "./settingsLayout";
+import { friendlyMachineName, machineNameLabels } from "./tessFriendly";
 import { TessVoiceEngineSettings } from "./TessVoiceEngineSettings";
 import { TessVoiceCalibrationRow } from "./TessVoiceCalibration";
 import { useSearchableSetting } from "./settingsSearch";
@@ -193,7 +194,7 @@ export function TessVoiceSettingsSection({
     if (!ttsPlayerRef.current) ttsPlayerRef.current = new TtsPlaybackController();
     setTestingVoice(true);
     await ttsPlayerRef.current
-      .speak("Hey, I'm Tess. Your local voice pipeline is ready.", {
+      .speak("Hey, I'm Tess. This is how I sound.", {
         prepared,
         ...(activeStatus?.supported
           ? { voiceId: activeStatus.voiceId, rate: activeStatus.rate }
@@ -244,25 +245,29 @@ export function TessVoiceSettingsSection({
         host.environmentId !== null &&
         host.machineSetup?.approved === true,
     );
+    const labels = machineNameLabels(gt);
+    const hostLabel = (host: TessEntityHost) => friendlyMachineName(host, [], labels);
+    const selectedHost = hostOptions.find((host) => `host:${host.hostId}` === value);
     return withOverrideReset(
       "tessModelPlacement",
       <Select value={value} onValueChange={(next) => writeModelPlacement(role, next)}>
         <SelectTrigger size="sm" aria-label={label}>
           <SelectValue>
             {value === "local"
-              ? gt`Run here`
+              ? gt`This computer`
               : value === "auto"
                 ? gt`Automatic`
-                : (hostOptions.find((host) => `host:${host.hostId}` === value)?.label ??
-                  gt`Named machine`)}
+                : selectedHost
+                  ? hostLabel(selectedHost)
+                  : gt`Another computer`}
           </SelectValue>
         </SelectTrigger>
         <SelectPopup align="end" alignItemWithTrigger={false}>
-          <SelectItem value="local">{gt`Run here`}</SelectItem>
+          <SelectItem value="local">{gt`This computer`}</SelectItem>
           <SelectItem value="auto">{gt`Automatic`}</SelectItem>
           {hostOptions.map((host) => (
             <SelectItem key={host.hostId} value={`host:${host.hostId}`}>
-              {host.label}
+              {hostLabel(host)}
             </SelectItem>
           ))}
         </SelectPopup>
@@ -271,19 +276,19 @@ export function TessVoiceSettingsSection({
   };
 
   const sensitivityLabels: Record<WakeWordSensitivity, string> = {
-    low: gt`Low (strict)`,
+    low: gt`Low`,
     balanced: gt`Balanced`,
-    high: gt`High (tolerant)`,
+    high: gt`High`,
   };
 
   return (
     <>
-      <SettingsSection id="tess-voice-coordinator" title={gt`Tess Voice & Wake Word`}>
+      <SettingsSection id="tess-voice-coordinator" title={gt`Talking with Tess`}>
         <p className="mb-3 text-xs text-muted-foreground">
           <T>
-            These choices follow Tess when she moves. When one machine is selected above, a change
-            can stay on that machine and be reset to Tess’s value. Microphone hardware stays this
-            computer only.
+            These choices follow Tess when she moves between computers. If you’ve chosen a specific
+            computer above, a change can stay on that computer only — you can reset it to follow
+            Tess again. Which microphone you use is always just this computer.
           </T>
         </p>
         <SettingsRow
@@ -302,8 +307,8 @@ export function TessVoiceSettingsSection({
           )}
         />
         <SettingsRow
-          title={gt`Wake word sensitivity`}
-          description={gt`Higher sensitivity catches softer speech; lower reduces false wakes.`}
+          title={gt`How easily Tess hears her name`}
+          description={gt`High catches softer speech but may wake her by mistake. Low only wakes for a clear “Tess”.`}
           control={withOverrideReset(
             "tessWakeWordSensitivity",
             <Select
@@ -347,17 +352,17 @@ export function TessVoiceSettingsSection({
       <SettingsSection id="tess-model-execution" title={gt`Where Tess thinks`}>
         <p className="mb-3 text-xs text-muted-foreground">
           <T>
-            Only approved machines can do Tess’s heavy thinking. Hearing you — echo cancellation,
-            listening, name detection, and turning speech into text — always stays beside the
-            microphone. If a chosen machine cannot answer, the work continues here.
+            Only computers you’ve approved can do Tess’s heavy thinking. Hearing you happens on the
+            computer you’re talking to — it never moves. If a chosen computer can’t answer, the work
+            continues here.
           </T>
         </p>
         <SettingsRow
           title={gt`Tess’s mind`}
           description={
             settings.tessRuntime.providerMode === "subscription-cli"
-              ? gt`Tess uses a signed-in coding account on her active machine, so there is no machine choice here.`
-              : gt`While this machine is Tess’s active host, her chat can run here, automatically on a less-loaded approved machine, or on one named machine.`
+              ? gt`Tess thinks through your signed-in coding account, so there’s nothing to choose here.`
+              : gt`While Tess is on this computer, her thinking can happen here, automatically on a less busy approved computer, or on one computer you name.`
           }
           control={
             settings.tessRuntime.providerMode === "subscription-cli"
@@ -366,9 +371,9 @@ export function TessVoiceSettingsSection({
           }
         />
         <SettingsRow
-          title={gt`Voice creation`}
-          description={gt`Where the heavy work of creating Tess’s voice runs. Playback still comes back to the machine speaking to you.`}
-          control={placementSelect("tts", gt`Where Tess’s voice is created`)}
+          title={gt`Tess’s spoken voice`}
+          description={gt`Where Tess’s spoken replies are made. You’ll still hear her on the computer you’re talking to.`}
+          control={placementSelect("tts", gt`Where Tess’s spoken voice is made`)}
         />
       </SettingsSection>
 
@@ -623,8 +628,8 @@ export function TessVoiceSettingsSection({
         {memory && prepared ? (
           <SettingsRow
             {...setting("tess-voice-memory")}
-            title={gt`Combined voice memory`}
-            description={gt`Live memory across hearing (${{ stt: formatMb(memory.sttRssBytes + memory.vadRssBytes) }}), speaking (${{ tts: formatMb(memory.ttsRssBytes) }}), and the voice helper (${{ sidecar: formatMb(memory.sidecarRssBytes) }}). The budget is ${{ budget: formatMb(memory.budgetBytes) }}.`}
+            title={gt`Tess’s voice memory`}
+            description={gt`How much memory Tess’s voice uses right now: listening ${{ stt: formatMb(memory.sttRssBytes + memory.vadRssBytes) }}, speaking ${{ tts: formatMb(memory.ttsRssBytes) }}, and the voice helper ${{ sidecar: formatMb(memory.sidecarRssBytes) }} — out of ${{ budget: formatMb(memory.budgetBytes) }} kept for voice.`}
             control={
               <div className="flex items-center gap-1.5">
                 <Badge variant="outline">

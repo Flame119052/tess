@@ -836,24 +836,24 @@ export const SETTINGS_SEARCH_ITEMS = [
   },
   {
     id: "tess-wake-word",
-    title: msg("Tess Voice & Wake Word"),
+    title: msg("Talking with Tess"),
     to: "/settings/voice",
     searchTerms: [msg("tess wake word hud voice coordinator hands-free silero vad")],
   },
   {
     id: "tess-tts",
-    title: msg("Local Voice Output (TTS)"),
+    title: msg("Local voice output"),
     to: "/settings/voice",
     searchTerms: [msg("tts text to speech kokoro kitten voice output speaking rate")],
   },
   {
     id: "tess-voice-engine",
-    title: msg("Voice engine"),
+    title: msg("Voice engine on this computer"),
     to: "/settings/voice",
   },
   {
     id: "tess-voice-memory",
-    title: msg("Combined voice memory"),
+    title: msg("Tess’s voice memory"),
     to: "/settings/voice",
     searchTerms: [msg("voice memory ram rss budget unload stt tts vad")],
   },

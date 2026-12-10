@@ -22,7 +22,6 @@ import {
   defaultInstanceIdForDriver,
   type EnvironmentId,
   type AcpRegistryUrlAuthAction,
-  PROVIDER_DISPLAY_NAMES,
   ProviderDriverKind,
   type ProjectId,
   type ProviderInstanceConfig,
@@ -107,7 +106,7 @@ import { ProviderSetupSection, readAntigravityAuthMethod } from "./ProviderSetup
 import { ProviderAuthenticationSection } from "./ProviderAuthenticationSection";
 import { CodexSetupSection, CodexManagedRuntimeFields } from "./CodexSetupSection";
 import { readCodexSetupMode } from "./CodexSetupSection.logic";
-import { getProviderReinstallCommand } from "./providerStatus";
+import { getProviderReinstallCommand, providerDriverLabel } from "./providerStatus";
 import { providerClients } from "./providerDriverMeta";
 import { useSearchableSetting } from "./settingsSearch";
 import { CompactIdleThreadsRow } from "./SettingsPanels";
@@ -142,7 +141,7 @@ function providerInstanceName(instance: ProviderInstanceConfig): string {
   return (
     instance.displayName?.trim() ||
     providerClients.get(instance.driver)?.label ||
-    String(instance.driver)
+    providerDriverLabel(instance.driver)
   );
 }
 
@@ -710,7 +709,7 @@ export function EnvironmentProviderSettings({
         toastManager.add(
           stackedThreadToast({
             type: "error",
-            title: gt`Could not update ${{ provider: PROVIDER_DISPLAY_NAMES[candidate.driver] ?? candidate.driver }}`,
+            title: gt`Could not update ${{ provider: providerDriverLabel(candidate.driver) }}`,
             description:
               error instanceof Error
                 ? (errorDisplayMessage(error, resolveNow) ?? error.message)
@@ -1349,7 +1348,7 @@ function ProviderInstanceRow({
   const favoriteModels = Arr.filterMap(favorites, (favorite) =>
     favorite.provider === instanceId ? Result.succeed(favorite.model) : Result.failVoid,
   );
-  const resetLabel = driverOption?.label ?? String(driver);
+  const resetLabel = driverOption?.label ?? providerDriverLabel(driver);
   const projectOverride = showProjectOverride
     ? {
         value: projectOverrideValue,
@@ -1448,7 +1447,7 @@ function ProviderInstanceRow({
           liveProvider?.setup?.canAuthenticate === false ? (
           <SettingsRow
             title={gt`Grok Build account`}
-            description={gt`Using CURSOR_API_KEY. Remove it from this provider's environment to use browser sign-in.`}
+            description={gt`Using an API key from this provider's environment. Remove it to use browser sign-in.`}
           />
         ) : null
       }

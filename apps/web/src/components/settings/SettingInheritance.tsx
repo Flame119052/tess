@@ -42,6 +42,12 @@ const WRITING_STYLE_LABELS: Record<string, string> = {
   custom: msg("Custom instructions"),
 };
 
+const BRANCH_NAMING_LABELS: Record<string, string> = {
+  static: msg("Static prefix"),
+  semantic: msg("Semantic prefix"),
+  custom: msg("Custom instructions"),
+};
+
 const BACKGROUND_ACTIVITY_PROFILE_LABELS: Record<string, string | Msg> = {
   balanced: msg("Balanced"),
   performance: msg("Performance"),
@@ -103,6 +109,10 @@ function formatValue(
       const mode = IdleCompactionMode.literals.find((candidate) => candidate === value);
       if (mode) return idleCompactionModeLabel(mode, resolve);
     }
+    if (key === "branchNamingMode") {
+      const label = BRANCH_NAMING_LABELS[value];
+      return label ? resolve(label) : resolve(msg("Custom instructions"));
+    }
     return value === "" ? resolve(msg("Empty")) : value;
   }
   if (Array.isArray(value)) {
@@ -119,21 +129,25 @@ function formatValue(
   if (typeof value === "object") {
     if (key === "backgroundActivity" && "profile" in value && typeof value.profile === "string") {
       const label = BACKGROUND_ACTIVITY_PROFILE_LABELS[value.profile];
-      return label ? resolve(label) : value.profile;
+      return label
+        ? resolve(label)
+        : resolve(msg({ context: "background activity power profile" })`Advanced`);
     }
     if ("model" in value && typeof value.model === "string") return value.model;
     if ("mode" in value && typeof value.mode === "string") {
       if (key === "worktreeCleanup") {
         return value.mode === "off"
           ? resolve(msg({ context: "setting value" })`Off`)
-          : resolve(msg({ context: "setting value" })`Custom`);
+          : value.mode === "inherit"
+            ? resolve(msg("Machine default"))
+            : resolve(msg("Set here"));
       }
       return key === "sourceControlWritingStyle"
         ? (() => {
             const label = WRITING_STYLE_LABELS[value.mode];
-            return label ? resolve(label) : value.mode;
+            return label ? resolve(label) : resolve(msg("Custom instructions"));
           })()
-        : value.mode;
+        : resolve(msg({ context: "setting value" })`Custom`);
     }
   }
   return resolve(msg({ context: "setting value" })`Custom`);

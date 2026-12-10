@@ -37,15 +37,15 @@ it("explains why subscription chat cannot use a remote model while speech still 
   await expect
     .element(
       screen.getByText(
-        "Subscription CLI chat runs on Tess’s active machine. To offload chat, configure an API model.",
+        "Tess thinks through your signed-in coding account, so there’s nothing to choose here.",
       ),
     )
     .toBeVisible();
   await expect
-    .element(screen.getByRole("combobox", { name: "Tess mind execution" }))
+    .element(screen.getByRole("combobox", { name: "Where Tess’s mind runs" }))
     .not.toBeInTheDocument();
   await expect
-    .element(screen.getByRole("combobox", { name: "Voice synthesis execution" }))
+    .element(screen.getByRole("combobox", { name: "Where Tess’s spoken voice is made" }))
     .toBeVisible();
 });
 
@@ -164,7 +164,7 @@ it.each([{ cpu: null, accelerated: 2.1 }])(
         secondsPer30s,
       },
     };
-    const cpuBenchmark = `Speed: ${secondsPer30s.cpu === undefined ? "update server for this benchmark" : secondsPer30s.cpu === null ? "not benchmarked" : `${secondsPer30s.cpu} s / 30 s`}`;
+    const cpuBenchmark = `Speed: ${secondsPer30s.cpu === undefined ? "not measured yet" : secondsPer30s.cpu === null ? "not benchmarked" : `${secondsPer30s.cpu} s / 30 s`}`;
     const gpuBenchmark = `Speed: ${secondsPer30s.accelerated === null ? "not benchmarked" : `${secondsPer30s.accelerated} s / 30 s`}`;
     const fetch = globalThis.fetch;
     using _network = vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
@@ -223,7 +223,7 @@ it.each([{ cpu: null, accelerated: 2.1 }])(
         await expect.element(streaming).toBeDisabled();
         await expect.element(streaming).not.toBeChecked();
         await expect
-          .element(screen.getByText("This model doesn’t support native streaming."))
+          .element(screen.getByText("This model can’t show words live as you speak."))
           .toBeVisible();
         prepared = local;
         await screen.rerender(panel());
@@ -527,7 +527,7 @@ it.each([
     const region = screen.getByRole("region", { name: "Transcription models" });
     await vi.waitFor(() => expect(region.element().textContent).toContain("CPU pick"));
     if (legacy) {
-      expect(region.element().textContent).toContain("update server for this benchmark");
+      expect(region.element().textContent).toContain("Speed: not measured yet");
       expect(region.element().textContent).not.toContain("Recommended");
     } else {
       const winner = tier === "cpu" ? "CPU pick" : "GPU pick";

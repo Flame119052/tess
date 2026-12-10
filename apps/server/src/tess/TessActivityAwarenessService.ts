@@ -174,6 +174,9 @@ export class TessActivityAwarenessService extends Context.Service<
     readonly setEnabled: (
       enabled: boolean,
     ) => Effect.Effect<TessActivityStatus, TessActivityAwarenessError>;
+    readonly setRetentionDays: (
+      retentionDays: number,
+    ) => Effect.Effect<TessActivityStatus, TessActivityAwarenessError>;
     readonly exclude: (
       app: string,
     ) => Effect.Effect<TessActivityStatus, TessActivityAwarenessError>;
@@ -704,6 +707,19 @@ const makeWithDirectory = Effect.fn("TessActivityAwarenessService.makeWithDirect
         ...(enabled ? { pausedUntil: null } : {}),
       })),
     ),
+    setRetentionDays: Effect.fn("TessActivityAwarenessService.setRetentionDays")(function* (
+      retentionDays: number,
+    ) {
+      if (!Number.isInteger(retentionDays) || retentionDays < 1 || retentionDays > 365) {
+        return yield* new TessActivityAwarenessError({
+          code: "invalid_request",
+          detail: "Choose between 1 and 365 days.",
+        });
+      }
+      yield* setSettings((settings) => ({ ...settings, retentionDays }));
+      yield* pruneNow;
+      return yield* status;
+    }),
     exclude: Effect.fn("TessActivityAwarenessService.exclude")((app: string) =>
       setSettings((settings) => ({
         ...settings,

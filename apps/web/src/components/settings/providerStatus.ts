@@ -1,11 +1,23 @@
-import type {
-  ServerProvider,
-  ServerProviderVersionAdvisory,
-  ServerProviderCompatibilityAdvisory,
+import {
+  PROVIDER_DISPLAY_NAMES,
+  type ProviderDriverKind,
+  type ServerProvider,
+  type ServerProviderVersionAdvisory,
+  type ServerProviderCompatibilityAdvisory,
 } from "@t3tools/contracts";
 import { msg, type Msg } from "gt-react";
 
 import { m, type MessageResolver } from "../../i18n/messages";
+
+/** A driver's product name; an unknown driver id is titleized rather than shown raw. */
+export function providerDriverLabel(driver: string): string {
+  const known = PROVIDER_DISPLAY_NAMES[driver as ProviderDriverKind];
+  if (known !== undefined) return known;
+  return driver
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .replace(/[-_]+/g, " ")
+    .replace(/^./, (char) => char.toUpperCase());
+}
 
 export const PROVIDER_STATUS_STYLES = {
   disabled: {

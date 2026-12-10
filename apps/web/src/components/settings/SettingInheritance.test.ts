@@ -8,6 +8,24 @@ const environmentId = EnvironmentId.make("laptop");
 const projectId = ProjectId.make("project");
 
 describe("settingInheritanceLayers", () => {
+  it("labels branch naming modes in plain words instead of showing the raw mode", () => {
+    const settings = { ...DEFAULT_SERVER_SETTINGS, branchNamingMode: "semantic" as const };
+    const layers = settingInheritanceLayers(
+      {
+        environmentId,
+        label: "Laptop",
+        projectId: null,
+        ...resolveProjectSettings(settings, projectId),
+      },
+      settings,
+      "branchNamingMode",
+    );
+    expect(layers.map((layer) => [layer.key, layer.value, layer.effective])).toEqual([
+      ["environment", "Semantic prefix", true],
+      ["built-in", "Static prefix", false],
+    ]);
+  });
+
   it("labels idle compaction modes and resolves the default layer", () => {
     const cases = [
       [

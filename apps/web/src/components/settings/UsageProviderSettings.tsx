@@ -46,11 +46,11 @@ export function UsageProviderSettings({
             <div className="flex gap-2">
               <Button size="xs" variant="outline" onClick={() => setAdding("cliproxy")}>
                 <PlusIcon className="size-3" aria-hidden />
-                <T>Add hub</T>
+                <T>Add CLI Proxy hub</T>
               </Button>
               <Button size="xs" variant="outline" onClick={() => setAdding("http")}>
                 <PlusIcon className="size-3" aria-hidden />
-                <T>Add HTTP source</T>
+                <T>Add web source</T>
               </Button>
             </div>
           ) : null
@@ -60,7 +60,7 @@ export function UsageProviderSettings({
           <SettingsRow title={gt`No usage sources configured.`} />
         ) : (
           entries.map(([id, source]) => {
-            const kindLabel = source.kind === "http" ? gt`HTTP quota source` : CLI_PROXY_NAME;
+            const kindLabel = source.kind === "http" ? gt`Web quota source` : CLI_PROXY_NAME;
             const label = source.label?.trim() || source.url;
             return (
               <SettingsRow

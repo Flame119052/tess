@@ -19,7 +19,12 @@ import { Switch } from "../ui/switch";
 import { FoldedSettingsSection } from "./FoldedSettingsSection";
 import { SettingsPageContainer, SettingsRow, SettingsSection } from "./settingsLayout";
 import { TessCallerDevicesSection } from "./TessCallerDevicesSection";
-import { formatWhen, friendlyMachineName, humanizeKey } from "./tessFriendly";
+import {
+  formatWhen,
+  friendlyMachineName,
+  plainAuditDetail,
+  plainErrorMessage,
+} from "./tessFriendly";
 
 const jsonHeaders = { "content-type": "application/json" };
 const post = async (path: string, body: unknown) => {
@@ -320,6 +325,9 @@ export function TessMachinesSettings() {
     reverse_peer_link_created: gt`Link confirmed by the other computer`,
     pairing_completed: gt`Pairing finished`,
   };
+  const setupStepLabels: Record<string, string> = {
+    home: gt`Set up Tess's own space`,
+  };
   const machineNameLabels = {
     mac: platformLabels.macos,
     windows: platformLabels.windows,
@@ -359,7 +367,7 @@ export function TessMachinesSettings() {
       </div>
       {error ? (
         <div className="rounded-md border border-destructive/40 bg-destructive/10 p-3 text-sm">
-          {error}
+          {plainErrorMessage(error) ?? gt`Something went wrong. Try again.`}
         </div>
       ) : null}
 
@@ -480,14 +488,17 @@ export function TessMachinesSettings() {
                   {pinned ? <T>Unpin</T> : <T>Pin here</T>}
                 </Button>
               </div>
-              {host.machineSetup?.detail ? (
-                <p className="text-xs text-muted-foreground">{host.machineSetup.detail}</p>
+              {host.machineSetup?.detail && !ready ? (
+                <p className="text-xs text-muted-foreground">
+                  <T>Setup isn't finished. Details has the reason.</T>
+                </p>
               ) : null}
               <details className="group text-xs text-muted-foreground">
                 <summary className="cursor-pointer select-none outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">
                   <T>Details</T>
                 </summary>
                 <div className="mt-2 space-y-2 rounded-lg bg-muted/40 p-3">
+                  {host.machineSetup?.detail ? <p>{host.machineSetup.detail}</p> : null}
                   <div className="flex flex-wrap gap-x-4 gap-y-1">
                     <span>
                       <T>Processor</T>:{" "}
@@ -551,7 +562,7 @@ export function TessMachinesSettings() {
                           ) : (
                             <MinusIcon aria-hidden className="size-3.5" />
                           )}
-                          <span>{step.label}</span>
+                          <span>{setupStepLabels[step.id] ?? step.label}</span>
                         </div>
                       ))}
                     </div>
@@ -797,8 +808,8 @@ export function TessMachinesSettings() {
             .map((entry) => (
               <SettingsRow
                 key={`${entry.at}-${entry.event}-${entry.detail}`}
-                title={auditEventLabels[entry.event] ?? humanizeKey(entry.event)}
-                description={`${formatWhen(entry.at)} · ${entry.detail}`}
+                title={auditEventLabels[entry.event] ?? gt`Pairing activity`}
+                description={`${formatWhen(entry.at)} · ${plainAuditDetail(entry.detail)}`}
               />
             ))
         )}

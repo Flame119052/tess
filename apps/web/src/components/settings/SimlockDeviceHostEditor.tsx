@@ -213,19 +213,15 @@ export function SimlockDeviceHostEditor(props: {
               <p className="text-xs text-muted-foreground">
                 {several ? (
                   <T>
-                    Leases, drives, and streams devices. Create one per environment with{" "}
-                    <code>simlock --gateway token create --role agent</code>, or leave it blank to
-                    add it later. A blank token uses the machine's{" "}
-                    <code>AGENT_DEVICE_DAEMON_AUTH_TOKEN</code> when its{" "}
-                    <code>AGENT_DEVICE_DAEMON_BASE_URL</code> is this gateway.
+                    Leases, drives, and streams devices. Create one per environment in Simlock, or
+                    leave it blank to add it later. A blank token uses the sign-in token already
+                    set on this machine when it points at this gateway.
                   </T>
                 ) : (
                   <T>
-                    Leases, drives, and streams devices. Create one with{" "}
-                    <code>simlock --gateway token create --role agent</code>, or leave it blank to
-                    add it later. A blank token uses the machine's{" "}
-                    <code>AGENT_DEVICE_DAEMON_AUTH_TOKEN</code> when its{" "}
-                    <code>AGENT_DEVICE_DAEMON_BASE_URL</code> is this gateway.
+                    Leases, drives, and streams devices. Create one in Simlock, or leave it blank
+                    to add it later. A blank token uses the sign-in token already set on this
+                    machine when it points at this gateway.
                   </T>
                 )}
               </p>
@@ -308,7 +304,7 @@ function SimlockTokenField(props: {
     ) : identity ? (
       <span className="text-muted-foreground">
         {identity.tokenSource === "env"
-          ? gt`Using this machine's agent-device token (${{ signedInAs: identity.signedInAs }}).`
+          ? gt`Using this machine's saved sign-in token (${{ signedInAs: identity.signedInAs }}).`
           : gt`Accepted as ${{ signedInAs: identity.signedInAs }}.`}
       </span>
     ) : AsyncResult.isFailure(check) ? (

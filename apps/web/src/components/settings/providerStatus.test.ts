@@ -5,6 +5,7 @@ import {
   getProviderReinstallCommand,
   getProviderSummary,
   getProviderVersionAdvisoryPresentation,
+  providerDriverLabel,
 } from "./providerStatus";
 
 const provider: ServerProvider = {
@@ -20,6 +21,19 @@ const provider: ServerProvider = {
   slashCommands: [],
   skills: [],
 };
+
+describe("providerDriverLabel", () => {
+  it("shows the product name for a known driver kind", () => {
+    expect(providerDriverLabel("codex")).toBe("Codex");
+    expect(providerDriverLabel("claudeAgent")).toBe("Claude");
+    expect(providerDriverLabel("acpRegistry")).toBe("ACP Registry");
+  });
+
+  it("reads an unknown driver kind as words instead of showing its raw id", () => {
+    expect(providerDriverLabel("deepseek_harness")).toBe("Deepseek harness");
+    expect(providerDriverLabel("someNewAgent")).toBe("Some New Agent");
+  });
+});
 
 describe("getProviderSummary", () => {
   it("does not hide a provider error behind a previous authenticated state", () => {

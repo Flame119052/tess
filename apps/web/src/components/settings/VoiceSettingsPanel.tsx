@@ -271,10 +271,10 @@ function ModelCard(props: ModelCardProps) {
                 }
                 tooltip={
                   props.recommendation === "recommended"
-                    ? gt`Balanced accuracy and speed for your selected languages on Handy’s reference benchmarks.`
+                    ? gt`A good balance of accuracy and speed for your languages.`
                     : props.recommendation === "faster"
-                      ? gt`Quicker than Recommended on this reference tier, with useful accuracy.`
-                      : gt`Higher accuracy with a longer reference processing budget for your selected languages.`
+                      ? gt`Quicker than Recommended, with good accuracy.`
+                      : gt`The most accurate option for your languages. It takes a little longer.`
                 }
               />
             ) : null}
@@ -553,7 +553,7 @@ function ProjectDictionaryRow() {
       description={
         isProjectScope
           ? gt`Used by everyone who dictates in ${{ label: scope.scope.label }}.`
-          : gt`Used by everyone who dictates on this environment.`
+          : gt`Used by everyone who dictates on this computer.`
       }
     >
       <div className="mt-3 pb-2">
@@ -630,17 +630,17 @@ function CleanupModelRow() {
       settingKeys={["speechPostProcessingModelSelection"]}
       {...setting("speech-post-processing-model")}
       title={gt`Cleanup model`}
-      description={gt`Model for transcript cleanup, such as a cheaper or faster one. When disabled, use the text generation model configured for this environment.`}
+      description={gt`Use a separate, smaller model just for tidying transcripts. Off means cleanup uses the model you pick for writing.`}
       control={
         connectedEnvironments.length === 0 ? (
           <span className="text-sm text-muted-foreground">
-            <T>Connect an environment first.</T>
+            <T>Connect a computer first.</T>
           </span>
         ) : (
           <div className="flex min-w-0 flex-wrap items-center gap-2 @min-[32rem]/settings-row:justify-end">
             {dedicated && (!hasProvider || !instanceEntry) ? (
               <span className="text-sm text-muted-foreground">
-                <T>No text generation providers available.</T>
+                <T>No writing models are available.</T>
               </span>
             ) : null}
             {dedicated && hasProvider && instanceEntry ? (
@@ -845,12 +845,12 @@ function SpeechModelMemoryRow({
 
   const description =
     loadState === "busy"
-      ? gt`The speech engine is busy.`
+      ? gt`Tess is turning speech into text right now.`
       : loadState === "unloaded"
         ? gt`No speech model is loaded.`
         : loadState === null
-          ? gt`Model memory status is unavailable.`
-          : gt`The model reloads the next time you transcribe.`;
+          ? gt`Can’t tell whether the speech model is loaded.`
+          : gt`It loads again the next time you dictate.`;
   return (
     <SettingsRow
       title={gt`Model memory`}
@@ -895,8 +895,8 @@ function AdvancedSpeechSettings({
         title={gt`Streaming transcription`}
         description={
           supported.supportsStreaming
-            ? gt`Transcribe while recording. Turn off to transcribe after stopping, which may help when live transcription falls behind.`
-            : gt`This model doesn’t support native streaming.`
+            ? gt`Show words as you speak. Turn off to wait until you stop — this can help on a computer that falls behind while recording.`
+            : gt`This model can’t show words live as you speak.`
         }
         control={
           <Switch
@@ -909,8 +909,8 @@ function AdvancedSpeechSettings({
       />
       <SettingsRow
         {...setting("speech-hardware")}
-        title={gt`Hardware`}
-        description={gt`Auto uses the environment’s GPU when it has one.`}
+        title={gt`Runs on`}
+        description={gt`Automatic uses this computer’s graphics chip when it has one, otherwise its main processor.`}
         control={
           <Select
             value={supported.acceleration}
@@ -924,23 +924,23 @@ function AdvancedSpeechSettings({
                 );
             }}
           >
-            <SelectTrigger size="sm" aria-label={gt`Transcription hardware`} className="max-w-72">
+            <SelectTrigger size="sm" aria-label={gt`Runs transcription on`} className="max-w-72">
               <SelectValue>
                 {supported.acceleration === "auto"
-                  ? gt`Auto`
+                  ? gt`Automatic`
                   : supported.acceleration === "cpu"
-                    ? gt`CPU`
+                    ? gt`Main processor only`
                     : (supported.gpuDevices.find(
                         (device) => `gpu:${device.id}` === supported.acceleration,
-                      )?.name ?? gt`Selected GPU`)}
+                      )?.name ?? gt`Graphics chip`)}
               </SelectValue>
             </SelectTrigger>
             <SelectPopup align="end" alignItemWithTrigger={false}>
               <SelectItem value="auto">
-                <T>Auto</T>
+                <T>Automatic</T>
               </SelectItem>
               <SelectItem value="cpu">
-                <T>CPU</T>
+                <T>Main processor only</T>
               </SelectItem>
               {supported.gpuDevices.map((device) => (
                 <SelectItem key={device.id} value={`gpu:${device.id}`}>
@@ -952,8 +952,8 @@ function AdvancedSpeechSettings({
         }
       />
       <SettingsRow
-        title={gt`Unload model`}
-        description={gt`Release the model’s memory on the environment after it sits idle.`}
+        title={gt`When to free memory`}
+        description={gt`How long the speech model stays in memory after you stop dictating. Freeing it means the next dictation takes a moment to start again.`}
         control={
           <Select
             value={supported.modelUnloadTimeout}
@@ -970,7 +970,7 @@ function AdvancedSpeechSettings({
                 );
             }}
           >
-            <SelectTrigger size="sm" aria-label={gt`Unload model`} className="max-w-72">
+            <SelectTrigger size="sm" aria-label={gt`When to free memory`} className="max-w-72">
               <SelectValue>{messages(UNLOAD_LABELS[supported.modelUnloadTimeout])}</SelectValue>
             </SelectTrigger>
             <SelectPopup align="end" alignItemWithTrigger={false}>
@@ -1060,14 +1060,14 @@ function SpeechModelBrowser(props: {
       <SettingsRow
         {...setting("speech-models")}
         title={gt`Models`}
-        description={gt`This environment can’t transcribe audio: ${{ reason: status.reason }}.`}
+        description={gt`This computer can’t turn speech into text.`}
       />
     );
   return (
     <SettingsRow
       {...setting("speech-models")}
       title={gt`Models`}
-      description={gt`Grades and seconds per 30 s use Handy’s reference ${{ tier: status.benchmarkTier === "cpu" ? "CPU" : "GPU" }}, not your hardware. Select languages for balanced recommendations.`}
+      description={gt`Grades and times show how each model did on a reference computer, not yours. Pick your languages for better suggestions.`}
       className="@container/voice-models"
     >
       <div className="mt-3 flex min-w-0 gap-2">
@@ -1263,7 +1263,7 @@ function SpeechModelBrowser(props: {
           <div className="w-full min-w-0 flex-1">
             <Input
               size="compact"
-              aria-label={gt`Path to a model file or folder already on this environment`}
+              aria-label={gt`Path to a model file or folder already on this computer`}
               placeholder={gt`Already downloaded elsewhere? Paste the model file or folder path`}
               value={existingPath}
               onChange={(e) => setExistingPath(e.target.value)}
@@ -1345,8 +1345,8 @@ function TranscriptionTest(props: {
             ) : (
               <span className="text-xs text-muted-foreground">
                 {speech.status?.supported === false
-                  ? speech.status.reason
-                  : gt`Waiting for the environment to connect`}
+                  ? gt`This computer can’t turn speech into text.`
+                  : gt`Waiting for this computer to connect`}
               </span>
             )}
           </div>
@@ -1663,14 +1663,14 @@ export function VoiceSettingsPanel() {
                           : destination.cloudProvider
                             ? CLOUD_SPEECH_LABELS[destination.cloudProvider]
                             : destination.environmentId
-                              ? (chosenEnvironment?.label ?? gt`Chosen environment (unavailable)`)
+                              ? (chosenEnvironment?.label ?? gt`Chosen computer (unavailable)`)
                               : destination.offerFirstRunSetup
                                 ? gt`Not set`
                                 : gt`Off`}
                         {destination.cloudProvider && (
                           <span className="text-muted-foreground">
                             {" via "}
-                            {chosenEnvironment?.label ?? gt`unavailable environment`}
+                            {chosenEnvironment?.label ?? gt`unavailable computer`}
                           </span>
                         )}
                       </span>
@@ -1700,7 +1700,7 @@ export function VoiceSettingsPanel() {
                   {environmentChoices.length > 0 && (
                     <SelectGroup>
                       <SelectGroupLabel>
-                        <T>On an environment</T>
+                        <T>On another computer</T>
                       </SelectGroupLabel>
                       {environmentChoices.map(({ environment, value }) => (
                         <SelectItem key={value} value={value}>
@@ -1738,7 +1738,7 @@ export function VoiceSettingsPanel() {
                     (destination.cloudProvider &&
                       !cloudChoices.some((option) => option.value === destinationValue))) ? (
                     <SelectItem value={destinationValue}>
-                      <T>Chosen environment (unavailable)</T>
+                      <T>Chosen computer (unavailable)</T>
                     </SelectItem>
                   ) : null}
                 </SelectPopup>
@@ -1845,7 +1845,7 @@ export function VoiceSettingsPanel() {
               ? gt`Apple Speech handles silence itself.`
               : destination.cloudProvider === "openai"
                 ? gt`OpenAI handles silence itself.`
-                : gt`Skip silence and background noise before transcribing.`
+                : gt`Skip the quiet parts before turning speech into text.`
           }
           control={
             <Switch

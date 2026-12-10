@@ -74,7 +74,6 @@ export function SourceControlAccountSettings({
     readHostCredentialSettings(settings, definition.kind),
   );
   const { label } = definition;
-  const { cliName } = credentials;
   const updateSettings = useAtomCommand(serverEnvironment.updateSettings, {
     label: `save ${label} account settings`,
   });
@@ -184,7 +183,7 @@ export function SourceControlAccountSettings({
                             <span className="flex min-w-0 items-center gap-1">
                               {group.activeAccount ? (
                                 <T>
-                                  Active <Var>{cliName}</Var> account (
+                                  Active <Var>{label}</Var> account (
                                   <RedactedLogin
                                     revealed={revealed}
                                     account={group.activeAccount}
@@ -193,7 +192,7 @@ export function SourceControlAccountSettings({
                                 </T>
                               ) : (
                                 <T>
-                                  Active <Var>{cliName}</Var> account
+                                  Active <Var>{label}</Var> account
                                 </T>
                               )}
                             </span>
@@ -208,12 +207,12 @@ export function SourceControlAccountSettings({
                         <span className="flex min-w-0 items-center gap-1">
                           {group.activeAccount ? (
                             <T>
-                              Active <Var>{cliName}</Var> account (
+                              Active <Var>{label}</Var> account (
                               <RedactedLogin revealed={revealed} account={group.activeAccount} />)
                             </T>
                           ) : (
                             <T>
-                              Active <Var>{cliName}</Var> account
+                              Active <Var>{label}</Var> account
                             </T>
                           )}
                         </span>
@@ -276,10 +275,10 @@ export function SourceControlAccountSettings({
               </p>
             ))}
             {group.environmentVariable ? (
-              <p className="text-xs text-warning">
+              <p className="text-xs text-warning" title={group.environmentVariable}>
                 <T>
-                  <Var>{group.environmentVariable}</Var> is set on this device and overrides the
-                  account chosen here.
+                  A sign-in token set in this device's environment overrides the account chosen
+                  here.
                 </T>
               </p>
             ) : null}

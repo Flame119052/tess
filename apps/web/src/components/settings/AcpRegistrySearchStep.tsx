@@ -180,7 +180,7 @@ export function AcpRegistrySearchStep({
           </InputGroupAddon>
           {/* Native search inputs clear on Escape even during IME composition. */}
           <InputGroupInput
-            aria-label={gt`Search the agent registry`}
+            aria-label={gt`Search agents`}
             maxLength={ACP_REGISTRY_SEARCH_QUERY_MAX_LENGTH}
             disabled={preparingId !== null}
             enterKeyHint="search"
@@ -226,7 +226,7 @@ export function AcpRegistrySearchStep({
 
       <div className="sr-only" role="status">
         {isInitialSearch
-          ? gt`Searching the agent registry.`
+          ? gt`Searching for agents.`
           : isRefreshing
             ? gt`Refreshing results.`
             : results
@@ -248,7 +248,7 @@ export function AcpRegistrySearchStep({
 
       {isInitialSearch ? (
         <div className="flex min-h-20 items-center justify-center text-sm text-muted-foreground">
-          <T>Searching the registry...</T>
+          <T>Searching for agents…</T>
         </div>
       ) : null}
 

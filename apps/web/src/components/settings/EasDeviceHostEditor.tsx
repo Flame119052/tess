@@ -41,9 +41,9 @@ const SIGNED_IN_MESSAGES: Record<
   settings: ({ account }: { account: string }) =>
     msg`Signed in as ${{ account }} with the access token saved here.`,
   env: ({ account }: { account: string }) =>
-    msg`Signed in as ${{ account }} with EXPO_TOKEN on the server.`,
+    msg`Signed in as ${{ account }} with the Expo token set on the server.`,
   "eas-login": ({ account }: { account: string }) =>
-    msg`Signed in as ${{ account }} with the server's eas login.`,
+    msg`Signed in as ${{ account }} with the eas sign-in already on the server.`,
 };
 
 const failureMessage = (cause: Cause.Cause<unknown>) => {
@@ -191,7 +191,8 @@ export function EasDeviceHostEditor(props: {
             <DialogDescription>
               <T>
                 The environment's server signs in to Expo and starts the sessions. Without a token
-                here it uses EXPO_TOKEN, then its eas login.
+                here it uses the Expo token set on the server, then the eas sign-in already on
+                the server.
               </T>
             </DialogDescription>
           </DialogHeader>
@@ -317,7 +318,8 @@ export function EasDeviceHostEditor(props: {
                     {(value: string) =>
                       value === FROM_THREAD_PROJECT
                         ? gt`From the thread's project`
-                        : (apps.find((app) => app.id === value)?.fullName ?? value)
+                        : (apps.find((app) => app.id === value)?.fullName ??
+                          gt`Saved Expo project`)
                     }
                   </SelectValue>
                 </SelectTrigger>
@@ -326,7 +328,9 @@ export function EasDeviceHostEditor(props: {
                     <T>From the thread's project</T>
                   </SelectItem>
                   {draft.appId && !apps.some((app) => app.id === draft.appId) ? (
-                    <SelectItem value={draft.appId}>{draft.appId}</SelectItem>
+                    <SelectItem value={draft.appId}>
+                      <T>Saved Expo project</T>
+                    </SelectItem>
                   ) : null}
                   {apps.map((app) => (
                     <SelectItem key={app.id} value={app.id}>
@@ -337,8 +341,8 @@ export function EasDeviceHostEditor(props: {
               </Select>
               <p className="text-xs text-muted-foreground">
                 <T>
-                  Sessions bill the project's Expo account. "From the thread's project" reads
-                  extra.eas.projectId from the project's app config.
+                  Sessions bill the project's Expo account. "From the thread's project" uses the
+                  Expo project id saved in the project's app settings.
                 </T>
               </p>
             </div>

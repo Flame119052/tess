@@ -6,6 +6,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Result from "effect/Result";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 
 import * as TessActivityCapture from "./TessActivityCapture.ts";
 import * as TessActivityAwarenessService from "./TessActivityAwarenessService.ts";
@@ -152,6 +153,29 @@ it.effect("pauses, resumes, excludes and includes apps without deleting existing
       const enabled = yield* service.setEnabled(true);
       expect(enabled.settings.enabled).toBe(true);
       expect(enabled.settings.pausedUntil).toBeNull();
+    }),
+  ),
+);
+
+it.effect("sets how long activity is kept and forgets older entries right away", () =>
+  withAwareness((service) =>
+    Effect.gen(function* () {
+      yield* service.ingest(sample());
+
+      const invalid = yield* service.setRetentionDays(0).pipe(Effect.result);
+      expect(Result.isFailure(invalid)).toBe(true);
+      if (Result.isFailure(invalid)) expect(invalid.failure.code).toBe("invalid_request");
+
+      yield* TestClock.adjust("2 days");
+      const shortened = yield* service.setRetentionDays(1);
+      expect(shortened.settings.retentionDays).toBe(1);
+      expect(shortened.eventCount).toBe(0);
+
+      yield* service.ingest(sample({ windowTitle: "Fresh visit" }));
+      const kept = yield* service.setRetentionDays(1);
+      expect(kept.eventCount).toBe(1);
+      const listed = yield* service.list({});
+      expect(listed.entries[0]!.windowTitle).toBe("Fresh visit");
     }),
   ),
 );
