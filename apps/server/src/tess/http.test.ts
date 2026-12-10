@@ -121,6 +121,7 @@ import { TESS_OWNER_MEMORY_SCOPE } from "./TessMemoryService.ts";
 import * as TessModelClient from "./TessModelClient.ts";
 import * as TessNotificationService from "./TessNotificationService.ts";
 import * as TessPrivacyService from "./TessPrivacyService.ts";
+import * as TessMemoryBudget from "./TessMemoryBudget.ts";
 import * as TessRuntimeService from "./TessRuntimeService.ts";
 import * as TessActivityAwarenessService from "./TessActivityAwarenessService.ts";
 import { makeTessRuntimeTestSupport } from "./testSupport.ts";
@@ -616,6 +617,20 @@ const withServer = <A, E>(
       ),
       Layer.provideMerge(TessEntityAuthService.layerWithStateDir(directory)),
       Layer.provideMerge(layerRuntime),
+      Layer.provideMerge(
+        Layer.succeed(TessMemoryBudget.TessMemoryBudget, {
+          read: Effect.succeed({
+            sampledAt: 0,
+            budgetBytes: 1024 ** 3,
+            totalResidentBytes: 0,
+            processCount: 0,
+            overBudget: false,
+            biggestProcess: null,
+            heaviestProcesses: [],
+            error: null,
+          }),
+        }),
+      ),
       Layer.provideMerge(TessConnectorService.layerTest()),
       Layer.provideMerge(
         makeTessRuntimeTestSupport(

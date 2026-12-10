@@ -2,6 +2,8 @@ import { describe, expect, it } from "vite-plus/test";
 import * as Schema from "effect/Schema";
 import { ClientSettingsPatch, ServerSettingsPatch } from "@t3tools/contracts";
 
+import { voiceChoice } from "./onboardingChoices";
+
 const decodeClientPatch = Schema.decodeSync(ClientSettingsPatch);
 const decodeUnknownServerPatch = Schema.decodeUnknownSync(ServerSettingsPatch);
 const decodeServerPatch = Schema.decodeSync(ServerSettingsPatch);
@@ -33,5 +35,13 @@ describe("onboarding settings wiring", () => {
     });
     expect(decoded.tessWakeWordEnabled).toBe(true);
     expect(decoded.tessAutoSpeakResponses).toBe(false);
+  });
+
+  it("accepts the private and cloud voice tier choices", () => {
+    for (const tier of ["local-low", "cloud-expressive"] as const) {
+      const decoded = decodeUnknownServerPatch(voiceChoice(tier));
+      expect(decoded.ttsOutputTier).toBe(tier);
+      expect(decoded.tessAutoSpeakResponses).toBe(true);
+    }
   });
 });

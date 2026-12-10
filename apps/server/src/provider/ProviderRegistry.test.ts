@@ -2921,14 +2921,14 @@ it.layer(
         yield* Effect.gen(function* () {
           const registry = yield* ProviderRegistry.ProviderRegistry;
 
-          assert.deepStrictEqual(yield* registry.getProviders, [
-            withBundledCompatibility(cachedProvider),
-          ]);
-          assert.deepStrictEqual(yield* registry.refresh(codexDriver), [
-            withBundledCompatibility(cachedProvider),
-          ]);
+          const expectedProvider = {
+            ...withBundledCompatibility(cachedProvider),
+            driverLabel: "Runs on this computer",
+          };
+          assert.deepStrictEqual(yield* registry.getProviders, [expectedProvider]);
+          assert.deepStrictEqual(yield* registry.refresh(codexDriver), [expectedProvider]);
           assert.deepStrictEqual(yield* registry.refreshInstance(codexInstanceId), [
-            withBundledCompatibility(cachedProvider),
+            expectedProvider,
           ]);
         }).pipe(Effect.provide(runtimeServices));
       }),

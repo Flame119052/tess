@@ -21,7 +21,7 @@ import {
 import * as Option from "effect/Option";
 import { MonitorIcon, MousePointerIcon } from "lucide-react";
 import { useNavigate } from "@tanstack/react-router";
-import { useGT } from "gt-react";
+import { T, useGT } from "gt-react";
 import { useContext, useEffect, useRef, useState } from "react";
 
 import {
@@ -50,13 +50,16 @@ import { desktopSnapShotAtom, refreshDesktopSnapShotState } from "../../state/de
 import { useEnvironmentScope, usePreparedConnection } from "../../state/session";
 import { PermissionChecklist } from "../permissions/PermissionChecklist";
 import { SettingsAppPicker } from "../settings/SettingsAppPicker";
+import { voiceChoice } from "./onboardingChoices";
 import { TESS_SCORE_TIMELINE, scoreFrame, scheduleTessScore, markTessPrologueSeen } from "./tessScore";
+import { VoiceDownloadSetup } from "./TessVoiceDownloadSetup";
 
 const PROLOGUE_STEP_KEY = "tess:prologue-step";
 
 type SetupStepId =
   | "you"
   | "privacy"
+  | "voice-download"
   | "voice"
   | "providers"
   | "tailscale"
@@ -66,6 +69,7 @@ type SetupStepId =
 
 const SETUP_STEPS: ReadonlyArray<{ id: SetupStepId }> = [
   { id: "you" },
+  { id: "voice-download" },
   { id: "voice" },
   { id: "providers" },
   { id: "tailscale" },
@@ -75,10 +79,32 @@ const SETUP_STEPS: ReadonlyArray<{ id: SetupStepId }> = [
   { id: "finish" },
 ];
 
+const LEGACY_NUMERIC_SETUP_STEPS: ReadonlyArray<SetupStepId> = [
+  "you",
+  "voice",
+  "providers",
+  "tailscale",
+  "computers",
+  "permissions",
+  "privacy",
+  "finish",
+];
+
+function setupStepIndex(id: string): number {
+  return SETUP_STEPS.findIndex((step) => step.id === id);
+}
+
 function readTessPrologueStep(): number {
   try {
-    const value = Number(window.localStorage.getItem(PROLOGUE_STEP_KEY));
-    return Number.isInteger(value) && value > 0 && value < SETUP_STEPS.length ? value : 0;
+    const value = window.localStorage.getItem(PROLOGUE_STEP_KEY);
+    if (value === null) return 0;
+    const stepIndex = setupStepIndex(value);
+    if (stepIndex >= 0) return stepIndex;
+    const legacyIndex = Number(value);
+    const legacyId = Number.isInteger(legacyIndex)
+      ? LEGACY_NUMERIC_SETUP_STEPS[legacyIndex]
+      : undefined;
+    return legacyId === undefined ? 0 : Math.max(0, setupStepIndex(legacyId));
   } catch {
     return 0;
   }
@@ -86,9 +112,9 @@ function readTessPrologueStep(): number {
 
 function writeTessPrologueStep(step: number | null): void {
   try {
-    if (step === null) window.localStorage.removeItem(PROLOGUE_STEP_KEY);
-    else if (step < SETUP_STEPS.length)
-      window.localStorage.setItem(PROLOGUE_STEP_KEY, String(step));
+    const id = step === null ? undefined : SETUP_STEPS[step]?.id;
+    if (id === undefined) window.localStorage.removeItem(PROLOGUE_STEP_KEY);
+    else window.localStorage.setItem(PROLOGUE_STEP_KEY, id);
   } catch {
     // Private windows can refuse storage; setup simply restarts.
   }
@@ -750,28 +776,34 @@ function StepShell({
 }) {
   const gt = useGT();
   const tess = useTessVoice();
-  const titleFor = (id: SetupStepId) =>
-    id === "you"
-      ? gt`Let's make this feel like you.`
-      : id === "privacy"
-        ? gt`What should stay just yours?`
-        : id === "voice"
-          ? gt`How shall we talk?`
-          : id === "providers"
-            ? gt`Who shall I work with?`
-            : id === "tailscale"
-              ? gt`May I meet your other computers?`
-              : id === "computers"
-                ? gt`Where shall we work together?`
-                : id === "permissions"
-                  ? gt`You decide how far I can reach.`
-                  : gt`I'll be here when you need me.`;
+  const titleFor = (id: SetupStepId) => {
+    switch (id) {
+      case "you":
+        return gt`Let's make this feel like you.`;
+      case "privacy":
+        return gt`What should stay just yours?`;
+      case "voice-download":
+        return gt`Shall we give Tess her voice?`;
+      case "voice":
+        return gt`How shall we talk?`;
+      case "providers":
+        return gt`Who shall I work with?`;
+      case "tailscale":
+        return gt`May I meet your other computers?`;
+      case "computers":
+        return gt`Where shall we work together?`;
+      case "permissions":
+        return gt`You decide how far I can reach.`;
+      case "finish":
+        return gt`I'll be here when you need me.`;
+    }
+  };
   const title = titleFor(step.id);
   const previous = SETUP_STEPS.slice(Math.max(0, index - 2), index).map((item) => titleFor(item.id));
   const scene =
     step.id === "privacy"
       ? 3
-      : step.id === "voice"
+      : step.id === "voice" || step.id === "voice-download"
         ? 2
         : step.id === "providers"
           ? 6
@@ -1149,6 +1181,7 @@ function VoiceSetup() {
   const update = useUpdatePrimarySettings();
   const wake = usePrimarySettings((settings) => settings.tessWakeWordEnabled);
   const speak = usePrimarySettings((settings) => settings.tessAutoSpeakResponses);
+  const outputTier = usePrimarySettings((settings) => settings.ttsOutputTier);
   const [micState, setMicState] = useState<string>(gt`Not requested yet`);
   const [modelState, setModelState] = useState<string>(gt`Checking…`);
 
@@ -1189,8 +1222,70 @@ function VoiceSetup() {
     tess?.state.phase === "listening" ||
     tess?.state.phase === "thinking" ||
     tess?.state.phase === "speaking";
+  const privateVoiceSelected = outputTier === "local-low" || outputTier === "local-high";
+  const cloudVoiceSelected = outputTier === "cloud-expressive";
+  const chooseTier = (tier: "local-low" | "cloud-expressive") => {
+    update(voiceChoice(tier));
+  };
+  const tierCardClass = (selected: boolean) =>
+    cn(
+      "block w-full cursor-pointer rounded-2xl border p-4 text-left transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-tess-ember",
+      selected
+        ? "border-tess-ember/70 bg-tess-ember/10"
+        : "border-white/10 bg-white/[0.025] hover:border-white/24",
+    );
   return (
     <div className="flex flex-col gap-5 text-white/82">
+      <div>
+        <p className="leading-6 text-white/68">
+          <T>Choose how Tess sounds. Your choice saves as soon as you tap it.</T>
+        </p>
+        <div role="group" className="mt-3 grid gap-3" aria-label={gt`Tess’s voice`}>
+          <button
+            type="button"
+            aria-pressed={privateVoiceSelected}
+            className={tierCardClass(privateVoiceSelected)}
+            onClick={() => chooseTier("local-low")}
+          >
+            <span className="flex items-start justify-between gap-3">
+              <span>
+                <span className="flex flex-wrap items-center gap-2 text-sm font-medium text-white">
+                  <T>Private voice on this computer</T>
+                  <span className="rounded-full border border-tess-ember/40 px-2 py-0.5 text-xs text-tess-ember">
+                    <T>Recommended</T>
+                  </span>
+                </span>
+                <span className="mt-1 block text-sm text-white/58">
+                  <T>Nothing leaves your computer.</T>
+                </span>
+              </span>
+              {privateVoiceSelected ? (
+                <span className="mt-1 shrink-0 text-xs text-white/52">{gt`Chosen`}</span>
+              ) : null}
+            </span>
+          </button>
+          <button
+            type="button"
+            aria-pressed={cloudVoiceSelected}
+            className={tierCardClass(cloudVoiceSelected)}
+            onClick={() => chooseTier("cloud-expressive")}
+          >
+            <span className="flex items-start justify-between gap-3">
+              <span>
+                <span className="block text-sm font-medium text-white">
+                  <T>Expressive cloud voice</T>
+                </span>
+                <span className="mt-1 block text-sm text-white/58">
+                  <T>Richer, needs internet.</T>
+                </span>
+              </span>
+              {cloudVoiceSelected ? (
+                <span className="mt-1 shrink-0 text-xs text-white/52">{gt`Chosen`}</span>
+              ) : null}
+            </span>
+          </button>
+        </div>
+      </div>
       <p className="leading-6 text-white/68">
         {gt`Tess listens locally for “Hey Tess”. Nothing is always-on until you turn it on here.`}
       </p>
@@ -1779,6 +1874,7 @@ export function TessPrologue({ onDone }: { readonly onDone: () => void }) {
         >
           {step.id === "you" ? <YouSetup /> : null}
           {step.id === "privacy" ? <PrivacySetup /> : null}
+          {step.id === "voice-download" ? <VoiceDownloadSetup /> : null}
           {step.id === "voice" ? <VoiceSetup /> : null}
           {step.id === "providers" ? <ProvidersSetup /> : null}
           {step.id === "tailscale" ? (

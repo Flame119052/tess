@@ -242,13 +242,13 @@ function TraceIdCell({ traceId }: { traceId: string }) {
           <Button
             size="icon-micro"
             variant="ghost-muted"
-            aria-label={copied ? gt`Copied trace ID` : gt`Copy trace ID`}
+            aria-label={copied ? gt`Copied reference ID` : gt`Copy reference ID`}
             onClick={() => copyToClipboard(traceId)}
           >
             <CopyIcon className="size-3" />
           </Button>
         }
-        label={copied ? gt`Copied` : gt`Copy full trace ID`}
+        label={copied ? gt`Copied` : gt`Copy full reference ID`}
       />
     </div>
   );
@@ -258,7 +258,7 @@ function formatProcessType(
   process: ServerProcessDiagnosticsEntry,
   resolve: MessageResolver,
 ): string {
-  if (process.depth > 0) return resolve(msg("Subprocess"));
+  if (process.depth > 0) return resolve(msg("Child process"));
   if (/\b(codex|claude|opencode|cursor)\b/i.test(process.command))
     return resolve(msg({ context: "process type" })`Agent`);
   return resolve(msg({ context: "process type" })`Process`);
@@ -394,7 +394,7 @@ function ProcessDiagnosticsTable({
                 <T>Command</T>
               </th>
               <th className="px-3 py-2 text-right font-semibold">
-                <T>PID</T>
+                <T>ID</T>
               </th>
               <th className="px-3 py-2 font-semibold">
                 <T>Type</T>
@@ -611,7 +611,7 @@ function ProcessResourceHistoryTable({
                 <T>Process</T>
               </th>
               <th className="px-3 py-2 text-right font-semibold">
-                <T>CPU Time</T>
+                <T>Processor time</T>
               </th>
               <th className="px-3 py-2 text-right font-semibold">
                 <T>Current</T>
@@ -623,13 +623,13 @@ function ProcessResourceHistoryTable({
                 <T>Peak</T>
               </th>
               <th className="px-3 py-2 text-right font-semibold">
-                <T>Max Mem</T>
+                <T>Peak memory</T>
               </th>
               <th className="px-3 py-2 font-semibold">
                 <T>Command</T>
               </th>
               <th className="px-3 py-2 text-right font-semibold sm:pr-5">
-                <T>PID</T>
+                <T>ID</T>
               </th>
             </tr>
           </thead>
@@ -1255,15 +1255,15 @@ function DiagnosticsSettingsBody() {
                 <StatBlock
                   label={gt`CPU`}
                   value={processData ? `${processData.totalCpuPercent.toFixed(1)}%` : "..."}
-                  tooltip={gt`Total CPU across live child processes of the current server process. The desktop shell and other parent processes are not included.`}
+                  tooltip={gt`CPU used by the programs Tess runs for this server. Tess itself and other apps are not included.`}
                 />
                 <StatBlock
                   label={gt`Memory`}
                   value={processData ? formatBytes(processData.totalRssBytes) : "..."}
-                  tooltip={gt`Total resident memory across live child processes of the current server process. The desktop shell and other parent processes are not included.`}
+                  tooltip={gt`Memory used by the programs Tess runs for this server. Tess itself and other apps are not included.`}
                 />
                 <StatBlock
-                  label={gt`Server process ID`}
+                  label={gt`Tess process ID`}
                   value={processData ? String(processData.serverPid) : "..."}
                 />
               </StatsGrid>
@@ -1315,15 +1315,15 @@ function DiagnosticsSettingsBody() {
                   value={
                     resourceData ? formatCpuTime(resourceData.totalCpuSecondsApprox, m) : "..."
                   }
-                  tooltip={gt`Approximate active CPU time for the Tess server root process and its descendants during the selected window. It grows only while sampled processes use CPU and older samples leave as the window moves.`}
+                  tooltip={gt`Approximate CPU time used by Tess and the programs it runs in this period. It only grows while those programs work.`}
                 />
                 <StatBlock
-                  label={gt`Samples`}
+                  label={gt`Readings`}
                   value={resourceData ? formatCount(resourceData.retainedSampleCount) : "..."}
-                  tooltip={gt`In-memory process samples retained by the server. The server samples only while diagnostics is open, and this resets when the server restarts.`}
+                  tooltip={gt`Readings Tess keeps in memory. It only records while this page is open, and they reset when it restarts.`}
                 />
                 <StatBlock
-                  label={gt`Sampling`}
+                  label={gt`Recording`}
                   value={
                     resourceData
                       ? resourceData.sampleIntervalMs === 0
@@ -1333,7 +1333,7 @@ function DiagnosticsSettingsBody() {
                   }
                 />
                 <StatBlock
-                  label={gt`Processes`}
+                  label={gt`Programs`}
                   value={resourceData ? formatCount(resourceData.topProcesses.length) : "..."}
                 />
               </StatsGrid>
@@ -1358,8 +1358,8 @@ function DiagnosticsSettingsBody() {
                 processes={resourceData?.topProcesses ?? []}
                 emptyLabel={
                   isResourceInitialLoading
-                    ? gt`Collecting samples…`
-                    : gt`No samples for this period yet.`
+                    ? gt`Taking readings…`
+                    : gt`No readings for this period yet.`
                 }
               />
             </SettingsSection>
@@ -1393,7 +1393,7 @@ function DiagnosticsSettingsBody() {
                   />
                   <DiagnosticsRefreshButton
                     isPending={isPending}
-                    label={gt`Refresh trace diagnostics`}
+                    label={gt`Refresh activity log`}
                     onClick={refresh}
                   />
                 </div>
@@ -1414,8 +1414,8 @@ function DiagnosticsSettingsBody() {
                   value={data ? formatCount(data.slowSpanCount) : "..."}
                   tooltip={
                     data
-                      ? gt`Spans with a duration of ${{ duration: formatDiagnosticsDuration(data.slowSpanThresholdMs) }} or longer.`
-                      : gt`Spans at or above the configured slow-span threshold.`
+                      ? gt`Operations that took ${{ duration: formatDiagnosticsDuration(data.slowSpanThresholdMs) }} or longer.`
+                      : gt`Operations at or above the slow threshold.`
                   }
                   tone={data && data.slowSpanCount > 0 ? "warning" : "default"}
                 />
@@ -1445,7 +1445,7 @@ function DiagnosticsSettingsBody() {
                       <AlertTriangleIcon className="size-3.5 h-lh shrink-0" />
                       <span>
                         {traceDiagnosticsPartialFailure
-                          ? gt`Some trace files could not be read, so diagnostics may be incomplete. ${{ message: traceDiagnosticsError.message }}`
+                          ? gt`Some log files could not be read, so diagnostics may be incomplete. ${{ message: traceDiagnosticsError.message }}`
                           : traceDiagnosticsError.message}
                       </span>
                     </div>
@@ -1516,7 +1516,7 @@ function DiagnosticsSettingsBody() {
             <SettingsSection title={gt`Slowest operations`}>
               {data && data.slowestSpans.length > 0 ? (
                 <DiagnosticsTable
-                  headers={[gt`Operation`, gt`Duration`, gt`Ended`, gt`Trace ID`]}
+                  headers={[gt`Operation`, gt`Duration`, gt`Ended`, gt`Reference`]}
                   minTableWidth="min-w-[900px]"
                   columnWidths={["w-[44%]", "w-[14%]", "w-[12%]", "w-[30%]"]}
                 >
@@ -1574,7 +1574,7 @@ function DiagnosticsSettingsBody() {
                           <T>Message</T>
                         </th>
                         <th className="whitespace-nowrap px-4 py-2.5 font-semibold sm:pr-5">
-                          <T>Trace ID</T>
+                          <T>Reference</T>
                         </th>
                       </tr>
                     </thead>
