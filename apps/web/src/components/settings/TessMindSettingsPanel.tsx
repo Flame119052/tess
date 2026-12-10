@@ -869,6 +869,19 @@ function DreamsTab({ prepared }: { readonly prepared: Prepared }) {
     rejected: gt`Rejected`,
     rolled_back: gt`Undone`,
   };
+  const dreamStatusLabels: Record<string, string> = {
+    ready: gt`Waiting for you`,
+    rolled_back: gt`Undone`,
+  };
+  const dreamOperationLabels: Record<string, string> = {
+    upsert_memory: gt`Remember`,
+    archive_memory: gt`Archive`,
+  };
+  const dreamChangeStatusLabels: Record<string, string> = {
+    accepted: gt`Accepted`,
+    rejected: gt`Rejected`,
+    rolled_back: gt`Undone`,
+  };
   return (
     <>
       <SettingsSection
@@ -897,7 +910,9 @@ function DreamsTab({ prepared }: { readonly prepared: Prepared }) {
           <SettingsRow
             key={dream.id}
             title={formatWhen(dream.created)}
-            description={`${humanizeKey(dream.status)} · ${friendlyModelName(dream.model)}`}
+            description={[dreamStatusLabels[dream.status], friendlyModelName(dream.model)]
+              .filter((part) => part !== undefined && part.length > 0)
+              .join(" · ")}
             control={
               <div className="flex gap-1">
                 <Button
@@ -930,10 +945,14 @@ function DreamsTab({ prepared }: { readonly prepared: Prepared }) {
             <SettingsRow
               key={change.id}
               title={change.text}
-              description={`${humanizeKey(change.operation)} · ${change.reason}`}
+              description={
+                dreamOperationLabels[change.operation]
+                  ? `${dreamOperationLabels[change.operation]} · ${change.reason}`
+                  : change.reason
+              }
               status={
-                change.status === "pending" ? undefined : (
-                  <Badge variant="outline">{humanizeKey(change.status)}</Badge>
+                dreamChangeStatusLabels[change.status] === undefined ? undefined : (
+                  <Badge variant="outline">{dreamChangeStatusLabels[change.status]}</Badge>
                 )
               }
               control={
@@ -1175,10 +1194,58 @@ function knobChanges(artifact: TessRsiProposal["artifact"]): string | null {
   const before = parse(artifact.before);
   const after = parse(artifact.after);
   const changed = [...after].filter(([k, v]) => before.get(k) !== v);
+  const slotWords: Record<string, string> = {
+    now: "right now",
+    tess_state: "how Tess is doing",
+    scene: "what's around you",
+    owner_mood: "your voice",
+    profile: "about you",
+    preferences: "how you like things",
+    session_summary: "last session",
+    memories: "memories",
+    graph: "people and things mentioned",
+    skills: "learned skills",
+    dream_briefing: "briefing",
+    project_memory: "this project",
+    pending_notifications: "waiting updates",
+  };
+  const knobWords: Record<string, string> = {
+    voiceBytes: "voice size",
+    textBytes: "chat size",
+    voiceItemBytes: "voice item size",
+    textItemBytes: "chat item size",
+    minRelevance: "minimum relevance",
+    halfLifeHours: "fade time (hours)",
+    dedupThreshold: "similarity cutoff",
+    voiceTotalBytes: "voice total size",
+    textTotalBytes: "chat total size",
+    maxItems: "most items",
+    enabled: "on",
+    priority: "priority",
+    trigger: "when",
+  };
+  const valueWords: Record<string, string> = {
+    every_turn: "every message",
+    session_start: "start of a session",
+    relevant: "when it fits",
+    notable: "when something stands out",
+    true: "on",
+    false: "off",
+  };
+  const words = (segment: string) =>
+    slotWords[segment] ??
+    knobWords[segment] ??
+    humanizeKey(segment).replace(/^[A-Z]/, (letter) => letter.toLowerCase());
+  const plainValue = (value: string) => valueWords[value] ?? value;
   return changed
-    .map(
-      ([k, v]) => `${k.replace(/^(contextPolicy|retrieval)\./, "")} ${before.get(k) ?? "?"} → ${v}`,
-    )
+    .map(([k, v]) => {
+      const path = k
+        .replace(/^(contextPolicy|retrieval)\./, "")
+        .split(".")
+        .map(words)
+        .join(" · ");
+      return `${path} ${plainValue(before.get(k) ?? "?")} → ${plainValue(v)}`;
+    })
     .join(", ");
 }
 
@@ -1370,6 +1437,21 @@ function ContextTab({ prepared }: { readonly prepared: Prepared }) {
   const [mode, setMode] = useState<"voice" | "chat">("voice");
   const [preview, setPreview] = useState<TessMindContextPreview | null>(null);
   const settings = useServerResource(prepared, getTessMindSettings);
+  const slotLabels: Record<string, string> = {
+    now: gt`Right now`,
+    tess_state: gt`How Tess is doing`,
+    scene: gt`What's around you`,
+    owner_mood: gt`Your voice`,
+    profile: gt`About you`,
+    preferences: gt`How you like things`,
+    session_summary: gt`Last session`,
+    memories: gt`Memories`,
+    graph: gt`People and things you've mentioned`,
+    skills: gt`Things Tess has learned to do`,
+    dream_briefing: gt`Tess's briefing`,
+    project_memory: gt`This project`,
+    pending_notifications: gt`Waiting updates`,
+  };
   const run = () =>
     void previewTessMindContext(prepared, { input, mode }).then(setPreview).catch(notifyFailure);
   return (
@@ -1429,7 +1511,7 @@ function ContextTab({ prepared }: { readonly prepared: Prepared }) {
           {preview.decisions.map((decision) => (
             <SettingsRow
               key={`${decision.slot}:${decision.id}`}
-              title={humanizeKey(decision.slot)}
+              title={slotLabels[decision.slot] ?? humanizeKey(decision.slot)}
               description={decision.reason}
               control={
                 <Badge variant={decision.included ? "success" : "outline"}>

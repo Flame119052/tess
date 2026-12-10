@@ -19,7 +19,7 @@ import { usePrimaryEnvironmentId } from "~/state/environments";
 import { usePreparedConnection } from "~/state/session";
 import { Button } from "../ui/button";
 import { SettingsRow, SettingsSection } from "./settingsLayout";
-import { formatWhen } from "./tessFriendly";
+import { formatWhen, looksGeneratedMachineName } from "./tessFriendly";
 
 /** What a host may borrow over its peer link. Mic and speakers stay on the caller's own voice. */
 const LENDABLE: ReadonlyArray<TessCallerDeviceOperation> = [
@@ -139,7 +139,8 @@ export function TessCallerDevicesSection({
 
   const nameForLabel = (label: string) => {
     const known = hosts.find((host) => host.label === label);
-    return known ? hostName(known) : label;
+    if (known) return hostName(known);
+    return looksGeneratedMachineName(label, label) ? gt`Another computer` : label;
   };
   const localEnvironmentId = state?.localDevice.environmentId;
   const lendable = state

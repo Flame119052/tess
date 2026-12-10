@@ -22,7 +22,6 @@ import { TessCallerDevicesSection } from "./TessCallerDevicesSection";
 import {
   formatWhen,
   friendlyMachineName,
-  humanizeKey,
   plainAuditDetail,
   plainErrorMessage,
 } from "./tessFriendly";
@@ -326,6 +325,9 @@ export function TessMachinesSettings() {
     reverse_peer_link_created: gt`Link confirmed by the other computer`,
     pairing_completed: gt`Pairing finished`,
   };
+  const setupStepLabels: Record<string, string> = {
+    home: gt`Set up Tess's own space`,
+  };
   const machineNameLabels = {
     mac: platformLabels.macos,
     windows: platformLabels.windows,
@@ -560,7 +562,7 @@ export function TessMachinesSettings() {
                           ) : (
                             <MinusIcon aria-hidden className="size-3.5" />
                           )}
-                          <span>{step.label}</span>
+                          <span>{setupStepLabels[step.id] ?? step.label}</span>
                         </div>
                       ))}
                     </div>
@@ -806,7 +808,7 @@ export function TessMachinesSettings() {
             .map((entry) => (
               <SettingsRow
                 key={`${entry.at}-${entry.event}-${entry.detail}`}
-                title={auditEventLabels[entry.event] ?? humanizeKey(entry.event)}
+                title={auditEventLabels[entry.event] ?? gt`Pairing activity`}
                 description={`${formatWhen(entry.at)} · ${plainAuditDetail(entry.detail)}`}
               />
             ))

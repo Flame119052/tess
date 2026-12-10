@@ -49,8 +49,8 @@ describe("friendlyModelName", () => {
     expect(friendlyModelName("swe-2-1-medium")).toBe("Swe 2.1 Medium");
   });
 
-  it("leaves paths and unusual ids alone", () => {
-    expect(friendlyModelName("mlx-community/Qwen3-4B")).toBe("mlx-community/Qwen3-4B");
+  it("drops download namespaces and leaves unusual ids alone", () => {
+    expect(friendlyModelName("mlx-community/Qwen3-4B")).toBe("Qwen3 4B");
     expect(friendlyModelName("terra")).toBe("terra");
   });
 });

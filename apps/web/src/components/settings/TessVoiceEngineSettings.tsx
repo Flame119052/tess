@@ -90,11 +90,11 @@ export function TessVoiceEngineSettings({ prepared }: { readonly prepared: Prepa
     <>
       <SettingsRow
         {...setting("tess-voice-engine")}
-        title={gt`Voice engine`}
-        description={gt`Uses this machine’s microphone and speakers.`}
+        title={gt`Voice engine on this computer`}
+        description={gt`Runs Tess’s always-on listening here, using this computer’s microphone and speakers. Off uses the regular voice controls above.`}
         control={
           <Switch
-            aria-label={gt`Voice engine`}
+            aria-label={gt`Voice engine on this computer`}
             checked={runtime?.voiceEngineEnabled ?? false}
             disabled={disabled}
             onCheckedChange={(voiceEngineEnabled) => save({ voiceEngineEnabled })}
@@ -105,7 +105,7 @@ export function TessVoiceEngineSettings({ prepared }: { readonly prepared: Prepa
         <AdvancedSettings targetIds={[]}>
           <SettingsRow
             title={gt`Custom voice engine location`}
-            description={gt`Use a different voice engine checkout on this machine. Clear it to use the built-in voice engine.`}
+            description={gt`Use a different copy of the voice engine on this computer. Clear it to use the built-in one.`}
             control={
               <form
                 onSubmit={(event) => {
@@ -139,8 +139,8 @@ export function TessVoiceEngineSettings({ prepared }: { readonly prepared: Prepa
             ? visibleStatus.processes
                 .map(({ role, state }) =>
                   role === "engine"
-                    ? gt`Engine · ${{ state: states[state] }}`
-                    : gt`Grader · ${{ state: states[state] }}`,
+                    ? gt`Listening · ${{ state: states[state] }}`
+                    : gt`Voice check · ${{ state: states[state] }}`,
                 )
                 .join("  /  ")
             : gt`Status unavailable`

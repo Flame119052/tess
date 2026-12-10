@@ -277,7 +277,7 @@ function VoiceSwitches() {
       />
       <SwitchRow
         title={gt`Fast replies`}
-        description={gt`Answers quick voice questions herself.`}
+        description={gt`Tess answers you directly, speaking each sentence as it arrives. Needs "Speak replies" on; bigger jobs still go to a coding agent.`}
         scope="tess"
         settingKey="tessFastRuntimeEnabled"
         checked={fast}
@@ -489,7 +489,7 @@ export function PrivacySwitches({ prepared }: { readonly prepared: PreparedConne
     <>
       <SubLabel>{gt`Privacy`}</SubLabel>
       <SwitchRow
-        title={gt`Delegated-work notifications`}
+        title={gt`Updates about background work`}
         description={gt`Tess tells you when background work finishes, fails, or gets blocked.`}
         scope="tess"
         settingKey="tessRuntime"
