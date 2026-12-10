@@ -267,6 +267,7 @@ import * as TessContextService from "./TessContextService.ts";
 import * as TessIntentDecisionService from "./TessIntentDecisionService.ts";
 import * as TessLiveAwarenessService from "./TessLiveAwarenessService.ts";
 import * as TessMemoryService from "./TessMemoryService.ts";
+import * as TessMemoryBudget from "./TessMemoryBudget.ts";
 import * as TessPersonalMemoryService from "./TessPersonalMemoryService.ts";
 import * as TessDreamService from "./TessDreamService.ts";
 import * as TessProactiveService from "./TessProactiveService.ts";
@@ -615,8 +616,11 @@ const statusRoute = HttpRouter.add(
     const refused = yield* admitVoiceRead;
     if (refused) return refused;
     const runtime = yield* TessRuntimeService.TessRuntimeService;
-    return yield* runtime.status.pipe(
-      Effect.map((status) => HttpServerResponse.jsonUnsafe(status, { headers: NO_STORE })),
+    const memory = yield* TessMemoryBudget.TessMemoryBudget;
+    return yield* Effect.all([runtime.status, memory.read]).pipe(
+      Effect.map(([status, memoryStatus]) =>
+        HttpServerResponse.jsonUnsafe({ ...status, memory: memoryStatus }, { headers: NO_STORE }),
+      ),
       Effect.catchTags({
         TessRuntimeError: (error) => Effect.succeed(refusal(500, error.code)),
       }),

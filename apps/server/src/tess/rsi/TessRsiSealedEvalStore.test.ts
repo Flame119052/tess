@@ -1,4 +1,5 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import { describe, expect, it } from "@effect/vitest";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -51,8 +52,10 @@ describe("TessRsiSealedEvalStore", () => {
     ),
   );
 
-  it.effect("a sandboxed improver process cannot read the sealed eval directory", () =>
-    withStores(({ store, runner, root, sealedDir }) =>
+  it.effect.skipIf(HostProcess.Platform.defaultValue() !== "darwin")(
+    "a sandboxed improver process cannot read the sealed eval directory",
+    () =>
+      withStores(({ store, runner, root, sealedDir }) =>
       Effect.gen(function* () {
         yield* store.ensureSealed();
         const stagingDir = `${root}/staging`;

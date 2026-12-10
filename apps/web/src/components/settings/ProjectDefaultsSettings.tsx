@@ -18,7 +18,7 @@ import { providerInstanceEntriesFor } from "../../providerInstances";
 import { useEnvironmentProviders, useEnvironments } from "../../state/environments";
 import { firstManagedDenial } from "../../state/managedPolicy";
 import { EMPTY_SERVER_PROVIDERS } from "../../state/server";
-import { resolveEnvModeLabel, WORKTREE_SUBMODULES_LABELS } from "../BranchToolbar.logic";
+import { WORKTREE_SUBMODULES_LABELS } from "../BranchToolbar.logic";
 import { ProviderModelPicker } from "../chat/ProviderModelPicker";
 import { runtimeModeConfig, runtimeModeOptions } from "../chat/runtimeModeConfig";
 import { PULL_REQUEST_MERGE_METHOD_LABELS } from "../pullRequest/pullRequestDetail.logic";
@@ -250,17 +250,19 @@ export function ProjectDefaultsSettings({ category }: { category: ProjectSetting
           <SelectTrigger size="sm" aria-label={gt`Default workspace`}>
             <SelectValue>
               {(value: string | null) =>
-                value === "local" || value === "worktree"
-                  ? resolveEnvModeLabel(value, m)
-                  : unavailable
-                    ? gt({ context: "setting value cannot be read" })`Unavailable`
-                    : gt({ context: "values differ across targets" })`Mixed`
+                value === "worktree"
+                  ? gt`New worktree`
+                  : value === "local"
+                    ? gt`This folder`
+                    : unavailable
+                      ? gt({ context: "setting value cannot be read" })`Unavailable`
+                      : gt({ context: "values differ across targets" })`Mixed`
               }
             </SelectValue>
           </SelectTrigger>
           <SelectPopup align="end" alignItemWithTrigger={false}>
-            <SelectItem value="local">{resolveEnvModeLabel("local", m)}</SelectItem>
-            <SelectItem value="worktree">{resolveEnvModeLabel("worktree", m)}</SelectItem>
+            <SelectItem value="local">{gt`This folder`}</SelectItem>
+            <SelectItem value="worktree">{gt`New worktree`}</SelectItem>
           </SelectPopup>
         </Select>
       }

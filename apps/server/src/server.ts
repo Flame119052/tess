@@ -95,6 +95,7 @@ import * as TessContextService from "./tess/TessContextService.ts";
 import * as TessIntentDecisionService from "./tess/TessIntentDecisionService.ts";
 import * as TessLiveAwarenessService from "./tess/TessLiveAwarenessService.ts";
 import * as TessMemoryService from "./tess/TessMemoryService.ts";
+import * as TessMemoryBudget from "./tess/TessMemoryBudget.ts";
 import * as TessPersonalMemoryService from "./tess/TessPersonalMemoryService.ts";
 import * as TessDreamService from "./tess/TessDreamService.ts";
 import * as TessProactiveService from "./tess/TessProactiveService.ts";
@@ -1079,6 +1080,7 @@ const layerTessRuntime = Layer.mergeAll(
   layerTessCallerDeviceGrants,
   layerTessToolRegistry,
   layerTessMemory,
+  TessMemoryBudget.layer,
   layerTessPersonalMemory,
   layerTessDream,
   layerTessProfile,

@@ -78,13 +78,13 @@ export function DatabaseStorageNotice({
     }));
   if (visible.length === 0) return null;
   return (
-    <SettingsSection id="storage-database" title={gt`Database`}>
+    <SettingsSection id="storage-database" title={gt`Storage space`}>
       <SettingsRow
-        title={gt`Reclaim freed database space`}
+        title={gt`Free up unused space`}
         description={
           visible.every((recommendation) => recommendation.reclaimable)
-            ? gt`These databases still hold space freed by history cleanup.`
-            : gt`These databases still hold space freed by history cleanup. Run the command on each machine to reclaim it. It restarts the background service. Quit the desktop app first if it hosts the environment.`
+            ? gt`Tess is still holding space that history cleanup freed.`
+            : gt`Tess is still holding space that history cleanup freed. Run the command on each machine to free it. It restarts Tess in the background. Quit the desktop app first if it runs Tess on that machine.`
         }
       />
       {visible.map(({ environmentId, status, label, reclaimable }) => {
@@ -155,7 +155,7 @@ function ReclaimRow({
     if (result._tag === "Success") {
       toastManager.add({
         type: "success",
-        title: gt`Reclaiming ${{ amount }} on ${{ environment: label }}`,
+        title: gt`Freeing up ${{ amount }} on ${{ environment: label }}`,
         description: gt`Tess there restarts and is back in about ${{ minutes }} min.`,
       });
       return;
@@ -165,7 +165,7 @@ function ReclaimRow({
     const error = squashAtomCommandFailure(result);
     toastManager.add({
       type: "error",
-      title: gt`Could not reclaim space on ${{ environment: label }}`,
+      title: gt`Could not free up space on ${{ environment: label }}`,
       description:
         error instanceof Error
           ? (thrownErrorMessage(error, m) ?? error.message)
@@ -188,7 +188,7 @@ function ReclaimRow({
             disabled={restarting}
             onClick={() => setConfirming(true)}
           >
-            {restarting ? gt`Restarting…` : gt`Reclaim`}
+            {restarting ? gt`Restarting…` : gt`Free up`}
           </Button>
           {dismiss}
           <AlertDialog open={confirming} onOpenChange={setConfirming}>
@@ -196,12 +196,12 @@ function ReclaimRow({
               <AlertDialogHeader>
                 <AlertDialogTitle>
                   <T>
-                    Reclaim <Var>{amount}</Var> on <Var>{label}</Var>?
+                    Free up <Var>{amount}</Var> on <Var>{label}</Var>?
                   </T>
                 </AlertDialogTitle>
                 <AlertDialogDescription>
                   <T>
-                    Tess on <Var>{label}</Var> stops, rebuilds its database, and starts again. It
+                    Tess on <Var>{label}</Var> stops, tidies its saved history, and starts again. It
                     will be offline for about <Var>{minutes}</Var> min. Running agents stop when it
                     restarts.
                   </T>
@@ -212,7 +212,7 @@ function ReclaimRow({
                   <T>Cancel</T>
                 </AlertDialogClose>
                 <Button onClick={() => void start()}>
-                  <T>Restart and reclaim</T>
+                  <T>Restart and free up</T>
                 </Button>
               </AlertDialogFooter>
             </AlertDialogPopup>

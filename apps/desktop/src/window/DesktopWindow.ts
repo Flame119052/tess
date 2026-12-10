@@ -128,6 +128,8 @@ export type DesktopWindowError =
   | ElectronWindow.ElectronWindowCreateError
   | PreviewManager.PreviewManagerError;
 
+export const DEFAULT_TESS_WINDOW_SHORTCUT = "CommandOrControl+Shift+O";
+
 export type MainWindowZoomDirection = "in" | "out" | "reset";
 export type MainWindowContentsCommand = "reload" | "forceReload" | "toggleDevTools";
 
@@ -1148,6 +1150,29 @@ export const make = Effect.gen(function* () {
     yield* revealMain(window);
     return window;
   }).pipe(Effect.withSpan("desktop.window.revealOrCreateMain"));
+
+  const toggleMain = Effect.gen(function* () {
+    const existingWindow = yield* currentMainWindow;
+    if (
+      Option.isSome(existingWindow) &&
+      !existingWindow.value.isDestroyed() &&
+      existingWindow.value.isVisible()
+    ) {
+      existingWindow.value.hide();
+      return;
+    }
+    yield* revealOrCreateMain;
+  }).pipe(Effect.withSpan("desktop.window.toggleMain"));
+
+  const shortcut = (yield* desktopSettings.get).tessWindowShortcut ?? DEFAULT_TESS_WINDOW_SHORTCUT;
+  if (Electron.globalShortcut !== undefined) {
+    const registered = Electron.globalShortcut.register(shortcut, () => void runPromise(toggleMain));
+    if (!registered) {
+      yield* logWindowWarning("Tess window shortcut unavailable", { shortcut });
+    } else {
+      yield* Effect.addFinalizer(() => Effect.sync(() => Electron.globalShortcut.unregister(shortcut)));
+    }
+  }
 
   const waitingForBackend = Effect.gen(function* () {
     if (yield* Ref.get(backendReadyRef)) return false;
