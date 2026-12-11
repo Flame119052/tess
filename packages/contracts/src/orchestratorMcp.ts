@@ -272,6 +272,15 @@ export const OrchestratorMcpDelegateTaskResult = Schema.Struct({
   }),
   next: Schema.optional(OrchestratorMcpRunningTaskNext),
   machineBusy: Schema.optional(OrchestratorMcpMachineBusy),
+  spent: Schema.optional(
+    Schema.Struct({
+      turns: NonNegativeInt,
+      inputTokens: NonNegativeInt,
+      outputTokens: NonNegativeInt,
+    }),
+  ).annotate({
+    description: "Tokens the child's provider reported so far. Absent when it reported none.",
+  }),
 });
 export type OrchestratorMcpDelegateTaskResult = typeof OrchestratorMcpDelegateTaskResult.Type;
 
@@ -699,6 +708,10 @@ export const OrchestratorMcpProviderCapability = Schema.Struct({
       options: Schema.optional(Schema.Array(OrchestratorMcpModelOption)),
       /** Set only on the user's favorite models. */
       favorite: Schema.optional(Schema.Literal(true)),
+      outOfQuotaUntil: Schema.optional(Schema.NullOr(Schema.String)).annotate({
+        description:
+          "Set when this model's usage limit is used up: the reset time, or null when unknown. Helpers on it are refused until then.",
+      }),
     }),
   ),
   /** Models left out of `models`: unlisted visible models, or matches past the cap with `search`. */

@@ -88,6 +88,33 @@ const layerOrchestratorService = OrchestratorMcpService.layer.pipe(
 );
 
 describe("OrchestratorMcpService", () => {
+  it("records what a helper spent from its provider's per-turn token counts", () => {
+    const turn = (turnTokenUsage: unknown) =>
+      ({ turnTokenUsage }) as unknown as OrchestrationV2ThreadProjection["providerTurns"][number];
+    const common = { usageScope: "main_agent", hasSubagents: false } as const;
+    assert.deepEqual(OrchestratorMcpService.taskSpend([turn(undefined)]), {});
+    assert.deepEqual(
+      OrchestratorMcpService.taskSpend([
+        turn({ ...common, usageStatus: "complete", inputTokens: 1_000, outputTokens: 200 }),
+        turn({
+          ...common,
+          usageStatus: "partial",
+          outputTokens: 50,
+          otherUsage: { inputTokens: 300, outputTokens: 30 },
+        }),
+        turn({
+          ...common,
+          usageStatus: "complete",
+          inputTokens: 9,
+          outputTokens: 9,
+          localCommand: true,
+        }),
+        turn(undefined),
+      ]),
+      { spent: { turns: 2, inputTokens: 1_300, outputTokens: 280 } },
+    );
+  });
+
   it("reports machine pressure only for the run actually held by the guard", () => {
     const thread = ThreadId.make("thread:held");
     const heldRun = RunId.make("run:held");
@@ -3287,6 +3314,131 @@ describe("OrchestratorMcpService provider resolution", () => {
           }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(layerDependencies))));
         }
       }),
+  );
+
+  it.effect.each([
+    {
+      name: "used-up model",
+      window: "gpt-5.4",
+      resetsAt: "2026-12-13T08:00:00.000Z",
+      refused: true,
+    },
+    { name: "used-up quota, reset unknown", window: "gpt-5.4", resetsAt: undefined, refused: true },
+    { name: "another model's quota", window: "gpt-5.5", resetsAt: undefined, refused: false },
+    {
+      name: "quota already reset",
+      window: "gpt-5.4",
+      resetsAt: "1969-12-31T00:00:00.000Z",
+      refused: false,
+    },
+    { name: "signed out", window: null, resetsAt: undefined, refused: true },
+    {
+      name: "quota back after a fresh probe",
+      window: "gpt-5.4",
+      resetsAt: undefined,
+      refused: false,
+    },
+  ] as const)("starts no helper on a $name until a fresh probe says otherwise", (scenario) =>
+    Effect.gen(function* () {
+      const dispatched = yield* Ref.make(0);
+      const refreshed = yield* Ref.make(0);
+      const healthy = providerSnapshot({
+        instanceId: codexInstanceId,
+        driver: ProviderDriverKind.make("codex"),
+        model: "gpt-5.4",
+      });
+      const unready: ServerProvider =
+        scenario.window === null
+          ? { ...healthy, status: "error", auth: { status: "unauthenticated" } }
+          : {
+              ...healthy,
+              usageLimits: {
+                checkedAt: "2026-12-11T00:00:00.000Z",
+                windows: [
+                  {
+                    id: `quota-model:${scenario.window}`,
+                    kind: "other",
+                    label: scenario.window,
+                    modelIds: [scenario.window],
+                    usedPercent: 100,
+                    ...(scenario.resetsAt === undefined ? {} : { resetsAt: scenario.resetsAt }),
+                  },
+                ],
+              },
+            };
+      const task = {
+        id: taskId,
+        threadId: parentThreadId,
+        runId: parentRunId,
+        parentNodeId,
+        origin: "app_owned",
+        providerInstanceId: codexInstanceId,
+        driver: "codex",
+        childThreadId,
+        model: "gpt-5.4",
+        status: "running",
+        result: null,
+      };
+      const dependencies = Layer.mergeAll(
+        NodeServices.layer,
+        NodeCrypto.layer,
+        Layer.mock(ThreadManagementService.ThreadManagementService)({
+          hasReceipt: () => Effect.succeed(false),
+          assertProviderInstanceEnabled: () => Effect.void,
+          isProviderInstanceEnabledForProject: () => Effect.succeed(true),
+          getThreadRecords: (threadId) =>
+            Ref.get(dispatched).pipe(
+              Effect.map((count) =>
+                threadId === parentThreadId
+                  ? parentProjection(count === 0 ? [] : [task])
+                  : childProjection,
+              ),
+            ),
+          dispatch: () =>
+            Ref.update(dispatched, (count) => count + 1).pipe(
+              Effect.as({
+                sequence: 1,
+                storedEvents: [{ event: { type: "subagent.updated", payload: task } }],
+              } as never),
+            ),
+        }),
+        ServerSettings.layerTest(),
+        Layer.mock(ProviderRegistry.ProviderRegistry)({
+          getProviders: Effect.succeed([unready]),
+          refreshInstance: () =>
+            Ref.update(refreshed, (count) => count + 1).pipe(
+              Effect.as([scenario.name === "quota back after a fresh probe" ? healthy : unready]),
+            ),
+        }),
+        adapterRegistryLayer([codexInstanceId]),
+        Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone }),
+        Layer.mock(SecretRequests.SecretRequests)({}),
+        Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+        Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
+      );
+      yield* Effect.gen(function* () {
+        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        const result = yield* service
+          .delegateTask(scope, { task: "Review the change.", mode: "async" })
+          .pipe(Effect.result);
+        if (scenario.refused) {
+          assert.isTrue(Result.isFailure(result), "a helper started on an unusable provider");
+          if (Result.isFailure(result)) {
+            assert.equal(result.failure.code, "provider_unavailable");
+            if (scenario.window === null)
+              assert.include(result.failure.message, "not authenticated");
+            else assert.include(result.failure.message, "used up");
+            if (scenario.resetsAt !== undefined)
+              assert.include(result.failure.message, scenario.resetsAt);
+          }
+          assert.equal(yield* Ref.get(dispatched), 0);
+          assert.equal(yield* Ref.get(refreshed), 1, "refused without a fresh probe");
+        } else {
+          assert.isTrue(Result.isSuccess(result), scenario.name);
+          assert.equal(yield* Ref.get(dispatched), 1);
+        }
+      }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(dependencies))));
+    }),
   );
 
   describe("scheduled tasks at modes above the caller's", () => {

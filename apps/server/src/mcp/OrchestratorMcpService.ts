@@ -154,6 +154,7 @@ import { WITHHELD, withoutWebhookUrlToken } from "../scheduledTasks/webhookUrlTo
 import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
 import * as RemoteDelegation from "../peer/RemoteDelegation.ts";
+import { exhaustedUsageWindow } from "@t3tools/shared/usageLimits";
 
 // Return recoverable handles before common MCP client timeouts expire.
 const DEFAULT_WAIT_TIMEOUT_MS = 30_000;
@@ -547,6 +548,23 @@ function providerConstraints(
   return constraints;
 }
 
+/** A helper started on a signed-out provider or a used-up model fails only once it runs. */
+export function helperStartRefusal(
+  provider: ServerProvider,
+  model: string,
+  now: number,
+): string | undefined {
+  const name = provider.displayName ?? provider.instanceId;
+  if (provider.auth.status === "unauthenticated") {
+    return `${name} is signed out on this machine. ${provider.message ?? "Sign in again, then retry."}`;
+  }
+  const window = exhaustedUsageWindow(provider, now, model);
+  if (window === undefined) return undefined;
+  return window.resetsAt === undefined
+    ? `${name} has used up its ${window.label} limit for ${model}. Pick another provider or model.`
+    : `${name} has used up its ${window.label} limit for ${model} until ${window.resetsAt}. Pick another provider or model, or start this after then.`;
+}
+
 /** Older persisted selections or providers without descriptors can still hold options a model does not declare. */
 function knownOptions(
   options: ReadonlyArray<ProviderOptionSelection> | undefined,
@@ -683,6 +701,23 @@ function isTerminalTaskStatus(
     status === "interrupted" ||
     status === "folded"
   );
+}
+
+/** What a helper cost, from the token counts its provider reported per turn. */
+export function taskSpend(
+  providerTurns: OrchestrationV2ThreadProjection["providerTurns"],
+): Pick<OrchestratorMcpDelegateTaskResult, "spent"> {
+  let turns = 0;
+  let inputTokens = 0;
+  let outputTokens = 0;
+  for (const turn of providerTurns) {
+    const usage = turn.turnTokenUsage;
+    if (usage === undefined || usage.localCommand === true) continue;
+    turns += 1;
+    inputTokens += (usage.inputTokens ?? 0) + (usage.otherUsage?.inputTokens ?? 0);
+    outputTokens += (usage.outputTokens ?? 0) + (usage.otherUsage?.outputTokens ?? 0);
+  }
+  return turns === 0 ? {} : { spent: { turns, inputTokens, outputTokens } };
 }
 
 function endsTaskWait(result: OrchestratorMcpDelegateTaskResult): boolean {
@@ -1850,8 +1885,8 @@ const make = Effect.gen(function* () {
     readonly providers: ReadonlyArray<ServerProvider>;
     /** Receipt replays bypass current settings because they start no work. Dispatch must reuse the checked command ID. */
     readonly skipProjectEnablementFilter?: boolean;
-    /** A retry replays its accepted command; refusing it here would lose that replay. */
-    readonly skipAgentModeRefusal?: boolean;
+    /** A retry replays its accepted command; refusing its mode or quota here would lose that replay. */
+    readonly replaysAcceptedCommand?: boolean;
   }): Effect.fn.Return<ResolvedTarget, OrchestratorMcpFailure> {
     const requestedInstanceId = input.target?.providerInstanceId;
     const requestedDriver = input.target?.driverKind;
@@ -1943,6 +1978,11 @@ const make = Effect.gen(function* () {
         `Provider ${instanceId} has no model available for inheritance.`,
       );
     }
+    const refusal =
+      input.replaysAcceptedCommand === true
+        ? undefined
+        : helperStartRefusal(provider, model, yield* Clock.currentTimeMillis);
+    if (refusal !== undefined) return yield* failure("provider_unavailable", refusal);
     const optionCatalogModel =
       requestedModel === undefined
         ? undefined
@@ -1958,7 +1998,7 @@ const make = Effect.gen(function* () {
       input.target?.options,
       optionCatalogModel,
     );
-    if (input.skipAgentModeRefusal !== true) {
+    if (input.replaysAcceptedCommand !== true) {
       yield* refuseAgentModePick({
         callerRuntimeMode: input.parent.thread.runtimeMode,
         picked: requestedOptions,
@@ -2242,6 +2282,7 @@ const make = Effect.gen(function* () {
       ...(task.childThreadId === null
         ? {}
         : yield* machineBusyFor(task.childThreadId, childRun?.id ?? null, status)),
+      ...taskSpend(childControls.providerTurns),
     } satisfies OrchestratorMcpDelegateTaskResult;
     const response: OrchestratorMcpDelegateTaskResult =
       endsTaskWait(result) || task.completionDelivery?.state === "disposed"
@@ -3036,6 +3077,11 @@ const make = Effect.gen(function* () {
       );
       const inherited = parent?.thread.modelSelection;
       const searchTerms = input.search?.toLowerCase().split(/\s+/).filter(Boolean) ?? [];
+      const now = yield* Clock.currentTimeMillis;
+      const outOfQuota = (provider: ServerProvider, model: string) => {
+        const window = exhaustedUsageWindow(provider, now, model);
+        return window === undefined ? {} : { outOfQuotaUntil: window.resetsAt ?? null };
+      };
       return {
         parentThreadId: parent?.thread.id ?? null,
         inheritedProviderInstanceId: inherited?.instanceId ?? null,
@@ -3090,6 +3136,7 @@ const make = Effect.gen(function* () {
                   : { label: model.name }),
                 ...(options.length === 0 ? {} : { options: options.map(capabilityModelOption) }),
                 ...(isFavorite(model) ? { favorite: true as const } : {}),
+                ...outOfQuota(provider, model.slug),
               };
             }),
             ...(omitted === 0 ? {} : { omittedModels: omitted }),
@@ -3170,7 +3217,7 @@ const make = Effect.gen(function* () {
         providers,
         cwd: yield* parentWorkspaceCwd(parent),
         skipProjectEnablementFilter: isRetryOfAcceptedDelegation,
-        skipAgentModeRefusal: isRetryOfAcceptedDelegation,
+        replaysAcceptedCommand: isRetryOfAcceptedDelegation,
       });
       const runtimeMode = yield* resolveRuntimeMode(
         parent.thread.runtimeMode,
@@ -3598,7 +3645,7 @@ const make = Effect.gen(function* () {
                 providers,
                 cwd,
                 skipProjectEnablementFilter: isRetryOfAcceptedCreation,
-                skipAgentModeRefusal: isRetryOfAcceptedCreation,
+                replaysAcceptedCommand: isRetryOfAcceptedCreation,
               });
               const runtimeMode = yield* resolveRuntimeMode(
                 parent.thread.runtimeMode,

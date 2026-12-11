@@ -469,6 +469,35 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
             message:
               "Pass modelSelection: the project has no default model. orchestrator_capabilities lists providers and models.",
           });
+        const startsWork = Boolean(input.message?.trim()) || attachments.length > 0;
+        if (!replaying && startsWork) {
+          const registry = yield* ProviderRegistry.ProviderRegistry;
+          const refusalIn = (providers: ReadonlyArray<ServerProvider>) =>
+            DateTime.now.pipe(
+              Effect.map((now) => {
+                const provider = providers.find(
+                  (candidate) => candidate.instanceId === modelSelection.instanceId,
+                );
+                return provider === undefined
+                  ? undefined
+                  : OrchestrationMcp.helperStartRefusal(
+                      provider,
+                      modelSelection.model,
+                      DateTime.toEpochMillis(now),
+                    );
+              }),
+            );
+          // A fresh probe may show the sign-in or quota came back.
+          const refusal =
+            (yield* refusalIn(yield* registry.getProviders)) === undefined
+              ? undefined
+              : yield* refusalIn(yield* registry.refreshInstance(modelSelection.instanceId));
+          if (refusal !== undefined)
+            return yield* new OrchestratorMcpFailure({
+              code: "provider_unavailable",
+              message: `${refusal} No thread was created.`,
+            });
+        }
         let startedRuntimeMode =
           projectDefaults !== undefined && input.runtimeMode === undefined
             ? yield* resolveRuntimeMode(runtimeMode, projectDefaults.defaultRuntimeMode).pipe(

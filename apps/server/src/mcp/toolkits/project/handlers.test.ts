@@ -62,6 +62,8 @@ const clientLaunchHarness = (input: {
   readonly refusedByCeiling?: true;
   /** A thread making the call, instead of a client. */
   readonly callerThread?: OrchestrationV2ThreadShell;
+  /** What a fresh probe of a provider reports; defaults to `providers`. */
+  readonly refreshedProviders?: ReadonlyArray<ServerProvider>;
 }) => {
   const projectId = ProjectId.make("project:client-target");
   const modelSelection = {
@@ -76,6 +78,7 @@ const clientLaunchHarness = (input: {
     Layer.mock(ProviderRegistry.ProviderRegistry)({
       getProviders: Effect.succeed(input.providers ?? []),
       refreshWorkspaceSnapshot: () => Effect.succeed(input.providers ?? []),
+      refreshInstance: () => Effect.succeed(input.refreshedProviders ?? input.providers ?? []),
     }),
     ServerSettings.layerTest({
       fallbackModelSelection: input.fallbackModel ?? null,
@@ -527,6 +530,96 @@ it.effect("a launch with a model its provider does not advertise creates no thre
       modelSelection: { instanceId: "codex", model: "folder-local" },
     });
     expect(launched).toHaveLength(2);
+  }),
+);
+
+it.effect("a launch that starts work refuses a signed-out or used-up provider", () =>
+  Effect.gen(function* () {
+    const ready: ServerProvider = {
+      instanceId: ProviderInstanceId.make("claudeAgent"),
+      driver: ProviderDriverKind.make("claudeAgent"),
+      enabled: true,
+      installed: true,
+      status: "ready",
+      version: null,
+      auth: { status: "authenticated" },
+      checkedAt: "2026-01-01T00:00:00Z",
+      models: [{ slug: "claude-opus", name: "Opus", isCustom: false, capabilities: null }],
+      slashCommands: [],
+      skills: [],
+    };
+    const signedOut: ServerProvider = {
+      ...ready,
+      status: "error",
+      auth: { status: "unauthenticated" },
+      message: "Claude could not authenticate. Run `claude auth login` on this machine.",
+    };
+    const usedUp: ServerProvider = {
+      ...ready,
+      usageLimits: {
+        checkedAt: "2026-01-01T00:00:00Z",
+        windows: [
+          {
+            id: "weekly",
+            kind: "weekly",
+            label: "Weekly",
+            usedPercent: 100,
+            resetsAt: "2999-01-01T00:00:00.000Z",
+          },
+        ],
+      },
+    };
+    const launchWith = (
+      providers: ReadonlyArray<ServerProvider>,
+      message: string | undefined,
+      refreshedProviders?: ReadonlyArray<ServerProvider>,
+    ) =>
+      Effect.gen(function* () {
+        const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
+        const { projectId, modelSelection, dependencies } = clientLaunchHarness({
+          runtimeModeCeiling: "auto",
+          launched,
+          providers,
+          ...(refreshedProviders === undefined ? {} : { refreshedProviders }),
+        });
+        const toolkit = yield* ProjectToolkit.pipe(
+          Effect.provide(
+            McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer).pipe(
+              Layer.provide(dependencies),
+            ),
+          ),
+        );
+        const result = yield* toolkit
+          .handle("t3_thread_launch", {
+            title: "Helper",
+            projectId,
+            modelSelection,
+            ...(message === undefined ? {} : { message }),
+          })
+          .pipe(
+            Stream.unwrap,
+            Stream.runCollect,
+            Effect.map((items) => items.at(-1)?.result),
+            Effect.provide(dependencies),
+          );
+        return { result, launched: launched.length };
+      });
+
+    const refusedSignIn = yield* launchWith([signedOut], "Review the diff.");
+    expect(refusedSignIn.launched).toBe(0);
+    expect(refusedSignIn.result).toMatchObject({
+      code: "provider_unavailable",
+      message: expect.stringContaining("claude auth login"),
+    });
+    const refusedQuota = yield* launchWith([usedUp], "Review the diff.");
+    expect(refusedQuota.launched).toBe(0);
+    expect(refusedQuota.result).toMatchObject({
+      code: "provider_unavailable",
+      message: expect.stringContaining("until 2999-01-01T00:00:00.000Z"),
+    });
+    // A thread with no message starts no work, so nothing can fail mid-task.
+    expect((yield* launchWith([signedOut], undefined)).launched).toBe(1);
+    expect((yield* launchWith([signedOut], "Review the diff.", [ready])).launched).toBe(1);
   }),
 );
 
