@@ -1,3 +1,6 @@
+// @effect-diagnostics nodeBuiltinImport:off -- reads the store file's identity to count writes.
+import * as NodeFS from "node:fs";
+
 import { describe, expect, it } from "@effect/vitest";
 import {
   emptyTessEntityPortableState,
@@ -550,6 +553,24 @@ describe("TessEntityService", () => {
         expect(
           (yield* imac.service.listHosts).find((host) => host.hostId === "vps")?.reachable,
         ).toBe(false);
+      }),
+    ),
+  );
+
+  it.effect("ten idle heartbeats with unreachable peers leave the store file untouched", () =>
+    withCluster((cluster) =>
+      Effect.gen(function* () {
+        const imac = cluster.byId("imac");
+        yield* activateImac(cluster);
+        // The first beats replicate the initial state and report its version.
+        yield* imac.service.heartbeatNow;
+        yield* imac.service.heartbeatNow;
+        cluster.network.blocked.add("vps");
+        cluster.network.blocked.add("dell");
+        const storePath = `${imac.stateDir}/tess/entity/entity-store.json`;
+        const before = NodeFS.statSync(storePath).ino;
+        for (let beat = 0; beat < 10; beat++) yield* imac.service.heartbeatNow;
+        expect(NodeFS.statSync(storePath).ino).toBe(before);
       }),
     ),
   );
