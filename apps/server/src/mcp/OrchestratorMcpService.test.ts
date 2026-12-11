@@ -3604,6 +3604,155 @@ describe("OrchestratorMcpService provider resolution", () => {
     }),
   );
 
+  it.effect.each([
+    { name: "on this machine when it offers one", localClaude: true, dellClaude: false },
+    { name: "on a linked machine when this one has none", localClaude: false, dellClaude: true },
+    {
+      name: "nowhere, and says why, when no machine has one",
+      localClaude: false,
+      dellClaude: false,
+    },
+  ] as const)("a review with no model named runs on another model family $name", (scenario) =>
+    Effect.gen(function* () {
+      const delegated: Array<unknown> = [];
+      const dispatched: Array<unknown> = [];
+      const claudeInstanceId = ProviderInstanceId.make("claudeAgent");
+      const codex = providerSnapshot({
+        instanceId: codexInstanceId,
+        driver: ProviderDriverKind.make("codex"),
+        model: "gpt-5.4",
+      });
+      const claude = providerSnapshot({
+        instanceId: claudeInstanceId,
+        driver: ProviderDriverKind.make("claudeAgent"),
+        model: "claude-sonnet-4-6",
+      });
+      const local = scenario.localClaude ? [codex, claude] : [codex];
+      const dell = EnvironmentId.make("env-dell");
+      const remoteTask = {
+        id: taskId,
+        threadId: parentThreadId,
+        runId: parentRunId,
+        parentNodeId,
+        origin: "app_owned",
+        providerInstanceId: codexInstanceId,
+        driver: "remote",
+        childThreadId: null,
+        remoteChild: { environmentId: dell, threadId: childThreadId, label: "Dell", title: "Task" },
+        model: "claude-sonnet-4-6",
+        status: "running",
+        result: null,
+      };
+      const dependencies = Layer.mergeAll(
+        NodeServices.layer,
+        NodeCrypto.layer,
+        Layer.mock(ThreadManagementService.ThreadManagementService)({
+          hasReceipt: () => Effect.succeed(false),
+          assertProviderInstanceEnabled: () => Effect.void,
+          isProviderInstanceEnabledForProject: () => Effect.succeed(true),
+          getThreadRecords: (threadId) =>
+            Effect.succeed(
+              threadId === parentThreadId
+                ? parentProjection(delegated.length === 0 ? [] : [remoteTask])
+                : childProjection,
+            ),
+          dispatch: (command) => {
+            dispatched.push(command);
+            return Effect.succeed({ storedEvents: [] } as never);
+          },
+        }),
+        ServerSettings.layerTest({}),
+        providerRegistryLayer(local),
+        adapterRegistryLayer(local.map((provider) => provider.instanceId)),
+        Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone }),
+        Layer.mock(SecretRequests.SecretRequests)({}),
+        Layer.mock(RemoteDelegation.RemoteDelegation)({
+          linkedMachines: () =>
+            Effect.succeed([
+              {
+                environmentId: dell,
+                label: "Dell",
+                helpersHere: "always",
+                runningHelpers: 0,
+                maxHelpers: null,
+                load: "calm",
+                providers: [
+                  {
+                    providerInstanceId: ProviderInstanceId.make("codex-dell"),
+                    driverKind: ProviderDriverKind.make("codex"),
+                    displayName: "Codex",
+                    models: [{ id: "gpt-5.4" }],
+                    canRunChildTask: true,
+                    canRunCrossProviderChildTask: true,
+                    constraints: [],
+                  },
+                  ...(scenario.dellClaude
+                    ? [
+                        {
+                          providerInstanceId: ProviderInstanceId.make("claude-dell"),
+                          driverKind: ProviderDriverKind.make("claudeAgent"),
+                          displayName: "Claude",
+                          models: [{ id: "claude-sonnet-4-6" }],
+                          canRunChildTask: true,
+                          canRunCrossProviderChildTask: true,
+                          constraints: [],
+                        },
+                      ]
+                    : []),
+                ],
+              },
+            ]),
+          delegate: (_scope, input) => {
+            delegated.push(input.target);
+            return Effect.succeed({ taskId });
+          },
+          runStatus: () => Effect.succeed(null),
+        }),
+        Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
+      );
+      yield* Effect.gen(function* () {
+        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        const result = yield* service
+          .delegateTask(scope, { task: "Review the change.", role: "review", mode: "async" })
+          .pipe(Effect.result);
+        if (scenario.localClaude) {
+          assert.deepEqual(
+            dispatched.map((command) => (command as { modelSelection: unknown }).modelSelection),
+            [{ instanceId: claudeInstanceId, model: "claude-sonnet-4-6" }],
+          );
+          assert.deepEqual(delegated, []);
+        } else if (scenario.dellClaude) {
+          assert.deepEqual(dispatched, []);
+          assert.deepEqual(delegated, [
+            {
+              environmentId: dell,
+              driverKind: "claudeAgent",
+              providerInstanceId: "claude-dell",
+              model: "claude-sonnet-4-6",
+            },
+          ]);
+          assert.isTrue(Result.isSuccess(result));
+          if (Result.isSuccess(result)) {
+            assert.equal(
+              result.success.placement,
+              "Reviewer claude-sonnet-4-6, another model family than gpt-5.4. Runs on Dell.",
+            );
+          }
+        } else {
+          assert.deepEqual([...dispatched, ...delegated], []);
+          assert.isTrue(Result.isFailure(result));
+          if (Result.isFailure(result)) {
+            assert.equal(result.failure.code, "provider_unavailable");
+            assert.include(
+              result.failure.message,
+              "another model family than the author's gpt-5.4",
+            );
+          }
+        }
+      }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(dependencies))));
+    }),
+  );
+
   describe("scheduled tasks at modes above the caller's", () => {
     const projectId = ProjectId.make("project:scheduled");
     const boundThreadId = ThreadId.make("thread:scheduled-bound");

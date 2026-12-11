@@ -3,6 +3,7 @@ import {
   DEFAULT_LOAD_GUARD_SETTINGS,
   ProviderDriverKind,
   ProviderInstanceId,
+  type EnvironmentId,
   type RunId,
   type LoadGuardState,
   idleCompactionOf,
@@ -130,11 +131,13 @@ import { userFacingDispatchErrorMessage } from "../orchestration-v2/UserFacingEr
 import * as ProjectService from "../project/ProjectService.ts";
 import { type ProviderBlock, ProviderBlocks } from "../provider/ProviderBlocks.ts";
 import {
+  type Placement,
   placeHelper,
   placementMachine,
   placementNote,
   unreachableMachine,
 } from "./helperPlacement.ts";
+import { reviewerChoices } from "./modelFamily.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -1915,10 +1918,7 @@ const make = Effect.gen(function* () {
     if (driverKind === undefined) return undefined;
     const linked = yield* remoteDelegation.linkedMachines(scope);
     if (linked.length === 0) return undefined;
-    const here = yield* service.capabilities(callerScope, {}).pipe(
-      Effect.map((capabilities) => placementMachine(null, "this machine", capabilities)),
-      Effect.orElseSucceed(() => unreachableMachine(null, "this machine", "unreadable")),
-    );
+    const here = yield* hereMachine(callerScope);
     const placed = placeHelper({
       named: undefined,
       choices: [{ driverKind, model: selection.model }],
@@ -1932,6 +1932,22 @@ const make = Effect.gen(function* () {
     }
     const environmentId = placed.machine.environmentId;
     if (environmentId === null) return undefined;
+    return yield* startOnLinkedMachine(scope, input, placed, environmentId, placementNote(placed));
+  });
+
+  const hereMachine = (callerScope: McpInvocationScope) =>
+    service.capabilities(callerScope, {}).pipe(
+      Effect.map((capabilities) => placementMachine(null, "this machine", capabilities)),
+      Effect.orElseSucceed(() => unreachableMachine(null, "this machine", "unreadable")),
+    );
+
+  const startOnLinkedMachine = Effect.fn("OrchestratorMcpService.startOnLinkedMachine")(function* (
+    scope: McpThreadInvocationScope,
+    input: OrchestratorMcpDelegateTaskInput,
+    placed: Extract<Placement, { readonly type: "start" }>,
+    environmentId: EnvironmentId,
+    placement: string,
+  ) {
     const { taskId } = yield* remoteDelegation.delegate(scope, {
       ...input,
       ...(input.title === undefined ? {} : { title: firstLineTitle(input.title) ?? input.title }),
@@ -1947,7 +1963,67 @@ const make = Effect.gen(function* () {
       input.mode === "wait"
         ? yield* awaitTask(scope, taskId, taskId, input.timeoutMs)
         : yield* readTask(scope, taskId, false, true);
-    return { ...result, placement: placementNote(placed) };
+    return { ...result, placement };
+  });
+
+  /**
+   * A review with no model named runs on a model of another family than the author's, placed
+   * like any helper. Undefined means it was not asked for; `here` means start it on this machine.
+   */
+  const pickReviewer = Effect.fn("OrchestratorMcpService.pickReviewer")(function* (
+    callerScope: McpInvocationScope,
+    scope: McpThreadInvocationScope,
+    parent: { readonly thread: { readonly modelSelection: ModelSelection } },
+    input: OrchestratorMcpDelegateTaskInput,
+  ) {
+    if (
+      input.role !== "review" ||
+      input.target?.driverKind !== undefined ||
+      input.target?.providerInstanceId !== undefined ||
+      input.target?.model !== undefined
+    ) {
+      return undefined;
+    }
+    const linked =
+      input.isolation === "worktree" ? [] : yield* remoteDelegation.linkedMachines(scope);
+    const machines = [yield* hereMachine(callerScope), ...linked];
+    const author = parent.thread.modelSelection.model;
+    const choices = reviewerChoices(author, machines);
+    if (choices.length === 0) {
+      return yield* failure(
+        "provider_unavailable",
+        `No machine offers a reviewer from another model family than the author's ${author}. Name target.model to pick one.`,
+      );
+    }
+    // With no linked machine, delegating from here is the owner's ask to use this one.
+    const placed = placeHelper({
+      named: linked.length === 0 ? null : undefined,
+      choices,
+      machines,
+    });
+    if (placed.type === "refuse") {
+      return yield* failure(
+        "provider_unavailable",
+        `No reviewer from another model family than ${author} can start. ${placed.reason}`,
+      );
+    }
+    const note = `Reviewer ${placed.choice.model}, another model family than ${author}. ${placementNote(placed)}`;
+    const environmentId = placed.machine.environmentId;
+    if (environmentId !== null) {
+      return {
+        type: "started" as const,
+        result: yield* startOnLinkedMachine(scope, input, placed, environmentId, note),
+      };
+    }
+    return {
+      type: "here" as const,
+      note,
+      target: {
+        ...input.target,
+        providerInstanceId: ProviderInstanceId.make(placed.providerInstanceId),
+        model: placed.choice.model,
+      },
+    };
   });
 
   const resolveTargetRechecking = (
@@ -3334,16 +3410,24 @@ const make = Effect.gen(function* () {
         operation: "delegate-task",
       });
       const isRetryOfAcceptedDelegation = yield* threadManagement.hasReceipt(commandId);
+      const reviewer = isRetryOfAcceptedDelegation
+        ? undefined
+        : yield* pickReviewer(callerScope, scope, parent, input);
+      if (reviewer?.type === "started") return reviewer.result;
       const resolved = yield* resolveTargetRechecking({
         parent,
-        target: input.target,
+        target: reviewer?.target ?? input.target,
         providers,
         cwd: yield* parentWorkspaceCwd(parent),
         skipProjectEnablementFilter: isRetryOfAcceptedDelegation,
         replaysAcceptedCommand: isRetryOfAcceptedDelegation,
       }).pipe(Effect.result);
       // A retry keeps the machine it was accepted on; a worktree only exists here.
-      if (!isRetryOfAcceptedDelegation && input.isolation !== "worktree") {
+      if (
+        !isRetryOfAcceptedDelegation &&
+        input.isolation !== "worktree" &&
+        reviewer === undefined
+      ) {
         const elsewhere = yield* placeElsewhere(callerScope, scope, parent, input, resolved);
         if (elsewhere !== undefined) return elsewhere;
       }
@@ -3431,7 +3515,7 @@ const make = Effect.gen(function* () {
       const parentNodeId = parentRun.rootNodeId;
       // The command commits the child's preparing run, which only this call
       // prepares, so a caller that goes away must not stop it in between.
-      return yield* Effect.uninterruptibleMask((restore) =>
+      const started = yield* Effect.uninterruptibleMask((restore) =>
         Effect.gen(function* () {
           // ThreadManagementService.dispatch is the chokepoint for this command
           // type's own enablement check, using the same command id and its
@@ -3499,6 +3583,7 @@ const make = Effect.gen(function* () {
             : restore(readTask(scope, taskId, false, true));
         }),
       );
+      return reviewer === undefined ? started : { ...started, placement: reviewer.note };
     }),
     taskStatus: Effect.fn("OrchestratorMcpService.taskStatus")(function* (callerScope, taskId) {
       const scope = yield* requireThreadScope(callerScope, "task_status");
