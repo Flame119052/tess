@@ -32,15 +32,20 @@ import * as BackgroundPolicy from "./background/BackgroundPolicy.ts";
 import * as HostPowerMonitor from "./background/HostPowerMonitor.ts";
 import * as KeepAwake from "./background/KeepAwake.ts";
 import * as ServerConfig from "./config.ts";
+<<<<<<< HEAD
 import { removeConnectState, stopOrphanedRelayClients } from "./connectCleanup.ts";
+=======
+import packageJson from "../package.json" with { type: "json" };
+>>>>>>> d32cf83a4d97e70252a30e8b0961bb78d2ae2159
 import { withRootRequestSpans, withUntracedRequests } from "./http.ts";
 import * as ServerHttp from "./http.ts";
 import {
+  exemptLongUploadsFromRequestTimeout,
   guardHttpResponseWriteErrors,
   keepIdleConnections,
   rejectRequestsUntilServing,
 } from "./httpResponseErrorGuard.ts";
-import { resolveLauncherPath } from "./cloud/pinnedRuntime.ts";
+import { pointServicePathAtRuntime, resolveLauncherPath } from "./cloud/pinnedRuntime.ts";
 import { fixPath } from "./os-jank.ts";
 import * as Ws from "./ws.ts";
 import * as AgentScopeLive from "./process/agentScope.ts";
@@ -51,6 +56,9 @@ import * as SpawnWorker from "./process/SpawnWorker.ts";
 import * as NodePtyAdapter from "./terminal/NodePtyAdapter.ts";
 import * as PullRequestHttp from "./pullRequest/http.ts";
 import * as SpeechModelStore from "./speech/SpeechModelStore.ts";
+import * as LocalSpeechSynthesis from "./speech/LocalSpeechSynthesis.ts";
+import * as MathSpeech from "./speech/MathSpeech.ts";
+import * as SpeechAligner from "./speech/SpeechAligner.ts";
 import * as SpeechService from "./speech/SpeechService.ts";
 import * as TtsModelStore from "./speech/TtsModelStore.ts";
 import * as TessVoiceSidecar from "./speech/TessVoiceSidecar.ts";
@@ -61,7 +69,9 @@ import * as WakeWordService from "./speech/WakeWordService.ts";
 import * as VoiceProfileService from "./speech/VoiceProfileService.ts";
 import * as CloudSpeech from "./speech/CloudSpeech.ts";
 import { speechHttpApiLayer } from "./speech/http.ts";
+import * as OpenRouterSignIn from "./speech/OpenRouterSignIn.ts";
 import { speechStreamRouteLayer } from "./speech/stream.ts";
+<<<<<<< HEAD
 import { wakeWordStreamRouteLayer } from "./speech/wakeStream.ts";
 import { ttsEventsRouteLayer } from "./speech/ttsEvents.ts";
 import { voiceProfileEventsRouteLayer } from "./speech/voiceProfileEvents.ts";
@@ -123,6 +133,9 @@ import * as TessEntityAuthService from "./tess/entity/TessEntityAuthService.ts";
 import * as TessEntityRuntime from "./tess/entity/TessEntityRuntime.ts";
 import * as TessEntityStateProvider from "./tess/entity/TessEntityStateProvider.ts";
 import * as TessEntityTransport from "./tess/entity/TessEntityTransport.ts";
+=======
+import * as SpeechSynthesisStreams from "./speech/synthesisStreams.ts";
+>>>>>>> d32cf83a4d97e70252a30e8b0961bb78d2ae2159
 import * as PullRequestProviderRegistry from "./pullRequest/PullRequestProviderRegistry.ts";
 import * as PullRequestService from "./pullRequest/PullRequestService.ts";
 import * as IssueService from "./issue/IssueService.ts";
@@ -151,7 +164,7 @@ import * as NativeChildWorkQuery from "./orchestration-v2/NativeChildWorkQuery.t
 import * as CheckpointStore from "./checkpointing/CheckpointStore.ts";
 import * as SourceControlBuiltInDrivers from "./sourceControl/builtInDrivers.ts";
 import * as SourceControlSignIn from "./sourceControl/SourceControlSignIn.ts";
-import { BUILT_IN_SOURCE_CONTROL_DRIVER_LIST } from "./sourceControl/sourceControlDefinitions.ts";
+import { sourceControlDefinitions } from "./sourceControl/sourceControlDefinitions.ts";
 import * as TextGeneration from "./textGeneration/TextGeneration.ts";
 import * as SecretCheck from "./secrets/SecretCheck.ts";
 import * as SecretResolver from "./secrets/SecretResolver.ts";
@@ -205,6 +218,7 @@ import * as ProjectEnrichmentService from "./project/ProjectEnrichmentService.ts
 import * as NativeAppIconResolver from "./assets/NativeAppIconResolver.ts";
 import * as AntigravityInstallation from "./provider/AntigravityInstallation.ts";
 import * as ProviderInstallation from "./provider/providerInstallation.ts";
+import * as VendorCliInstallation from "./provider/VendorCliInstallation.ts";
 import * as CodexInstallation from "./provider/CodexInstallation.ts";
 import * as ProviderInstallationGate from "./provider/ProviderInstallationGate.ts";
 import * as ProviderInstanceRegistry from "./provider/ProviderInstanceRegistry.ts";
@@ -258,6 +272,26 @@ import * as McpOAuthHttp from "./auth/mcpOAuthHttp.ts";
 import * as EnvironmentAuth from "./auth/EnvironmentAuth.ts";
 import * as EnvironmentAuthPolicy from "./auth/EnvironmentAuthPolicy.ts";
 import * as LinkThreadHttp from "./peer/linkThreadHttp.ts";
+<<<<<<< HEAD
+=======
+import * as CloudLink from "./cloud/CloudLink.ts";
+import * as HostEnrollment from "./cloud/HostEnrollment.ts";
+import * as ConnectReachability from "./cloud/ConnectReachability.ts";
+import { pendingServiceUpdateExists } from "./cloud/updateHandoff.ts";
+import * as RelayTracing from "./cloud/relayTracing.ts";
+import * as CloudManagedEndpointRuntime from "./cloud/ManagedEndpointRuntime.ts";
+import * as RelayClientLedger from "./cloud/RelayClientLedger.ts";
+import {
+  MANAGED_TUNNEL_FIRST_REGISTRATION_JITTER,
+  makeManagedTunnelRecovery,
+  managedTunnelStartupAction,
+  retryDesiredLinkReconcile,
+  retryManagedTunnelRegistration,
+  watchManagedTunnelOrigin,
+} from "./cloud/managedTunnelStartup.ts";
+import * as CloudCliTokenManager from "./cloud/CliTokenManager.ts";
+import * as CloudCliState from "./cloud/CliState.ts";
+>>>>>>> d32cf83a4d97e70252a30e8b0961bb78d2ae2159
 import * as ServerSelfUpdate from "./cloud/selfUpdate.ts";
 import * as DesktopAppUpdate from "./desktopUpdate/DesktopAppUpdate.ts";
 import * as ServiceLauncherClient from "./cloud/serviceLauncherClient.ts";
@@ -297,6 +331,7 @@ import { closeNonPrivateNetworkConnections, loopbackUrlHostForAddress } from "./
 import * as OrchestrationHttp from "./orchestration-v2/http.ts";
 import * as ProjectHttp from "./project/http.ts";
 import * as NetService from "@t3tools/shared/Net";
+<<<<<<< HEAD
 import {
   disableTailscaleServe,
   ensureTailscaleServe,
@@ -304,6 +339,10 @@ import {
   readTailscaleServeRoutesTo,
   readTailscaleStatus,
 } from "@t3tools/tailscale";
+=======
+import * as RelayClient from "@t3tools/shared/relayClient";
+import { manageTailscaleServe } from "@t3tools/tailscale";
+>>>>>>> d32cf83a4d97e70252a30e8b0961bb78d2ae2159
 import * as ServerActivation from "./serverActivation.ts";
 
 // Escaped MCP handoff provenance can exceed find-my-way's 100-character segment default.
@@ -354,6 +393,11 @@ const layerNativeTelemetry = NativeTelemetryClient.layer.pipe(
 );
 const layerDesktopTelemetryReceiver = DesktopTelemetryReceiver.layer.pipe(
   Layer.provideMerge(layerServerSettings),
+);
+
+// The launcher reads the receiver optionally, so the dependency has to be provided by hand.
+const layerExternalLauncher = ExternalLauncher.layer.pipe(
+  Layer.provide(layerDesktopTelemetryReceiver),
 );
 
 const layerResourceTelemetry = ResourceTelemetry.layer.pipe(
@@ -423,7 +467,9 @@ const layerHttpServer = Layer.unwrap(
     return NodeHttpServer.layer(
       () => {
         const server = rejectRequestsUntilServing(
-          keepIdleConnections(guardHttpResponseWriteErrors(NodeHttp.createServer())),
+          exemptLongUploadsFromRequestTimeout(
+            keepIdleConnections(guardHttpResponseWriteErrors(NodeHttp.createServer())),
+          ),
           () => Ref.getUnsafe(migrationProgress.current),
         );
         if (config.privateNetworkOnly) {
@@ -472,7 +518,10 @@ const layerRepositoryIdentityResolver = Layer.effect(
     const registry = yield* SourceControlProviderRegistry.SourceControlProviderRegistry;
     return yield* RepositoryIdentityResolver.make({
       refine: Effect.fn(function* (identity: RepositoryIdentity) {
-        for (const { kind } of BUILT_IN_SOURCE_CONTROL_DRIVER_LIST) {
+        const claimed = identity.provider !== undefined && identity.provider !== "unknown";
+        for (const { kind } of sourceControlDefinitions.definitions) {
+          // A host refines only identities it claimed or no host did, so others stay unloaded.
+          if (claimed && kind !== identity.provider) continue;
           const provider = yield* registry.get(kind);
           if (provider.refineRepositoryIdentity === undefined) continue;
           const refined = yield* provider.refineRepositoryIdentity({
@@ -622,7 +671,10 @@ const layerProjectFaviconResolver = ProjectFaviconResolver.layer.pipe(
   Layer.provide(T3ProjectFileLoader.layer),
 );
 
-const layerServerEnvironment = ServerEnvironment.layer.pipe(Layer.provide(ServerSecretStore.layer));
+const layerServerEnvironment = ServerEnvironment.layer.pipe(
+  Layer.provide(ServerSecretStore.layer),
+  Layer.provide(layerServerSettings),
+);
 
 const layerAuth = EnvironmentAuth.layer.pipe(
   Layer.provideMerge(layerPersistence),
@@ -825,6 +877,7 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
         Layer.provide(layerServerSettings),
       ),
       CodexInstallation.CodexInstallation.layer,
+      VendorCliInstallation.layer,
     ),
   ),
 );
@@ -863,6 +916,18 @@ const layerRuntimeCoreDependencies = layerRuntimeCoreDependenciesBase.pipe(
   Layer.provideMerge(layerAuth),
   Layer.provideMerge(Layer.mergeAll(AssetSigner.layer, WorkspacePreviewRevisions.layer)),
   Layer.provideMerge(ServerSecretStore.layer),
+<<<<<<< HEAD
+=======
+  Layer.provideMerge(
+    Layer.mergeAll(
+      CloudCliTokenManager.layer.pipe(
+        Layer.provide(ServerSecretStore.layer),
+        Layer.provide(layerExternalLauncher),
+      ),
+      layerCloudManagedEndpointRuntime,
+    ),
+  ),
+>>>>>>> d32cf83a4d97e70252a30e8b0961bb78d2ae2159
 );
 
 const layerRuntimeDependencies = layerRuntimeCoreDependencies.pipe(
@@ -873,7 +938,14 @@ const layerRuntimeDependencies = layerRuntimeCoreDependencies.pipe(
   Layer.provideMerge(layerResourceDiagnostics),
   Layer.provideMerge(layerLoadGuard),
   Layer.provideMerge(TraceDiagnostics.layer),
+<<<<<<< HEAD
   Layer.provideMerge(ExternalLauncher.layer),
+=======
+  Layer.provideMerge(TriageService.layer.pipe(Layer.provide(GitVcsDriver.layer))),
+  // Layers memoize by reference, so this is the same policy the settings layer reads.
+  Layer.provideMerge(AnalyticsService.layer.pipe(Layer.provide(ManagedPolicy.layer))),
+  Layer.provideMerge(layerExternalLauncher),
+>>>>>>> d32cf83a4d97e70252a30e8b0961bb78d2ae2159
   Layer.provideMerge(RemoteOpenTargets.layer),
   Layer.provideMerge(DirectEndpoints.layer.pipe(Layer.provide(layerServerEnvironment))),
   Layer.provideMerge(ServerLifecycleEvents.layer),
@@ -1171,6 +1243,7 @@ const layerMakeRoutes = Layer.mergeAll(
     ServerHttp.layerStaticAndDevRoute,
     Ws.layer,
     speechStreamRouteLayer,
+<<<<<<< HEAD
     wakeWordStreamRouteLayer,
     voiceProfileEventsRouteLayer,
     ttsEventsRouteLayer,
@@ -1183,6 +1256,9 @@ const layerMakeRoutes = Layer.mergeAll(
     TessBrowserHttp.layer,
     TessCallerDevicesHttp.layer,
     TessActiveHostHttp.layer,
+=======
+    SpeechSynthesisStreams.speechSynthesisAudioRouteLayer,
+>>>>>>> d32cf83a4d97e70252a30e8b0961bb78d2ae2159
   ),
   McpGatewayHttp.layer.pipe(
     Layer.provide(
@@ -1238,6 +1314,7 @@ const layerMakeRoutes = Layer.mergeAll(
         HandoffImport.layer,
       ).pipe(Layer.provideMerge(HandoffGit.layer)),
     ),
+<<<<<<< HEAD
     // Share the service so HTTP/WS clients single-flight reads and invalidate each other's cached patches.
     Layer.provide(layerPullRequestService),
     Layer.provide(layerThreadIssueService),
@@ -1278,6 +1355,34 @@ const layerMakeRoutes = Layer.mergeAll(
     Layer.provide(ServerHttp.layerBrowserApiCors),
     Layer.provide(ServerHttp.layerHttpCompression),
   );
+=======
+  ),
+  // Grouped because `.pipe` is only typed up to 20 steps.
+  Layer.provide(
+    SpeechSynthesisStreams.layer.pipe(
+      Layer.provideMerge(
+        Layer.mergeAll(
+          SpeechService.layer.pipe(Layer.provide(layerServerSettings)),
+          SpeechAligner.layer.pipe(Layer.provideMerge(LocalSpeechSynthesis.layer)),
+          MathSpeech.layer,
+        ).pipe(Layer.provide(SpeechModelStore.layer)),
+      ),
+    ),
+  ),
+  Layer.provide(
+    OpenRouterSignIn.layer.pipe(
+      Layer.provideMerge(CloudSpeech.layer.pipe(Layer.provide(SecretResolver.layer))),
+    ),
+  ),
+  Layer.provide(layerServerSettings),
+  Layer.provide(PreviewAutomationBroker.layer),
+  Layer.provide(ServerSelfUpdate.layer.pipe(Layer.provide(layerDesktopAppUpdate))),
+  Layer.provide(ProviderMaintenanceRunner.layer),
+  Layer.provide(layerCommandReadiness),
+  Layer.provide(ServerHttp.layerBrowserApiCors),
+  Layer.provide(ServerHttp.layerHttpCompression),
+);
+>>>>>>> d32cf83a4d97e70252a30e8b0961bb78d2ae2159
 
 const layerMakeServer = Layer.unwrap(
   Effect.gen(function* () {
@@ -1294,6 +1399,8 @@ const layerMakeServer = Layer.unwrap(
 
     // fixPath rewrites PATH, so pin the launcher the shell chose before it does.
     const invokedAs = (yield* resolveLauncherPath) ?? (yield* HostProcess.InvokedAs);
+    // Before fixPath: its login shell probe inherits PATH.
+    yield* pointServicePathAtRuntime(config.baseDir, packageJson.version);
     yield* fixPath({ shellEnvironmentPrepared: config.shellEnvironmentPrepared });
     // This fork has no T3 Connect, so the account cache its desktop sign-in left is removed.
     yield* removeConnectState(config.stateDir);
@@ -1343,150 +1450,246 @@ const layerMakeServer = Layer.unwrap(
           );
       }),
     );
-    const tailscaleServeRootHolder = (target: { readonly host: string; readonly port: number }) =>
-      readTailscaleServeRootHolder(config.tailscaleServePort, target);
     const layerTailscaleServe = config.tailscaleServeEnabled
       ? Layer.effectDiscard(
-          Effect.acquireRelease(
-            Effect.gen(function* () {
-              yield* Deferred.succeed(tailscaleParked, undefined).pipe(Effect.orDie);
-              yield* awaitActivation;
-              const server = yield* HttpServer.HttpServer;
-              const address = server.address;
-              if (typeof address === "string" || !("port" in address)) {
-                return null;
-              }
-
-              const localPort = address.port;
-              const localHost = loopbackUrlHostForAddress(address);
-              const route = {
-                localPort,
-                urlHost: localHost,
-                localHost: localHost.replace(/^\[|\]$/gu, ""),
-                servePort: config.tailscaleServePort,
-              };
-              const holder = yield* tailscaleServeRootHolder({
-                host: route.localHost,
-                port: localPort,
-              }).pipe(Effect.orElseSucceed(() => "unreadable" as const));
-              if (holder === "other" || holder === "unreadable") {
-                yield* Effect.logWarning(
-                  holder === "other"
-                    ? "Tailscale Serve left off; its port already serves another server or app"
-                    : "Tailscale Serve left off; its current routes could not be read",
-                  { localPort, servePort: config.tailscaleServePort },
-                );
-                return route;
-              }
-              return yield* ensureTailscaleServe({
-                localPort,
-                servePort: config.tailscaleServePort,
-                localHost,
-              }).pipe(
-                Effect.as(route),
-                Effect.tap(() =>
-                  Effect.logInfo("Tailscale Serve configured", {
-                    localPort,
-                    servePort: config.tailscaleServePort,
-                  }),
+          Effect.gen(function* () {
+            yield* Deferred.succeed(tailscaleParked, undefined).pipe(Effect.orDie);
+            yield* awaitActivation;
+            const server = yield* HttpServer.HttpServer;
+            const address = server.address;
+            if (typeof address === "string" || !("port" in address)) {
+              return;
+            }
+            yield* manageTailscaleServe({
+              localPort: address.port,
+              servePort: config.tailscaleServePort,
+              localHost: loopbackUrlHostForAddress(address),
+            });
+          }),
+        ).pipe(Layer.provide(NetService.layer))
+      : Layer.empty;
+<<<<<<< HEAD
+=======
+    const layerCloudDesiredLinkReconcile = Layer.effectDiscard(
+      Effect.gen(function* () {
+        const cloudLink = yield* CloudLink.CloudLink;
+        // CloudLink unlinks on startup when the policy turns Connect off; nothing to restore.
+        if (!ManagedLimits.allowsConnect(yield* ManagedPolicy.ManagedPolicy)) {
+          yield* Deferred.succeed(cloudLinkParked, undefined).pipe(Effect.orDie);
+          return;
+        }
+        const releaseManagedTunnel = cloudLink.releaseManagedTunnelOnShutdown().pipe(
+          Effect.timeout("10 seconds"),
+          Effect.tap((released) =>
+            released ? Effect.logInfo("Released the managed tunnel on shutdown") : Effect.void,
+          ),
+          Effect.catchCause((cause) =>
+            Effect.logWarning(
+              "Failed to release the managed tunnel on shutdown; the next link reuses it",
+              { errors: Cause.prettyErrors(cause).map((error) => error.message) },
+            ),
+          ),
+          Effect.asVoid,
+        );
+        // Trials own cleanup immediately after the old server exits, retaining tunnels for commit/rollback unless explicitly stopped.
+        // Other runtimes wait for activation so failed standbys cannot tear down active tunnels.
+        const cleanupBeforeActivation = yield* pendingServiceUpdateExists;
+        if (cleanupBeforeActivation) {
+          yield* Effect.addFinalizer(() => releaseManagedTunnel);
+        }
+        yield* ServerActivation.forkParked(
+          Effect.gen(function* () {
+            if (!cleanupBeforeActivation) {
+              yield* Effect.addFinalizer(() => releaseManagedTunnel);
+            }
+            const server = yield* HttpServer.HttpServer;
+            const address = server.address;
+            if (typeof address === "string" || !("port" in address)) return;
+            const localOrigin = `http://${loopbackUrlHostForAddress(address)}:${address.port}`;
+            const endpointRuntime = yield* CloudManagedEndpointRuntime.CloudManagedEndpointRuntime;
+            const runManagedTunnelRecovery = yield* makeManagedTunnelRecovery({
+              recover: (config: RelayManagedEndpointRuntimeConfig) =>
+                cloudLink.recoverManagedTunnel(localOrigin, config, {
+                  retryRuntimeFailures: true,
+                }),
+              isRetryable: (error) =>
+                CloudLink.shouldRetryCloudLink(error) &&
+                error._tag !== "CloudLinkEndpointUnavailableError",
+            });
+            const recoverManagedTunnel = (config: RelayManagedEndpointRuntimeConfig) =>
+              runManagedTunnelRecovery(config).pipe(
+                Effect.tap((recovered) =>
+                  recovered ? Effect.logInfo("T3 Connect managed tunnel recovered") : Effect.void,
                 ),
-                Effect.catch((cause) =>
-                  Effect.logWarning(
-                    cause._tag === "TailscaleCommandExitError" &&
-                      cause.stderrDiagnostic === "unsupported-target"
-                      ? `Tailscale Serve left off; this Tailscale install can only proxy to localhost, not ${localHost}. Bind --host 127.0.0.1 or 0.0.0.0 instead`
-                      : "Failed to configure Tailscale Serve",
-                    { cause, localPort, servePort: config.tailscaleServePort },
-                  ).pipe(Effect.as(null)),
+                Effect.catchCause((cause) =>
+                  Cause.hasInterrupts(cause)
+                    ? Effect.interrupt
+                    : Effect.logWarning("Failed to recover the T3 Connect managed tunnel", {
+                        cause,
+                      }),
                 ),
               );
-            }),
-            (configured) =>
-              configured
-                ? Effect.all(
-                    [
-                      readTailscaleServeRoutesTo({
-                        host: configured.localHost,
-                        port: configured.localPort,
-                      }),
-                      readTailscaleStatus,
-                    ],
-                    { concurrency: 2 },
-                  ).pipe(
-                    // Another service may hold the root route by now, or it may sit under a
-                    // former name, where `off` would act on the current one; only ours goes.
-                    Effect.map(([routes, status]) =>
-                      routes.some(
-                        (route) =>
-                          route.servePort === configured.servePort &&
-                          route.mount === "/" &&
-                          route.owner === undefined &&
-                          route.ambiguous === undefined &&
-                          route.host?.toLowerCase() === status.magicDnsName?.toLowerCase(),
-                      ),
-                    ),
-                    Effect.orElseSucceed(() => false),
-                    Effect.flatMap((ours) =>
-                      ours
-                        ? disableTailscaleServe({ servePort: configured.servePort }).pipe(
-                            Effect.tap(() =>
-                              Effect.logInfo("Tailscale Serve disabled", {
-                                servePort: configured.servePort,
-                              }),
-                            ),
-                          )
-                        : Effect.logInfo(
-                            "Tailscale Serve left on; its root route is not known to be ours",
-                            {
-                              servePort: configured.servePort,
-                            },
+            yield* endpointRuntime.recoveryRequests.pipe(
+              Stream.runForEach(recoverManagedTunnel),
+              Effect.forkScoped,
+            );
+            yield* watchManagedTunnelOrigin({
+              localOrigin,
+              readIngressOrigin: endpointRuntime.inspectConnector.pipe(
+                Effect.map((connector) => connector?.origin ?? null),
+              ),
+              // Like startup, a publish-only link never routes the tunnel to this host.
+              register: CloudCliState.readCliDesiredLinkMode.pipe(
+                Effect.flatMap((mode) =>
+                  mode === "publish_only"
+                    ? Effect.void
+                    : cloudLink
+                        .registerManagedTunnelRecovery(localOrigin)
+                        .pipe(
+                          Effect.flatMap((registration) =>
+                            registration.status === "recovery_required"
+                              ? endpointRuntime.requestRecovery(registration.config)
+                              : Effect.void,
                           ),
+                        ),
+                ),
+              ),
+            }).pipe(Effect.forkScoped);
+            const wantsCliLink = hasCloudPublicConfig
+              ? yield* CloudCliState.readCliDesiredCloudLink.pipe(
+                  Effect.catch((cause) =>
+                    Effect.logWarning("Failed to read the desired T3 Connect link", { cause }).pipe(
+                      Effect.as(false),
                     ),
-                    Effect.catch((cause) =>
-                      Effect.logWarning("Failed to disable Tailscale Serve", {
-                        cause,
-                        servePort: configured.servePort,
-                      }),
-                    ),
-                  )
-                : Effect.void,
-          ).pipe(
-            // Startup is not the only time the route can go stale, so whoever finds it on a dead
-            // port takes it back.
-            Effect.tap((configured) =>
-              configured === null
-                ? Effect.void
-                : Effect.sleep("30 seconds").pipe(
-                    Effect.andThen(
-                      tailscaleServeRootHolder({
-                        host: configured.localHost,
-                        port: configured.localPort,
-                      }),
-                    ),
-                    Effect.flatMap((holder) =>
-                      holder === "dead"
-                        ? ensureTailscaleServe({
-                            localPort: configured.localPort,
-                            servePort: configured.servePort,
-                            localHost: configured.urlHost,
-                          }).pipe(
-                            Effect.andThen(
-                              Effect.logInfo("Tailscale Serve repaired", {
-                                localPort: configured.localPort,
-                                servePort: configured.servePort,
-                              }),
-                            ),
+                  ),
+                )
+              : false;
+            // Recover reads so this fiber still registers and consumes recovery requests.
+            const desiredCliLinkMode = wantsCliLink
+              ? yield* CloudCliState.readCliDesiredLinkMode.pipe(
+                  Effect.catch((cause) =>
+                    Effect.logWarning("Failed to read the desired T3 Connect link mode", {
+                      cause,
+                    }).pipe(Effect.as("managed" as const)),
+                  ),
+                )
+              : null;
+            const startConfirmedManagedTunnel = cloudLink
+              .startManagedTunnelIfOriginConfirmed(localOrigin)
+              .pipe(
+                Effect.catch((cause) =>
+                  Effect.logWarning("Failed to start the confirmed T3 Connect tunnel", {
+                    cause,
+                  }).pipe(Effect.as(false)),
+                ),
+              );
+            // Publish-only links must not expose the host through old managed configs.
+            const startedConfirmed =
+              desiredCliLinkMode === "publish_only" ? false : yield* startConfirmedManagedTunnel;
+            const registerManagedTunnel = retryManagedTunnelRegistration(
+              cloudLink.registerManagedTunnelRecovery(localOrigin, {
+                retryRuntimeFailures: true,
+              }),
+              (error) =>
+                CloudLink.shouldRetryCloudLink(error) &&
+                error._tag !== "CloudLinkEndpointUnavailableError",
+              // Keeps retrying past the window; a connector starts meanwhile only for its confirmed
+              // origin, never for an unconfirmed one.
+              startedConfirmed ? Effect.void : Effect.asVoid(startConfirmedManagedTunnel),
+            ).pipe(
+              Effect.tap((result) =>
+                result.status === "ready"
+                  ? Effect.logInfo("T3 Connect managed tunnel recovery registered")
+                  : Effect.void,
+              ),
+              Effect.catchCause((cause) =>
+                Cause.hasInterrupts(cause)
+                  ? Effect.interrupt
+                  : Effect.logWarning("Failed to register T3 Connect managed tunnel recovery", {
+                      cause,
+                    }).pipe(Effect.as({ status: "unavailable" as const })),
+              ),
+            );
+            const registerAfterLink = registerManagedTunnel.pipe(
+              Effect.flatMap((registration) =>
+                registration.status === "recovery_required"
+                  ? endpointRuntime.requestRecovery(registration.config)
+                  : Effect.void,
+              ),
+            );
+            if (hasCloudPublicConfig) {
+              yield* HostEnrollment.runHostEnrollment((record, challenge) =>
+                cloudLink
+                  .linkFromHostRequest(localOrigin, {
+                    relayUrl: record.relayUrl,
+                    requestId: record.requestId,
+                    challenge,
+                  })
+                  .pipe(
+                    // A failed install can still leave a usable link; let registration recover it.
+                    Effect.tapError(() => registerAfterLink),
+                    Effect.tap((linked) =>
+                      linked
+                        ? Effect.logInfo("T3 Connect host request linked").pipe(
+                            Effect.andThen(registerAfterLink),
                           )
                         : Effect.void,
                     ),
-                    Effect.ignore,
-                    Effect.forever,
-                    Effect.forkScoped,
                   ),
-            ),
-          ),
-        ).pipe(Layer.provide(NetService.layer))
-      : Layer.empty;
+              ).pipe(Effect.forkScoped);
+            }
+            // Jitter registrations so update waves do not hit the relay simultaneously.
+            if (!startedConfirmed && desiredCliLinkMode !== "publish_only") {
+              const jitter = yield* Random.nextIntBetween(
+                0,
+                Duration.toMillis(MANAGED_TUNNEL_FIRST_REGISTRATION_JITTER),
+              );
+              yield* Effect.sleep(Duration.millis(jitter));
+            }
+            const registration =
+              desiredCliLinkMode === "publish_only"
+                ? { status: "not_linked" as const }
+                : yield* registerManagedTunnel;
+            if (registration.status === "unavailable" && !startedConfirmed) {
+              yield* startConfirmedManagedTunnel;
+            }
+            const startupAction = managedTunnelStartupAction({ wantsCliLink, registration });
+            if (startupAction.action === "request_recovery") {
+              yield* endpointRuntime.requestRecovery(startupAction.config);
+            }
+            if (startupAction.action === "reconcile_link") {
+              const reconciledMode = yield* cloudLink
+                .reconcileDesiredLinkIfStillDesired(localOrigin)
+                .pipe(
+                  (reconcile) =>
+                    retryDesiredLinkReconcile(reconcile, CloudLink.shouldRetryCloudLink, (cause) =>
+                      Effect.logWarning(
+                        "T3 Connect relay is still unavailable; retrying the desired link in the background",
+                        { cause },
+                      ),
+                    ),
+                  Effect.tap((mode) =>
+                    mode === null
+                      ? Effect.void
+                      : Effect.logInfo("T3 Connect desired link reconciled on startup"),
+                  ),
+                  Effect.catch((cause) =>
+                    Effect.logWarning("Failed to reconcile T3 Connect desired link on startup", {
+                      cause,
+                    }).pipe(Effect.as(null)),
+                  ),
+                );
+              if (reconciledMode === "managed") {
+                yield* registerAfterLink;
+              }
+            }
+          }),
+        );
+        yield* Deferred.succeed(cloudLinkParked, undefined).pipe(Effect.orDie);
+      }),
+    );
+
+>>>>>>> d32cf83a4d97e70252a30e8b0961bb78d2ae2159
     const layerRuntimeServices = ServerRuntimeStartup.layerWithOptions({
       activate: Deferred.succeed(activation, undefined).pipe(Effect.asVoid),
       abort: (error) => Deferred.die(activation, error).pipe(Effect.asVoid),
@@ -1532,6 +1735,7 @@ const layerMakeServer = Layer.unwrap(
       ),
       Layer.provideMerge(AgentMcpServers.layer),
       Layer.provideMerge(McpServerIcons.layer),
+<<<<<<< HEAD
       Layer.provideMerge(
         McpSessionRegistry.layer.pipe(
           Layer.provide(ServerEnvironment.layer.pipe(Layer.provide(ServerSecretStore.layer))),
@@ -1539,6 +1743,9 @@ const layerMakeServer = Layer.unwrap(
       ),
       Layer.provide(GitHubAppBroker.layer.pipe(Layer.provide(ServerSecretStore.layer))),
       Layer.provide(layerLauncher),
+=======
+      Layer.provideMerge(McpSessionRegistry.layer.pipe(Layer.provide(layerServerEnvironment))),
+>>>>>>> d32cf83a4d97e70252a30e8b0961bb78d2ae2159
       Layer.provide(layerActivation),
       Layer.provideMerge(layerHttpServer),
       Layer.provide(DatabaseMigrationProgress.layer),

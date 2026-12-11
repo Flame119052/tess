@@ -144,8 +144,12 @@ import Migration0130 from "./Migrations/130_CleanMessageSearchIndex.ts";
 import Migration0131 from "./Migrations/131_WorkflowRunResultPreviews.ts";
 import Migration0132 from "./Migrations/132_DropCommandReceiptSequenceIndex.ts";
 import Migration0133 from "./Migrations/133_StripStoredToolOutputImageBytes.ts";
+<<<<<<< HEAD
 import Migration0134 from "./Migrations/134_PeerAutoLink.ts";
 import Migration0135 from "./Migrations/135_PeerAutoLinkRevocation.ts";
+=======
+import Migration0134 from "./Migrations/134_RefreshLinkLabelSearchText.ts";
+>>>>>>> d32cf83a4d97e70252a30e8b0961bb78d2ae2159
 
 const migrationEntries = [
   [1, "OrchestrationEvents", Migration0001],
@@ -282,8 +286,12 @@ const migrationEntries = [
   [131, "WorkflowRunResultPreviews", Migration0131],
   [132, "DropCommandReceiptSequenceIndex", Migration0132],
   [133, "StripStoredToolOutputImageBytes", Migration0133],
+<<<<<<< HEAD
   [134, "PeerAutoLink", Migration0134],
   [135, "PeerAutoLinkRevocation", Migration0135],
+=======
+  [134, "RefreshLinkLabelSearchText", Migration0134],
+>>>>>>> d32cf83a4d97e70252a30e8b0961bb78d2ae2159
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);

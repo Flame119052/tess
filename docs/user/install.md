@@ -48,7 +48,14 @@ Download an Apple Silicon disk image or Linux x86-64 AppImage from [Tess release
 - **Apple Silicon.** Open the `.dmg`, drag Tess into **Applications**, and launch it.
 - **Linux x86-64.** Mark the downloaded `.AppImage` executable and open it.
 
+<<<<<<< HEAD
 ### The `tess` command
+=======
+If you haven't added the Extras bucket, run `scoop bucket add extras` before installing with Scoop.
+
+- **Linux AppImage**: `chmod +x ./T3-Code-*.AppImage && ./T3-Code-*.AppImage` (x86_64 and ARM64). `.deb` self-updates with a password prompt; update AUR packages via your AUR helper (`yay -Syu`).
+- **NixOS / Home Manager**: Add `pkgs.t3code` to `environment.systemPackages` or `home.packages` (`t3code-desktop` launches the app; `t3` is included). Update via Nix rather than the in-app updater.
+>>>>>>> d32cf83a4d97e70252a30e8b0961bb78d2ae2159
 
 During the launcher transition, existing launchers owned by the app or installer can also accept `t3`. Regenerate your completions with `tess --completions zsh`, substituting your shell if needed.
 
@@ -71,6 +78,7 @@ This repository includes iOS and Android clients. To connect a compatible mobile
 
 Select the host in **Settings → Providers** on web or desktop and enable the providers you want. Install and authenticate on that host.
 
+<<<<<<< HEAD
 | Provider         | Install and authenticate                                                                                                 | Guide                                     |
 | ---------------- | ------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------- |
 | **Codex**        | Connect with ChatGPT in Settings, or install [Codex CLI](https://developers.openai.com/codex/cli) and run `codex login`. | [Codex](./providers-codex.md)             |
@@ -84,6 +92,20 @@ Select the host in **Settings → Providers** on web or desktop and enable the p
 | **Muse Code**    | Install [Muse Code](https://dev.meta.ai/docs/muse-code) and run `muse login`.                                            | [Muse Code](./providers-muse.md)          |
 | **fx**           | Install [fx](https://fx.sh) and run `fx login`.                                                                          | [fx](./providers-fx.md)                   |
 | **ACP Registry** | Add GitHub Copilot and other agents in **Settings → Providers → Add provider → Show more**.                              | [ACP](./providers-acp.md)                 |
+=======
+| Provider         | Install and authenticate                                                                                                                | Guide                                     |
+| ---------------- | --------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------- |
+| **Codex**        | **Set up** on the Welcome page installs [Codex CLI](https://developers.openai.com/codex/cli) and signs in, or run `codex login`.        | [Codex](./providers-codex.md)             |
+| **Claude**       | **Set up** on the Welcome page installs [Claude Code](https://claude.com/product/claude-code) and signs in, or run `claude auth login`. | [Claude](./providers-claude.md)           |
+| **Grok Build**   | Enable Grok Build and sign in in Settings, or set `CURSOR_API_KEY`.                                                                     | [Grok Build](./providers-grok.md)         |
+| **Antigravity**  | **Set up** on the Welcome page installs Google's CLI (or the managed runtime) and signs in with Google.                                 | [Antigravity](./providers-antigravity.md) |
+| **OpenCode**     | Install [OpenCode](https://opencode.ai) and run `opencode auth login`.                                                                  | [OpenCode](./providers-opencode.md)       |
+| **Kiro**         | Install [Kiro CLI](https://kiro.dev/docs/cli/) and run `kiro-cli login`.                                                                | [Kiro](./providers-kiro.md)               |
+| **Pi**           | Install [Pi](./providers-pi.md) (Node.js 22.19+) and run `pi` → `/login`.                                                               | [Pi](./providers-pi.md)                   |
+| **Muse Code**    | Install [Muse Code](https://dev.meta.ai/docs/muse-code) and run `muse login`.                                                           | [Muse Code](./providers-muse.md)          |
+| **fx**           | Install [fx](https://fx.sh) and run `fx login`.                                                                                         | [fx](./providers-fx.md)                   |
+| **ACP Registry** | Add GitHub Copilot and other agents in **Settings → Providers → Add provider → Show more**.                                             | [ACP](./providers-acp.md)                 |
+>>>>>>> d32cf83a4d97e70252a30e8b0961bb78d2ae2159
 
 - If a version manager or other install puts the executable outside the server's `PATH`, set **Binary path** on the provider instance.
 - Use **Update now** on outdated cards when Tess recognizes the install. Supported sources include Homebrew, mise `latest`, npm, pnpm, Yarn, Bun, Volta, Vite+, and supported CLI updaters. Update Nix, Chocolatey, or pinned mise installs manually.

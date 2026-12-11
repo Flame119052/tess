@@ -119,6 +119,9 @@ function createPositionAnchor(anchor: HTMLElement) {
     freeze() {
       frozen = true;
     },
+    resume() {
+      frozen = false;
+    },
   };
 }
 
@@ -208,6 +211,7 @@ export function SharedTooltipProvider({ children }: { children: ReactNode }) {
         if (guard.anchor === anchor) {
           stopSafePolygon();
           clearTimer();
+          current.current?.positionAnchor?.resume();
           onHover();
           return;
         }
@@ -248,6 +252,8 @@ export function SharedTooltipProvider({ children }: { children: ReactNode }) {
         const isOwnActive = active?.anchor === anchor && active.open;
         const isOwnPending = pending.current?.anchor === anchor;
         if (isOwnActive && popupRef.current) {
+          // A sidebar badge can move when the pointer enters its popup and the row loses hover.
+          active.positionAnchor?.freeze();
           const floating = popupRef.current;
           const ancestor = findHoveredAncestor(event.relatedTarget);
           const guard: SafePolygonGuard = {
@@ -258,6 +264,7 @@ export function SharedTooltipProvider({ children }: { children: ReactNode }) {
           safePolygon.current = guard;
           const tracker = trackSafePolygon({
             reference: anchor,
+            referenceRect: active.positionAnchor?.getBoundingClientRect(),
             floating,
             side: resolvePopupSide(floating, active.side ?? "top"),
             origin: { x: event.clientX, y: event.clientY },
@@ -496,8 +503,9 @@ export function withSharedTooltip<Props>(
     : cloneElement(element, merged as Partial<Props>, children);
 }
 
-// A disabled control gets no pointer events, so its tooltip is unreachable anyway; treating it as a
-// disabled trigger also closes a tooltip that was open when the control became disabled.
+// A disabled control usually gets no pointer events, so treating it as an inactive trigger also
+// closes a tooltip that was open when it became disabled. Callers whose disabled item keeps
+// pointer events (e.g. a disabled-reason tooltip) can opt in with `disabled={false}`.
 function renderedDisabled(element: ReactElement): boolean {
   const props = element.props as { disabled?: unknown; render?: unknown };
   if (props.disabled === true) return true;
@@ -515,7 +523,7 @@ export function SharedTooltipTrigger({
   holdPositionOnExit = false,
   variant,
   className,
-  disabled = false,
+  disabled,
 }: {
   render: ReactElement;
   children?: ReactNode;
@@ -528,9 +536,13 @@ export function SharedTooltipTrigger({
   className?: SharedTooltipContent["className"];
   disabled?: boolean | undefined;
 }) {
+<<<<<<< HEAD
   const inactive = disabled === true || renderedDisabled(render);
   // The shared tooltip lives in the app window; a pop-out window shows its own.
   const portalContainer = usePortalContainer();
+=======
+  const inactive = disabled ?? renderedDisabled(render);
+>>>>>>> d32cf83a4d97e70252a30e8b0961bb78d2ae2159
   const tooltip = useSharedTooltip(
     {
       render: () => label,

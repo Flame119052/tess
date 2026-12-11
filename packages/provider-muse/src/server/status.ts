@@ -31,9 +31,14 @@ const MUSE_PRESENTATION = {
   displayName: "Muse Code",
   showInteractionModeToggle: false,
   reportsContextWindow: true,
+<<<<<<< HEAD
   usageLimitsReportedDuringTurn: true,
   // Muse has no accept-edits mode; map only :ask-me and :unrestricted.
   supportedRuntimeModes: ["approval-required", "full-access"],
+=======
+  // Muse has no accept-edits mode.
+  supportedRuntimeModes: ["approval-required", "auto", "full-access"],
+>>>>>>> d32cf83a4d97e70252a30e8b0961bb78d2ae2159
 } as const;
 
 const FALLBACK_CAPABILITIES = museModelCapabilities();

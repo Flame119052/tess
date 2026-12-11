@@ -57,7 +57,11 @@ List supported `settings.json` paths and defaults with `tess policy settings`.
 - Set `"locked": false` to supply a user-overridable default.
 - Set `"locked": true` to enforce a value across Settings and project overrides.
 
+<<<<<<< HEAD
 Observe these constraints when selecting fields.
+=======
+Key constraints:
+>>>>>>> d32cf83a4d97e70252a30e8b0961bb78d2ae2159
 
 - Lock `worktreeCleanup` together with `storageCleanup` worktree rules.
 - `observability` (OTLP endpoints) cannot be managed by policy.
@@ -109,7 +113,12 @@ Choose the permitted `clients` among `desktop`, `local-browser`, and `remote`. K
 - `browserCookieImport: false`: Disables importing cookies from other browsers.
 - `previewTunnel: false`: Disables remote `localhost` tunneling and port forwarding (streams tabs instead).
 - `worktreeLayoutCommands: false`: Disables `t3.json` `worktreeLayout` `create`/`remove` commands.
+<<<<<<< HEAD
 - Legacy `telemetry` and `connect` values still parse for compatibility. Tess has no upstream telemetry client or hosted tunnel. [Data and privacy](../fork/data-and-privacy.md)
+=======
+- `linkedEnvironments: false`: Disables [linked environments](remote-access.md), including existing links: T3 Code stops reading, waiting on, or interrupting threads through them and stops checking whether linked machines are reachable. Users can still unlink and revoke access. Policies that lock the older `linkedEnvironmentsEnabled` setting to `false` keep working and mean the same.
+- `telemetry: false`: Disables product usage data and relay tracing for the server, desktop app, and server-opened browsers (does not control `app.t3.codes` or mobile).
+>>>>>>> d32cf83a4d97e70252a30e8b0961bb78d2ae2159
 
 ### Providers
 

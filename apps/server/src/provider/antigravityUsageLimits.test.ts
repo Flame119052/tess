@@ -72,9 +72,15 @@ const LIVE_QUOTA_PAYLOAD = {
   },
 };
 
+<<<<<<< HEAD
 // `agy usage --json` on Krish's iMac, captured verbatim: buckets carry a remaining
 // fraction and the untouched 5-hour bucket reports the epoch as its reset.
 const REAL_AGY_USAGE_JSON = `{"conversation_id":"","status":"SUCCESS","response":"Gemini Models\\tWeekly Limit Remaining\\t4%\\t2026-12-09T09:10:18Z\\nGemini Models\\tFive Hour Limit Remaining\\t55%\\t2026-12-05T07:32:09Z\\nClaude and GPT models\\tWeekly Limit Remaining\\t9%\\t2026-12-09T10:52:06Z\\nClaude and GPT models\\tFive Hour Limit Remaining\\t100%\\t1970-01-01T00:00:00Z\\n","duration_seconds":0,"num_turns":0,"usage":{"input_tokens":0,"output_tokens":0,"thinking_tokens":0,"cache_read_tokens":0,"total_tokens":0},"command":{"name":"usage","data":{"description":"Within each group, models share a weekly limit and a 5-hour limit. Quota is consumed proportionally to the cost of the tokens. Thus, limits will last longer with shorter tasks or using more cost-effective models. The 5-hour limit smooths out aggregate demand to fairly distribute global capacity across all users, while your weekly limit is tied directly to your individual tier.","groups":[{"name":"Gemini Models","description":"Models within this group: Gemini 4 Neon, Gemini 4 Carbon, Gemini 4 Hydrogen, Orchestrator (Neon), Orchestrator (Carbon), Orchestrator (Argon)","buckets":[{"id":"gemini-weekly","name":"Weekly Limit Remaining","description":"You have used some of your weekly limit, it will fully refresh in 4 days, 3 hours.","window":"weekly","remaining_fraction":0.043874699622392654,"reset_time":"2026-12-09T09:10:18Z"},{"id":"gemini-5h","name":"Five Hour Limit Remaining","description":"You have used some of your 5-hour limit, it will fully refresh in 1 hour, 23 minutes.","window":"5h","remaining_fraction":0.5473629236221313,"reset_time":"2026-12-05T07:32:09Z"}]},{"name":"Claude and GPT models","description":"Models within this group: Claude Opus 5.5, Claude Sonnet 5.5","buckets":[{"id":"3p-weekly","name":"Weekly Limit Remaining","description":"You have used some of your weekly limit, it will fully refresh in 4 days, 4 hours.","window":"weekly","remaining_fraction":0.0932215005159378,"reset_time":"2026-12-09T10:52:06Z"},{"id":"3p-5h","name":"Five Hour Limit Remaining","window":"5h","remaining_fraction":1,"reset_time":"1970-01-01T00:00:00Z"}]}]}}}`;
+=======
+const USER_HOME = "/t3-test-user-home";
+
+const shellQuote = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`;
+>>>>>>> d32cf83a4d97e70252a30e8b0961bb78d2ae2159
 
 function shellQuote(value: string): string {
   return `'${value.replaceAll("'", `'"'"'`)}'`;
@@ -262,6 +268,7 @@ describe("antigravityQuotaWindows", () => {
       },
       requestedAt,
     );
+<<<<<<< HEAD
     expect(windows).toEqual([
       {
         id: "gemini-argon-weekly",
@@ -347,6 +354,20 @@ describe("antigravityQuotaWindows", () => {
         windowDurationMins: 5 * 60,
       },
     ]);
+=======
+  }
+  const executablePath = path.join(root, "agy");
+  yield* fs.writeFileString(executablePath, `#!/bin/sh\n${input.script}\n`);
+  yield* fs.chmod(executablePath, 0o755);
+  const usage = yield* makeAntigravityUsageProbe({
+    profileDirectory,
+    authMethod: "oauth-personal",
+    environment: { PATH: "/usr/bin:/bin", HOME: USER_HOME },
+    executable: Effect.succeed({
+      executablePath,
+      version: input.version === undefined ? "1.5.22" : input.version,
+    }),
+>>>>>>> d32cf83a4d97e70252a30e8b0961bb78d2ae2159
   });
 });
 
@@ -373,6 +394,7 @@ it.layer(layerTest)("makeAntigravityUsageProbe", (it) => {
         yield* fs.makeDirectory(path.join(profileDirectory, "antigravity-acp"), {
           recursive: true,
         });
+<<<<<<< HEAD
         const tokenFile = JSON.stringify({
           token: { access_token: "secret-keychain-token", token_type: "Bearer" },
           auth_method: "personal",
@@ -522,6 +544,14 @@ it.layer(layerTest)("makeAntigravityUsageProbe", (it) => {
             id: "3p-weekly",
             kind: "weekly",
             label: "Claude & GPT · Weekly",
+=======
+        expect(limits.unavailable).toBeUndefined();
+        expect(limits.windows).toEqual([
+          {
+            id: "gemini-5h",
+            kind: "session",
+            label: "Gemini Models · 5-hour",
+>>>>>>> d32cf83a4d97e70252a30e8b0961bb78d2ae2159
             usedPercent: 100,
             resetsAt: "2026-12-01T12:49:09.000Z",
             windowDurationMins: 7 * 24 * 60,
@@ -534,6 +564,73 @@ it.layer(layerTest)("makeAntigravityUsageProbe", (it) => {
             resetsAt: "2026-12-03T10:00:11.000Z",
             windowDurationMins: 7 * 24 * 60,
           },
+          {
+            id: "3p-5h",
+            kind: "session",
+            label: "Claude and GPT models · 5-hour",
+            usedPercent: 0,
+            windowDurationMins: 300,
+          },
+        ]);
+      }).pipe(Effect.scoped),
+    );
+
+    it.effect("reads the CLI's own sign-in from the user's home without a profile token", () =>
+      Effect.gen(function* () {
+        if (yield* HostProcess.isWindows) return;
+        const limits = yield* probeWith({
+          signedIn: false,
+          script: [
+            `[ "$HOME" = ${USER_HOME} ] || { echo 'Error: Please sign in to view account usage.' >&2; exit 1; }`,
+            `printf '%s' ${shellQuote(JSON.stringify(USAGE_OUTPUT))}`,
+          ].join("\n"),
+        });
+        expect(limits.unavailable).toBeUndefined();
+        expect(limits.windows).toHaveLength(3);
+      }).pipe(Effect.scoped),
+    );
+
+    it.effect("groups Gemini 5-hour and weekly ahead of Claude and GPT windows", () =>
+      Effect.gen(function* () {
+        if (yield* HostProcess.isWindows) return;
+        const payload = {
+          ...USAGE_OUTPUT,
+          command: {
+            ...USAGE_OUTPUT.command,
+            data: {
+              groups: [
+                {
+                  name: "Claude and GPT models",
+                  buckets: [
+                    {
+                      id: "3p-weekly",
+                      name: "Weekly Limit Remaining",
+                      window: "weekly",
+                      remaining_fraction: 0.6,
+                      reset_time: "2026-12-08T06:54:52Z",
+                    },
+                    {
+                      id: "3p-5h",
+                      name: "Five Hour Limit Remaining",
+                      window: "5h",
+                      remaining_fraction: 0.9,
+                      reset_time: "2026-12-02T20:37:12Z",
+                    },
+                  ],
+                },
+                USAGE_OUTPUT.command.data.groups[0],
+              ],
+            },
+          },
+        };
+        const limits = yield* probeWith({
+          script: `printf '%s' ${shellQuote(JSON.stringify(payload))}`,
+        });
+        expect(limits.windows.map((window) => [window.id, window.label])).toEqual([
+          ["gemini-5h", "Gemini Models · 5-hour"],
+          ["gemini-weekly", "Gemini Models · Weekly"],
+          ["3p-5h", "Claude and GPT models · 5-hour"],
+          ["3p-weekly", "Claude and GPT models · Weekly"],
         ]);
         expect(first.credentialFingerprint).toMatch(/^[0-9a-f]{64}$/);
         expect(JSON.stringify(first)).not.toContain(rawSecretToken);

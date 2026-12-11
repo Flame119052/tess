@@ -8,7 +8,6 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   DeviceId,
   EnvironmentId,
-  OrchestratorMcpEnvironmentTarget,
   OrchestratorMcpFailure,
   PreviewTabId,
   ProjectId,
@@ -1309,6 +1308,7 @@ it.effect("gives outside clients an upload URL on the origin their request reach
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
+<<<<<<< HEAD
 it.effect("hides tools for links and refuses another environment while the beta is off", () =>
   Effect.scoped(
     Effect.gen(function* () {
@@ -1319,12 +1319,24 @@ it.effect("hides tools for links and refuses another environment while the beta 
         thread: {
           threadId: ThreadId.make("thread-links"),
           providerSessionId: token,
+=======
+it.effect("offers agent feedback tools only while the setting is on, to every client", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const agentScope: McpInvocationContext.McpThreadInvocationScope = {
+        environmentId,
+        requestNamespace: "agentToken",
+        thread: {
+          threadId: ThreadId.make("thread-feedback"),
+          providerSessionId: "agentToken",
+>>>>>>> d32cf83a4d97e70252a30e8b0961bb78d2ae2159
           providerInstanceId: ProviderInstanceId.make("codex"),
         },
         client: undefined,
         capabilities: new Set(["orchestration"]),
         issuedAt: 1,
       };
+<<<<<<< HEAD
       const LinksToolkit = Toolkit.make(
         Tool.make("links", {
           description: "Lists links.",
@@ -1349,13 +1361,45 @@ it.effect("hides tools for links and refuses another environment while the beta 
             links: McpToolAccess.reads(() => Effect.succeed({ links: 0 })),
             where: McpToolAccess.reads(() => Effect.succeed({ ranIn: "here" })),
           }),
+=======
+      // Any OAuth client can register under the label `t3 feedback` signs in with.
+      const cliScope: McpInvocationContext.McpInvocationScope = {
+        environmentId,
+        requestNamespace: "cliToken",
+        thread: undefined,
+        client: { sessionId: "cli", label: FEEDBACK_CLI_CLIENT_LABEL, access: "full-access" },
+        capabilities: new Set(["orchestration"]),
+        issuedAt: 1,
+      };
+      const settingsContext = yield* Layer.build(ServerSettings.layerTest());
+      const settings = Context.get(settingsContext, ServerSettings.ServerSettingsService);
+      const serverLayer = McpHttpServer.layerMcpTransport(
+        Layer.mergeAll(
+          McpHttpServer.toolkitRegistration(FeedbackToolkit, FeedbackHandlers.layer),
+          McpHttpServer.layerToolSearch,
+>>>>>>> d32cf83a4d97e70252a30e8b0961bb78d2ae2159
         ),
       ).pipe(
         Layer.provide(Layer.succeedContext(settingsContext)),
         Layer.provide(McpToolAccessTestkit.liveThreadsLayer),
+<<<<<<< HEAD
         Layer.provide(
           Layer.mock(McpSessionRegistry.McpSessionRegistry)({
             resolve: (presented) => Effect.succeed(presented === token ? scope : undefined),
+=======
+        Layer.provide(Layer.mock(Feedback.FeedbackService)({})),
+        Layer.provide(
+          Layer.mock(McpSessionRegistry.McpSessionRegistry)({
+            resolve: (token) => Effect.succeed(token === "agentToken" ? agentScope : undefined),
+          }),
+        ),
+        Layer.provide(
+          Layer.succeed(McpHttpServer.McpClientAuthenticator)({
+            authenticate: (request) =>
+              Effect.succeed(
+                request.headers.authorization === "Bearer cliToken" ? cliScope : undefined,
+              ),
+>>>>>>> d32cf83a4d97e70252a30e8b0961bb78d2ae2159
           }),
         ),
       );
@@ -1363,6 +1407,7 @@ it.effect("hides tools for links and refuses another environment while the beta 
         Layer.build,
       );
       const httpClient = yield* HttpClient.HttpClient;
+<<<<<<< HEAD
       const headers = {
         accept: "application/json, text/event-stream",
         authorization: `Bearer ${token}`,
@@ -1377,6 +1422,22 @@ it.effect("hides tools for links and refuses another environment while the beta 
       const rpc = (method: string, params: object) =>
         httpClient
           .post("/mcp", {
+=======
+      const rpc = (token: string, method: string, params: object) =>
+        Effect.gen(function* () {
+          const headers = {
+            accept: "application/json, text/event-stream",
+            authorization: `Bearer ${token}`,
+          };
+          const initialize = yield* httpClient.post("/mcp", {
+            headers,
+            body: HttpBody.text(
+              `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"probe","version":"1.0.0"}}}`,
+              "application/json",
+            ),
+          });
+          const response = yield* httpClient.post("/mcp", {
+>>>>>>> d32cf83a4d97e70252a30e8b0961bb78d2ae2159
             headers: {
               ...headers,
               "mcp-session-id": initialize.headers["mcp-session-id"]!,
@@ -1386,6 +1447,7 @@ it.effect("hides tools for links and refuses another environment while the beta 
               JSON.stringify({ jsonrpc: "2.0", id: 2, method, params }),
               "application/json",
             ),
+<<<<<<< HEAD
           })
           .pipe(Effect.flatMap((response) => response.json));
       const listed = () =>
@@ -1427,6 +1489,57 @@ it.effect("hides tools for links and refuses another environment while the beta 
         isError: true,
         content: [{ text: expect.stringContaining("cannot reach linked environments") }],
       });
+=======
+          });
+          // tool_search answers as a stream, its result after the list_changed notice.
+          const text = yield* response.text;
+          const messages = text.startsWith("data:")
+            ? text
+                .split("\n")
+                .filter((line) => line.startsWith("data:"))
+                .map((line) => JSON.parse(line.slice(5)) as { readonly id?: number })
+            : [JSON.parse(text) as { readonly id?: number }];
+          return messages.find((message) => message.id === 2) as {
+            readonly result?: {
+              readonly tools?: ReadonlyArray<{ readonly name: string }>;
+              readonly structuredContent?: { readonly tools?: ReadonlyArray<{ name: string }> };
+              readonly content?: ReadonlyArray<{ readonly text: string }>;
+            };
+            readonly error?: unknown;
+          };
+        });
+      const listed = (token: string) =>
+        rpc(token, "tools/list", {}).pipe(
+          Effect.map((body) => body.result?.tools?.map((tool) => tool.name)),
+        );
+      // Only provider sessions can search.
+      const found = rpc("agentToken", "tools/call", {
+        name: "tool_search",
+        arguments: { query: "t3_feedback feedback report" },
+      }).pipe(
+        Effect.map((body) => body.result?.structuredContent?.tools?.map((tool) => tool.name)),
+      );
+      const report = (token: string) =>
+        rpc(token, "tools/call", {
+          name: "t3_feedback",
+          arguments: { kind: "bug", subject: "", expected: "a", actual: "b", workaround: "" },
+        });
+
+      expect(yield* found).toEqual([]);
+      for (const token of ["agentToken", "cliToken"]) {
+        expect(yield* listed(token)).toEqual([]);
+        // `t3 feedback` turns exactly this answer into the Labs message.
+        expect(yield* report(token)).toMatchObject({
+          error: { code: -32602, message: "Tool 't3_feedback' not found" },
+        });
+      }
+
+      yield* settings.updateSettings({ agentFeedback: { mode: "on-request" } });
+      expect(yield* found).toEqual(expect.arrayContaining(["t3_feedback"]));
+      for (const token of ["agentToken", "cliToken"]) {
+        expect(yield* listed(token)).toEqual(["t3_feedback"]);
+      }
+>>>>>>> d32cf83a4d97e70252a30e8b0961bb78d2ae2159
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

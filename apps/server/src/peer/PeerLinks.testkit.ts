@@ -101,8 +101,13 @@ export const layerEnvironmentAuth = (
 ) =>
   EnvironmentAuth.layer.pipe(
     Layer.provide(ManagedPolicy.layerTest()),
+<<<<<<< HEAD
     Layer.provideMerge(settings),
     Layer.provide(database),
+=======
+    Layer.provideMerge(ServerSettings.layerTest()),
+    Layer.provide(Sqlite.layerMemory),
+>>>>>>> d32cf83a4d97e70252a30e8b0961bb78d2ae2159
     Layer.provideMerge(ServerSecretStore.layer),
     Layer.provideMerge(ServerEnvironment.layerIdentity),
     Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix })),
@@ -213,7 +218,6 @@ export const servePeer = <E, R, E2 = never, R2 = never>(
     return {
       url,
       auth,
-      /** Its settings, as for turning its Linked environments beta off. */
       settings: Context.get(authContext, ServerSettings.ServerSettingsService),
       descriptor,
       bearers,
@@ -251,8 +255,12 @@ export const layerLinkingEnvironment = <E = never>(
     SqlClient.SqlClient,
     E | Layer.Error<typeof Sqlite.layerMemory>
   > = Sqlite.layerMemory,
+<<<<<<< HEAD
   settings = ServerSettings.layerTest({ linkedEnvironmentsEnabled: true }),
   httpClientLayer: Layer.Layer<HttpClient.HttpClient> = FetchHttpClient.layer,
+=======
+  settings = ServerSettings.layerTest(),
+>>>>>>> d32cf83a4d97e70252a30e8b0961bb78d2ae2159
 ) =>
   PeerMcpClient.layer.pipe(
     Layer.provideMerge(PeerLinks.layer),
