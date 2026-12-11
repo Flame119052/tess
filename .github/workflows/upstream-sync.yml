@@ -1,185 +1,307 @@
 name: Daily Upstream Sync
 
 on:
+  schedule:
+    - cron: "0 4 * * *"
   workflow_dispatch:
     inputs:
       dry_run:
-        description: "Test merge and checks without pushing to main"
+        description: "Run the merge and checks without updating main or opening an issue"
         type: boolean
-        default: false
+        default: true
 
-permissions:
-  contents: write
-  pull-requests: write
-  issues: write
+permissions: {}
 
 concurrency:
   group: upstream-sync
   cancel-in-progress: false
 
 jobs:
-  sync:
-    name: Sync from pingdotgg/t3code
+  prepare:
+    if: github.repository == 'Flame119052/tess' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 60
-    env:
-      UPSTREAM_URL: https://github.com/pingdotgg/t3code.git
-      UPSTREAM_BRANCH: main
-      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      # gh would otherwise resolve the upstream remote and 403 on Theo's repo.
-      GH_REPO: ${{ github.repository }}
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    outputs:
+      upstream: ${{ steps.merge.outputs.upstream }}
+      branch: ${{ steps.merge.outputs.branch }}
+      candidate: ${{ steps.candidate.outputs.sha }}
+      reason: ${{ steps.reason.outputs.message }}
+      blocked_commits: ${{ steps.reason.outputs.blocked_commits }}
     steps:
-      - name: Checkout main
+      - name: Checkout the fork base
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
-          ref: main
+          ref: ${{ github.sha }}
           fetch-depth: 0
+          persist-credentials: false
 
-      - name: Configure git identity
-        run: |
-          git config user.name "tess-upstream-sync[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-
-      - name: Fetch upstream and attempt merge
+      - name: Start the upstream merge
         id: merge
         run: |
-          git remote add upstream "$UPSTREAM_URL"
-          git fetch --no-tags upstream "$UPSTREAM_BRANCH"
-
-          pre_merge_sha="$(git rev-parse HEAD)"
-          upstream_sha="$(git rev-parse "upstream/$UPSTREAM_BRANCH")"
-          commit_count="$(git rev-list --count "${pre_merge_sha}..${upstream_sha}")"
-          sync_branch="sync/upstream-$(date -u +%Y-%m-%d)"
-
-          {
-            echo "pre_merge_sha=$pre_merge_sha"
-            echo "upstream_sha=$upstream_sha"
-            echo "commit_count=$commit_count"
-            echo "sync_branch=$sync_branch"
-          } >> "$GITHUB_OUTPUT"
-
-          if [ "$commit_count" -eq 0 ]; then
-            echo "status=up_to_date" >> "$GITHUB_OUTPUT"
-            echo "Already up to date with upstream/$UPSTREAM_BRANCH ($upstream_sha)." >> "$GITHUB_STEP_SUMMARY"
+          sync_dir="$RUNNER_TEMP/upstream-sync"
+          mkdir -p "$sync_dir"
+          cp -R scripts/fork/upstream-sync "$sync_dir/tools"
+          git fetch --no-tags https://github.com/pingdotgg/t3code.git refs/heads/main
+          upstream="$(git rev-parse FETCH_HEAD)"
+          echo "upstream=$upstream" >> "$GITHUB_OUTPUT"
+          if git merge-base --is-ancestor "$upstream" "$GITHUB_SHA"; then
+            echo "Already up to date with upstream ($upstream)." >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
 
-          git log --oneline -n 50 "${pre_merge_sha}..${upstream_sha}" > /tmp/upstream-commits.txt
-          git checkout -B "$sync_branch"
-
-          if git merge --no-edit "upstream/$UPSTREAM_BRANCH"; then
-            echo "status=merged" >> "$GITHUB_OUTPUT"
-          else
-            git diff --name-only --diff-filter=U | sort > /tmp/upstream-conflicts.txt
-            git merge --abort
-            echo "status=conflict" >> "$GITHUB_OUTPUT"
+          branch="sync/upstream-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          echo "branch=$branch" >> "$GITHUB_OUTPUT"
+          bash "$sync_dir/tools/merge.sh" "$sync_dir" start "$GITHUB_SHA" "$upstream" "$branch"
+          if [[ -s "$sync_dir/conflicts" || -s "$sync_dir/policy-paths" ]]; then
+            echo "needs_agent=true" >> "$GITHUB_OUTPUT"
+            {
+              echo "### Files in this run's resolution pass"
+              echo '~~~text'
+              while IFS= read -r -d '' path; do printf '%q\n' "$path"; done < <(cat "$sync_dir/conflicts" "$sync_dir/policy-paths")
+              echo '~~~'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [[ -s "$sync_dir/kept" ]]; then
+            {
+              echo "### Paths kept at the Tess base by the fork map"
+              echo '~~~text'
+              while IFS= read -r -d '' path; do printf '%q\n' "$path"; done < "$sync_dir/kept"
+              echo '~~~'
+            } >> "$GITHUB_STEP_SUMMARY"
           fi
 
+      - name: Install OpenCode for conflicts
+        id: install_agent
+        if: steps.merge.outputs.needs_agent == 'true'
+        timeout-minutes: 5
+        run: npm install --global opencode-ai@1.19.6
+
+      - name: Resolve conflicts
+        id: resolve
+        if: steps.merge.outputs.needs_agent == 'true'
+        timeout-minutes: 26
+        env:
+          SYNC_PROVIDER: ${{ vars.SYNC_PROVIDER }}
+          SYNC_MODEL: ${{ vars.SYNC_MODEL }}
+          SYNC_BASE_URL: ${{ vars.SYNC_BASE_URL }}
+          SYNC_CONTEXT_TOKENS: ${{ vars.SYNC_CONTEXT_TOKENS }}
+          SYNC_INPUT_USD_PER_MILLION: ${{ vars.SYNC_INPUT_USD_PER_MILLION }}
+          SYNC_OUTPUT_USD_PER_MILLION: ${{ vars.SYNC_OUTPUT_USD_PER_MILLION }}
+          SYNC_API_KEY: >-
+            ${{ ((vars.SYNC_PROVIDER == '' || vars.SYNC_PROVIDER == 'openai') && secrets.OPENAI_API_KEY) ||
+                ((vars.SYNC_PROVIDER != '' && vars.SYNC_PROVIDER != 'openai') && secrets.SYNC_API_KEY) || '' }}
+        run: |
+          sync_dir="$RUNNER_TEMP/upstream-sync"
+          resolver_status=0
+          node "$sync_dir/tools/run-with-deadline.mjs" 1440 bash "$sync_dir/tools/resolve.sh" "$sync_dir" || resolver_status=$?
+          if [[ -f "$sync_dir/budget.json" ]]; then
+            spend="$(jq -r .spend "$sync_dir/budget.json")"
+            printf 'Estimated inference cost or reservation: $%.4f of %s\n' "$spend" "\$80." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [[ "$resolver_status" == 124 ]]; then
+            echo "Conflict resolution exceeded the 24-minute timeout." > "$sync_dir/reason"
+          fi
+          exit "$resolver_status"
+
+      - name: Record the candidate merge
+        id: candidate
+        if: steps.merge.outputs.branch != ''
+        env:
+          UPSTREAM: ${{ steps.merge.outputs.upstream }}
+          SYNC_BRANCH: ${{ steps.merge.outputs.branch }}
+        run: |
+          sync_dir="$RUNNER_TEMP/upstream-sync"
+          git config user.name "tess-upstream-sync[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          bash "$sync_dir/tools/merge.sh" "$sync_dir" finish "$GITHUB_SHA" "$UPSTREAM" "$SYNC_BRANCH"
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Transfer the exact candidate
+        if: steps.candidate.outputs.sha != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: upstream-sync-candidate
+          path: ${{ runner.temp }}/upstream-sync/candidate.bundle
+          retention-days: 1
+          if-no-files-found: error
+          overwrite: true
+
+      - name: Record why preparation failed
+        id: reason
+        if: failure()
+        env:
+          MERGE_OUTCOME: ${{ steps.merge.outcome }}
+          INSTALL_OUTCOME: ${{ steps.install_agent.outcome }}
+          RESOLVE_OUTCOME: ${{ steps.resolve.outcome }}
+          UPSTREAM: ${{ steps.merge.outputs.upstream }}
+        run: |
+          reason_file="$RUNNER_TEMP/upstream-sync/reason"
+          if [[ -s "$reason_file" ]]; then
+            message="$(cat "$reason_file")"
+          elif [[ "$MERGE_OUTCOME" == failure ]]; then
+            message="Fetching, merging or applying the fork map failed."
+          elif [[ "$INSTALL_OUTCOME" == failure ]]; then
+            message="Installing OpenCode on the runner failed."
+          elif [[ "$RESOLVE_OUTCOME" == failure ]]; then
+            message="Conflict resolution failed or timed out."
+          else
+            message="Preparing or transferring the candidate merge failed."
+          fi
+          echo "message=$message" >> "$GITHUB_OUTPUT"
+          blocked="$RUNNER_TEMP/upstream-sync/blocked"
+          if [[ -s "$blocked" && -n "$UPSTREAM" ]]; then
+            mapfile -d '' -t paths < "$blocked"
+            GIT_LITERAL_PATHSPECS=1 git log --full-history --max-count=100 --format=%H --no-show-signature \
+              "$GITHUB_SHA..$UPSTREAM" -- "${paths[@]}" > "$RUNNER_TEMP/upstream-sync/blocked-commits"
+            {
+              printf 'blocked_commits='
+              paste -sd ' ' "$RUNNER_TEMP/upstream-sync/blocked-commits"
+            } >> "$GITHUB_OUTPUT"
+            {
+              echo "### Paths still blocked"
+              echo '~~~text'
+              printf '%q\n' "${paths[@]}"
+              echo '~~~'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  verify:
+    needs: prepare
+    if: needs.prepare.outputs.candidate != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout the fork base
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Download the candidate
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: upstream-sync-candidate
+          path: ${{ runner.temp }}/upstream-sync
+
+      - name: Checkout the exact candidate
+        env:
+          SYNC_BRANCH: ${{ needs.prepare.outputs.branch }}
+          CANDIDATE: ${{ needs.prepare.outputs.candidate }}
+        run: |
+          git fetch "$RUNNER_TEMP/upstream-sync/candidate.bundle" "refs/heads/$SYNC_BRANCH"
+          test "$(git rev-parse FETCH_HEAD)" = "$CANDIDATE"
+          git switch --detach "$CANDIDATE"
+
       - name: Setup Vite+ and install dependencies
-        if: steps.merge.outputs.status == 'merged'
         uses: ./.github/actions/setup-ci-deps
 
       - name: Install Playwright Chromium
-        if: steps.merge.outputs.status == 'merged'
         run: node apps/web/node_modules/playwright/cli.js install --with-deps --only-shell chromium
 
-      - name: Run check:changed on merged tree
-        if: steps.merge.outputs.status == 'merged'
-        id: verify
-        continue-on-error: true
+      - name: Check the changes against the fork base
         env:
           CHECK_CHANGED_TIMEOUT: "2400"
-        run: vp run check:changed "${{ steps.merge.outputs.pre_merge_sha }}"
+        run: vp run check:changed "$GITHUB_SHA"
 
-      - name: Push clean merge to main
-        if: >-
-          steps.merge.outputs.status == 'merged' &&
-          steps.verify.outcome == 'success' &&
-          inputs.dry_run != true
+  finish:
+    needs: [prepare, verify]
+    if: >-
+      ${{ !cancelled() && github.repository == 'Flame119052/tess' && github.ref == 'refs/heads/main' &&
+          (needs.prepare.result != 'success' || needs.prepare.outputs.branch != '') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    permissions:
+      contents: write
+      issues: write
+    env:
+      UPSTREAM: ${{ needs.prepare.outputs.upstream }}
+      SYNC_BRANCH: ${{ needs.prepare.outputs.branch }}
+      CANDIDATE: ${{ needs.prepare.outputs.candidate }}
+      PREPARE_REASON: ${{ needs.prepare.outputs.reason }}
+      PREPARE_RESULT: ${{ needs.prepare.result }}
+      VERIFY_RESULT: ${{ needs.verify.result }}
+      BLOCKED_COMMITS: ${{ needs.prepare.outputs.blocked_commits }}
+      DRY_RUN: ${{ inputs.dry_run }}
+    steps:
+      - name: Checkout fork history for publication or reporting
+        if: inputs.dry_run != true
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          repository: Flame119052/tess
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          token: ${{ secrets.SYNC_PUSH_TOKEN || github.token }}
+
+      - name: Download the verified candidate
+        if: needs.verify.result == 'success' && inputs.dry_run != true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: upstream-sync-candidate
+          path: ${{ runner.temp }}/upstream-sync
+
+      - name: Fast-forward fork main to the verified candidate
+        id: push
+        if: needs.verify.result == 'success' && inputs.dry_run != true
         run: |
-          git push origin "HEAD:main"
-          {
-            echo "## Merged ${{ steps.merge.outputs.commit_count }} upstream commit(s) into \`main\`"
-            echo ""
-            echo "Upstream HEAD: \`${{ steps.merge.outputs.upstream_sha }}\`"
-            echo ""
-            echo '```text'
-            cat /tmp/upstream-commits.txt
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Open PR when checks fail or dry run is enabled
-        if: >-
-          steps.merge.outputs.status == 'merged' &&
-          (steps.verify.outcome != 'success' || inputs.dry_run == true)
-        env:
-          SYNC_BRANCH: ${{ steps.merge.outputs.sync_branch }}
-          COMMIT_COUNT: ${{ steps.merge.outputs.commit_count }}
-          UPSTREAM_SHA: ${{ steps.merge.outputs.upstream_sha }}
-          CHECK_OUTCOME: ${{ steps.verify.outcome }}
-          DRY_RUN: ${{ inputs.dry_run }}
-        run: |
-          git push --force-with-lease origin "HEAD:$SYNC_BRANCH"
-          gh label create upstream-sync --color 1d76db --description "Automated sync from pingdotgg/t3code" --force
-
-          body_file="/tmp/pr-body.md"
-          {
-            if [ "$CHECK_OUTCOME" != "success" ]; then
-              echo "Merged **${COMMIT_COUNT}** commit(s) from \`pingdotgg/t3code@main\` (\`${UPSTREAM_SHA}\`) cleanly, but \`vp run check:changed\` failed — left on \`${SYNC_BRANCH}\` instead of pushing to \`main\`."
-            else
-              echo "Dry run: merged **${COMMIT_COUNT}** commit(s) from \`pingdotgg/t3code@main\` (\`${UPSTREAM_SHA}\`) cleanly and \`vp run check:changed\` passed."
-            fi
-            echo ""
-            echo "### Upstream commits (latest 50)"
-            echo '```text'
-            cat /tmp/upstream-commits.txt
-            echo '```'
-            echo ""
-            echo "Workflow run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
-          } > "$body_file"
-
-          existing_pr="$(gh pr list --state open --head "$SYNC_BRANCH" --json number --jq '.[0].number // empty')"
-          if [ -n "$existing_pr" ]; then
-            gh pr edit "$existing_pr" --body-file "$body_file"
-          else
-            gh pr create \
-              --base main \
-              --head "$SYNC_BRANCH" \
-              --label upstream-sync \
-              --title "chore(sync): upstream merge (${SYNC_BRANCH#sync/upstream-})" \
-              --body-file "$body_file"
+          git fetch "$RUNNER_TEMP/upstream-sync/candidate.bundle" "refs/heads/$SYNC_BRANCH"
+          test "$(git rev-parse FETCH_HEAD)" = "$CANDIDATE"
+          test "$(git show -s --format=%P "$CANDIDATE")" = "$GITHUB_SHA $UPSTREAM"
+          git fetch origin refs/heads/main
+          if [[ "$(git rev-parse FETCH_HEAD)" != "$GITHUB_SHA" ]]; then
+            echo "Fork main advanced while checks were running. Run sync again." >&2
+            exit 1
           fi
+          # The verified first parent is the lease value, so a successful update is a fast-forward.
+          if ! git push --force-with-lease="refs/heads/main:$GITHUB_SHA" origin "$CANDIDATE:refs/heads/main"; then
+            git fetch origin refs/heads/main
+            git merge-base --is-ancestor "$CANDIDATE" FETCH_HEAD
+          fi
+          echo "Merged upstream $UPSTREAM into main at $CANDIDATE." >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Report merge conflicts via GitHub Issue
-        if: steps.merge.outputs.status == 'conflict'
-        env:
-          COMMIT_COUNT: ${{ steps.merge.outputs.commit_count }}
-          UPSTREAM_SHA: ${{ steps.merge.outputs.upstream_sha }}
-          SYNC_BRANCH: ${{ steps.merge.outputs.sync_branch }}
+      - name: Summarize dry run
+        if: inputs.dry_run == true
         run: |
-          gh label create upstream-sync --color 1d76db --description "Automated sync from pingdotgg/t3code" --force
-          date_tag="${SYNC_BRANCH#sync/upstream-}"
+          echo "Dry run. Preparation: $PREPARE_RESULT. Checks: $VERIFY_RESULT." >> "$GITHUB_STEP_SUMMARY"
+          if [[ -n "$PREPARE_REASON" ]]; then echo "$PREPARE_REASON" >> "$GITHUB_STEP_SUMMARY"; fi
 
-          body_file="/tmp/conflict-issue.md"
+      - name: File a blocked sync on the fork
+        if: >-
+          ${{ !cancelled() && inputs.dry_run != true &&
+              (needs.prepare.result != 'success' || needs.verify.result != 'success' || steps.push.outcome != 'success') }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          reason="$PREPARE_REASON"
+          if [[ -z "$reason" ]]; then
+            if [[ "$PREPARE_RESULT" != success ]]; then
+              reason="The candidate could not be prepared."
+            elif [[ "$VERIFY_RESULT" != success ]]; then
+              reason="Installing dependencies or running the changed-file checks failed or timed out."
+            else
+              reason="The verified merge could not be published. Check for an updated main, branch rules, or workflow-write permission."
+            fi
+          fi
+          body="$RUNNER_TEMP/upstream-sync-issue.md"
           {
-            echo "Last checked ${date_tag}. Sync from \`pingdotgg/t3code@main\` (\`${UPSTREAM_SHA}\`, **${COMMIT_COUNT}** commit(s)) hit merge conflicts. \`main\` was not modified."
-            echo ""
-            echo "### Conflicting files"
-            echo '```text'
-            cat /tmp/upstream-conflicts.txt
-            echo '```'
-            echo ""
-            echo "### Upstream commits (latest 50)"
-            echo '```text'
-            cat /tmp/upstream-commits.txt
-            echo '```'
-            echo ""
-            echo "### Local merge command"
-            echo '```sh'
-            echo "git fetch upstream main && git checkout -b ${SYNC_BRANCH} && git merge upstream/main"
-            echo '```'
-            echo ""
-            echo "Workflow run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
-          } > "$body_file"
-
-          gh issue edit 40 --body-file "$body_file"
+            echo "The sync could not confirm a verified merge on Tess main."
+            echo
+            echo "$reason"
+            echo
+            echo "Tess base: $GITHUB_SHA"
+            echo "Upstream head: ${UPSTREAM:-unavailable}"
+            echo "[Workflow run](https://github.com/Flame119052/tess/actions/runs/$GITHUB_RUN_ID)"
+            if [[ -n "$BLOCKED_COMMITS" ]]; then
+              read -r -a commits <<< "$BLOCKED_COMMITS"
+              echo
+              echo "### Upstream commits touching unresolved paths (up to 100)"
+              echo '~~~text'
+              printf '%s\n' "${commits[@]}"
+              echo '~~~'
+            fi
+          } > "$body"
+          gh issue create --repo Flame119052/tess --title "Upstream sync blocked (${UPSTREAM:-run $GITHUB_RUN_ID})" --body-file "$body"

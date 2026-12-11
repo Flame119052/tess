@@ -310,13 +310,56 @@ the zip plus 1 GiB margin), so a roughly 1 GB update needs about 4 GiB free rath
 floor. Rollback from a local stage was proven under a simulated DellSSD wedge in
 `scripts/fork/tess-ship.test.zsh`; a Dev-app pass during a real wedge still needs Krish.
 
-## Agent-assisted upstream sync
+## Daily upstream sync
 
-In the fork's GitHub Actions tab, run **Agent Upstream Sync** on `main`. The repository needs the
-`OPENAI_API_KEY` Actions secret and permission for GitHub Actions to create pull requests.
-The runner uses OpenCode with GPT 6.1 Terra at xhigh reasoning effort. A local proxy counts reported usage and stops new
-requests once it reaches $80. In-flight requests may take the total above $80; unknown usage stops the agent.
-The summary and PR show the reported spend. If the agent stops early, the workflow commits a WIP merge and opens a draft for manual repair.
-The runner merges upstream, resolves conflicts, runs checks, and opens a sync branch PR into the fork's
-`main`; review the feature report and PR before merging. Each run gets a new branch. The existing daily
-sync uses the same concurrency group, so the two workflows do not run at the same time.
+GitHub Actions merges upstream at 04:00 UTC every day. Each run applies the
+[fork map](FORK-MAP.md), resolves remaining conflicts and fork-policy changes with OpenCode, and runs
+`vp run check:changed` before fast-forwarding the fork's `main`. It reserves each request's
+worst-case cost under an $80 inference budget using the configured prices and model limits.
+Conflict resolution has 24 minutes. Blocked runs open an issue with the reason and, when available,
+the upstream commits that touched the unresolved paths in
+[Flame119052/tess](https://github.com/Flame119052/tess/issues).
+
+The default is OpenAI GPT-6.2 Sol using the existing `OPENAI_API_KEY` Actions secret. To switch
+to Gemini, use the commands below and paste a Gemini API key from a Google Cloud project with
+active billing when `gh` prompts. Gemini defaults to Neon when `SYNC_MODEL` is unset.
+
+```sh
+gh variable set SYNC_PROVIDER --repo Flame119052/tess --body gemini
+gh variable set SYNC_MODEL --repo Flame119052/tess --body gemini-4-neon
+gh secret set SYNC_API_KEY --repo Flame119052/tess
+```
+
+To restore the OpenAI default, set `SYNC_PROVIDER` to `openai` and `SYNC_MODEL` to
+`gpt-6.2-sol` with the same variable commands.
+
+Change `SYNC_MODEL` to select another model. For OpenCode Console, set `SYNC_PROVIDER` to
+`opencode` and choose a paid Chat Completions model ID. For another compatible Chat Completions
+endpoint, set it to `openai-compatible` and set `SYNC_BASE_URL` to the API base URL (defaults to
+`https://api.openai.com/v1`). Then rotate `SYNC_API_KEY` to the selected provider's API key.
+Set `SYNC_CONTEXT_TOKENS` to that model's context limit and set both USD-per-million prices to
+the highest text rates that apply to any request the model can accept.
+
+```sh
+gh variable set SYNC_PROVIDER --repo Flame119052/tess --body opencode
+gh variable set SYNC_MODEL --repo Flame119052/tess --body "$model_id"
+gh variable set SYNC_CONTEXT_TOKENS --repo Flame119052/tess --body "$context_tokens"
+gh variable set SYNC_INPUT_USD_PER_MILLION --repo Flame119052/tess --body "$input_price"
+gh variable set SYNC_OUTPUT_USD_PER_MILLION --repo Flame119052/tess --body "$output_price"
+gh secret set SYNC_API_KEY --repo Flame119052/tess
+```
+
+For an OpenAI-compatible endpoint, use `--body openai-compatible` on the provider command and
+`gh variable set SYNC_BASE_URL --repo Flame119052/tess --body "$api_base_url"`.
+GPT-6.2 Sol on the `openai` route and Gemini 4 Neon, Carbon, and Hydrogen have built-in pricing.
+Set either price variable to override its default. Other models require both prices and a context limit.
+
+```sh
+gh workflow run upstream-sync.yml --repo Flame119052/tess --ref main -f dry_run=true
+gh workflow run upstream-sync.yml --repo Flame119052/tess --ref main -f dry_run=false
+```
+
+Dry runs show the result in the Actions summary and leave GitHub branches and issues alone.
+GitHub may require the existing `SYNC_PUSH_TOKEN` secret for commits that touch workflow files.
+That token needs Contents and Workflows write access on this fork. The inference key and the
+publish token are used in different jobs.
