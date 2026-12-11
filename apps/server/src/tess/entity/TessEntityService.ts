@@ -145,6 +145,8 @@ export class TessEntityStateProvider extends Context.Service<
   TessEntityStateProvider,
   {
     readonly capture: Effect.Effect<TessEntityPortableState, TessEntityStateProviderError>;
+    /** Cheap: equal values mean a capture would replicate nothing new. */
+    readonly changeSignature: Effect.Effect<string, TessEntityStateProviderError>;
     readonly restore: (
       state: TessEntityPortableState,
     ) => Effect.Effect<void, TessEntityStateProviderError>;
@@ -185,6 +187,7 @@ export const layerEmptyStateProvider = Layer.succeed(
   TessEntityStateProvider,
   TessEntityStateProvider.of({
     capture: Effect.succeed(emptyTessEntityPortableState),
+    changeSignature: Effect.succeed("empty"),
     restore: () => Effect.void,
     quiesce: Effect.void,
     activate: Effect.void,
@@ -222,6 +225,15 @@ const entityError = (
 ) => new TessEntityError({ code, detail, ...extra });
 
 const encodePortableState = Schema.encodeSync(Schema.fromJsonString(TessEntityPortableState));
+
+/** Live awareness, interruption times and traces churn while Tess is idle; alone they replicate nothing. */
+const replicationFingerprint = (state: TessEntityPortableState) =>
+  encodePortableState({
+    ...state,
+    live: emptyTessEntityPortableState.live,
+    partialReplies: state.partialReplies.map((reply) => ({ ...reply, interruptedAt: "" })),
+    artifacts: state.artifacts.filter((artifact) => artifact.path !== "traces.jsonl"),
+  });
 
 const iso = (ms: number) => DateTime.formatIso(DateTime.makeUnsafe(ms));
 const millis = (value: string) =>
@@ -527,8 +539,9 @@ export const make = Effect.fn("TessEntityService.make")(function* (
   const moveLock = yield* Semaphore.make(1);
   const reconciliationLock = yield* Semaphore.make(1);
   const replicationFingerprintRef = yield* Ref.make<string | null>(
-    latestStoredChange === undefined ? null : encodePortableState(latestStoredChange.state),
+    latestStoredChange === undefined ? null : replicationFingerprint(latestStoredChange.state),
   );
+  const captureSignatureRef = yield* Ref.make<string | null>(null);
   const fencedLocalGenerationsRef = yield* Ref.make(new Set<number>());
   const activationRepairNeededRef = yield* Ref.make(true);
   const heartbeatErrorRef = yield* Ref.make<string | null>(null);
@@ -1008,7 +1021,7 @@ export const make = Effect.fn("TessEntityService.make")(function* (
       changes: appendChange(stored.changes, change),
       highestGeneration: Math.max(stored.highestGeneration, change.generation),
     }));
-    yield* Ref.set(replicationFingerprintRef, encodePortableState(state));
+    yield* Ref.set(replicationFingerprintRef, replicationFingerprint(state));
     yield* publishStatus;
     return change;
   });
@@ -1963,17 +1976,21 @@ export const make = Effect.fn("TessEntityService.make")(function* (
         (yield* Ref.get(fencedLocalGenerationsRef)).has(current.lease.generation))
     )
       return;
-    const portable = yield* provider.capture.pipe(
-      Effect.mapError((error) =>
-        entityError("invalid_state", error.message, { hostId: config.localHost.hostId }),
-      ),
-    );
-    const fingerprint = encodePortableState(portable);
+    const providerError = (error: TessEntityStateProviderError) =>
+      entityError("invalid_state", error.message, { hostId: config.localHost.hostId });
     const generationNeedsAnchor =
       current.lease !== null && current.lease.generation > stateGeneration(current);
+    const signature = yield* provider.changeSignature.pipe(Effect.mapError(providerError));
+    const unchanged = !generationNeedsAnchor && (yield* Ref.get(captureSignatureRef)) === signature;
+    const portable = unchanged
+      ? null
+      : yield* provider.capture.pipe(Effect.mapError(providerError));
     const changed =
-      (yield* Ref.get(replicationFingerprintRef)) !== fingerprint || generationNeedsAnchor;
+      portable !== null &&
+      ((yield* Ref.get(replicationFingerprintRef)) !== replicationFingerprint(portable) ||
+        generationNeedsAnchor);
     const change = changed ? yield* appendLocalState(portable) : null;
+    if (portable !== null) yield* Ref.set(captureSignatureRef, signature);
     const refreshed = yield* read;
     const targets = refreshed.hosts
       .filter((host) => host.hostId !== config.localHost.hostId && host.reachable)

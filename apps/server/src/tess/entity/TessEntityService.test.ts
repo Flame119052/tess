@@ -118,6 +118,7 @@ const decodePortableSettings = Schema.decodeUnknownSync(TessEntityPortableSettin
 
 interface MemoryProvider {
   readonly failCapture: Ref.Ref<boolean>;
+  readonly captureCalls: Ref.Ref<number>;
   readonly layer: Layer.Layer<TessEntityServiceModule.TessEntityStateProvider>;
   readonly state: Ref.Ref<TessEntityPortableState>;
   readonly mode: Ref.Ref<"active" | "standby" | "quiesced">;
@@ -165,6 +166,18 @@ const makeMemoryProvider = (options?: {
     const layer = Layer.succeed(
       TessEntityServiceModule.TessEntityStateProvider,
       TessEntityServiceModule.TessEntityStateProvider.of({
+        changeSignature: Ref.get(failCapture).pipe(
+          Effect.flatMap((fail) =>
+            fail
+              ? Effect.fail(
+                  new TessEntityServiceModule.TessEntityStateProviderError({
+                    operation: "capture",
+                    detail: "test capture failure",
+                  }),
+                )
+              : Effect.map(Ref.get(state), (captured) => JSON.stringify(captured)),
+          ),
+        ),
         capture: Ref.get(failCapture).pipe(
           Effect.flatMap((fail) =>
             fail
@@ -256,6 +269,7 @@ const makeMemoryProvider = (options?: {
       quiesceGate,
       connectorSecrets,
       failCapture,
+      captureCalls,
       captureHook,
       offlineMergeConflicts,
       failConflictWrites,
@@ -573,6 +587,37 @@ describe("TessEntityService", () => {
         expect(NodeFS.statSync(storePath).ino).toBe(before);
       }),
     ),
+  );
+
+  it.effect(
+    "an idle heartbeat neither captures nor appends, and live awareness alone appends nothing",
+    () =>
+      withCluster((cluster) =>
+        Effect.gen(function* () {
+          const imac = cluster.byId("imac");
+          yield* activateImac(cluster);
+          yield* Ref.set(imac.provider.state, portable("settled"));
+          yield* imac.service.heartbeatNow;
+          const captures = yield* Ref.get(imac.provider.captureCalls);
+          const sequences = (yield* imac.service.getLog).changes.map((change) => change.sequence);
+          for (let beat = 0; beat < 10; beat++) yield* imac.service.heartbeatNow;
+          expect(yield* Ref.get(imac.provider.captureCalls)).toBe(captures);
+
+          yield* Ref.update(imac.provider.state, (state) => ({
+            ...state,
+            live: { ...state.live, focusedThreadId: "thread-busy" },
+          }));
+          yield* imac.service.heartbeatNow;
+          expect(yield* Ref.get(imac.provider.captureCalls)).toBe(captures + 1);
+          expect((yield* imac.service.getLog).changes.map((change) => change.sequence)).toEqual(
+            sequences,
+          );
+
+          yield* Ref.set(imac.provider.state, portable("new memory"));
+          yield* imac.service.heartbeatNow;
+          expect((yield* imac.service.getLog).changes.length).toBe(sequences.length + 1);
+        }),
+      ),
   );
 
   it.effect("marks a machine unreachable only after repeated heartbeat misses", () =>
