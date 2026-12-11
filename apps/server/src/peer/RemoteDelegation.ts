@@ -95,6 +95,12 @@ const RemoteCapabilitiesTool = Tool.make("orchestrator_capabilities", {
  * like a local one, without a child thread, and a follower completes it when
  * the thread there ends, so the parent wakes as it would for a local child.
  */
+/** The command that records a task started on a linked machine; a retry with its key finds it. */
+export const remoteDelegateCommandId = (requestNamespace: string, key: string) =>
+  CommandId.make(
+    `command:mcp:${encodeURIComponent(requestNamespace)}:remote-delegate:${encodeURIComponent(key)}`,
+  );
+
 export class RemoteDelegation extends Context.Service<
   RemoteDelegation,
   {
@@ -402,9 +408,7 @@ const make = Effect.gen(function* () {
         Effect.map(Option.getOrUndefined),
         Effect.orElseSucceed(() => undefined),
       );
-      const commandId = CommandId.make(
-        `command:mcp:${encodeURIComponent(scope.requestNamespace)}:remote-delegate:${encodeURIComponent(key)}`,
-      );
+      const commandId = remoteDelegateCommandId(scope.requestNamespace, key);
       const remoteChild: OrchestrationV2RemoteTaskChild = {
         environmentId: target.environmentId,
         threadId: launched.threadId,

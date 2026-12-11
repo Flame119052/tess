@@ -740,7 +740,7 @@ export interface ProjectionStoreV2Shape {
   readonly countThreads: () => Effect.Effect<number, ProjectionStoreV2Error>;
   /** Subagents and threads another machine delegated here whose run is under way. */
   readonly countRunningHelpers: (
-    excludeThreadId?: ThreadId,
+    excludeThreadIds: ReadonlyArray<ThreadId>,
   ) => Effect.Effect<number, ProjectionStoreV2Error>;
   /** Every active thread, in shell order. */
   readonly listActiveShellIndex: () => Effect.Effect<
@@ -11088,12 +11088,12 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       );
 
     const countRunningHelpers = Effect.fn("ProjectionStore.countRunningHelpers")(function* (
-      excludeThreadId?: ThreadId,
+      excludeThreadIds: ReadonlyArray<ThreadId>,
     ) {
       const rows = yield* sql<{ readonly count: number }>`
         SELECT COUNT(*) AS count FROM orchestration_v2_projection_threads t
         WHERE t.deleted_at IS NULL
-          AND t.thread_id IS NOT ${excludeThreadId ?? null}
+          AND t.thread_id NOT IN ${sql.in(excludeThreadIds)}
           AND t.archived_at IS NULL
           AND t.thread_id IN (
             SELECT r.thread_id FROM orchestration_v2_projection_runs r

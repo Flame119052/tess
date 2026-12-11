@@ -74,6 +74,7 @@ import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts
 import * as ServerSettings from "../serverSettings.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as RemoteDelegation from "../peer/RemoteDelegation.ts";
+import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import type { McpInvocationScope } from "./McpInvocationContext.ts";
 import { liveThreadShell } from "./McpToolAccess.testkit.ts";
 import * as OrchestratorMcpService from "./OrchestratorMcpService.ts";
@@ -3600,6 +3601,116 @@ describe("OrchestratorMcpService provider resolution", () => {
           },
         ]);
         assert.equal(result.placement, "Runs on Dell.");
+      }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(dependencies))));
+    }),
+  );
+
+  it.effect.each([
+    { name: "a task that names this machine", namesHere: true },
+    { name: "a retry of a task already placed on a linked machine", namesHere: false },
+  ] as const)("keeps $name where it is", (scenario) =>
+    Effect.gen(function* () {
+      const delegated: Array<unknown> = [];
+      const dispatched = yield* Ref.make(0);
+      const asked = yield* Ref.make(0);
+      const dell = EnvironmentId.make("env-dell");
+      const recorded = RemoteDelegation.remoteDelegateCommandId(scope.requestNamespace, "req-1");
+      const recordedTaskId = IdAllocator.derive.delegatedTaskNode({ commandId: recorded });
+      const remoteTask = {
+        id: recordedTaskId,
+        threadId: parentThreadId,
+        runId: parentRunId,
+        parentNodeId,
+        origin: "app_owned",
+        providerInstanceId: codexInstanceId,
+        driver: "remote",
+        childThreadId: null,
+        remoteChild: { environmentId: dell, threadId: childThreadId, label: "Dell", title: "Task" },
+        model: "gpt-5.4",
+        status: "running",
+        result: null,
+      };
+      const local = providerSnapshot({
+        instanceId: codexInstanceId,
+        driver: ProviderDriverKind.make("codex"),
+        model: "gpt-5.4",
+      });
+      const dependencies = Layer.mergeAll(
+        NodeServices.layer,
+        NodeCrypto.layer,
+        Layer.mock(ThreadManagementService.ThreadManagementService)({
+          hasReceipt: (commandId) => Effect.succeed(!scenario.namesHere && commandId === recorded),
+          assertProviderInstanceEnabled: () => Effect.void,
+          isProviderInstanceEnabledForProject: () => Effect.succeed(true),
+          getThreadRecords: (threadId) =>
+            Effect.succeed(
+              threadId === parentThreadId
+                ? parentProjection(scenario.namesHere ? [] : [remoteTask])
+                : childProjection,
+            ),
+          dispatch: () =>
+            Ref.update(dispatched, (count) => count + 1).pipe(
+              Effect.as({ storedEvents: [] } as never),
+            ),
+        }),
+        ServerSettings.layerTest({ loadGuard: { helpersHere: "whenAsked" } }),
+        providerRegistryLayer([local]),
+        adapterRegistryLayer([codexInstanceId]),
+        Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone }),
+        Layer.mock(SecretRequests.SecretRequests)({}),
+        Layer.mock(RemoteDelegation.RemoteDelegation)({
+          linkedMachines: () =>
+            Ref.update(asked, (count) => count + 1).pipe(
+              Effect.as([
+                {
+                  environmentId: dell,
+                  label: "Dell",
+                  helpersHere: "always" as const,
+                  runningHelpers: 0,
+                  maxHelpers: null,
+                  load: "calm" as const,
+                  providers: [
+                    {
+                      providerInstanceId: ProviderInstanceId.make("codex-dell"),
+                      driverKind: ProviderDriverKind.make("codex"),
+                      displayName: "Codex",
+                      models: [{ id: "gpt-5.4" }],
+                      canRunChildTask: true,
+                      canRunCrossProviderChildTask: true,
+                      constraints: [],
+                    },
+                  ],
+                },
+              ]),
+            ),
+          delegate: (_scope, input) => {
+            delegated.push(input.target);
+            return Effect.succeed({ taskId });
+          },
+          runStatus: () => Effect.succeed(null),
+        }),
+        Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
+      );
+      yield* Effect.gen(function* () {
+        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        const result = yield* service
+          .delegateTask(scope, {
+            task: "Review the change.",
+            mode: "async",
+            ...(scenario.namesHere
+              ? { target: { environmentId: scope.environmentId } }
+              : { clientRequestId: "req-1" }),
+          })
+          .pipe(Effect.result);
+        assert.deepEqual(delegated, [], "started on another machine");
+        assert.equal(yield* Ref.get(asked), 0, "asked the linked machines where to go");
+        if (scenario.namesHere) {
+          assert.equal(yield* Ref.get(dispatched), 1);
+        } else {
+          assert.equal(yield* Ref.get(dispatched), 0);
+          assert.isTrue(Result.isSuccess(result));
+          if (Result.isSuccess(result)) assert.equal(result.success.taskId, recordedTaskId);
+        }
       }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(dependencies))));
     }),
   );

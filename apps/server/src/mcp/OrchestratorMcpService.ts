@@ -167,6 +167,7 @@ import { WITHHELD, withoutWebhookUrlToken } from "../scheduledTasks/webhookUrlTo
 import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
 import * as RemoteDelegation from "../peer/RemoteDelegation.ts";
+import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import { exhaustedUsageWindow } from "@t3tools/shared/usageLimits";
 
 // Return recoverable handles before common MCP client timeouts expire.
@@ -1887,6 +1888,8 @@ const make = Effect.gen(function* () {
     input: OrchestratorMcpDelegateTaskInput,
     resolved: Result.Result<{ readonly modelSelection: ModelSelection }, OrchestratorMcpFailure>,
   ) {
+    // A task that names this machine runs here or waits here; only an unnamed one moves.
+    if (input.target?.environmentId !== undefined) return undefined;
     if (
       Result.isFailure(resolved) &&
       resolved.failure.code !== "provider_unavailable" &&
@@ -1985,7 +1988,9 @@ const make = Effect.gen(function* () {
       return undefined;
     }
     const linked =
-      input.isolation === "worktree" ? [] : yield* remoteDelegation.linkedMachines(scope);
+      input.isolation === "worktree" || input.target?.environmentId !== undefined
+        ? []
+        : yield* remoteDelegation.linkedMachines(scope);
     const machines = [yield* hereMachine(callerScope), ...linked];
     const author = parent.thread.modelSelection.model;
     const choices = reviewerChoices(author, machines);
@@ -1995,7 +2000,7 @@ const make = Effect.gen(function* () {
         `No machine offers a reviewer from another model family than the author's ${author}. Name target.model to pick one.`,
       );
     }
-    // With no linked machine, delegating from here is the owner's ask to use this one.
+    // With no linked machine to choose, delegating from here asks for this one.
     const placed = placeHelper({
       named: linked.length === 0 ? null : undefined,
       choices,
@@ -3410,6 +3415,17 @@ const make = Effect.gen(function* () {
         operation: "delegate-task",
       });
       const isRetryOfAcceptedDelegation = yield* threadManagement.hasReceipt(commandId);
+      // A retry of a task Tess placed on a linked machine returns that task, not a second one.
+      const remoteCommandId =
+        input.clientRequestId === undefined
+          ? undefined
+          : RemoteDelegation.remoteDelegateCommandId(scope.requestNamespace, input.clientRequestId);
+      if (remoteCommandId !== undefined && (yield* threadManagement.hasReceipt(remoteCommandId))) {
+        const taskId = IdAllocator.derive.delegatedTaskNode({ commandId: remoteCommandId });
+        return yield* input.mode === "wait"
+          ? awaitTask(scope, taskId, taskId, input.timeoutMs)
+          : readTask(scope, taskId, false, true);
+      }
       const reviewer = isRetryOfAcceptedDelegation
         ? undefined
         : yield* pickReviewer(callerScope, scope, parent, input);

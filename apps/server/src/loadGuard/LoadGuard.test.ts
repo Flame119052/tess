@@ -26,6 +26,7 @@ const SEVERE_CPU: HostPressure = { ...CALM_HOST_PRESSURE, cpu: "severe" };
 const first = { threadId: ThreadId.make("thread:first"), runId: RunId.make("run:first") };
 const second = { threadId: ThreadId.make("thread:second"), runId: RunId.make("run:second") };
 const third = { threadId: ThreadId.make("thread:third"), runId: RunId.make("run:third") };
+const helper = (name: string) => ThreadId.make(`thread:helper-${name}`);
 
 interface LoadSample {
   readonly loadPerCpu: number | null;
@@ -41,7 +42,8 @@ const withGuard = <A, E>(
     failReads: Ref.Ref<boolean>,
     memoryFreeShare: Ref.Ref<number | null>,
     diskFreeBytes: Ref.Ref<number | null>,
-    runningHelpers: Ref.Ref<number>,
+    /** Helper threads whose runs read as starting or running. */
+    runningHelpers: Ref.Ref<ReadonlyArray<ThreadId>>,
   ) => Effect.Effect<A, E>,
 ) =>
   Effect.gen(function* () {
@@ -50,11 +52,16 @@ const withGuard = <A, E>(
     const failReads = yield* Ref.make(false);
     const memoryFreeShare = yield* Ref.make<number | null>(0.8);
     const diskFreeBytes = yield* Ref.make<number | null>(100 * 1024 ** 3);
-    const runningHelpers = yield* Ref.make(0);
+    const runningHelpers = yield* Ref.make<ReadonlyArray<ThreadId>>([]);
     const layer = LoadGuard.layer.pipe(
       Layer.provide(
         Layer.mergeAll(
-          Layer.succeed(RunningHelpers, { count: () => Ref.get(runningHelpers) }),
+          Layer.succeed(RunningHelpers, {
+            count: (excluded) =>
+              Ref.get(runningHelpers).pipe(
+                Effect.map((threads) => threads.filter((id) => !excluded.includes(id)).length),
+              ),
+          }),
           Layer.succeed(HostResources.HostResources, {
             read: Effect.never,
             pressure: Stream.empty,
@@ -427,7 +434,7 @@ describe("LoadGuard", () => {
       (_pressure, guard, _l, _f, _m, _d, runningHelpers) =>
         Effect.gen(function* () {
           const agent = { origin: Effect.succeed("agent" as const) };
-          yield* Ref.set(runningHelpers, 2);
+          yield* Ref.set(runningHelpers, [helper("a"), helper("b"), first.threadId]);
           assert.strictEqual(yield* guard.request({ ...first, ...agent }), "hold");
           assert.deepStrictEqual(
             (yield* guard.state).held.map((held) => [held.runId, held.reason]),
@@ -443,8 +450,41 @@ describe("LoadGuard", () => {
             yield* guard.request({ ...third, ...agent, exempt: Effect.succeed(true) }),
             "admit",
           );
-          yield* Ref.set(runningHelpers, 1);
+          yield* Ref.set(runningHelpers, [helper("a"), first.threadId]);
           assert.strictEqual(yield* guard.request({ ...first, ...agent }), "admit");
+        }),
+    ),
+  );
+
+  it.effect("does not count held helpers against each other once a slot frees", () =>
+    withGuard(
+      { loadGuard: { maxHelpers: 1 } },
+      (_pressure, guard, _l, _f, _m, _d, runningHelpers) =>
+        Effect.gen(function* () {
+          const agent = { origin: Effect.succeed("agent" as const) };
+          yield* Ref.set(runningHelpers, [helper("a"), second.threadId, third.threadId]);
+          assert.strictEqual(yield* guard.request({ ...second, ...agent }), "hold");
+          assert.strictEqual(yield* guard.request({ ...third, ...agent }), "hold");
+          yield* Ref.set(runningHelpers, [second.threadId, third.threadId]);
+          assert.strictEqual(yield* guard.request({ ...second, ...agent }), "admit");
+          assert.strictEqual(yield* guard.request({ ...third, ...agent }), "hold");
+        }),
+    ),
+  );
+
+  it.effect("names memory, not the helper limit, once a held helper's slot frees under load", () =>
+    withGuard(
+      { loadGuard: { maxHelpers: 1 } },
+      (_pressure, guard, _l, _f, memoryFreeShare, _d, runningHelpers) =>
+        Effect.gen(function* () {
+          const agent = { origin: Effect.succeed("agent" as const) };
+          yield* Ref.set(runningHelpers, [helper("a"), first.threadId]);
+          assert.strictEqual(yield* guard.request({ ...first, ...agent }), "hold");
+          yield* Ref.set(runningHelpers, [first.threadId]);
+          yield* Ref.set(memoryFreeShare, 0.05);
+          yield* resample;
+          assert.strictEqual(yield* guard.request({ ...first, ...agent }), "hold");
+          assert.strictEqual(yield* guard.holdReason(first.threadId), "memory");
         }),
     ),
   );
@@ -452,7 +492,10 @@ describe("LoadGuard", () => {
   it.effect("sets no helper limit by default", () =>
     withGuard({}, (_pressure, guard, _l, _f, _m, _d, runningHelpers) =>
       Effect.gen(function* () {
-        yield* Ref.set(runningHelpers, 40);
+        yield* Ref.set(
+          runningHelpers,
+          Array.from({ length: 40 }, (_, index) => helper(String(index))),
+        );
         assert.strictEqual(
           yield* guard.request({ ...first, origin: Effect.succeed("agent" as const) }),
           "admit",

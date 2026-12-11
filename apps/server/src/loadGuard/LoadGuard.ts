@@ -132,6 +132,9 @@ const make = Effect.gen(function* () {
     diskFreeBytes: null,
   });
   const waiters = new Map<RunId, Waiter & { readonly threadId: ThreadId }>();
+  const heldThreads = (...also: ReadonlyArray<ThreadId>) => [
+    ...new Set([...also, ...[...waiters.values()].map((waiter) => waiter.threadId)]),
+  ];
   const places = new Map<
     RunId,
     { readonly since: number; readonly order: number; readonly seenAt: number }
@@ -314,7 +317,7 @@ const make = Effect.gen(function* () {
       input.origin !== undefined &&
       (yield* input.origin) === "agent" &&
       !(input.exempt !== undefined && (yield* input.exempt)) &&
-      (yield* runningHelpers.count(input.threadId)) >= current.maxHelpers;
+      (yield* runningHelpers.count(heldThreads(input.threadId))) >= current.maxHelpers;
     const lead = grade.causes[0];
     const own = waiters.get(input.runId) ?? places.get(input.runId);
     const others = [...places.entries()].filter(([runId]) => {
@@ -356,7 +359,8 @@ const make = Effect.gen(function* () {
       places.set(input.runId, { since: place.since, order: place.order, seenAt: now });
       stalePlaceObserved.delete(input.runId);
       if (input.effectId) effectRuns.set(input.effectId, input.runId);
-      const previous = waiters.get(input.runId);
+      const held = waiters.get(input.runId);
+      const previous = held?.reason === "helperLimit" ? undefined : held;
       waiters.set(input.runId, {
         threadId: input.threadId,
         since: place.since,
@@ -438,7 +442,7 @@ const make = Effect.gen(function* () {
     request,
     awaitAdmission,
     holdReason,
-    runningHelpers: runningHelpers.count(),
+    runningHelpers: Effect.suspend(() => runningHelpers.count(heldThreads())),
     release,
     releaseEffects,
     startNow,

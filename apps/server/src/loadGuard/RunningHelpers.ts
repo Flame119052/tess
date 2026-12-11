@@ -9,8 +9,11 @@ import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 export class RunningHelpers extends Context.Service<
   RunningHelpers,
   {
-    /** An unreadable count is 0, so a database hiccup never holds work. */
-    readonly count: (excludeThreadId?: ThreadId) => Effect.Effect<number>;
+    /**
+     * Threads the load guard holds are left out: their runs read as starting but do not run.
+     * An unreadable count is 0, so a database hiccup never holds work.
+     */
+    readonly count: (excludeThreadIds: ReadonlyArray<ThreadId>) => Effect.Effect<number>;
   }
 >()("t3/loadGuard/RunningHelpers") {}
 
@@ -19,8 +22,8 @@ export const layer = Layer.effect(
   Effect.gen(function* () {
     const projections = yield* ProjectionStore.ProjectionStoreV2;
     return RunningHelpers.of({
-      count: Effect.fn("RunningHelpers.count")((excludeThreadId?: ThreadId) =>
-        projections.countRunningHelpers(excludeThreadId).pipe(Effect.orElseSucceed(() => 0)),
+      count: Effect.fn("RunningHelpers.count")((excludeThreadIds: ReadonlyArray<ThreadId>) =>
+        projections.countRunningHelpers(excludeThreadIds).pipe(Effect.orElseSucceed(() => 0)),
       ),
     });
   }),
