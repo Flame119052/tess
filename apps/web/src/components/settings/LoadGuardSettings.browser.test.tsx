@@ -148,3 +148,17 @@ it("promises only agent-started work waits once that scope is chosen", async () 
   await expect.element(screen.getByText(/Turns you start yourself always start/)).toBeVisible();
   expect(screen.container.textContent).not.toContain("Every thread waits");
 });
+
+it("keeps helpers off this machine unless asked, and caps how many run here", async () => {
+  setup();
+  await using screen = await render(panel());
+  await screen.getByRole("combobox", { name: "Helpers here" }).click();
+  await page.getByRole("option", { name: "Only when a task names it" }).click();
+  expect(saves()).toEqual([{ helpersHere: "whenAsked" }]);
+
+  state.update.mockReset();
+  await expect.element(threshold(screen, "Most helpers at once")).toHaveValue(0);
+  await userEvent.fill(threshold(screen, "Most helpers at once"), "3");
+  await userEvent.keyboard("{Enter}");
+  expect(saves()).toEqual([{ maxHelpers: 3 }]);
+});
