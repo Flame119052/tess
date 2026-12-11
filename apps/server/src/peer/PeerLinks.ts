@@ -173,6 +173,11 @@ export class PeerLinks extends Context.Service<
       environmentId: EnvironmentId,
       outcome: { readonly error: string | null },
     ) => Effect.Effect<void>;
+    /** Whether provider sign-ins may be sent to this linked machine. Off still allows install tells. */
+    readonly setProviderLoginSync: (
+      environmentId: EnvironmentId,
+      enabled: boolean,
+    ) => Effect.Effect<PeerLink, PeerLinkError>;
     /** Records a later end the peer gives the link's session: using a link renews it there. */
     readonly recordExpiry: (
       environmentId: EnvironmentId,
@@ -222,6 +227,7 @@ interface PeerLinkRow {
   readonly fenced: number;
   readonly auto_via_environment_id: string | null;
   readonly auto_via_label: string | null;
+  readonly provider_login_sync?: number | null;
 }
 
 const decodeUrls = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Array(Schema.String)));
@@ -428,6 +434,7 @@ const make = Effect.gen(function* () {
             autoLinkedViaLabel: row.auto_via_label ?? "",
           }
         : {}),
+      providerLoginSync: row.provider_login_sync !== 0,
     } satisfies PeerLink;
   }, Effect.catch(failStorage));
 
@@ -773,13 +780,15 @@ const make = Effect.gen(function* () {
       yield* sql`
         INSERT INTO peer_environment_links (
           environment_id, secret_name, label, urls_json, access, linked_at, expires_at,
-          last_reached_at, last_error, fenced, auto_via_environment_id, auto_via_label
+          last_reached_at, last_error, fenced, auto_via_environment_id, auto_via_label,
+          provider_login_sync
         ) VALUES (
           ${linked.environmentId}, ${secretName}, ${linked.label}, ${urlsJson}, ${linked.access},
           ${DateTime.formatIso(linked.linkedAt)}, ${DateTime.formatIso(linked.expiresAt)},
           ${DateTime.formatIso(now)}, NULL, 1,
           ${autoVia === undefined ? null : autoVia.environmentId},
-          ${autoVia === undefined ? null : autoVia.label}
+          ${autoVia === undefined ? null : autoVia.label},
+          ${autoVia === undefined ? 1 : 0}
         )
         ON CONFLICT (environment_id) DO UPDATE SET
           secret_name = excluded.secret_name,
@@ -818,7 +827,11 @@ const make = Effect.gen(function* () {
         yield* Effect.forkDetach(autoLinkRef.introduce(linked.environmentId)).pipe(Effect.ignore);
       }
     }
-    return { link: linked, alreadyLinked: false };
+    // Linking again keeps the owner's sign-in choice; an introduced link starts with it off.
+    const providerLoginSync = Option.isSome(previous)
+      ? previous.value.provider_login_sync !== 0
+      : autoVia === undefined;
+    return { link: { ...linked, providerLoginSync }, alreadyLinked: false };
   });
 
   const link: PeerLinks["Service"]["link"] = (input, options) =>
@@ -1121,6 +1134,25 @@ const make = Effect.gen(function* () {
       Effect.ignoreCause({ log: true }),
     );
 
+  const setProviderLoginSync = Effect.fn("PeerLinks.setProviderLoginSync")(
+    (environmentId: EnvironmentId, enabled: boolean) =>
+      Effect.gen(function* () {
+        yield* sql`
+        UPDATE peer_environment_links
+        SET provider_login_sync = ${enabled ? 1 : 0}
+        WHERE environment_id = ${environmentId}
+      `.pipe(Effect.catch(failStorage));
+        const row = yield* readRow(environmentId);
+        if (Option.isNone(row)) {
+          return yield* new PeerLinkError({
+            reason: "unknown_link",
+            message: "That linked machine is not linked here anymore.",
+          });
+        }
+        return yield* toLink(row.value);
+      }),
+  );
+
   const recordExpiry: PeerLinks["Service"]["recordExpiry"] = (environmentId, expiresAt) =>
     sql`
       UPDATE peer_environment_links SET expires_at = ${DateTime.formatIso(expiresAt)}
@@ -1143,6 +1175,7 @@ const make = Effect.gen(function* () {
     unlink,
     resolve,
     recordOutcome,
+    setProviderLoginSync,
     recordExpiry,
     storedLinks,
     introduceAutoLinks: Effect.fn("PeerLinks.introduceAutoLinks")(

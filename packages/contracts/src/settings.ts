@@ -2102,6 +2102,10 @@ export const resolveProviderInstanceEnabled = (
   return instance.enabled ?? configEnabled ?? defaultEnabledForDriver(instance.driver);
 };
 
+export const resolveProviderInstanceSyncToLinkedMachines = (
+  instance: Pick<ProviderInstanceConfig, "syncToLinkedMachines">,
+): boolean => instance.syncToLinkedMachines ?? true;
+
 export const resolveProjectProviderInstanceEnabled = (
   settings: Pick<ServerSettings, "providerInstances" | "projectSettingsOverrides">,
   projectId: ProjectId | null,

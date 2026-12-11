@@ -52,6 +52,7 @@ import {
   DialogTrigger,
 } from "../ui/dialog";
 import { Input } from "../ui/input";
+import { Switch } from "../ui/switch";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { ITEM_ROW_CLASSNAME, ITEM_ROW_INNER_CLASSNAME } from "./itemRows";
 import { LinkAccessPicker } from "./LinkAccessPicker";
@@ -170,6 +171,12 @@ function LinkedEnvironmentRow({
   const nowMinute = useNowMinute();
   const health = peerLinkHealth(link, DateTime.makeUnsafe(nowMinute));
   const canUnlink = useAtomValue(peerLinkEnvironment.unlink.permissionAtom(environmentId));
+  const canSetLoginSync = useAtomValue(
+    peerLinkEnvironment.setProviderLoginSync.permissionAtom(environmentId),
+  );
+  const setLoginSync = useAtomCommand(peerLinkEnvironment.setProviderLoginSync, {
+    label: "set provider login sync for a linked machine",
+  });
   const { busy, forget } = useForgetPeerLink(environmentId, link);
   const status = peerLinkStatusText(health, gt);
   return (
@@ -199,6 +206,32 @@ function LinkedEnvironmentRow({
               : null}
           </p>
           <p className="truncate text-xs text-muted-foreground/80">{link.urls.join(", ")}</p>
+          {link.access === "full-access" ? (
+            <div className="pt-1">
+              <div className="flex items-center gap-2">
+                <Switch
+                  checked={link.providerLoginSync ?? true}
+                  disabled={!canSetLoginSync}
+                  onCheckedChange={(checked) =>
+                    void setLoginSync({
+                      environmentId,
+                      input: {
+                        environmentId: link.environmentId,
+                        enabled: Boolean(checked),
+                      },
+                    })
+                  }
+                  aria-label={gt`Send provider sign-ins to ${{ label: link.label }}`}
+                />
+                <span className="text-xs font-medium text-foreground">
+                  {gt`Send provider sign-ins here`}
+                </span>
+              </div>
+              <p className="text-xs text-muted-foreground/80">
+                {gt`Off: this machine still gets install tells, but never your provider logins.`}
+              </p>
+            </div>
+          ) : null}
         </div>
         {canUnlink ? (
           <div className="flex w-full shrink-0 items-center gap-2 sm:w-auto sm:justify-end">

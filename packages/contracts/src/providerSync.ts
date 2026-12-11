@@ -1,0 +1,123 @@
+import * as Schema from "effect/Schema";
+
+import { EnvironmentId, NonNegativeInt, TrimmedNonEmptyString } from "./baseSchemas.ts";
+import { ProviderDriverKind, ProviderInstanceId, ProviderUsageAccess } from "./providerInstance.ts";
+import { TessEntitySecretHandoffPublicKey } from "./tessEntity.ts";
+
+/**
+ * A linked full-access machine receives a provider's login credentials over
+ * these routes, encrypted to an ephemeral key it prepared. The plaintext is
+ * never replicated as entity state, returned by an RPC, or written to a log.
+ */
+export const PROVIDER_SYNC_PEER_PREPARE_PATH = "/api/links/provider-sync/prepare";
+export const PROVIDER_SYNC_PEER_APPLY_PATH = "/api/links/provider-sync/apply";
+export const PROVIDER_SYNC_PEER_REQUEST_PATH = "/api/links/provider-sync/request";
+
+export const ProviderSyncPrepareResponse = Schema.Struct({
+  handoffId: TrimmedNonEmptyString.check(Schema.isMaxLength(160)),
+  publicKey: TessEntitySecretHandoffPublicKey,
+});
+export type ProviderSyncPrepareResponse = typeof ProviderSyncPrepareResponse.Type;
+
+export const ProviderSyncEnvelope = Schema.Struct({
+  handoffId: TrimmedNonEmptyString.check(Schema.isMaxLength(160)),
+  ephemeralPublicKey: TessEntitySecretHandoffPublicKey,
+  nonceBase64: TrimmedNonEmptyString.check(Schema.isMaxLength(128)),
+  ciphertextBase64: TrimmedNonEmptyString.check(Schema.isMaxLength(4_000_000)),
+  tagBase64: TrimmedNonEmptyString.check(Schema.isMaxLength(128)),
+});
+export type ProviderSyncEnvelope = typeof ProviderSyncEnvelope.Type;
+
+export const ProviderSyncCredentialFile = Schema.Struct({
+  /** Credential file relative to the OS user's home directory, posix separators. */
+  relativePath: TrimmedNonEmptyString.check(Schema.isMaxLength(512)),
+  bytesBase64: Schema.String.check(Schema.isMaxLength(1_000_000)),
+  /** Source file modification time; the newest credential wins across machines. */
+  updatedAtMs: NonNegativeInt,
+});
+export type ProviderSyncCredentialFile = typeof ProviderSyncCredentialFile.Type;
+
+export const ProviderSyncKeychainEntry = Schema.Struct({
+  service: TrimmedNonEmptyString.check(Schema.isMaxLength(256)),
+  account: TrimmedNonEmptyString.check(Schema.isMaxLength(256)),
+  valueBase64: Schema.String.check(Schema.isMaxLength(1_000_000)),
+  updatedAtMs: NonNegativeInt,
+});
+export type ProviderSyncKeychainEntry = typeof ProviderSyncKeychainEntry.Type;
+
+/** The instance as it should appear on the receiving machine when it has none yet. */
+export const ProviderSyncInstance = Schema.Struct({
+  instanceId: ProviderInstanceId,
+  driver: ProviderDriverKind,
+  displayName: Schema.optionalKey(TrimmedNonEmptyString),
+  accentColor: Schema.optionalKey(TrimmedNonEmptyString),
+  enabled: Schema.optionalKey(Schema.Boolean),
+  syncToLinkedMachines: Schema.optionalKey(Schema.Boolean),
+  usageAccess: Schema.optionalKey(ProviderUsageAccess),
+  /**
+   * The instance's secret config fields, each holding only the stored-secret
+   * marker, so the receiver's settings point at the API keys it stores.
+   */
+  secretConfig: Schema.optionalKey(Schema.Record(Schema.String, Schema.Unknown)),
+});
+export type ProviderSyncInstance = typeof ProviderSyncInstance.Type;
+
+export const ProviderSyncDriverCredentials = Schema.Struct({
+  driver: ProviderDriverKind,
+  instance: Schema.optionalKey(ProviderSyncInstance),
+  files: Schema.Array(ProviderSyncCredentialFile),
+  keychain: Schema.Array(ProviderSyncKeychainEntry),
+});
+export type ProviderSyncDriverCredentials = typeof ProviderSyncDriverCredentials.Type;
+
+export const ProviderSyncPayload = Schema.Struct({
+  action: Schema.Literals(["sync", "remove"]),
+  sourceEnvironmentId: EnvironmentId,
+  sourceLabel: Schema.String.check(Schema.isMaxLength(256)),
+  providers: Schema.Array(ProviderSyncDriverCredentials),
+});
+export type ProviderSyncPayload = typeof ProviderSyncPayload.Type;
+
+export const ProviderSyncDriverResult = Schema.Struct({
+  driver: ProviderDriverKind,
+  status: Schema.Literals([
+    "synced",
+    "sign-in-here",
+    "opted-out",
+    "install-failed",
+    "removed",
+    "error",
+  ]),
+  /** True when the CLI was missing on this machine and an install was attempted. */
+  installAttempted: Schema.Boolean,
+  installed: Schema.Boolean,
+  appliedFiles: Schema.Array(Schema.String),
+  skippedNewerLocalFiles: Schema.Array(Schema.String),
+  removedFiles: Schema.Array(Schema.String),
+});
+export type ProviderSyncDriverResult = typeof ProviderSyncDriverResult.Type;
+
+export const ProviderSyncApplyResponse = Schema.Struct({
+  results: Schema.Array(ProviderSyncDriverResult),
+});
+export type ProviderSyncApplyResponse = typeof ProviderSyncApplyResponse.Type;
+
+/** What Settings shows per provider instance about linked-machine sync. Never carries secret values. */
+export const ProviderCredentialSyncStatusItem = Schema.Struct({
+  instanceId: ProviderInstanceId,
+  driver: ProviderDriverKind,
+  syncEnabled: Schema.Boolean,
+  support: Schema.Literals(["synced", "sign-in-here"]),
+  /** Why this provider cannot be copied, when support is sign-in-here. */
+  signInReason: Schema.optionalKey(Schema.String),
+  /** Label of the linked machine these credentials last arrived from, when they did. */
+  sourceLabel: Schema.optionalKey(Schema.String),
+  /** ISO timestamp of the last credential arrival from another machine. */
+  syncedAt: Schema.optionalKey(Schema.String),
+  /** How many linked machines hold full access and would receive this provider. */
+  fullAccessMachines: NonNegativeInt,
+});
+export type ProviderCredentialSyncStatusItem = typeof ProviderCredentialSyncStatusItem.Type;
+
+export const ProviderCredentialSyncStatus = Schema.Array(ProviderCredentialSyncStatusItem);
+export type ProviderCredentialSyncStatus = typeof ProviderCredentialSyncStatus.Type;

@@ -199,6 +199,7 @@ import * as AcpRegistryRuntimeCoordinator from "@t3tools/provider-acp-registry/s
 import * as ProviderMaintenanceRunner from "./provider/providerMaintenanceRunner.ts";
 import * as ProviderAuthService from "./provider/ProviderAuthService.ts";
 import * as ProviderInstallation from "./provider/providerInstallation.ts";
+import * as ProviderCredentialSyncService from "./provider/ProviderCredentialSyncService.ts";
 import * as ServerSelfUpdate from "./cloud/selfUpdate.ts";
 import * as NpmRelease from "./cloud/npmRelease.ts";
 import * as ServerLifecycleEvents from "./serverLifecycleEvents.ts";
@@ -1620,6 +1621,9 @@ export const layerWsRpc = (
       const providerMaintenanceRunner = yield* ProviderMaintenanceRunner.ProviderMaintenanceRunner;
       const providerAuth = yield* ProviderAuthService.ProviderAuthService;
       const providerInstallation = yield* ProviderInstallation.ProviderInstallation;
+      const providerCredentialSync = yield* Effect.serviceOption(
+        ProviderCredentialSyncService.ProviderCredentialSync,
+      );
       const serverSelfUpdate = yield* ServerSelfUpdate.ServerSelfUpdate;
       const npmRelease = yield* NpmRelease.NpmRelease;
       const config = yield* ServerConfig.ServerConfig;
@@ -2915,7 +2919,37 @@ export const layerWsRpc = (
         [WS_METHODS.peerLinksNames]: (_input) =>
           peerLinks.names.pipe(Effect.map((links) => ({ links }))),
         [WS_METHODS.peerLinksLink]: (input) => peerLinks.link(input),
-        [WS_METHODS.peerLinksUnlink]: ({ environmentId }) => peerLinks.unlink(environmentId),
+        [WS_METHODS.peerLinksSetProviderLoginSync]: (input) =>
+          peerLinks
+            .setProviderLoginSync(input.environmentId, input.enabled)
+            .pipe(Effect.map((link) => ({ link }))),
+        // Unlinking ends this machine's token there, so the sign-ins it sent are taken
+        // back first; removeFromPeer is bounded by a short timeout so unlink never hangs on it.
+        [WS_METHODS.peerLinksUnlink]: ({ environmentId }) =>
+          (Option.isSome(providerCredentialSync)
+            ? providerCredentialSync.value.removeFromPeer(environmentId)
+            : Effect.void
+          ).pipe(
+            Effect.catchDefect(() => Effect.void),
+            Effect.ignore,
+            Effect.andThen(peerLinks.unlink(environmentId)),
+          ),
+        [WS_METHODS.providerCredentialSyncStatus]: () =>
+          Option.isSome(providerCredentialSync)
+            ? providerCredentialSync.value.status.pipe(Effect.map((providers) => ({ providers })))
+            : Effect.succeed({ providers: [] }),
+        [WS_METHODS.providerCredentialSyncNow]: () =>
+          Option.isSome(providerCredentialSync)
+            ? providerCredentialSync.value.syncNow
+            : Effect.succeed({ providersSynced: 0 }),
+        [WS_METHODS.providerCredentialSyncFromLinkedMachines]: (input) =>
+          Option.isSome(providerCredentialSync)
+            ? providerCredentialSync.value.requestSyncFromLinkedMachines(input.drivers)
+            : Effect.succeed({ machinesAsked: 0 }),
+        [WS_METHODS.providerCredentialSyncRemove]: (input) =>
+          Option.isSome(providerCredentialSync)
+            ? providerCredentialSync.value.removeFromLinkedMachines(input.instanceId)
+            : Effect.succeed({ removedFromMachines: 0 }),
         [WS_METHODS.peerLinksSubscribeThread]: (input) => peerThreadRelay.subscribe(input),
         [WS_METHODS.peerLinksThreadHistoryPage]: (input) =>
           Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": input.threadId }).pipe(

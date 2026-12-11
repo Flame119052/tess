@@ -5719,7 +5719,7 @@
     ["providers"],
     "."
   ],
-  "ae26cde57e70ff51": [["source"], ": Keine Konten gemeldet."],
+  "31b64d7c9c779760": "Keine Konten gemeldet.",
   "b8b564f4038a8c82": [["days"], " T. ", ["hours"], " Std."],
   "f721d8b0131c9d36": [["label"], " · noch ", ["count"], " · läuft ab in ", ["expires"]],
   "14ee7ef93475b6cf": [["label"], " · noch ", ["count"]],
@@ -16929,6 +16929,9 @@
   "0b6c86f601844b68": "Keine verknüpften Umgebungen",
   "1182325437a0fd2b": "Verknüpfe einen anderen Rechner mit Tess, etwa einen VPS, damit Agenten hier dort Threads starten und steuern können.",
   "afd561149aa29e82": [" · Automatisch verknüpft über ", ["label"]],
+  "d7f0c33e9e3c1c86": ["Anbieter-Anmeldungen an ", ["label"], " senden"],
+  "b361e7e083707c0d": "Anbieter-Anmeldungen hierher senden",
+  "dca9569ac0ca9d8a": "Aus: Diese Maschine erhält weiterhin Installationshinweise, aber niemals deine Anbieter-Anmeldungen.",
   "193ef0f7d070bed2": [["via"], " konnte keinen Kopplungscode von ", ["target"], " abrufen"],
   "bd3cdefd7c725f7f": "Gib stattdessen die Adresse und einen Kopplungscode von dort ein.",
   "0e731b3862330fb5": "Umgebung konnte nicht verknüpft werden",
@@ -17442,6 +17445,8 @@
   "965f8441ae89f0ab": ["Update-Befehl für ", ["provider"], " kopiert"],
   "f8629709823c09c4": "Führe ihn in einem Terminal aus, wenn du bereit für das Update bist.",
   "1dab73615bc88ab3": ["Update-Befehl für ", ["provider"], " konnte nicht kopiert werden"],
+  "ff7afc361cca444d": ["Anmeldung zuletzt synchronisiert von ", ["machine"], "."],
+  "44bf54bd165cf2cc": "Kopiert die Anmeldung dieses Anbieters auf deine anderen verknüpften Maschinen mit vollem Zugriff. Ausschalten stoppt künftige Synchronisierungen.",
   "d756b352c0ab8b98": "Inkompatibel",
   "cefb1c0307768675": "Nicht unterstützt",
   "bd07ccc79ad985fc": "Eingeschränkt unterstützt",
@@ -17458,6 +17463,15 @@
   "502e1de56ce98af5": "Instanzbezeichnung",
   "9cd256a649ccf009": "Nutzungszugriff",
   "8b47a54db7cec7b7": ["Nutzungszugriff für ", ["provider"]],
+  "6fcc2ce9c9fc066c": "Mit meinen anderen Maschinen synchronisieren",
+  "9a2a217f0c7be423": [
+    "Anmeldung für ",
+    ["provider"],
+    " mit verknüpften Maschinen synchronisieren"
+  ],
+  "5be14c08b04fdf50": "Kopien auf anderen Maschinen",
+  "36fcf318490b1769": "Entferne die kopierte Anmeldung dieses Anbieters von deinen verknüpften Maschinen.",
+  "25ca4e4d477b4957": "Von anderen Maschinen entfernen",
   "35ec87449559ba42": "Einrichtung",
   "245c4473a9c5c88f": "Modelle",
   "e141c49816ed7a1f": "Für dieses Projekt überschrieben",
@@ -21819,6 +21833,19 @@
   "a8a79aa2f38c0d46": "Segment",
   "6bbf019322d4310a": "0-$-Limit",
   "809a44f7d19a7a67": "Nutzung verwalten",
+  "453ddf52181a00e6": "Anmeldungen sind für diese Maschine ausgeschaltet",
+  "5b8d2243b04e2763": "Anmeldung synchronisieren",
+  "5b68b7d55c9b6822": "CLI installieren",
+  "8a793773f92e8014": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Nicht eingerichtet auf ", ["count"], " Maschine"],
+        "other": ["Nicht eingerichtet auf ", ["count"], " Maschinen"]
+      }
+    ]
+  ],
   "a00e74aaa421c524": "übrig",
   "13dbd2758ed966d5": [
     {

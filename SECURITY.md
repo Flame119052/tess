@@ -67,6 +67,12 @@ revocation and ceilings hold, not what a full-scope session can do once issued.
 
 ## Intended, not vulnerabilities
 
+- Provider login credentials copy to the owner's linked machines at full access
+  only, encrypted to the receiving machine, newest-valid-wins, at 0600 — a per-provider
+  or per-machine opt-out stops future syncs (introduced links start opted out), and unlinking
+  removes only the copies that machine sent. Secret values still
+  never reach logs, read models, or below-full-access peers (see
+  [remote environments](docs/internals/05_remote.md#peer-links)).
 - A full-scope session gives a shell. Leaking its token is serious, but the bug
   is the leak, not the shell. The same applies to a narrow session holding
   `terminal:operate` or `orchestration:operate`: reaching via another route
