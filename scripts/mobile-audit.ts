@@ -246,7 +246,7 @@ const readCaptureSet = Effect.fn("mobileAudit.readCaptureSet")(function* (
   };
 });
 
-export const runCompare = Effect.fn("mobileAudit.compare")(function* (input: {
+const runCompare = Effect.fn("mobileAudit.compare")(function* (input: {
   readonly before: string;
   readonly after: string;
   readonly out: string;
