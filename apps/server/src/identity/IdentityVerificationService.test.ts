@@ -1,6 +1,7 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -62,12 +63,18 @@ function withService<A, E, R>(
   runner: ProcessRunner.ProcessRunner["Service"],
   use: (
     service: IdentityVerification.IdentityVerificationService["Service"],
-    helper: { readonly spawnLog: Effect.Effect<string, PlatformError.PlatformError> },
+    helper: {
+      readonly spawnLog: Effect.Effect<string, PlatformError.PlatformError>;
+      readonly deviceKeyPath: string;
+      readonly readDeviceKey: Effect.Effect<string, PlatformError.PlatformError>;
+    },
   ) => Effect.Effect<A, E, R>,
   options: {
     readonly platform?: NodeJS.Platform;
     readonly settings?: Parameters<typeof ServerSettings.layerTest>[0];
     readonly warmHelper?: boolean;
+    readonly homeSegment?: string;
+    readonly deviceKeyContents?: string;
   } = {},
 ) {
   return Effect.gen(function* () {
@@ -81,10 +88,17 @@ function withService<A, E, R>(
       options.warmHelper === true ? fakeServeHelper(spawnLog) : "#!/bin/sh\nexit 1\n",
     );
     yield* fs.chmod(helperPath, 0o755);
+    const stateBaseDir =
+      options.homeSegment === undefined ? baseDir : `${baseDir}/${options.homeSegment}`;
+    const deviceKeyPath = `${stateBaseDir}/userdata/tess/identity/device-key.json`;
+    if (options.deviceKeyContents !== undefined) {
+      yield* fs.makeDirectory(`${stateBaseDir}/userdata/tess/identity`, { recursive: true });
+      yield* fs.writeFileString(deviceKeyPath, options.deviceKeyContents);
+    }
     const service = yield* IdentityVerification.make().pipe(
       Effect.provide(
         Layer.mergeAll(
-          ServerConfig.layerTest(process.cwd(), baseDir),
+          ServerConfig.layerTest(process.cwd(), stateBaseDir),
           ServerSettings.layerTest(options.settings ?? {}),
         ),
       ),
@@ -93,7 +107,11 @@ function withService<A, E, R>(
       Effect.provideService(HostProcess.Architecture, "arm64"),
       Effect.provideService(HostProcess.Environment, { T3CODE_IDENTITY_HELPER_PATH: helperPath }),
     );
-    return yield* use(service, { spawnLog: fs.readFileString(spawnLog) });
+    return yield* use(service, {
+      spawnLog: fs.readFileString(spawnLog),
+      deviceKeyPath,
+      readDeviceKey: fs.readFileString(deviceKeyPath),
+    });
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer));
 }
 
@@ -352,4 +370,135 @@ describe("IdentityVerificationService", () => {
       { warmHelper: true },
     ),
   );
+
+  const seededDeviceKey = () => {
+    const pair = NodeCrypto.generateKeyPairSync("ec", { namedCurve: "P-256" });
+    const jwk = pair.privateKey.export({ format: "jwk" }) as {
+      readonly x: string;
+      readonly y: string;
+      readonly d: string;
+    };
+    const publicKey = Buffer.concat([
+      Buffer.from([4]),
+      Buffer.from(jwk.x, "base64url"),
+      Buffer.from(jwk.y, "base64url"),
+    ]).toString("base64url");
+    const deviceId = NodeCrypto.createHash("sha256")
+      .update(Buffer.from(publicKey, "base64url"))
+      .digest("base64url");
+    const contents = `${JSON.stringify({ x: jwk.x, y: jwk.y, keyStorage: "keychain" }, null, 2)}\n`;
+    return { ...jwk, publicKey, deviceId, contents };
+  };
+  const securityMiss = { ...processOutput(""), code: ChildProcessSpawner.ExitCode(44) };
+
+  it.effect("never rotates a device key whose keychain copy is unreadable", () => {
+    const seeded = seededDeviceKey();
+    return withService(
+      ProcessRunner.ProcessRunner.of({
+        run: (input) =>
+          Effect.succeed(
+            input.args[0] === "find-generic-password" ? securityMiss : processOutput(""),
+          ),
+      }),
+      (service, helper) =>
+        Effect.gen(function* () {
+          const exit = yield* service.deviceIdentity.pipe(Effect.exit);
+          assert.isTrue(Exit.isFailure(exit));
+          assert.equal(yield* helper.readDeviceKey, seeded.contents);
+        }),
+      { deviceKeyContents: seeded.contents },
+    );
+  });
+
+  it.effect("finds a device key under the previous home directory's keychain account", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const seeded = seededDeviceKey();
+        const fs = yield* FileSystem.FileSystem;
+        const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-identity-legacy-" });
+        const stateBaseDir = `${baseDir}/.tess`;
+        const deviceKeyPath = `${stateBaseDir}/userdata/tess/identity/device-key.json`;
+        yield* fs.makeDirectory(`${stateBaseDir}/userdata/tess/identity`, { recursive: true });
+        yield* fs.writeFileString(deviceKeyPath, seeded.contents);
+        const legacyAccount = NodeCrypto.createHash("sha256")
+          .update(deviceKeyPath.replace("/.tess/", "/.t3/"))
+          .digest("base64url")
+          .slice(0, 24);
+        const service = yield* IdentityVerification.make().pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              ServerConfig.layerTest(process.cwd(), stateBaseDir),
+              ServerSettings.layerTest({}),
+            ),
+          ),
+          Effect.provideService(
+            ProcessRunner.ProcessRunner,
+            ProcessRunner.ProcessRunner.of({
+              run: (input) =>
+                Effect.succeed(
+                  input.args[0] === "find-generic-password"
+                    ? input.args[4] === legacyAccount
+                      ? processOutput(seeded.d)
+                      : securityMiss
+                    : processOutput(""),
+                ),
+            }),
+          ),
+          Effect.provideService(HostProcess.Platform, "darwin"),
+          Effect.provideService(HostProcess.Architecture, "arm64"),
+          Effect.provideService(HostProcess.Environment, {}),
+        );
+        const device = yield* service.deviceIdentity;
+        assert.equal(device.deviceId, seeded.deviceId);
+        assert.equal(device.publicKey, seeded.publicKey);
+      }),
+    ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "asks a locked keychain again on the next signing instead of failing until restart",
+    () => {
+      const seeded = seededDeviceKey();
+      let reads = 0;
+      return withService(
+        ProcessRunner.ProcessRunner.of({
+          run: (input) => {
+            if (input.args[0] !== "find-generic-password") return Effect.succeed(processOutput(""));
+            reads += 1;
+            return Effect.succeed(reads === 1 ? securityMiss : processOutput(seeded.d));
+          },
+        }),
+        (service) =>
+          Effect.gen(function* () {
+            assert.isTrue(Exit.isFailure(yield* service.deviceIdentity.pipe(Effect.exit)));
+            const device = yield* service.deviceIdentity;
+            assert.equal(device.deviceId, seeded.deviceId);
+            yield* service.deviceIdentity;
+            assert.equal(reads, 2);
+          }),
+        { deviceKeyContents: seeded.contents },
+      );
+    },
+  );
+
+  it.effect("never signs with a keychain key that does not match the device's public key", () => {
+    const seeded = seededDeviceKey();
+    const stranger = seededDeviceKey();
+    return withService(
+      ProcessRunner.ProcessRunner.of({
+        run: (input) =>
+          Effect.succeed(
+            input.args[0] === "find-generic-password"
+              ? processOutput(stranger.d)
+              : processOutput(""),
+          ),
+      }),
+      (service, helper) =>
+        Effect.gen(function* () {
+          assert.isTrue(Exit.isFailure(yield* service.deviceIdentity.pipe(Effect.exit)));
+          assert.equal(yield* helper.readDeviceKey, seeded.contents);
+        }),
+      { deviceKeyContents: seeded.contents, homeSegment: ".tess" },
+    );
+  });
 });

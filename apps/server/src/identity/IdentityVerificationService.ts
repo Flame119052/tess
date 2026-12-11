@@ -344,22 +344,31 @@ export const make = Effect.fn("IdentityVerificationService.make")(function* () {
     "identity",
     "enrolled-devices.json",
   );
-  const keychainAccount = NodeCrypto.createHash("sha256")
-    .update(deviceKeyPath)
-    .digest("base64url")
-    .slice(0, 24);
+  const keychainAccountFor = (keyPath: string) =>
+    NodeCrypto.createHash("sha256").update(keyPath).digest("base64url").slice(0, 24);
+  const keychainAccount = keychainAccountFor(deviceKeyPath);
+  // The state directory moved from ~/.t3 to ~/.tess, which changes the account above. The
+  // old account keeps the same key reachable after the move instead of rotating it.
+  const legacyDeviceKeyPaths = [
+    deviceKeyPath.replace("/.tess/", "/.t3/"),
+    deviceKeyPath.replace("/.t3/", "/.tess/"),
+  ].filter(
+    (candidate, index, all) => candidate !== deviceKeyPath && all.indexOf(candidate) === index,
+  );
   /**
    * On macOS the private half of the device key lives in the login Keychain, created and read
    * by `/usr/bin/security` so reads never prompt. Honest limits: this is not Secure Enclave —
    * a process running as the user can ask the keychain for the key — and if the keychain is
-   * locked or unavailable the key rotates instead of falling back to a plaintext file.
+   * locked or unavailable signing fails instead of rotating the key.
    */
-  const keychainReadSecret = Effect.fn("IdentityVerification.keychainRead")(function* () {
+  const keychainReadSecret = Effect.fn("IdentityVerification.keychainRead")(function* (
+    account: string,
+  ) {
     if (platform !== "darwin") return undefined;
     const result = yield* processRunner
       .run({
         command: "/usr/bin/security",
-        args: ["find-generic-password", "-s", "t3-tess-device-key", "-a", keychainAccount, "-w"],
+        args: ["find-generic-password", "-s", "t3-tess-device-key", "-a", account, "-w"],
         timeout: "3 seconds",
       })
       .pipe(
@@ -371,6 +380,34 @@ export const make = Effect.fn("IdentityVerificationService.make")(function* () {
     const secret = result.value.stdout.trim();
     return secret.length > 0 ? secret : undefined;
   });
+  // Another home's account may hold a different machine's key: only the private half that
+  // matches this file's public half is this device's.
+  const privateHalfMatches = (d: string, x: string, y: string) => {
+    try {
+      const ecdh = NodeCrypto.createECDH("prime256v1");
+      ecdh.setPrivateKey(Buffer.from(d, "base64url"));
+      return ecdh
+        .getPublicKey()
+        .equals(
+          Buffer.concat([
+            Buffer.from([4]),
+            Buffer.from(x, "base64url"),
+            Buffer.from(y, "base64url"),
+          ]),
+        );
+    } catch {
+      return false;
+    }
+  };
+  const keychainReadMatchingSecret = Effect.fn("IdentityVerification.keychainReadMatching")(
+    function* (x: string, y: string) {
+      for (const account of [keychainAccount, ...legacyDeviceKeyPaths.map(keychainAccountFor)]) {
+        const secret = yield* keychainReadSecret(account);
+        if (secret !== undefined && privateHalfMatches(secret, x, y)) return secret;
+      }
+      return undefined;
+    },
+  );
   const keychainWriteSecret = (secret: string) =>
     platform !== "darwin"
       ? Effect.succeed(false)
@@ -396,58 +433,74 @@ export const make = Effect.fn("IdentityVerificationService.make")(function* () {
             Effect.orElseSucceed(() => false),
             Effect.catchDefect(() => Effect.succeed(false)),
           );
-  // Lazily materialized on first signing: building the service never spawns `security`.
-  const deviceKeyFile = yield* Effect.cached(
-    Effect.gen(function* () {
-      const existing = yield* fs
-        .readFileString(deviceKeyPath)
-        .pipe(Effect.orElseSucceed(() => undefined));
-      let parsed: Partial<DevicePrivateKeyFile> | undefined;
-      if (existing !== undefined) {
-        try {
-          parsed = JSON.parse(existing) as Partial<DevicePrivateKeyFile>;
-        } catch {}
-      }
-      if (parsed !== undefined && typeof parsed.x === "string" && typeof parsed.y === "string") {
-        if (typeof parsed.d === "string" && parsed.d.length > 0) {
-          // Migrate a plaintext private half into the login Keychain when macOS accepts it.
-          if (yield* keychainWriteSecret(parsed.d)) {
-            const stripped = { x: parsed.x, y: parsed.y, keyStorage: "keychain" as const };
-            yield* fs.writeFileString(deviceKeyPath, `${JSON.stringify(stripped, null, 2)}\n`, {
-              mode: 0o600,
-            });
-            return { ...stripped, d: parsed.d };
-          }
-          return { x: parsed.x, y: parsed.y, d: parsed.d, keyStorage: "software_file" as const };
+  const loadDeviceKeyFile = Effect.gen(function* () {
+    const existing = yield* fs
+      .readFileString(deviceKeyPath)
+      .pipe(Effect.orElseSucceed(() => undefined));
+    let parsed: Partial<DevicePrivateKeyFile> | undefined;
+    if (existing !== undefined) {
+      try {
+        parsed = JSON.parse(existing) as Partial<DevicePrivateKeyFile>;
+      } catch {}
+    }
+    if (parsed !== undefined && typeof parsed.x === "string" && typeof parsed.y === "string") {
+      if (typeof parsed.d === "string" && parsed.d.length > 0) {
+        // Migrate a plaintext private half into the login Keychain when macOS accepts it.
+        if (yield* keychainWriteSecret(parsed.d)) {
+          const stripped = { x: parsed.x, y: parsed.y, keyStorage: "keychain" as const };
+          yield* fs.writeFileString(deviceKeyPath, `${JSON.stringify(stripped, null, 2)}\n`, {
+            mode: 0o600,
+          });
+          return { ...stripped, d: parsed.d };
         }
-        const keychainD = yield* keychainReadSecret();
-        if (keychainD !== undefined) {
-          return { x: parsed.x, y: parsed.y, d: keychainD, keyStorage: "keychain" as const };
-        }
-        // The keychain copy is gone or locked; the file has no private half, so rotate honestly.
+        return { x: parsed.x, y: parsed.y, d: parsed.d, keyStorage: "software_file" as const };
       }
-      const pair = NodeCrypto.generateKeyPairSync("ec", { namedCurve: "P-256" });
-      const jwk = pair.privateKey.export({ format: "jwk" }) as {
-        readonly x: string;
-        readonly y: string;
-        readonly d: string;
-      };
-      const inKeychain = yield* keychainWriteSecret(jwk.d);
-      const stored = inKeychain
-        ? { x: jwk.x, y: jwk.y, keyStorage: "keychain" as const }
-        : { x: jwk.x, y: jwk.y, d: jwk.d, keyStorage: "software_file" as const };
-      yield* fs.makeDirectory(path.dirname(deviceKeyPath), { recursive: true });
-      yield* fs.writeFileString(deviceKeyPath, `${JSON.stringify(stored, null, 2)}\n`, {
-        mode: 0o600,
+      const keychainD = yield* keychainReadMatchingSecret(parsed.x, parsed.y);
+      if (keychainD !== undefined) {
+        return { x: parsed.x, y: parsed.y, d: keychainD, keyStorage: "keychain" as const };
+      }
+      // The file's public half is an identity other machines already trust. Refuse to sign
+      // until its private half reads again rather than minting a new identity over it.
+      return yield* new IdentityVerificationError({
+        operation: "status",
+        reason: "storage_failed",
+        cause: "The device key exists but its private half could not be read from the keychain.",
       });
-      yield* fs.chmod(deviceKeyPath, 0o600).pipe(Effect.ignore);
-      return { ...stored, d: jwk.d } satisfies DevicePrivateKeyFile;
-    }).pipe(
-      Effect.mapError(
-        (cause) =>
-          new IdentityVerificationError({ operation: "status", reason: "storage_failed", cause }),
-      ),
+    }
+    const pair = NodeCrypto.generateKeyPairSync("ec", { namedCurve: "P-256" });
+    const jwk = pair.privateKey.export({ format: "jwk" }) as {
+      readonly x: string;
+      readonly y: string;
+      readonly d: string;
+    };
+    const inKeychain = yield* keychainWriteSecret(jwk.d);
+    const stored = inKeychain
+      ? { x: jwk.x, y: jwk.y, keyStorage: "keychain" as const }
+      : { x: jwk.x, y: jwk.y, d: jwk.d, keyStorage: "software_file" as const };
+    yield* fs.makeDirectory(path.dirname(deviceKeyPath), { recursive: true });
+    yield* fs.writeFileString(deviceKeyPath, `${JSON.stringify(stored, null, 2)}\n`, {
+      mode: 0o600,
+    });
+    yield* fs.chmod(deviceKeyPath, 0o600).pipe(Effect.ignore);
+    return { ...stored, d: jwk.d } satisfies DevicePrivateKeyFile;
+  }).pipe(
+    Effect.mapError(
+      (cause) =>
+        new IdentityVerificationError({ operation: "status", reason: "storage_failed", cause }),
     ),
+  );
+  // Lazily materialized on first signing: building the service never spawns `security`. Only a
+  // key that loaded is kept; a locked keychain is asked again on the next signing.
+  const loadedDeviceKey = yield* Ref.make<Option.Option<DevicePrivateKeyFile>>(Option.none());
+  const deviceKeyLock = yield* Semaphore.make(1);
+  const deviceKeyFile = deviceKeyLock.withPermits(1)(
+    Effect.gen(function* () {
+      const loaded = yield* Ref.get(loadedDeviceKey);
+      if (Option.isSome(loaded)) return loaded.value;
+      const keyFile = yield* loadDeviceKeyFile;
+      yield* Ref.set(loadedDeviceKey, Option.some(keyFile));
+      return keyFile;
+    }),
   );
   const deviceIdentity = Effect.map(deviceKeyFile, (keyFile): IdentityDeviceIdentity => ({
     deviceId: deviceIdForPublicKey(p256PublicKeyX963(keyFile.x, keyFile.y)),
