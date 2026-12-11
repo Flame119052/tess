@@ -284,6 +284,7 @@ const runChild = async (options: ChildOptions) => {
   let mode: "active" | "standby" | "quiesced" = "standby";
   const stateProvider = TessEntityStateProvider.of({
     capture: Effect.sync(() => portableFor(currentText)),
+    changeSignature: Effect.sync(() => currentText),
     restore: (state) =>
       Effect.sync(() => {
         currentText = conversationText(state);

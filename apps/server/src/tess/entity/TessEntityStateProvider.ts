@@ -65,6 +65,9 @@ const safeArtifactPath = (value: string) =>
 
 const HOME_ARTIFACT_PREFIX = "home/";
 const HOME_FILE_LIMIT_BYTES = 8 * 1024 * 1024;
+const TRACES_ARTIFACT = "traces.jsonl";
+// traces.jsonl grows with every Tess action and is never trimmed, so only its recent end travels.
+export const TRACES_CAPTURE_LIMIT_BYTES = 1024 * 1024;
 
 const localOnlyHomeEntry = (name: string) =>
   name === "scratch" ||
@@ -76,6 +79,9 @@ const localOnlyHomeEntry = (name: string) =>
   name === ".env" ||
   name.startsWith(".env.") ||
   name.endsWith(".secret");
+
+const signatureOf = (parts: ReadonlyArray<unknown>) =>
+  NodeCrypto.createHash("sha256").update(JSON.stringify(parts)).digest("hex");
 
 const skipMissingArtifact = <A>(effect: Effect.Effect<A, PlatformError>) =>
   effect.pipe(
@@ -364,18 +370,17 @@ export const layerRuntimeStateProvider = Layer.effect(
       .run((stores) => captureTessDatabaseSnapshot(stores.database))
       .pipe(Effect.mapError((cause) => providerError("capture", cause)));
 
-    const captureArtifacts = Effect.gen(function* () {
+    const artifactFiles = Effect.gen(function* () {
       const tessDir = path.join(config.stateDir, "tess");
       const archiveDir = path.join(tessDir, "session-archives");
-      const nowIso = yield* isoNow;
       const files: Array<{ readonly relativePath: string; readonly absolutePath: string }> = [];
-      const tracePath = path.join(tessDir, "traces.jsonl");
+      const tracePath = path.join(tessDir, TRACES_ARTIFACT);
       if (
         yield* fs
           .exists(tracePath)
           .pipe(Effect.mapError((cause) => providerError("capture", cause)))
       ) {
-        files.push({ relativePath: "traces.jsonl", absolutePath: tracePath });
+        files.push({ relativePath: TRACES_ARTIFACT, absolutePath: tracePath });
       }
       const sessionsPath = path.join(tessDir, "sessions.jsonl");
       if (
@@ -426,11 +431,36 @@ export const layerRuntimeStateProvider = Layer.effect(
           absolutePath: path.join(homeRoot, relativePath),
         });
       }
+      return files;
+    });
+
+    /** The last `limit` bytes of a line-oriented file, starting at a whole line. */
+    const readTail = (absolutePath: string, limit: number) =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const file = yield* fs.open(absolutePath, { flag: "r" });
+          const size = Number((yield* file.stat).size);
+          if (size <= limit) return yield* fs.readFile(absolutePath);
+          const tail = Option.getOrElse(
+            yield* file.readAlloc(limit, { position: BigInt(size - limit) }),
+            () => new Uint8Array(),
+          );
+          const firstLineEnd = tail.indexOf(0x0a);
+          return firstLineEnd === -1 ? new Uint8Array() : tail.subarray(firstLineEnd + 1);
+        }),
+      );
+
+    const captureArtifacts = Effect.gen(function* () {
+      const nowIso = yield* isoNow;
       const artifacts: TessEntityArtifact[] = [];
-      for (const file of files) {
+      for (const file of yield* artifactFiles) {
         const stats = yield* skipMissingArtifact(fs.stat(file.absolutePath));
         if (stats === undefined) continue;
-        const bytes = yield* skipMissingArtifact(fs.readFile(file.absolutePath));
+        const read =
+          file.relativePath === TRACES_ARTIFACT
+            ? readTail(file.absolutePath, TRACES_CAPTURE_LIMIT_BYTES)
+            : fs.readFile(file.absolutePath);
+        const bytes = yield* skipMissingArtifact(read);
         if (bytes === undefined) continue;
         const mtimeIso = Option.match(stats.mtime, {
           onNone: () => nowIso,
@@ -444,6 +474,50 @@ export const layerRuntimeStateProvider = Layer.effect(
         });
       }
       return artifacts;
+    });
+
+    const portableSettings = Effect.gen(function* () {
+      const settings = yield* serverSettings.getSettings.pipe(
+        Effect.mapError((cause) => providerError("capture", cause)),
+      );
+      const followedProviders = followHostProviders(settings.providerInstances);
+      const portableConnectors = mapSettingsSecretValues(settings, (value, name) =>
+        name.startsWith("tess-connector-") && typeof value === "string" && value.length > 0
+          ? SECRET_REDACTED
+          : value,
+      ).tessConnectors;
+      return {
+        ...(settings.tessSettingsReplayReceipts === undefined
+          ? {}
+          : { replayReceipts: settings.tessSettingsReplayReceipts }),
+        tessConnectors: portableConnectors,
+        tessRuntime: {
+          ...settings.tessRuntime,
+          apiKey:
+            typeof settings.tessRuntime.apiKey === "string" &&
+            settings.tessRuntime.apiKey.length > 0
+              ? SECRET_REDACTED
+              : settings.tessRuntime.apiKey,
+        },
+        tessOwnerSettingsMigrationRevision: settings.tessOwnerSettingsMigrationRevision,
+        tessVoiceHudEnabled: settings.tessVoiceHudEnabled,
+        tessWakeWordEnabled: settings.tessWakeWordEnabled,
+        tessWakeWordSensitivity: settings.tessWakeWordSensitivity,
+        tessAutoSpeakResponses: settings.tessAutoSpeakResponses,
+        tessFastRuntimeEnabled: settings.tessFastRuntimeEnabled,
+        tessVoiceProfile: settings.tessVoiceProfile,
+        tessModelSelection: settings.tessModelSelection,
+        tessWakeModel: settings.tessWakeModel,
+        ttsModelId: settings.ttsModelId,
+        ttsOutputTier: settings.ttsOutputTier,
+        ttsVoiceId: settings.ttsVoiceId,
+        ttsRate: settings.ttsRate,
+        ttsDirectionEnabled: settings.ttsDirectionEnabled,
+        ttsModelUnloadTimeout: settings.ttsModelUnloadTimeout,
+        providerInstances: followedProviders.instances,
+        providerSignInOnThisMachine: followedProviders.signInOnThisMachine,
+        providerSignInLabel: followedProviders.signInLabel,
+      };
     });
 
     const capture = Effect.gen(function* () {
@@ -482,15 +556,7 @@ export const layerRuntimeStateProvider = Layer.effect(
       );
       const kernelDatabase = yield* captureKernelDatabase;
       const artifacts = yield* captureArtifacts;
-      const settings = yield* serverSettings.getSettings.pipe(
-        Effect.mapError((cause) => providerError("capture", cause)),
-      );
-      const followedProviders = followHostProviders(settings.providerInstances);
-      const portableConnectors = mapSettingsSecretValues(settings, (value, name) =>
-        name.startsWith("tess-connector-") && typeof value === "string" && value.length > 0
-          ? SECRET_REDACTED
-          : value,
-      ).tessConnectors;
+      const settings = yield* portableSettings;
       const nowMs = yield* Clock.currentTimeMillis;
       const partialReplies: ReadonlyArray<TessEntityPartialReply> = interrupted.map((turn) => ({
         replyId: `partial-${turn.turnId}`,
@@ -503,38 +569,7 @@ export const layerRuntimeStateProvider = Layer.effect(
         replayRequested: false,
       }));
       return {
-        settings: {
-          ...(settings.tessSettingsReplayReceipts === undefined
-            ? {}
-            : { replayReceipts: settings.tessSettingsReplayReceipts }),
-          tessConnectors: portableConnectors,
-          tessRuntime: {
-            ...settings.tessRuntime,
-            apiKey:
-              typeof settings.tessRuntime.apiKey === "string" &&
-              settings.tessRuntime.apiKey.length > 0
-                ? SECRET_REDACTED
-                : settings.tessRuntime.apiKey,
-          },
-          tessOwnerSettingsMigrationRevision: settings.tessOwnerSettingsMigrationRevision,
-          tessVoiceHudEnabled: settings.tessVoiceHudEnabled,
-          tessWakeWordEnabled: settings.tessWakeWordEnabled,
-          tessWakeWordSensitivity: settings.tessWakeWordSensitivity,
-          tessAutoSpeakResponses: settings.tessAutoSpeakResponses,
-          tessFastRuntimeEnabled: settings.tessFastRuntimeEnabled,
-          tessVoiceProfile: settings.tessVoiceProfile,
-          tessModelSelection: settings.tessModelSelection,
-          tessWakeModel: settings.tessWakeModel,
-          ttsModelId: settings.ttsModelId,
-          ttsOutputTier: settings.ttsOutputTier,
-          ttsVoiceId: settings.ttsVoiceId,
-          ttsRate: settings.ttsRate,
-          ttsDirectionEnabled: settings.ttsDirectionEnabled,
-          ttsModelUnloadTimeout: settings.ttsModelUnloadTimeout,
-          providerInstances: followedProviders.instances,
-          providerSignInOnThisMachine: followedProviders.signInOnThisMachine,
-          providerSignInLabel: followedProviders.signInLabel,
-        },
+        settings,
         conversations: portableRuntime.conversations,
         sessionStatuses,
         pendingConfirmations: portableRuntime.pendingConfirmations,
@@ -546,6 +581,58 @@ export const layerRuntimeStateProvider = Layer.effect(
         partialReplies,
         erasureTombstones: [],
       } satisfies TessEntityPortableState;
+    }).pipe(
+      Effect.mapError((cause) =>
+        isStateProviderError(cause) ? cause : providerError("capture", cause),
+      ),
+    );
+
+    // Everything a capture would carry except live awareness, traces and session idle time, which
+    // change constantly, read without copying the database or any artifact.
+    const changeSignature = Effect.gen(function* () {
+      const portableRuntime = yield* runtime.exportPortableState.pipe(
+        Effect.mapError((cause) => providerError("capture", cause)),
+      );
+      const sessionStates = yield* Effect.forEach(
+        portableRuntime.conversations.map((conversation) => conversation.sessionId),
+        (sessionId) =>
+          Effect.map(runtime.sessionStatus(sessionId), (status) => [
+            status.state,
+            status.maintainSession,
+            status.promptExpiresAt,
+          ]),
+        { concurrency: 1 },
+      );
+      const proactiveState = yield* proactive.exportState.pipe(
+        Effect.mapError((cause) => providerError("capture", cause)),
+      );
+      const kernelChanges = yield* kernel
+        .run((stores) => [
+          stores.database.sql.prepare("SELECT total_changes() AS changes").get(),
+          stores.database.sql.prepare("PRAGMA data_version").get(),
+        ])
+        .pipe(Effect.mapError((cause) => providerError("capture", cause)));
+      const files: Array<readonly [string, number, number]> = [];
+      for (const file of yield* artifactFiles) {
+        if (file.relativePath === TRACES_ARTIFACT) continue;
+        const stats = yield* skipMissingArtifact(fs.stat(file.absolutePath));
+        if (stats === undefined) continue;
+        files.push([
+          file.relativePath,
+          Number(stats.size),
+          Option.match(stats.mtime, { onNone: () => 0, onSome: (mtime) => mtime.getTime() }),
+        ]);
+      }
+      return signatureOf([
+        portableRuntime.conversations,
+        portableRuntime.pendingConfirmations,
+        sessionStates,
+        (yield* Ref.get(interruptedTurns)).map((turn) => turn.turnId),
+        proactiveState,
+        yield* portableSettings,
+        kernelChanges,
+        files,
+      ]);
     }).pipe(
       Effect.mapError((cause) =>
         isStateProviderError(cause) ? cause : providerError("capture", cause),
@@ -739,6 +826,7 @@ export const layerRuntimeStateProvider = Layer.effect(
 
     return TessEntityStateProvider.of({
       capture: snapshotLock.withPermit(capture),
+      changeSignature,
       restore,
       quiesce: Effect.gen(function* () {
         const portableRuntime = yield* runtime.quiesceForMigration.pipe(

@@ -1,3 +1,6 @@
+// @effect-diagnostics nodeBuiltinImport:off -- reads the store file's identity to count writes.
+import * as NodeFS from "node:fs";
+
 import { describe, expect, it } from "@effect/vitest";
 import {
   emptyTessEntityPortableState,
@@ -20,6 +23,7 @@ import * as TestClock from "effect/testing/TestClock";
 import * as Clock from "effect/Clock";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 
+import { readLocalTessEntityState } from "../entityStateFile.ts";
 import * as TessEntityServiceModule from "./TessEntityService.ts";
 import {
   TessEntityTransport,
@@ -115,6 +119,7 @@ const decodePortableSettings = Schema.decodeUnknownSync(TessEntityPortableSettin
 
 interface MemoryProvider {
   readonly failCapture: Ref.Ref<boolean>;
+  readonly captureCalls: Ref.Ref<number>;
   readonly layer: Layer.Layer<TessEntityServiceModule.TessEntityStateProvider>;
   readonly state: Ref.Ref<TessEntityPortableState>;
   readonly mode: Ref.Ref<"active" | "standby" | "quiesced">;
@@ -162,6 +167,18 @@ const makeMemoryProvider = (options?: {
     const layer = Layer.succeed(
       TessEntityServiceModule.TessEntityStateProvider,
       TessEntityServiceModule.TessEntityStateProvider.of({
+        changeSignature: Ref.get(failCapture).pipe(
+          Effect.flatMap((fail) =>
+            fail
+              ? Effect.fail(
+                  new TessEntityServiceModule.TessEntityStateProviderError({
+                    operation: "capture",
+                    detail: "test capture failure",
+                  }),
+                )
+              : Effect.map(Ref.get(state), (captured) => JSON.stringify(captured)),
+          ),
+        ),
         capture: Ref.get(failCapture).pipe(
           Effect.flatMap((fail) =>
             fail
@@ -253,6 +270,7 @@ const makeMemoryProvider = (options?: {
       quiesceGate,
       connectorSecrets,
       failCapture,
+      captureCalls,
       captureHook,
       offlineMergeConflicts,
       failConflictWrites,
@@ -550,6 +568,74 @@ describe("TessEntityService", () => {
         expect(
           (yield* imac.service.listHosts).find((host) => host.hostId === "vps")?.reachable,
         ).toBe(false);
+      }),
+    ),
+  );
+
+  it.effect("ten idle heartbeats with unreachable peers leave the store file untouched", () =>
+    withCluster((cluster) =>
+      Effect.gen(function* () {
+        const imac = cluster.byId("imac");
+        yield* activateImac(cluster);
+        // The first beats replicate the initial state and report its version.
+        yield* imac.service.heartbeatNow;
+        yield* imac.service.heartbeatNow;
+        cluster.network.blocked.add("vps");
+        cluster.network.blocked.add("dell");
+        const storePath = `${imac.stateDir}/tess/entity/entity-store.json`;
+        const before = NodeFS.statSync(storePath).ino;
+        for (let beat = 0; beat < 10; beat++) yield* imac.service.heartbeatNow;
+        expect(NodeFS.statSync(storePath).ino).toBe(before);
+      }),
+    ),
+  );
+
+  it.effect(
+    "an idle heartbeat neither captures nor appends, and live awareness alone appends nothing",
+    () =>
+      withCluster((cluster) =>
+        Effect.gen(function* () {
+          const imac = cluster.byId("imac");
+          yield* activateImac(cluster);
+          yield* Ref.set(imac.provider.state, portable("settled"));
+          yield* imac.service.heartbeatNow;
+          const captures = yield* Ref.get(imac.provider.captureCalls);
+          const sequences = (yield* imac.service.getLog).changes.map((change) => change.sequence);
+          for (let beat = 0; beat < 10; beat++) yield* imac.service.heartbeatNow;
+          expect(yield* Ref.get(imac.provider.captureCalls)).toBe(captures);
+
+          yield* Ref.update(imac.provider.state, (state) => ({
+            ...state,
+            live: { ...state.live, focusedThreadId: "thread-busy" },
+          }));
+          yield* imac.service.heartbeatNow;
+          expect(yield* Ref.get(imac.provider.captureCalls)).toBe(captures + 1);
+          expect((yield* imac.service.getLog).changes.map((change) => change.sequence)).toEqual(
+            sequences,
+          );
+
+          yield* Ref.set(imac.provider.state, portable("new memory"));
+          yield* imac.service.heartbeatNow;
+          expect((yield* imac.service.getLog).changes.length).toBe(sequences.length + 1);
+        }),
+      ),
+  );
+
+  it.effect("model and speech placement read the running service, not the store file", () =>
+    withCluster((cluster) =>
+      Effect.gen(function* () {
+        const imac = cluster.byId("imac");
+        yield* activateImac(cluster);
+        yield* imac.service.heartbeatNow;
+        yield* imac.service.heartbeatNow;
+        const storePath = `${imac.stateDir}/tess/entity/entity-store.json`;
+        NodeFS.renameSync(storePath, `${storePath}.moved`);
+        cluster.network.blocked.add("vps");
+        for (let beat = 0; beat < 3; beat++) yield* imac.service.heartbeatNow;
+        const placement = yield* readLocalTessEntityState(imac.stateDir);
+        expect(placement.localHostId).toBe("imac");
+        expect(placement.hosts.find((host) => host.hostId === "vps")?.reachable).toBe(false);
+        expect(NodeFS.existsSync(storePath)).toBe(false);
       }),
     ),
   );

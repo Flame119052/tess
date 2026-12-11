@@ -12,6 +12,7 @@ import {
   EnvironmentId,
   type TessEntityArtifact,
   type TessEntityChange,
+  type TessSessionStatus,
 } from "@t3tools/contracts";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -33,6 +34,7 @@ import { appendChange } from "./TessEntityStore.ts";
 import {
   layerRuntimeStateProvider,
   listMergeConflictFiles,
+  TRACES_CAPTURE_LIMIT_BYTES,
   prepareRestoredTessHome,
   writeMergeConflict,
 } from "./TessEntityStateProvider.ts";
@@ -47,7 +49,11 @@ const homeArtifact = (relativePath: string, contents: string): TessEntityArtifac
   };
 };
 
-const testProvider = (baseDir: string, fileSystem: FileSystem.FileSystem) => {
+const testProvider = (
+  baseDir: string,
+  fileSystem: FileSystem.FileSystem,
+  sessionStatus?: () => TessSessionStatus,
+) => {
   expect(tessHomeRootFor(baseDir)).toBe(NodePath.join(baseDir, "tess-home"));
   const config = ServerConfig.layerTest(".", baseDir).pipe(Layer.provide(NodeServices.layer));
   return layerRuntimeStateProvider.pipe(
@@ -58,11 +64,17 @@ const testProvider = (baseDir: string, fileSystem: FileSystem.FileSystem) => {
         Layer.mock(TessRuntimeService)({
           setMigrationMode: () => Effect.void,
           exportPortableState: Effect.succeed({
-            conversations: [],
+            conversations:
+              sessionStatus === undefined
+                ? []
+                : [{ sessionId: "tess", messages: [], updatedAt: "2026-12-11T00:00:00.000Z" }],
             pendingConfirmations: [],
             activeTurns: [],
           }),
           importPortableState: () => Effect.void,
+          ...(sessionStatus === undefined
+            ? {}
+            : { sessionStatus: () => Effect.sync(sessionStatus) }),
         }),
         Layer.mock(TessProactiveService)({
           exportState: Effect.succeed(emptyTessEntityPortableState.proactive),
@@ -91,6 +103,69 @@ const testProvider = (baseDir: string, fileSystem: FileSystem.FileSystem) => {
 };
 
 describe("portable state capture", () => {
+  it.effect("signs only what replicates, and carries only the recent end of traces", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "tess-capture-signature-" });
+      const stateDir = (yield* ServerConfig.pipe(
+        Effect.provide(
+          ServerConfig.layerTest(".", baseDir).pipe(Layer.provide(NodeServices.layer)),
+        ),
+      )).stateDir;
+      const tracesPath = NodePath.join(stateDir, "tess", "traces.jsonl");
+      const line = (index: number) => `${JSON.stringify({ index, pad: "x".repeat(1_000) })}\n`;
+      yield* fs.makeDirectory(NodePath.dirname(tracesPath), { recursive: true });
+      yield* fs.writeFileString(
+        tracesPath,
+        Array.from({ length: 3_000 }, (_, index) => line(index)).join(""),
+      );
+      yield* Effect.gen(function* () {
+        const provider = yield* TessEntityStateProvider;
+        const first = yield* provider.changeSignature;
+        expect(yield* provider.changeSignature).toBe(first);
+        NodeFS.appendFileSync(tracesPath, line(3_000));
+        expect(yield* provider.changeSignature).toBe(first);
+        const note = NodePath.join(baseDir, "tess-home", "mind", "note.md");
+        yield* fs.makeDirectory(NodePath.dirname(note), { recursive: true });
+        yield* fs.writeFileString(note, "a new memory\n");
+        expect(yield* provider.changeSignature).not.toBe(first);
+
+        const traces = (yield* provider.capture).artifacts.find(
+          (artifact) => artifact.path === "traces.jsonl",
+        );
+        const text = Buffer.from(traces?.bytesBase64 ?? "", "base64").toString("utf8");
+        expect(text.length).toBeLessThanOrEqual(TRACES_CAPTURE_LIMIT_BYTES);
+        expect(text.startsWith('{"index":')).toBe(true);
+        expect(text.endsWith(line(3_000))).toBe(true);
+        expect(traces?.sha256).toBe(NodeCrypto.createHash("sha256").update(text).digest("hex"));
+      }).pipe(Effect.provide(testProvider(baseDir, fs)));
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("signs a session's state but not how long it has been idle", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "tess-capture-session-" });
+      let status: TessSessionStatus = {
+        sessionId: "tess",
+        state: "active",
+        maintainSession: false,
+        idleMs: 0,
+        inactivityTimeoutMs: 600_000,
+        endPromptGraceMs: 30_000,
+        promptExpiresAt: null,
+      };
+      yield* Effect.gen(function* () {
+        const provider = yield* TessEntityStateProvider;
+        const first = yield* provider.changeSignature;
+        status = { ...status, idleMs: 5_000 };
+        expect(yield* provider.changeSignature).toBe(first);
+        status = { ...status, maintainSession: true };
+        expect(yield* provider.changeSignature).not.toBe(first);
+      }).pipe(Effect.provide(testProvider(baseDir, fs, () => status)));
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
   it.effect("captures stable artifacts when a Git file disappears after enumeration", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
