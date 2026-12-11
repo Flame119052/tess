@@ -3723,6 +3723,18 @@ describe("OrchestratorMcpService provider resolution", () => {
       localClaude: false,
       dellClaude: false,
     },
+    {
+      name: "nowhere when the author's family is unknown",
+      localClaude: true,
+      dellClaude: false,
+      author: "auto",
+    },
+    {
+      name: "on the linked machine the task names",
+      localClaude: true,
+      dellClaude: true,
+      namesDell: true,
+    },
   ] as const)("a review with no model named runs on another model family $name", (scenario) =>
     Effect.gen(function* () {
       const delegated: Array<unknown> = [];
@@ -3764,7 +3776,10 @@ describe("OrchestratorMcpService provider resolution", () => {
           getThreadRecords: (threadId) =>
             Effect.succeed(
               threadId === parentThreadId
-                ? parentProjection(delegated.length === 0 ? [] : [remoteTask])
+                ? parentProjection(delegated.length === 0 ? [] : [remoteTask], {
+                    instanceId: codexInstanceId,
+                    model: "author" in scenario ? scenario.author : "gpt-5.4",
+                  })
                 : childProjection,
             ),
           dispatch: (command) => {
@@ -3824,9 +3839,21 @@ describe("OrchestratorMcpService provider resolution", () => {
       yield* Effect.gen(function* () {
         const service = yield* OrchestratorMcpService.OrchestratorMcpService;
         const result = yield* service
-          .delegateTask(scope, { task: "Review the change.", role: "review", mode: "async" })
+          .delegateTask(scope, {
+            task: "Review the change.",
+            role: "review",
+            mode: "async",
+            ...("namesDell" in scenario ? { target: { environmentId: dell } } : {}),
+          })
           .pipe(Effect.result);
-        if (scenario.localClaude) {
+        if ("author" in scenario) {
+          assert.deepEqual([...dispatched, ...delegated], []);
+          assert.isTrue(Result.isFailure(result));
+          if (Result.isFailure(result)) {
+            assert.equal(result.failure.code, "target_required");
+            assert.include(result.failure.message, "which model family auto belongs to");
+          }
+        } else if (scenario.localClaude && !("namesDell" in scenario)) {
           assert.deepEqual(
             dispatched.map((command) => (command as { modelSelection: unknown }).modelSelection),
             [{ instanceId: claudeInstanceId, model: "claude-sonnet-4-6" }],

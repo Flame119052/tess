@@ -182,8 +182,7 @@ export const OrchestratorMcpDelegateTaskInput = Schema.Struct({
   title: Schema.optional(OrchestratorMcpTitle),
   role: Schema.optional(
     OrchestratorMcpTaskRole.annotate({
-      description:
-        "'review' with no target model: Tess picks a reviewer from another model family than yours.",
+      description: "'review' without target.model: reviewer from another model family.",
     }),
   ),
   isolation: Schema.optional(

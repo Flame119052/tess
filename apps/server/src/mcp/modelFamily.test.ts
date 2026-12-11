@@ -45,6 +45,12 @@ describe("modelFamily", () => {
 });
 
 describe("reviewerChoices", () => {
+  it("offers nothing when the author's family is unknown", () => {
+    expect(
+      reviewerChoices("auto", [machine([provider("claudeAgent", [{ id: "claude-sonnet-4-6" }])])]),
+    ).toEqual([]);
+  });
+
   it("offers only other families, favorites first, and nothing a provider cannot run", () => {
     const choices = reviewerChoices("gpt-5.4", [
       machine([

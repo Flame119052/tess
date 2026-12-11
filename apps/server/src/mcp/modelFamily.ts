@@ -23,14 +23,15 @@ export function modelFamily(model: string): string | null {
 
 /**
  * Models a reviewer may run on: every model of another family than the author's that some
- * machine offers, the user's favorites first. A model whose family is unknown never reviews,
- * since it may be the author's own.
+ * machine offers, the user's favorites first. A model whose family is unknown never reviews, and
+ * an author of unknown family gets none, since either may share the other's family.
  */
 export function reviewerChoices(
   authorModel: string,
   machines: ReadonlyArray<PlacementMachine>,
 ): ReadonlyArray<PlacementChoice> {
   const author = modelFamily(authorModel);
+  if (author === null) return [];
   const favorites: Array<PlacementChoice> = [];
   const others: Array<PlacementChoice> = [];
   const seen = new Set<string>();

@@ -132,12 +132,13 @@ import * as ProjectService from "../project/ProjectService.ts";
 import { type ProviderBlock, ProviderBlocks } from "../provider/ProviderBlocks.ts";
 import {
   type Placement,
+  type PlacementMachine,
   placeHelper,
   placementMachine,
   placementNote,
   unreachableMachine,
 } from "./helperPlacement.ts";
-import { reviewerChoices } from "./modelFamily.ts";
+import { modelFamily, reviewerChoices } from "./modelFamily.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -1978,6 +1979,7 @@ const make = Effect.gen(function* () {
     scope: McpThreadInvocationScope,
     parent: { readonly thread: { readonly modelSelection: ModelSelection } },
     input: OrchestratorMcpDelegateTaskInput,
+    namedLinked?: EnvironmentId,
   ) {
     if (
       input.role !== "review" ||
@@ -1987,12 +1989,31 @@ const make = Effect.gen(function* () {
     ) {
       return undefined;
     }
-    const linked =
-      input.isolation === "worktree" || input.target?.environmentId !== undefined
-        ? []
-        : yield* remoteDelegation.linkedMachines(scope);
-    const machines = [yield* hereMachine(callerScope), ...linked];
     const author = parent.thread.modelSelection.model;
+    if (modelFamily(author) === null) {
+      return yield* failure(
+        "target_required",
+        `Tess cannot tell which model family ${author} belongs to, so it cannot pick a reviewer from another one. Name target.model.`,
+      );
+    }
+    let machines: ReadonlyArray<PlacementMachine>;
+    let named: EnvironmentId | null | undefined;
+    if (namedLinked !== undefined) {
+      const there = (yield* remoteDelegation.linkedMachines(scope)).filter(
+        (machine) => machine.environmentId === namedLinked,
+      );
+      machines =
+        there.length > 0 ? there : [unreachableMachine(namedLinked, namedLinked, "did not answer")];
+      named = namedLinked;
+    } else {
+      const linked =
+        input.isolation === "worktree" || input.target?.environmentId !== undefined
+          ? []
+          : yield* remoteDelegation.linkedMachines(scope);
+      machines = [yield* hereMachine(callerScope), ...linked];
+      // With no linked machine to choose, delegating from here asks for this one.
+      named = linked.length === 0 ? null : undefined;
+    }
     const choices = reviewerChoices(author, machines);
     if (choices.length === 0) {
       return yield* failure(
@@ -2000,12 +2021,7 @@ const make = Effect.gen(function* () {
         `No machine offers a reviewer from another model family than the author's ${author}. Name target.model to pick one.`,
       );
     }
-    // With no linked machine to choose, delegating from here asks for this one.
-    const placed = placeHelper({
-      named: linked.length === 0 ? null : undefined,
-      choices,
-      machines,
-    });
+    const placed = placeHelper({ named, choices, machines });
     if (placed.type === "refuse") {
       return yield* failure(
         "provider_unavailable",
@@ -3374,6 +3390,11 @@ const make = Effect.gen(function* () {
       if (input.target !== undefined && environmentId !== undefined) {
         yield* requireCapability(callerScope);
         const scope = yield* requireThreadScope(callerScope, "delegate_task");
+        if (input.role === "review") {
+          const { parent } = yield* loadThreadCaller(callerScope, "delegate_task");
+          const reviewer = yield* pickReviewer(callerScope, scope, parent, input, environmentId);
+          if (reviewer?.type === "started") return reviewer.result;
+        }
         // The task's child runs as an ordinary thread there; this thread keeps the task.
         const { taskId } = yield* remoteDelegation.delegate(scope, {
           ...input,
