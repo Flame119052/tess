@@ -446,6 +446,31 @@ it.effect("resolves a link at its answering address without waiting out a sleepi
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
+it.effect("a link the peer refuses as too old shows expired until it is linked again", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const b = yield* serveB(box);
+      const a = yield* makeA(laptop);
+      const link = () =>
+        b.auth
+          .issuePairingCredential()
+          .pipe(
+            Effect.flatMap((pairing) =>
+              a.links.link({ url: b.url, pairingCode: pairing.credential, access: "auto" }),
+            ),
+          );
+      const environmentId = (yield* link()).environmentId;
+      expect((yield* a.links.list).map((entry) => entry.status)).toEqual(["reachable"]);
+
+      yield* a.links.requireRelink(environmentId);
+      expect((yield* a.links.list).map((entry) => entry.status)).toEqual(["expired"]);
+
+      yield* link();
+      expect((yield* a.links.list).map((entry) => entry.status)).toEqual(["reachable"]);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
 it.effect("tells the agent to link again once the peer revokes the link or it expires", () =>
   Effect.scoped(
     Effect.gen(function* () {

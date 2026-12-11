@@ -3691,6 +3691,9 @@ const entityPeerEnrollDeviceRoute = (
       if (!("sessionId" in session)) return session;
       const body = yield* readEntityBody(decodeEntityPeerEnrollDevice);
       if (body === undefined) return invalidBody("invalid_request");
+      // A link token minted before sessions named their machine cannot prove which
+      // machine is asking; only a new pairing gives it a name.
+      if (session.peerEnvironmentId === undefined) return refusal(403, "relink_required");
       if (session.peerEnvironmentId !== body.environmentId) {
         return refusal(403, "peer_environment_mismatch");
       }
@@ -3743,10 +3746,8 @@ const entityPeerCompletePairingRoute = (
       if (!("sessionId" in session)) return session;
       const body = yield* readBody(decodeEntityPeerCompletePairing);
       if (body === undefined) return invalidBody("invalid_request");
-      if (
-        session.peerEnvironmentId === undefined ||
-        session.peerEnvironmentId !== body.expectedEnvironmentId
-      ) {
+      if (session.peerEnvironmentId === undefined) return refusal(403, "relink_required");
+      if (session.peerEnvironmentId !== body.expectedEnvironmentId) {
         return refusal(403, "peer_environment_mismatch");
       }
       if (

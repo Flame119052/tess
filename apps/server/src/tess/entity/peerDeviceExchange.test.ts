@@ -46,6 +46,7 @@ it.effect("enrolls the device key a linked machine reports, then offers ours", (
       environmentId,
       http,
       links: {
+        requireRelink: () => Effect.void,
         resolve: () =>
           Effect.succeed({
             url: "http://127.0.0.1:9",
@@ -81,5 +82,67 @@ it.effect("enrolls the device key a linked machine reports, then offers ours", (
       "/api/tess/entity/peer/device-identity",
       "/api/tess/entity/peer/enroll-device",
     ]);
+  }),
+);
+
+const exchangeAgainst = (enrollReply: Response) =>
+  Effect.gen(function* () {
+    const relinked = yield* Ref.make<ReadonlyArray<string>>([]);
+    const http = HttpClient.make((request) =>
+      Effect.succeed(
+        HttpClientResponse.fromWeb(
+          request,
+          new URL(request.url).pathname.endsWith("/device-identity")
+            ? Response.json({
+                environmentId,
+                label: "Peer",
+                device: {
+                  deviceId: "peer-device",
+                  algorithm: "ES256",
+                  publicKey: "peer-key",
+                  keyStorage: "software_file",
+                },
+                operations: [],
+              })
+            : enrollReply,
+        ),
+      ),
+    );
+    const exchanged = yield* exchangeLinkedDeviceKey({
+      environmentId,
+      http,
+      links: {
+        requireRelink: (id) => Ref.update(relinked, (seen) => [...seen, id]),
+        resolve: () => Effect.succeed({ url: "http://127.0.0.1:9", token: "link-token" } as never),
+      },
+      identity: {
+        enrollDevice: () => Effect.succeed({} as never),
+        deviceIdentity: Effect.succeed({
+          deviceId: "local-device",
+          algorithm: "ES256",
+          publicKey: "local-key",
+          keyStorage: "software_file",
+        }),
+      },
+      environment: { getDescriptor: Effect.succeed(descriptor) },
+    });
+    return { exchanged, relinked: yield* Ref.get(relinked) };
+  });
+
+it.effect("asks for the link to be made again when the peer says its token is too old", () =>
+  Effect.gen(function* () {
+    const result = yield* exchangeAgainst(
+      Response.json({ error: "relink_required" }, { status: 403 }),
+    );
+    expect(result).toEqual({ exchanged: false, relinked: [environmentId] });
+  }),
+);
+
+it.effect("keeps the link when the peer refuses for any other reason", () =>
+  Effect.gen(function* () {
+    const result = yield* exchangeAgainst(
+      Response.json({ error: "peer_environment_mismatch" }, { status: 403 }),
+    );
+    expect(result).toEqual({ exchanged: false, relinked: [] });
   }),
 );

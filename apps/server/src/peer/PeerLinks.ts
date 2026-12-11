@@ -173,6 +173,8 @@ export class PeerLinks extends Context.Service<
       environmentId: EnvironmentId,
       outcome: { readonly error: string | null },
     ) => Effect.Effect<void>;
+    /** The peer refused this link's token as too old: it shows as expired until linked again. */
+    readonly requireRelink: (environmentId: EnvironmentId) => Effect.Effect<void>;
     /** Records a later end the peer gives the link's session: using a link renews it there. */
     readonly recordExpiry: (
       environmentId: EnvironmentId,
@@ -1121,6 +1123,11 @@ const make = Effect.gen(function* () {
       Effect.ignoreCause({ log: true }),
     );
 
+  const requireRelink: PeerLinks["Service"]["requireRelink"] = (environmentId) =>
+    sql`
+      UPDATE peer_environment_links SET fenced = 0 WHERE environment_id = ${environmentId}
+    `.pipe(Effect.asVoid, Effect.ignoreCause({ log: true }));
+
   const recordExpiry: PeerLinks["Service"]["recordExpiry"] = (environmentId, expiresAt) =>
     sql`
       UPDATE peer_environment_links SET expires_at = ${DateTime.formatIso(expiresAt)}
@@ -1143,6 +1150,7 @@ const make = Effect.gen(function* () {
     unlink,
     resolve,
     recordOutcome,
+    requireRelink,
     recordExpiry,
     storedLinks,
     introduceAutoLinks: Effect.fn("PeerLinks.introduceAutoLinks")(
