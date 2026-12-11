@@ -28,6 +28,9 @@ import { environmentPresentations } from "../../state/presentation";
 import { useEnvironmentScope, readEnvironmentScope } from "../../state/session";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { usePrimaryEnvironmentId } from "../../state/environments";
+import { peerLinkEnvironment } from "../../state/peerLinks";
+import { useEnvironmentQuery } from "../../state/query";
 import { formatUpcomingTimestamp } from "../../timestampFormat";
 import {
   AlertDialog,
@@ -422,5 +425,31 @@ export function UsageLimitsSection({
       ];
     }),
   );
-  return <UsageLimitsPooled presentations={selected} now={now} />;
+  const primaryEnvironmentId = usePrimaryEnvironmentId();
+  const primaryLinks = useEnvironmentQuery(
+    primaryEnvironmentId === null
+      ? null
+      : peerLinkEnvironment.list({ environmentId: primaryEnvironmentId, input: {} }),
+  );
+  const loginSyncDisabledEnvironmentIds = new Set(
+    (primaryLinks.data?.links ?? [])
+      .filter((link) => link.access === "full-access" && link.providerLoginSync === false)
+      .map((link) => String(link.environmentId)),
+  );
+  const syncSignInFromLinked = useAtomCommand(peerLinkEnvironment.syncSignInFromLinkedMachines, {
+    label: "sync provider sign-in from linked machines",
+  });
+  return (
+    <UsageLimitsPooled
+      presentations={selected}
+      now={now}
+      loginSyncDisabledEnvironmentIds={loginSyncDisabledEnvironmentIds}
+      onRequestSync={(entry) =>
+        void syncSignInFromLinked({
+          environmentId: entry.environmentId as EnvironmentId,
+          input: { drivers: entry.driver === undefined ? [] : [entry.driver] },
+        })
+      }
+    />
+  );
 }

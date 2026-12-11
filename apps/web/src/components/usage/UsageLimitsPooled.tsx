@@ -41,8 +41,10 @@ import { Popover, PopoverCreateHandle, PopoverPopup, PopoverTrigger } from "../u
 import { PaceIcon, ResetCreditDialog, barColor, usePaceMark, useResetCredit } from "./UsageLimits";
 import {
   collectExternalUsageLinks,
-  collectLimitNotices,
+  collectLimitNoticeEntries,
   cursorUsageWindowDetails,
+  isVisibleLimitNoticeKind,
+  type LimitNoticeEntry,
   formatDuration,
   formatResetsIn,
   resetCreditChoices,
@@ -691,9 +693,13 @@ function PoolSection({ pool, now }: { readonly pool: LimitPool; readonly now: nu
 export function UsageLimitsPooled({
   presentations,
   now,
+  loginSyncDisabledEnvironmentIds,
+  onRequestSync,
 }: {
   readonly presentations: Parameters<typeof collectLimitAccounts>[0];
   readonly now: number;
+  readonly loginSyncDisabledEnvironmentIds?: ReadonlySet<string> | undefined;
+  readonly onRequestSync?: ((entry: LimitNoticeEntry) => void) | undefined;
 }) {
   const gt = useGT();
   const m = useMessages();
@@ -701,12 +707,12 @@ export function UsageLimitsPooled({
   const segmentPopoverActions = useRef<PopoverPrimitive.Root.Actions | null>(null);
   const pools = collectLimitPools(collectLimitAccounts(presentations), now);
   const quotaSources = collectHttpQuotaSources(presentations);
-  const notices = collectLimitNotices(presentations, m);
+  const noticeEntries = collectLimitNoticeEntries(presentations, m);
   const externalLinks = collectExternalUsageLinks(presentations, m);
   return (
     <div className="flex flex-col gap-8">
       {pools.length === 0 &&
-      notices.length === 0 &&
+      noticeEntries.length === 0 &&
       externalLinks.length === 0 &&
       quotaSources.length === 0 ? (
         <p className="text-sm text-muted-foreground">
@@ -791,21 +797,111 @@ export function UsageLimitsPooled({
           </Button>
         </section>
       ))}
-      <LimitNotices notices={notices} />
+      <LimitNotices
+        entries={noticeEntries}
+        loginSyncDisabledEnvironmentIds={loginSyncDisabledEnvironmentIds}
+        onRequestSync={onRequestSync}
+      />
     </div>
   );
 }
 
-function LimitNotices({ notices }: { readonly notices: readonly string[] }) {
-  if (notices.length === 0) return null;
+function LimitNotices({
+  entries,
+  loginSyncDisabledEnvironmentIds,
+  onRequestSync,
+}: {
+  readonly entries: readonly LimitNoticeEntry[];
+  readonly loginSyncDisabledEnvironmentIds?: ReadonlySet<string> | undefined;
+  readonly onRequestSync?: ((entry: LimitNoticeEntry) => void) | undefined;
+}) {
+  const gt = useGT();
+  const visible = entries.filter((entry) => isVisibleLimitNoticeKind(entry.kind));
+  const quiet = entries.filter((entry) => !isVisibleLimitNoticeKind(entry.kind));
+  if (visible.length === 0 && quiet.length === 0) return null;
+  const groups: Array<{
+    readonly environmentId: string;
+    readonly label: string;
+    readonly entries: LimitNoticeEntry[];
+  }> = [];
+  for (const entry of visible) {
+    const group = groups.find((candidate) => candidate.environmentId === entry.environmentId);
+    if (group === undefined) {
+      groups.push({
+        environmentId: entry.environmentId,
+        label: entry.environmentLabel,
+        entries: [entry],
+      });
+    } else {
+      group.entries.push(entry);
+    }
+  }
+  const quietMachines = new Set(quiet.map((entry) => entry.environmentId)).size;
+  const actionFor = (entry: LimitNoticeEntry) => {
+    if (entry.kind === "signedOut" && entry.syncCovered) {
+      const disabled = loginSyncDisabledEnvironmentIds?.has(entry.environmentId) ?? false;
+      return (
+        <Button
+          type="button"
+          size="xs"
+          variant="outline"
+          disabled={disabled || onRequestSync === undefined}
+          title={disabled ? gt`Logins are off for this machine` : undefined}
+          onClick={() => onRequestSync?.(entry)}
+        >
+          {gt`Sync sign-in`}
+        </Button>
+      );
+    }
+    if (entry.kind === "failedToRun" && entry.canInstall) {
+      return (
+        <Button
+          type="button"
+          size="xs"
+          variant="outline"
+          disabled={onRequestSync === undefined}
+          onClick={() => onRequestSync?.(entry)}
+        >
+          {gt`Install CLI`}
+        </Button>
+      );
+    }
+    return null;
+  };
   return (
-    <Alert variant="warning" controlAlignment="first-line">
-      <AlertTriangleIcon />
-      {notices.map((notice) => (
-        <AlertTitle key={notice} className="break-words">
-          {notice}
-        </AlertTitle>
-      ))}
-    </Alert>
+    <div className="flex flex-col gap-2">
+      {visible.length > 0 ? (
+        <Alert variant="warning" controlAlignment="first-line">
+          <AlertTriangleIcon />
+          {groups.map((group) => (
+            <div key={group.environmentId} className="flex flex-col gap-1.5">
+              {groups.length > 1 ? (
+                <div className="text-sm font-semibold">{group.label}</div>
+              ) : null}
+              {group.entries.map((entry) => (
+                <div key={entry.text} className="flex items-start justify-between gap-2">
+                  <AlertTitle className="min-w-0 flex-1 break-words">{entry.text}</AlertTitle>
+                  {actionFor(entry)}
+                </div>
+              ))}
+            </div>
+          ))}
+        </Alert>
+      ) : null}
+      {quiet.length > 0 ? (
+        <details className="text-xs text-muted-foreground">
+          <summary className="cursor-pointer">
+            {gt`${plural({ count: quietMachines }, { one: part`Not set up on ${{ count: quietMachines }} machine`, other: part`Not set up on ${{ count: quietMachines }} machines` })}`}
+          </summary>
+          <ul className="mt-1 flex list-none flex-col gap-0.5 pl-0">
+            {quiet.map((entry) => (
+              <li key={entry.text} className="break-words">
+                {entry.text}
+              </li>
+            ))}
+          </ul>
+        </details>
+      ) : null}
+    </div>
   );
 }
