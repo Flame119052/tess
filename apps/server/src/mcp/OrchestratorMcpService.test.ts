@@ -270,7 +270,7 @@ describe("OrchestratorMcpService", () => {
         }),
         Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone }),
         Layer.mock(SecretRequests.SecretRequests)({}),
-        Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+        Layer.mock(RemoteDelegation.RemoteDelegation)({ linkedMachines: () => Effect.succeed([]) }),
         Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
       );
       const scope: McpInvocationScope = {
@@ -394,7 +394,7 @@ describe("OrchestratorMcpService", () => {
         }),
         Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone }),
         Layer.mock(SecretRequests.SecretRequests)({}),
-        Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+        Layer.mock(RemoteDelegation.RemoteDelegation)({ linkedMachines: () => Effect.succeed([]) }),
         Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
       );
       const scope: McpInvocationScope = {
@@ -550,7 +550,7 @@ describe("OrchestratorMcpService", () => {
         }),
         Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone }),
         Layer.mock(SecretRequests.SecretRequests)({}),
-        Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+        Layer.mock(RemoteDelegation.RemoteDelegation)({ linkedMachines: () => Effect.succeed([]) }),
         Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
       );
       const scope: McpInvocationScope = {
@@ -670,7 +670,7 @@ describe("OrchestratorMcpService", () => {
         }),
         Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone }),
         Layer.mock(SecretRequests.SecretRequests)({}),
-        Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+        Layer.mock(RemoteDelegation.RemoteDelegation)({ linkedMachines: () => Effect.succeed([]) }),
         Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
       );
       const scope: McpInvocationScope = {
@@ -803,7 +803,9 @@ describe("OrchestratorMcpService", () => {
           }),
           Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone }),
           Layer.mock(SecretRequests.SecretRequests)({}),
-          Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+          Layer.mock(RemoteDelegation.RemoteDelegation)({
+            linkedMachines: () => Effect.succeed([]),
+          }),
           Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
         );
         const scope: McpInvocationScope = {
@@ -907,7 +909,7 @@ describe("OrchestratorMcpService", () => {
         }),
         Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone }),
         Layer.mock(SecretRequests.SecretRequests)({}),
-        Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+        Layer.mock(RemoteDelegation.RemoteDelegation)({ linkedMachines: () => Effect.succeed([]) }),
         Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
       );
       const scope: McpInvocationScope = {
@@ -1001,7 +1003,7 @@ describe("OrchestratorMcpService", () => {
         }),
         Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone }),
         Layer.mock(SecretRequests.SecretRequests)({}),
-        Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+        Layer.mock(RemoteDelegation.RemoteDelegation)({ linkedMachines: () => Effect.succeed([]) }),
         Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
       );
       const scope: McpInvocationScope = {
@@ -1192,7 +1194,7 @@ describe("OrchestratorMcpService", () => {
         }),
         Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone }),
         Layer.mock(SecretRequests.SecretRequests)({}),
-        Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+        Layer.mock(RemoteDelegation.RemoteDelegation)({ linkedMachines: () => Effect.succeed([]) }),
         Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
       );
       const scope: McpInvocationScope = {
@@ -1476,7 +1478,7 @@ describe("OrchestratorMcpService provider resolution", () => {
         adapterRegistryLayer([codexInstanceId]),
         Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone }),
         Layer.mock(SecretRequests.SecretRequests)({}),
-        Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+        Layer.mock(RemoteDelegation.RemoteDelegation)({ linkedMachines: () => Effect.succeed([]) }),
         Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
       );
       yield* Effect.gen(function* () {
@@ -1605,7 +1607,7 @@ describe("OrchestratorMcpService provider resolution", () => {
         adapterRegistryLayer([codexInstanceId]),
         Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone }),
         Layer.mock(SecretRequests.SecretRequests)({}),
-        Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+        Layer.mock(RemoteDelegation.RemoteDelegation)({ linkedMachines: () => Effect.succeed([]) }),
         Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
       );
       yield* Effect.gen(function* () {
@@ -1659,7 +1661,9 @@ describe("OrchestratorMcpService provider resolution", () => {
           adapterRegistryLayer([]),
           Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone }),
           Layer.mock(SecretRequests.SecretRequests)({}),
-          Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+          Layer.mock(RemoteDelegation.RemoteDelegation)({
+            linkedMachines: () => Effect.succeed([]),
+          }),
           Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
         );
         yield* Effect.gen(function* () {
@@ -1725,7 +1729,7 @@ describe("OrchestratorMcpService provider resolution", () => {
         adapterRegistryLayer([]),
         Layer.mock(ProjectService.ProjectService)({}),
         Layer.mock(SecretRequests.SecretRequests)({}),
-        Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+        Layer.mock(RemoteDelegation.RemoteDelegation)({ linkedMachines: () => Effect.succeed([]) }),
         Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
       );
       yield* Effect.gen(function* () {
@@ -1856,7 +1860,9 @@ describe("OrchestratorMcpService provider resolution", () => {
           ]),
           Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone }),
           Layer.mock(SecretRequests.SecretRequests)({}),
-          Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+          Layer.mock(RemoteDelegation.RemoteDelegation)({
+            linkedMachines: () => Effect.succeed([]),
+          }),
           Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
         );
 
@@ -2040,7 +2046,9 @@ describe("OrchestratorMcpService provider resolution", () => {
                 adapterRegistryLayer([codexInstanceId, opencodeInstanceId]),
                 Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone }),
                 Layer.mock(SecretRequests.SecretRequests)({}),
-                Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+                Layer.mock(RemoteDelegation.RemoteDelegation)({
+                  linkedMachines: () => Effect.succeed([]),
+                }),
                 Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
               ),
             ),
@@ -2198,7 +2206,9 @@ describe("OrchestratorMcpService provider resolution", () => {
           adapterRegistryLayer([museInstanceId]),
           Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone }),
           Layer.mock(SecretRequests.SecretRequests)({}),
-          Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+          Layer.mock(RemoteDelegation.RemoteDelegation)({
+            linkedMachines: () => Effect.succeed([]),
+          }),
           Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
         );
         yield* Effect.gen(function* () {
@@ -2292,7 +2302,9 @@ describe("OrchestratorMcpService provider resolution", () => {
               Effect.succeedSome({ id: projectId, title: "parent", workspaceRoot } as never),
           }),
           Layer.mock(SecretRequests.SecretRequests)({}),
-          Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+          Layer.mock(RemoteDelegation.RemoteDelegation)({
+            linkedMachines: () => Effect.succeed([]),
+          }),
           Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
         );
         const notARepository = (cwd: string) =>
@@ -2408,7 +2420,9 @@ describe("OrchestratorMcpService provider resolution", () => {
               Effect.succeedSome({ id: projectId, title: "parent", workspaceRoot } as never),
           }),
           Layer.mock(SecretRequests.SecretRequests)({}),
-          Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+          Layer.mock(RemoteDelegation.RemoteDelegation)({
+            linkedMachines: () => Effect.succeed([]),
+          }),
           Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
           Layer.mock(ThreadLaunchService.ThreadLaunchService)({
             isNonGitProject: () => Effect.succeed(false),
@@ -2529,7 +2543,7 @@ describe("OrchestratorMcpService provider resolution", () => {
         adapterRegistryLayer([codexInstanceId, altInstanceId]),
         Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone }),
         Layer.mock(SecretRequests.SecretRequests)({}),
-        Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+        Layer.mock(RemoteDelegation.RemoteDelegation)({ linkedMachines: () => Effect.succeed([]) }),
         Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
         ServerSettings.layerTest(),
       );
@@ -2630,7 +2644,9 @@ describe("OrchestratorMcpService provider resolution", () => {
           adapterRegistryLayer([codexInstanceId]),
           Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone }),
           Layer.mock(SecretRequests.SecretRequests)({}),
-          Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+          Layer.mock(RemoteDelegation.RemoteDelegation)({
+            linkedMachines: () => Effect.succeed([]),
+          }),
           Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
           ServerSettings.layerTest(),
         );
@@ -2724,7 +2740,9 @@ describe("OrchestratorMcpService provider resolution", () => {
               ]),
               Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone }),
               Layer.mock(SecretRequests.SecretRequests)({}),
-              Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+              Layer.mock(RemoteDelegation.RemoteDelegation)({
+                linkedMachines: () => Effect.succeed([]),
+              }),
               Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
             ),
           ),
@@ -3215,7 +3233,9 @@ describe("OrchestratorMcpService provider resolution", () => {
             ),
             Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone }),
             Layer.mock(SecretRequests.SecretRequests)({}),
-            Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+            Layer.mock(RemoteDelegation.RemoteDelegation)({
+              linkedMachines: () => Effect.succeed([]),
+            }),
             Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
           );
 
@@ -3422,7 +3442,7 @@ describe("OrchestratorMcpService provider resolution", () => {
         adapterRegistryLayer([codexInstanceId]),
         Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone }),
         Layer.mock(SecretRequests.SecretRequests)({}),
-        Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+        Layer.mock(RemoteDelegation.RemoteDelegation)({ linkedMachines: () => Effect.succeed([]) }),
         Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
         Layer.succeed(ProviderBlocks, {
           find: (instanceId, model) =>
@@ -3462,6 +3482,124 @@ describe("OrchestratorMcpService provider resolution", () => {
           assert.isTrue(Result.isSuccess(result), scenario.name);
           assert.equal(yield* Ref.get(dispatched), 1);
         }
+      }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(dependencies))));
+    }),
+  );
+
+  it.effect.each([
+    { name: "takes helpers only when asked", here: "whenAsked", quota: false },
+    { name: "is out of quota for the model", here: "always", quota: true },
+  ] as const)("sends a helper to a linked machine when this one $name", (scenario) =>
+    Effect.gen(function* () {
+      const delegated: Array<unknown> = [];
+      const dispatched = yield* Ref.make(0);
+      const healthy = providerSnapshot({
+        instanceId: codexInstanceId,
+        driver: ProviderDriverKind.make("codex"),
+        model: "gpt-5.4",
+      });
+      const local: ServerProvider = scenario.quota
+        ? {
+            ...healthy,
+            usageLimits: {
+              checkedAt: "2026-12-11T00:00:00.000Z",
+              windows: [
+                {
+                  id: "weekly",
+                  kind: "weekly",
+                  label: "Weekly",
+                  usedPercent: 100,
+                  resetsAt: "2999-01-01T00:00:00.000Z",
+                },
+              ],
+            },
+          }
+        : healthy;
+      const dell = EnvironmentId.make("env-dell");
+      const remoteTask = {
+        id: taskId,
+        threadId: parentThreadId,
+        runId: parentRunId,
+        parentNodeId,
+        origin: "app_owned",
+        providerInstanceId: codexInstanceId,
+        driver: "remote",
+        childThreadId: null,
+        remoteChild: { environmentId: dell, threadId: childThreadId, label: "Dell", title: "Task" },
+        model: "gpt-5.4",
+        status: "running",
+        result: null,
+      };
+      const dependencies = Layer.mergeAll(
+        NodeServices.layer,
+        NodeCrypto.layer,
+        Layer.mock(ThreadManagementService.ThreadManagementService)({
+          hasReceipt: () => Effect.succeed(false),
+          assertProviderInstanceEnabled: () => Effect.void,
+          isProviderInstanceEnabledForProject: () => Effect.succeed(true),
+          getThreadRecords: (threadId) =>
+            Effect.succeed(
+              threadId === parentThreadId
+                ? parentProjection(delegated.length === 0 ? [] : [remoteTask])
+                : childProjection,
+            ),
+          dispatch: () => Ref.update(dispatched, (count) => count + 1).pipe(Effect.as({} as never)),
+        }),
+        ServerSettings.layerTest({ loadGuard: { helpersHere: scenario.here } }),
+        Layer.mock(ProviderRegistry.ProviderRegistry)({
+          getProviders: Effect.succeed([local]),
+          refreshInstance: () => Effect.succeed([local]),
+        }),
+        adapterRegistryLayer([codexInstanceId]),
+        Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone }),
+        Layer.mock(SecretRequests.SecretRequests)({}),
+        Layer.mock(RemoteDelegation.RemoteDelegation)({
+          linkedMachines: () =>
+            Effect.succeed([
+              {
+                environmentId: dell,
+                label: "Dell",
+                helpersHere: "always",
+                runningHelpers: 1,
+                maxHelpers: 4,
+                load: "calm",
+                providers: [
+                  {
+                    providerInstanceId: ProviderInstanceId.make("codex-dell"),
+                    driverKind: ProviderDriverKind.make("codex"),
+                    displayName: "Codex",
+                    models: [{ id: "gpt-5.4" }],
+                    canRunChildTask: true,
+                    canRunCrossProviderChildTask: true,
+                    constraints: [],
+                  },
+                ],
+              },
+            ]),
+          delegate: (_scope, input) => {
+            delegated.push(input.target);
+            return Effect.succeed({ taskId });
+          },
+          runStatus: () => Effect.succeed(null),
+        }),
+        Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
+      );
+      yield* Effect.gen(function* () {
+        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        const result = yield* service.delegateTask(scope, {
+          task: "Review the change.",
+          mode: "async",
+        });
+        assert.equal(yield* Ref.get(dispatched), 0, "started here anyway");
+        assert.deepEqual(delegated, [
+          {
+            environmentId: dell,
+            driverKind: "codex",
+            providerInstanceId: "codex-dell",
+            model: "gpt-5.4",
+          },
+        ]);
+        assert.equal(result.placement, "Runs on Dell.");
       }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(dependencies))));
     }),
   );
@@ -3548,7 +3686,9 @@ describe("OrchestratorMcpService provider resolution", () => {
                 } as Project),
             }),
             Layer.mock(SecretRequests.SecretRequests)({}),
-            Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+            Layer.mock(RemoteDelegation.RemoteDelegation)({
+              linkedMachines: () => Effect.succeed([]),
+            }),
             Layer.mock(ScheduledTaskService.ScheduledTaskService)({
               list: () =>
                 created === undefined
@@ -3753,7 +3893,9 @@ describe("OrchestratorMcpService provider resolution", () => {
                 } as never),
             }),
             Layer.mock(SecretRequests.SecretRequests)({}),
-            Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+            Layer.mock(RemoteDelegation.RemoteDelegation)({
+              linkedMachines: () => Effect.succeed([]),
+            }),
             Layer.mock(ScheduledTaskService.ScheduledTaskService)({
               list: () => Effect.succeed({ tasks: [task] }),
               upsert: (input) =>
@@ -4074,7 +4216,9 @@ describe("OrchestratorMcpService provider resolution", () => {
             adapterRegistryLayer([codexInstanceId, peerId, antigravityId]),
             Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone }),
             Layer.mock(SecretRequests.SecretRequests)({}),
-            Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+            Layer.mock(RemoteDelegation.RemoteDelegation)({
+              linkedMachines: () => Effect.succeed([]),
+            }),
             Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
           );
           yield* Effect.gen(function* () {
@@ -4177,7 +4321,9 @@ describe("OrchestratorMcpService provider resolution", () => {
           adapterRegistryLayer([agentId]),
           Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone }),
           Layer.mock(SecretRequests.SecretRequests)({}),
-          Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+          Layer.mock(RemoteDelegation.RemoteDelegation)({
+            linkedMachines: () => Effect.succeed([]),
+          }),
           Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
         );
         return Effect.gen(function* () {
@@ -4262,7 +4408,9 @@ describe("OrchestratorMcpService thread lookup", () => {
           }),
           Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone }),
           Layer.mock(SecretRequests.SecretRequests)({}),
-          Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+          Layer.mock(RemoteDelegation.RemoteDelegation)({
+            linkedMachines: () => Effect.succeed([]),
+          }),
           Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
         ),
       ),
@@ -4401,7 +4549,7 @@ describe("OrchestratorMcpService thread list", () => {
               : Effect.succeedNone,
         }),
         Layer.mock(SecretRequests.SecretRequests)({}),
-        Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+        Layer.mock(RemoteDelegation.RemoteDelegation)({ linkedMachines: () => Effect.succeed([]) }),
         Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
       ),
     ),
@@ -4597,7 +4745,9 @@ describe("OrchestratorMcpService thread stop", () => {
             Layer.mock(ProviderRegistry.ProviderRegistry)({ getProviders: Effect.succeed([]) }),
             Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone }),
             Layer.mock(SecretRequests.SecretRequests)({}),
-            Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+            Layer.mock(RemoteDelegation.RemoteDelegation)({
+              linkedMachines: () => Effect.succeed([]),
+            }),
             Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
           ),
         ),

@@ -59,6 +59,10 @@ function loadGuardReasonLabel(
       return reading === undefined
         ? resolve(msg("Disk space is running low. It starts when space frees up."))
         : resolve(msg`Disk: ${{ reading }} free. It starts when space frees up.`);
+    case "helperLimit":
+      return resolve(
+        msg("This machine runs as many helpers as you allow. It starts when one finishes."),
+      );
   }
 }
 

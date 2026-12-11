@@ -103,6 +103,7 @@ function loadGuardLayer(
     releaseEffects,
     release: () => Effect.void,
     startNow: () => Effect.succeed(false),
+    runningHelpers: Effect.succeed(0),
   });
 }
 

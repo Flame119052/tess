@@ -10335,6 +10335,7 @@
   "4346b13b879dddc4": "T3 Code tarda en responder. Empezará cuando baje la carga.",
   "58b0fc94f12291c9": "El espacio en disco se está agotando. Empezará cuando se libere espacio.",
   "73c37ee5171d2989": ["Disk: ", ["reading"], " free. It starts when space frees up."],
+  "7780d276b7778d92": "This machine runs as many helpers as you allow. It starts when one finishes.",
   "977cfc4547402d7d": "En cola: este equipo está ocupado",
   "2eeb2777b4b59949": "Iniciar ahora de todos modos",
   "07738a0c196148f6": ["Start now anyway. ", ["cause"]],

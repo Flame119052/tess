@@ -1,6 +1,6 @@
 import { useState } from "react";
-import type { LoadGuardPauseAt, LoadGuardScope } from "@t3tools/contracts";
-import { DEFAULT_UNIFIED_SETTINGS } from "@t3tools/contracts/settings";
+import type { LoadGuardHelpersHere, LoadGuardPauseAt, LoadGuardScope } from "@t3tools/contracts";
+import { DEFAULT_UNIFIED_SETTINGS, MAX_LOAD_GUARD_HELPERS } from "@t3tools/contracts/settings";
 import * as Equal from "effect/Equal";
 import { msg, useGT, useMessages } from "gt-react";
 
@@ -18,6 +18,11 @@ import {
 const LOAD_GUARD_SCOPE_LABELS: Record<LoadGuardScope, string> = {
   all: msg("All threads"),
   agentStarted: msg("Only work an agent started"),
+};
+
+const LOAD_GUARD_HELPERS_HERE_LABELS: Record<LoadGuardHelpersHere, string> = {
+  always: msg("Whenever it has room"),
+  whenAsked: msg("Only when a task names it"),
 };
 
 const LOAD_GUARD_PAUSE_LABELS: Record<LoadGuardPauseAt, string> = {
@@ -262,6 +267,58 @@ export function LoadGuardSettingsRow() {
               aria-label={gt`Wait when disk space is low`}
             />
           </div>
+        }
+      />
+      <SettingsRow
+        serverScoped
+        settingKeys={["loadGuard"]}
+        id={searchableSetting("load-guard-helpers-here").id}
+        title={searchableSetting("load-guard-helpers-here").title}
+        description={gt`When a subagent or delegated task names no machine, Tess starts it on a linked machine that has the provider signed in, quota left, and room. Choose "Only when a task names it" for the machine you work at.`}
+        control={
+          <Select
+            value={mixed ? null : loadGuard.helpersHere}
+            onValueChange={(value) =>
+              updateSettings({ loadGuard: { helpersHere: value as LoadGuardHelpersHere } })
+            }
+          >
+            <SelectTrigger size="sm" className="w-full sm:w-56" aria-label={gt`Helpers here`}>
+              <SelectValue>
+                {(value: LoadGuardHelpersHere | null) =>
+                  value === null
+                    ? gt({ context: "values differ across targets" })`Mixed`
+                    : m(LOAD_GUARD_HELPERS_HERE_LABELS[value])
+                }
+              </SelectValue>
+            </SelectTrigger>
+            <SelectPopup align="end" alignItemWithTrigger={false}>
+              <SelectItem hideIndicator value="always">
+                {m(LOAD_GUARD_HELPERS_HERE_LABELS.always)}
+              </SelectItem>
+              <SelectItem hideIndicator value="whenAsked">
+                {m(LOAD_GUARD_HELPERS_HERE_LABELS.whenAsked)}
+              </SelectItem>
+            </SelectPopup>
+          </Select>
+        }
+      />
+      <SettingsRow
+        serverScoped
+        settingKeys={["loadGuard"]}
+        id={searchableSetting("load-guard-max-helpers").id}
+        title={searchableSetting("load-guard-max-helpers").title}
+        description={gt`Subagents and delegated tasks that may run here at once. More wait in the queue and start as others finish. 0 means no limit.`}
+        control={
+          <ThresholdInput
+            key={String(loadGuard.maxHelpers)}
+            ariaLabel={gt`Most helpers at once`}
+            value={loadGuard.maxHelpers}
+            min={0}
+            max={MAX_LOAD_GUARD_HELPERS}
+            step={1}
+            disabled={mixed || !loadGuard.enabled}
+            onCommit={(value) => updateSettings({ loadGuard: { maxHelpers: Math.round(value) } })}
+          />
         }
       />
     </>

@@ -9733,6 +9733,7 @@
   "4346b13b879dddc4": "T3 Code の応答が遅くなっています。負荷が下がると自動で開始します。",
   "58b0fc94f12291c9": "ディスク容量が不足しています。空き容量が増えると自動で開始します。",
   "73c37ee5171d2989": ["Disk: ", ["reading"], " free. It starts when space frees up."],
+  "7780d276b7778d92": "This machine runs as many helpers as you allow. It starts when one finishes.",
   "977cfc4547402d7d": "待機中: このマシンは混雑しています",
   "2eeb2777b4b59949": "それでも今すぐ開始",
   "07738a0c196148f6": ["Start now anyway. ", ["cause"]],

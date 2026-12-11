@@ -49,6 +49,11 @@ import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolver.ts";
+import {
+  type PlacementMachine,
+  placementMachine,
+  unreachableMachine,
+} from "../mcp/helperPlacement.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as PeerForwarding from "./PeerForwarding.ts";
 import * as PeerLinks from "./PeerLinks.ts";
@@ -73,6 +78,8 @@ export const FollowRetrySchedule = Context.Reference<Schedule.Schedule<unknown>>
 );
 
 type ThreadScope = McpInvocationContext.McpThreadInvocationScope;
+
+const LINKED_MACHINE_ANSWER_TIMEOUT = "4 seconds";
 
 /** `orchestrator_capabilities` there. Its toolkit imports this module, so it is described here. */
 const RemoteCapabilitiesTool = Tool.make("orchestrator_capabilities", {
@@ -137,6 +144,11 @@ export class RemoteDelegation extends Context.Service<
      * restart, and a finished one again when a Stop here owes it a stop there.
      */
     readonly start: () => Effect.Effect<void, never, Scope.Scope>;
+    /**
+     * Every linked machine, as its own capabilities describe it, for placing a helper. One that
+     * does not answer in a few seconds is listed as unreachable rather than failing the list.
+     */
+    readonly linkedMachines: (scope: ThreadScope) => Effect.Effect<ReadonlyArray<PlacementMachine>>;
   }
 >()("t3/peer/RemoteDelegation") {}
 
@@ -1148,7 +1160,28 @@ const make = Effect.gen(function* () {
       }).pipe(Effect.ignoreCause({ log: true })),
     );
 
-  return RemoteDelegation.of({ delegate, followUp, cancel, runStatus, start });
+  const linkedMachines: RemoteDelegation["Service"]["linkedMachines"] = Effect.fn(
+    "RemoteDelegation.linkedMachines",
+  )(function* (scope) {
+    if (!(yield* links.enabled)) return [];
+    const names = yield* links.names.pipe(Effect.orElseSucceed(() => []));
+    return yield* Effect.forEach(
+      names.filter((name) => name.environmentId !== hereId),
+      (name) =>
+        forwarding.call(scope, RemoteCapabilitiesTool, name.environmentId, {}).pipe(
+          Effect.timeout(LINKED_MACHINE_ANSWER_TIMEOUT),
+          Effect.map((capabilities) =>
+            placementMachine(name.environmentId, name.label, capabilities),
+          ),
+          Effect.orElseSucceed(() =>
+            unreachableMachine(name.environmentId, name.label, "did not answer"),
+          ),
+        ),
+      { concurrency: "unbounded" },
+    );
+  });
+
+  return RemoteDelegation.of({ delegate, followUp, cancel, runStatus, start, linkedMachines });
 });
 
 /** A defect, logged, as a failure, so a retry covers it. */

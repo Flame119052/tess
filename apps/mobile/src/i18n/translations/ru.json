@@ -11062,6 +11062,7 @@
   "4346b13b879dddc4": "T3 Code медленно отвечает. Начнётся, когда нагрузка спадёт.",
   "58b0fc94f12291c9": "Место на диске заканчивается. Начнётся, когда освободится место.",
   "73c37ee5171d2989": ["Disk: ", ["reading"], " free. It starts when space frees up."],
+  "7780d276b7778d92": "This machine runs as many helpers as you allow. It starts when one finishes.",
   "977cfc4547402d7d": "В очереди: этот компьютер занят",
   "2eeb2777b4b59949": "Всё равно запустить сейчас",
   "07738a0c196148f6": ["Start now anyway. ", ["cause"]],

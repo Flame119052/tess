@@ -1,4 +1,5 @@
 import { EasDeviceHostConfigs, SimlockDeviceHostConfigs, SshDeviceHostConfigs } from "./device.ts";
+import { LoadGuardHelpersHere } from "./loadGuard.ts";
 import {
   AuthOrchestrationOperateScope,
   AuthAccessWriteScope,
@@ -1479,6 +1480,11 @@ const LoadGuardThresholdNumber = Schema.Number.check(
 const LoadGuardThresholdGiB = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 4096 }));
 const LoadGuardFreePercent = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 100 }));
 
+export const MAX_LOAD_GUARD_HELPERS = 64;
+const LoadGuardMaxHelpers = Schema.Int.check(
+  Schema.isBetween({ minimum: 0, maximum: MAX_LOAD_GUARD_HELPERS }),
+);
+
 const LoadGuardSettingsValue = Schema.Struct({
   enabled: Schema.Boolean,
   /** `agentStarted` holds only work a user did not start himself, such as a subagent or a delegated task. */
@@ -1498,6 +1504,10 @@ const LoadGuardSettingsValue = Schema.Struct({
   /** Waits while free space on the data volume is below `diskFreeGiB`. */
   diskEnabled: Schema.Boolean,
   diskFreeGiB: LoadGuardThresholdGiB,
+  /** `whenAsked` keeps helpers off this machine unless a task names it, as on the machine you work at. */
+  helpersHere: LoadGuardHelpersHere,
+  /** Helpers that may run here at once; more wait in the queue. 0 means no limit. */
+  maxHelpers: LoadGuardMaxHelpers,
 });
 
 type LoadGuardSettingsValue = typeof LoadGuardSettingsValue.Type;
@@ -1517,6 +1527,8 @@ const LoadGuardSettingsInput = Schema.Struct({
   diskEnabled: Schema.optionalKey(Schema.Boolean),
   diskFreeGiB: Schema.optionalKey(LoadGuardThresholdGiB),
   diskFreeSevereGiB: Schema.optionalKey(LoadGuardThresholdGiB),
+  helpersHere: Schema.optionalKey(LoadGuardHelpersHere),
+  maxHelpers: Schema.optionalKey(LoadGuardMaxHelpers),
 });
 
 const DEFAULT_LOAD_GUARD_SETTINGS_VALUE: LoadGuardSettingsValue = {
@@ -1531,6 +1543,8 @@ const DEFAULT_LOAD_GUARD_SETTINGS_VALUE: LoadGuardSettingsValue = {
   cpuLoadPerCore: 4,
   diskEnabled: true,
   diskFreeGiB: 8,
+  helpersHere: "always",
+  maxHelpers: 0,
 };
 
 /**
@@ -1563,6 +1577,8 @@ export const LoadGuardSettings = LoadGuardSettingsInput.pipe(
         diskEnabled: raw.diskEnabled ?? DEFAULT_LOAD_GUARD_SETTINGS_VALUE.diskEnabled,
         diskFreeGiB:
           raw.diskFreeGiB ?? raw.diskFreeSevereGiB ?? DEFAULT_LOAD_GUARD_SETTINGS_VALUE.diskFreeGiB,
+        helpersHere: raw.helpersHere ?? DEFAULT_LOAD_GUARD_SETTINGS_VALUE.helpersHere,
+        maxHelpers: raw.maxHelpers ?? DEFAULT_LOAD_GUARD_SETTINGS_VALUE.maxHelpers,
       }),
       encode: (value) => value,
     }),
@@ -2333,6 +2349,8 @@ export const ServerSettingsPatch = Schema.Struct({
       diskFreeGiB: Schema.optionalKey(
         Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 4096 })),
       ),
+      helpersHere: Schema.optionalKey(LoadGuardHelpersHere),
+      maxHelpers: Schema.optionalKey(LoadGuardMaxHelpers),
     }),
   ),
   worktreesDirectory: Schema.optionalKey(TrimmedString),

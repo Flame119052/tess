@@ -11310,6 +11310,7 @@
   "4346b13b879dddc4": "T3 Code wolno odpowiada. Ruszy, gdy obciążenie spadnie.",
   "58b0fc94f12291c9": "Kończy się miejsce na dysku. Ruszy, gdy zwolni się miejsce.",
   "73c37ee5171d2989": ["Disk: ", ["reading"], " free. It starts when space frees up."],
+  "7780d276b7778d92": "This machine runs as many helpers as you allow. It starts when one finishes.",
   "977cfc4547402d7d": "W kolejce: ten komputer jest zajęty",
   "2eeb2777b4b59949": "Uruchom mimo to teraz",
   "07738a0c196148f6": ["Start now anyway. ", ["cause"]],

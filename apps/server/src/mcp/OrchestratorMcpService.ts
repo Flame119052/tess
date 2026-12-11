@@ -1,6 +1,8 @@
 import {
   CommandId,
+  DEFAULT_LOAD_GUARD_SETTINGS,
   ProviderDriverKind,
+  ProviderInstanceId,
   type RunId,
   type LoadGuardState,
   idleCompactionOf,
@@ -89,6 +91,7 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Result from "effect/Result";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
@@ -126,6 +129,12 @@ import { isSnoozed } from "../orchestration-v2/ThreadSettlementService.ts";
 import { userFacingDispatchErrorMessage } from "../orchestration-v2/UserFacingErrors.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import { type ProviderBlock, ProviderBlocks } from "../provider/ProviderBlocks.ts";
+import {
+  placeHelper,
+  placementMachine,
+  placementNote,
+  unreachableMachine,
+} from "./helperPlacement.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -1863,6 +1872,84 @@ const make = Effect.gen(function* () {
       })
       .pipe(Effect.mapError(threadManagementFailure));
 
+  /**
+   * Starts the helper on a linked machine when this one cannot or should not take it, and says
+   * why. Undefined when it runs here: this machine takes helpers, has room, and can run the
+   * provider and model, or no other machine is better.
+   */
+  const placeElsewhere = Effect.fn("OrchestratorMcpService.placeElsewhere")(function* (
+    callerScope: McpInvocationScope,
+    scope: McpThreadInvocationScope,
+    parent: { readonly thread: { readonly modelSelection: ModelSelection } },
+    input: OrchestratorMcpDelegateTaskInput,
+    resolved: Result.Result<{ readonly modelSelection: ModelSelection }, OrchestratorMcpFailure>,
+  ) {
+    if (
+      Result.isFailure(resolved) &&
+      resolved.failure.code !== "provider_unavailable" &&
+      resolved.failure.code !== "model_unavailable"
+    ) {
+      return undefined;
+    }
+    const guard = yield* serverSettings.getSettings.pipe(
+      Effect.map((settings) => settings.loadGuard),
+      Effect.orElseSucceed(() => DEFAULT_LOAD_GUARD_SETTINGS),
+    );
+    if (Result.isSuccess(resolved) && guard.helpersHere === "always") {
+      const roomForHelpers =
+        !guard.enabled ||
+        guard.maxHelpers === 0 ||
+        (yield* loadGuard.runningHelpers) < guard.maxHelpers;
+      if (roomForHelpers && (yield* loadGuard.state).level !== "severe") return undefined;
+    }
+    const selection = Result.isSuccess(resolved)
+      ? resolved.success.modelSelection
+      : {
+          instanceId: input.target?.providerInstanceId ?? parent.thread.modelSelection.instanceId,
+          model: input.target?.model ?? parent.thread.modelSelection.model,
+        };
+    const driverKind =
+      input.target?.driverKind ??
+      (yield* loadProviders).find((provider) => provider.instanceId === selection.instanceId)
+        ?.driver;
+    if (driverKind === undefined) return undefined;
+    const linked = yield* remoteDelegation.linkedMachines(scope);
+    if (linked.length === 0) return undefined;
+    const here = yield* service.capabilities(callerScope, {}).pipe(
+      Effect.map((capabilities) => placementMachine(null, "this machine", capabilities)),
+      Effect.orElseSucceed(() => unreachableMachine(null, "this machine", "unreadable")),
+    );
+    const placed = placeHelper({
+      named: undefined,
+      choices: [{ driverKind, model: selection.model }],
+      machines: [here, ...linked],
+    });
+    if (placed.type === "refuse") {
+      return yield* failure(
+        Result.isFailure(resolved) ? resolved.failure.code : "provider_unavailable",
+        Result.isFailure(resolved) ? `${resolved.failure.message} ${placed.reason}` : placed.reason,
+      );
+    }
+    const environmentId = placed.machine.environmentId;
+    if (environmentId === null) return undefined;
+    const { taskId } = yield* remoteDelegation.delegate(scope, {
+      ...input,
+      ...(input.title === undefined ? {} : { title: firstLineTitle(input.title) ?? input.title }),
+      target: {
+        ...input.target,
+        environmentId,
+        driverKind: ProviderDriverKind.make(placed.choice.driverKind),
+        providerInstanceId: ProviderInstanceId.make(placed.providerInstanceId),
+        model: placed.choice.model,
+      },
+    });
+    const result =
+      input.mode === "wait"
+        ? yield* awaitTask(scope, taskId, taskId, input.timeoutMs)
+        : yield* readTask(scope, taskId, false, true);
+    return { ...result, placement: placementNote(placed) };
+  });
+
   const resolveTargetRechecking = (
     input: Parameters<typeof resolveTarget>[0] & { readonly cwd: string | undefined },
   ) => {
@@ -2685,7 +2772,7 @@ const make = Effect.gen(function* () {
     return task;
   });
 
-  return OrchestratorMcpService.of({
+  const service: OrchestratorMcpService["Service"] = OrchestratorMcpService.of({
     scheduleTask: Effect.fn("OrchestratorMcpService.scheduleTask")(function* (scope, input) {
       const { parent, limits } = yield* loadCaller(scope, ["runs"]);
       const projectId = yield* resolveProjectTarget(parent, input.projectId);
@@ -3179,6 +3266,12 @@ const make = Effect.gen(function* () {
             constraints: [...constraints],
           };
         }),
+        machine: {
+          helpersHere: settings.loadGuard.helpersHere,
+          runningHelpers: yield* loadGuard.runningHelpers,
+          maxHelpers: settings.loadGuard.maxHelpers === 0 ? null : settings.loadGuard.maxHelpers,
+          load: (yield* loadGuard.state).level,
+        },
         features: {
           appOwnedSubagents: true,
           asyncPolling: true,
@@ -3241,14 +3334,21 @@ const make = Effect.gen(function* () {
         operation: "delegate-task",
       });
       const isRetryOfAcceptedDelegation = yield* threadManagement.hasReceipt(commandId);
-      const target = yield* resolveTargetRechecking({
+      const resolved = yield* resolveTargetRechecking({
         parent,
         target: input.target,
         providers,
         cwd: yield* parentWorkspaceCwd(parent),
         skipProjectEnablementFilter: isRetryOfAcceptedDelegation,
         replaysAcceptedCommand: isRetryOfAcceptedDelegation,
-      });
+      }).pipe(Effect.result);
+      // A retry keeps the machine it was accepted on; a worktree only exists here.
+      if (!isRetryOfAcceptedDelegation && input.isolation !== "worktree") {
+        const elsewhere = yield* placeElsewhere(callerScope, scope, parent, input, resolved);
+        if (elsewhere !== undefined) return elsewhere;
+      }
+      if (Result.isFailure(resolved)) return yield* resolved.failure;
+      const target = resolved.success;
       const runtimeMode = yield* resolveRuntimeMode(
         parent.thread.runtimeMode,
         input.runtimeMode,
@@ -4303,6 +4403,7 @@ const make = Effect.gen(function* () {
       } satisfies OrchestratorMcpThreadInterruptResult;
     }),
   });
+  return service;
 });
 
 export const layer: Layer.Layer<

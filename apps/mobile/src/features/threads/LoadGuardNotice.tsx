@@ -53,6 +53,8 @@ function useReasonLabel() {
         return reading === undefined
           ? gt`Disk space is running low. It starts when space frees up.`
           : gt`Disk: ${{ reading }} free. It starts when space frees up.`;
+      case "helperLimit":
+        return gt`This machine runs as many helpers as you allow. It starts when one finishes.`;
     }
   };
 }

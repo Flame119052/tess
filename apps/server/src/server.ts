@@ -210,6 +210,7 @@ import * as ProviderInstallationGate from "./provider/ProviderInstallationGate.t
 import * as ProviderInstanceRegistry from "./provider/ProviderInstanceRegistry.ts";
 import * as ProviderAdapterRegistry from "./orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ProviderBlocks from "./provider/ProviderBlocks.ts";
+import * as RunningHelpers from "./loadGuard/RunningHelpers.ts";
 import * as ProviderRegistry from "./provider/ProviderRegistry.ts";
 import * as ProviderUsageLimitsIngestion from "./provider/ProviderUsageLimitsIngestion.ts";
 import * as UsageLimitSources from "./usage/UsageLimitSources.ts";
@@ -392,6 +393,7 @@ const layerHostResources = HostResources.layer.pipe(Layer.provide(layerNativeTel
 
 // One instance: the turn starter, the worktree preparer and the config stream must see the same queue.
 const layerLoadGuard = LoadGuard.layer.pipe(
+  Layer.provide(RunningHelpers.layer.pipe(Layer.provide(ProjectionStoreV2.layer))),
   Layer.provide(layerHostResources),
   Layer.provide(layerServerSettings),
 );

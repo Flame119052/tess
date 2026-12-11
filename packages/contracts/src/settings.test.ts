@@ -102,6 +102,8 @@ describe("load guard settings", () => {
       cpuLoadPerCore: 3,
       diskEnabled: true,
       diskFreeGiB: 12,
+      helpersHere: "always",
+      maxHelpers: 0,
     });
   });
 
@@ -131,6 +133,8 @@ describe("load guard settings", () => {
       cpuLoadPerCore: 4,
       diskEnabled: true,
       diskFreeGiB: 8,
+      helpersHere: "always",
+      maxHelpers: 0,
     });
   });
 });

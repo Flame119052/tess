@@ -26,7 +26,7 @@ import {
   ScheduledTaskSchedule,
   ScheduledTaskUpsertSchedule,
 } from "./scheduledTask.ts";
-import { LoadGuardReason } from "./loadGuard.ts";
+import { LoadGuardHelpersHere, LoadGuardLevel, LoadGuardReason } from "./loadGuard.ts";
 import { ProviderInteractionMode, ProviderRequestKind, RuntimeMode } from "./providerPolicy.ts";
 import { PullRequestState } from "./pullRequest.ts";
 import {
@@ -272,6 +272,9 @@ export const OrchestratorMcpDelegateTaskResult = Schema.Struct({
   }),
   next: Schema.optional(OrchestratorMcpRunningTaskNext),
   machineBusy: Schema.optional(OrchestratorMcpMachineBusy),
+  placement: Schema.optional(
+    Schema.String.annotate({ description: "Why it runs on this machine, when Tess picked it." }),
+  ),
   spent: Schema.optional(
     Schema.Struct({
       turns: NonNegativeInt,
@@ -845,6 +848,16 @@ export const OrchestratorMcpCapabilitiesResult = Schema.Struct({
   runtimeMode: RuntimeMode,
   interactionMode: ProviderInteractionMode,
   providers: Schema.Array(OrchestratorMcpProviderCapability),
+  /** How this machine takes helpers. Optional: older machines omit it. */
+  machine: Schema.optional(
+    Schema.Struct({
+      helpersHere: LoadGuardHelpersHere,
+      runningHelpers: NonNegativeInt,
+      /** Null when the owner set no limit. */
+      maxHelpers: Schema.NullOr(NonNegativeInt),
+      load: LoadGuardLevel,
+    }),
+  ),
   features: Schema.Struct({
     appOwnedSubagents: Schema.Boolean,
     asyncPolling: Schema.Boolean,

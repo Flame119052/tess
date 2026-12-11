@@ -17,6 +17,7 @@ import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import { ChildProcessSpawner } from "effect/process";
 
+import { RunningHelpers } from "../loadGuard/RunningHelpers.ts";
 import * as LoadGuard from "../loadGuard/LoadGuard.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as HostResources from "../resourceTelemetry/HostResources.ts";
@@ -62,6 +63,7 @@ const makeHarness = (
   const guard = LoadGuard.layer.pipe(
     Layer.provide(
       Layer.mergeAll(
+        Layer.succeed(RunningHelpers, { count: () => Effect.succeed(0) }),
         Layer.succeed(HostResources.HostResources, {
           read: Effect.never,
           pressure: Stream.empty,

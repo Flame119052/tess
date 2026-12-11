@@ -18,12 +18,14 @@ import { ChildProcessSpawner } from "effect/process";
 
 import * as HostResources from "../resourceTelemetry/HostResources.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import { RunningHelpers } from "./RunningHelpers.ts";
 import * as LoadGuard from "./LoadGuard.ts";
 
 const SEVERE_MEMORY: HostPressure = { ...CALM_HOST_PRESSURE, memory: "severe" };
 const SEVERE_CPU: HostPressure = { ...CALM_HOST_PRESSURE, cpu: "severe" };
 const first = { threadId: ThreadId.make("thread:first"), runId: RunId.make("run:first") };
 const second = { threadId: ThreadId.make("thread:second"), runId: RunId.make("run:second") };
+const third = { threadId: ThreadId.make("thread:third"), runId: RunId.make("run:third") };
 
 interface LoadSample {
   readonly loadPerCpu: number | null;
@@ -39,6 +41,7 @@ const withGuard = <A, E>(
     failReads: Ref.Ref<boolean>,
     memoryFreeShare: Ref.Ref<number | null>,
     diskFreeBytes: Ref.Ref<number | null>,
+    runningHelpers: Ref.Ref<number>,
   ) => Effect.Effect<A, E>,
 ) =>
   Effect.gen(function* () {
@@ -47,9 +50,11 @@ const withGuard = <A, E>(
     const failReads = yield* Ref.make(false);
     const memoryFreeShare = yield* Ref.make<number | null>(0.8);
     const diskFreeBytes = yield* Ref.make<number | null>(100 * 1024 ** 3);
+    const runningHelpers = yield* Ref.make(0);
     const layer = LoadGuard.layer.pipe(
       Layer.provide(
         Layer.mergeAll(
+          Layer.succeed(RunningHelpers, { count: () => Ref.get(runningHelpers) }),
           Layer.succeed(HostResources.HostResources, {
             read: Effect.never,
             pressure: Stream.empty,
@@ -72,7 +77,15 @@ const withGuard = <A, E>(
     );
     return yield* Effect.gen(function* () {
       const guard = yield* LoadGuard.LoadGuard;
-      return yield* use(pressure, guard, loadSample, failReads, memoryFreeShare, diskFreeBytes);
+      return yield* use(
+        pressure,
+        guard,
+        loadSample,
+        failReads,
+        memoryFreeShare,
+        diskFreeBytes,
+        runningHelpers,
+      );
     }).pipe(Effect.provide(layer));
   });
 
@@ -403,6 +416,46 @@ describe("LoadGuard", () => {
         assert.deepStrictEqual(
           (yield* guard.state).held.map((held) => [held.runId, held.reason]),
           [[second.runId, "memory"]],
+        );
+      }),
+    ),
+  );
+
+  it.effect("holds a helper while the machine runs as many as its owner allows", () =>
+    withGuard(
+      { loadGuard: { maxHelpers: 2 } },
+      (_pressure, guard, _l, _f, _m, _d, runningHelpers) =>
+        Effect.gen(function* () {
+          const agent = { origin: Effect.succeed("agent" as const) };
+          yield* Ref.set(runningHelpers, 2);
+          assert.strictEqual(yield* guard.request({ ...first, ...agent }), "hold");
+          assert.deepStrictEqual(
+            (yield* guard.state).held.map((held) => [held.runId, held.reason]),
+            [[first.runId, "helperLimit"]],
+          );
+          assert.strictEqual(yield* guard.holdReason(first.threadId), "helperLimit");
+          // The user's own turn, and work that must not wait, never queue behind it.
+          assert.strictEqual(
+            yield* guard.request({ ...second, origin: Effect.succeed("user" as const) }),
+            "admit",
+          );
+          assert.strictEqual(
+            yield* guard.request({ ...third, ...agent, exempt: Effect.succeed(true) }),
+            "admit",
+          );
+          yield* Ref.set(runningHelpers, 1);
+          assert.strictEqual(yield* guard.request({ ...first, ...agent }), "admit");
+        }),
+    ),
+  );
+
+  it.effect("sets no helper limit by default", () =>
+    withGuard({}, (_pressure, guard, _l, _f, _m, _d, runningHelpers) =>
+      Effect.gen(function* () {
+        yield* Ref.set(runningHelpers, 40);
+        assert.strictEqual(
+          yield* guard.request({ ...first, origin: Effect.succeed("agent" as const) }),
+          "admit",
         );
       }),
     ),

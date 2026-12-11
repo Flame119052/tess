@@ -1014,6 +1014,22 @@ export const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("load guard disk free space gib threshold queue wait")],
   },
   {
+    id: "load-guard-helpers-here",
+    title: msg("Helpers on this machine"),
+    to: "/settings/maintenance",
+    scope: "environment-defaults",
+    searchTerms: [
+      msg("helpers subagents delegated tasks placement other machine linked only when asked"),
+    ],
+  },
+  {
+    id: "load-guard-max-helpers",
+    title: msg("Most helpers at once"),
+    to: "/settings/maintenance",
+    scope: "environment-defaults",
+    searchTerms: [msg("helpers subagents delegated limit maximum concurrent queue wait")],
+  },
+  {
     id: "background-activity",
     title: msg("Background activity"),
     to: "/settings/maintenance",

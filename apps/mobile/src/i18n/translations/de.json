@@ -10332,6 +10332,7 @@
   "4346b13b879dddc4": "T3 Code reagiert langsam. Es startet, sobald die Last sinkt.",
   "58b0fc94f12291c9": "Der Speicherplatz wird knapp. Es startet, sobald wieder Platz frei ist.",
   "73c37ee5171d2989": ["Disk: ", ["reading"], " free. It starts when space frees up."],
+  "7780d276b7778d92": "This machine runs as many helpers as you allow. It starts when one finishes.",
   "977cfc4547402d7d": "In der Warteschlange: Dieser Rechner ist ausgelastet",
   "2eeb2777b4b59949": "Trotzdem jetzt starten",
   "07738a0c196148f6": ["Start now anyway. ", ["cause"]],
