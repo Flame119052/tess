@@ -271,7 +271,7 @@ export function fleetTwoWayLinks(graph: FleetGraph): ReadonlyMap<string, FleetTw
 export const fleetDrawnLinkId = (pairs: ReadonlyMap<string, FleetTwoWayLink>, edgeId: string) =>
   pairs.get(edgeId)?.forward.id ?? edgeId;
 
-/** Worst first: expired, failing, not answering, expiring soon, fine. */
+/** Worst first: expired, failing, not answering, slow, expiring soon, fine. */
 export const linkTroubleRank = (health: PeerLinkHealth) =>
   health.kind === "expired"
     ? 0
@@ -279,9 +279,11 @@ export const linkTroubleRank = (health: PeerLinkHealth) =>
       ? 1
       : health.kind === "unreachable"
         ? 2
-        : health.expiresInDays === null
-          ? 4
-          : 3;
+        : health.kind === "slow"
+          ? 3
+          : health.expiresInDays === null
+            ? 5
+            : 4;
 
 /** The health a two-way link's one label wears: that of the direction in more trouble. */
 export const worseLinkHealth = (left: PeerLinkHealth, right: PeerLinkHealth) =>

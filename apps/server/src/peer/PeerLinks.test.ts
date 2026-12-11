@@ -2,6 +2,7 @@ import { NodeHttpServer } from "@effect/platform-node";
 import { type ExecutionEnvironmentDescriptor, OrchestratorMcpFailure } from "@t3tools/contracts";
 import { expect, it } from "@effect/vitest";
 import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -309,33 +310,48 @@ it.effect("never sends a link's token to an address that stops answering as that
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
-it.effect("lists a peer asleep at every address as unreachable within one probe budget", () =>
-  Effect.scoped(
-    Effect.gen(function* () {
-      const b = yield* serveB(box);
-      // Another address of the same machine, asleep too.
-      const wake = yield* Deferred.make<void>();
-      const elsewhere = yield* serveRaw(() =>
-        Deferred.await(wake).pipe(Effect.as(HttpServerResponse.empty({ status: 503 }))),
-      );
-      yield* Effect.addFinalizer(() => Deferred.succeed(wake, undefined));
-      const a = yield* makeA(laptop);
-      const pairing = yield* b.auth.issuePairingCredential();
-      yield* a.links.link({
-        url: b.url,
-        alternateUrls: [elsewhere],
-        pairingCode: pairing.credential,
-        access: "auto",
-      });
+it.effect(
+  "lists a peer asleep at every address as unreachable, and slow only if it answered lately",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const b = yield* serveB(box);
+        // Another address of the same machine, asleep too.
+        const wake = yield* Deferred.make<void>();
+        const elsewhere = yield* serveRaw(() =>
+          Deferred.await(wake).pipe(Effect.as(HttpServerResponse.empty({ status: 503 }))),
+        );
+        yield* Effect.addFinalizer(() => Deferred.succeed(wake, undefined));
+        const a = yield* makeA(laptop);
+        const pairing = yield* b.auth.issuePairingCredential();
+        yield* a.links.link({
+          url: b.url,
+          alternateUrls: [elsewhere],
+          pairingCode: pairing.credential,
+          access: "auto",
+        });
 
-      yield* Ref.set(b.asleep, true);
-      const listing = yield* a.links.list.pipe(Effect.forkScoped);
-      yield* Queue.take(b.unanswered);
-      yield* TestClock.adjust(Duration.seconds(3));
-      const listed = yield* Fiber.join(listing);
-      expect(listed.map((link) => link.status)).toEqual(["unreachable"]);
-    }),
-  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+        yield* Ref.set(b.asleep, true);
+        const listing = yield* a.links.list.pipe(Effect.forkScoped);
+        yield* Queue.take(b.unanswered);
+        yield* TestClock.adjust(Duration.seconds(3));
+        const listed = yield* Fiber.join(listing);
+        expect(listed.map((link) => link.status)).toEqual(["unreachable"]);
+        // It answered when it was linked a moment ago, so it is only slow.
+        expect(listed.map((link) => link.slow)).toEqual([true]);
+
+        // A machine silent for an hour is switched off, not slow.
+        const anHourAgo = DateTime.subtract(yield* DateTime.now, { hours: 1 });
+        yield* a.sql`UPDATE peer_environment_links SET last_reached_at = ${DateTime.formatIso(anHourAgo)}`;
+        const relisting = yield* a.links.list.pipe(Effect.forkScoped);
+        yield* Queue.take(b.unanswered);
+        yield* TestClock.adjust(Duration.seconds(3));
+        const relisted = yield* Fiber.join(relisting);
+        expect(relisted.map((link) => [link.status, link.slow])).toEqual([
+          ["unreachable", undefined],
+        ]);
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
 it.effect("lists a tailnet peer that answers after 4 seconds as reachable", () =>

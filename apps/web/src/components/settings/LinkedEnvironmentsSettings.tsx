@@ -186,7 +186,9 @@ function LinkedEnvironmentRow({
                     : "bg-warning"
                   : health.kind === "expired" || health.kind === "failing"
                     ? "bg-destructive"
-                    : "bg-muted-foreground/30"
+                    : health.kind === "slow"
+                      ? "bg-warning"
+                      : "bg-muted-foreground/30"
               }
               pingClassName={null}
             />
@@ -683,19 +685,21 @@ export function LinkEnvironmentDialog({
 export function peerLinkStatusText(health: PeerLinkHealth, gt: ReturnType<typeof useGT>): string {
   return health.kind === "expired"
     ? gt`Expired. Link it again with a new pairing code.`
-    : health.kind === "unreachable"
-      ? (health.detail ?? gt`Not answering right now.`)
-      : health.kind === "failing"
-        ? health.detail
-        : health.expiresInDays !== null
-          ? gt`${plural(
-              { days: health.expiresInDays },
-              {
-                one: part`Expires in ${{ days: health.expiresInDays }} day. Link it again to renew.`,
-                other: part`Expires in ${{ days: health.expiresInDays }} days. Link it again to renew.`,
-              },
-            )}`
-          : gt`Reachable`;
+    : health.kind === "slow"
+      ? gt`Slow to answer. It may still be waking up; try again in a moment.`
+      : health.kind === "unreachable"
+        ? (health.detail ?? gt`Not answering right now.`)
+        : health.kind === "failing"
+          ? health.detail
+          : health.expiresInDays !== null
+            ? gt`${plural(
+                { days: health.expiresInDays },
+                {
+                  one: part`Expires in ${{ days: health.expiresInDays }} day. Link it again to renew.`,
+                  other: part`Expires in ${{ days: health.expiresInDays }} days. Link it again to renew.`,
+                },
+              )}`
+            : gt`Reachable`;
 }
 
 /** Forgets `link` from `environmentId` after the user confirms. */

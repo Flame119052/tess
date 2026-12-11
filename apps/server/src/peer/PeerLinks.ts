@@ -20,6 +20,7 @@ import {
 } from "@t3tools/contracts";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Cause from "effect/Cause";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -81,6 +82,8 @@ const listProbeTimeout = (urls: ReadonlyArray<string>) => {
   });
   return tailnet === undefined ? LIST_PROBE_TIMEOUT : probeTimeout(tailnet);
 };
+
+const RECENTLY_REACHED = Duration.minutes(15);
 
 /** Node's TLS verification code in a failed request's cause chain, if any. */
 export const certificateErrorCode = (error: unknown) => {
@@ -870,12 +873,27 @@ const make = Effect.gen(function* () {
     if (DateTime.isLessThanOrEqualTo(link.expiresAt, now)) return { ...link, status: "expired" };
     // A race over no addresses never settles.
     if (link.urls.length === 0) return { ...link, status: "unreachable" };
+    const budget = listProbeTimeout(link.urls);
+    const startedAt = yield* Clock.currentTimeMillis;
     const answered = yield* Effect.raceAll(
       peerRoutes(link.urls).map((url) =>
         answersAs(url, link.environmentId).pipe(Effect.flatMap(Effect.fromOption)),
       ),
-    ).pipe(Effect.timeoutOption(listProbeTimeout(link.urls)), Effect.orElseSucceed(Option.none));
-    if (Option.isNone(answered)) return { ...link, status: "unreachable" };
+    ).pipe(Effect.timeoutOption(budget), Effect.orElseSucceed(Option.none));
+    if (Option.isNone(answered)) {
+      // Still waiting when the budget ran out, from a peer that answered a call
+      // lately, is slow rather than gone; a peer switched off stays unreachable.
+      const waitedOut = (yield* Clock.currentTimeMillis) - startedAt >= Duration.toMillis(budget);
+      const answeredLately =
+        link.lastReachedAt !== null &&
+        DateTime.isGreaterThan(
+          link.lastReachedAt,
+          DateTime.subtractDuration(now, RECENTLY_REACHED),
+        );
+      return waitedOut && answeredLately
+        ? { ...link, status: "unreachable", slow: true }
+        : { ...link, status: "unreachable" };
+    }
     return {
       ...(yield* withLabel(yield* healRoutes(link), answered.value.label)),
       status: "reachable",

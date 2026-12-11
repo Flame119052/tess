@@ -70,19 +70,21 @@ export function LinkedEnvironmentsSection(props: {
           const status =
             health.kind === "expired"
               ? gt`Expired. Link it again with a new pairing code.`
-              : health.kind === "unreachable"
-                ? (health.detail ?? gt`Not answering right now.`)
-                : health.kind === "failing"
-                  ? health.detail
-                  : health.expiresInDays !== null
-                    ? gt`${plural(
-                        { count: health.expiresInDays },
-                        {
-                          one: part`Expires in ${{ count: health.expiresInDays }} day`,
-                          other: part`Expires in ${{ count: health.expiresInDays }} days`,
-                        },
-                      )}`
-                    : gt`Reachable`;
+              : health.kind === "slow"
+                ? gt`Slow to answer. It may still be waking up; try again in a moment.`
+                : health.kind === "unreachable"
+                  ? (health.detail ?? gt`Not answering right now.`)
+                  : health.kind === "failing"
+                    ? health.detail
+                    : health.expiresInDays !== null
+                      ? gt`${plural(
+                          { count: health.expiresInDays },
+                          {
+                            one: part`Expires in ${{ count: health.expiresInDays }} day`,
+                            other: part`Expires in ${{ count: health.expiresInDays }} days`,
+                          },
+                        )}`
+                      : gt`Reachable`;
           return (
             <View key={link.environmentId} className="gap-0.5 p-4">
               <Text className="text-base font-t3-bold text-foreground">{link.label}</Text>
