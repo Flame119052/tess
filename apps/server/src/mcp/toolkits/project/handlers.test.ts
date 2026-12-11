@@ -1,5 +1,6 @@
 // @effect-diagnostics nodeBuiltinImport:off - a directory junction needs no privilege on Windows.
 import * as NodeFSP from "node:fs/promises";
+import { type ProviderBlock, ProviderBlocks } from "../../../provider/ProviderBlocks.ts";
 import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import { expect, it } from "@effect/vitest";
 import {
@@ -573,15 +574,21 @@ it.effect("a launch that starts work refuses a signed-out or used-up provider", 
       providers: ReadonlyArray<ServerProvider>,
       message: string | undefined,
       refreshedProviders?: ReadonlyArray<ServerProvider>,
+      learned?: ProviderBlock,
     ) =>
       Effect.gen(function* () {
         const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
-        const { projectId, modelSelection, dependencies } = clientLaunchHarness({
+        const harness = clientLaunchHarness({
           runtimeModeCeiling: "auto",
           launched,
           providers,
           ...(refreshedProviders === undefined ? {} : { refreshedProviders }),
         });
+        const { projectId, modelSelection } = harness;
+        const dependencies = Layer.merge(
+          harness.dependencies,
+          Layer.succeed(ProviderBlocks, { find: () => learned }),
+        );
         const toolkit = yield* ProjectToolkit.pipe(
           Effect.provide(
             McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer).pipe(
@@ -620,6 +627,27 @@ it.effect("a launch that starts work refuses a signed-out or used-up provider", 
     // A thread with no message starts no work, so nothing can fail mid-task.
     expect((yield* launchWith([signedOut], undefined)).launched).toBe(1);
     expect((yield* launchWith([signedOut], "Review the diff.", [ready])).launched).toBe(1);
+    const notInstalled = { ...ready, installed: false };
+    const refusedInstall = yield* launchWith([notInstalled], "Review the diff.", [notInstalled]);
+    expect(refusedInstall.launched).toBe(0);
+    expect(refusedInstall.result).toMatchObject({
+      code: "provider_unavailable",
+      message: expect.stringContaining("not installed on this machine"),
+    });
+    const refusedLearned = yield* launchWith([ready], "Review the diff.", [ready], {
+      instanceId: ready.instanceId,
+      model: null,
+      kind: "signIn",
+      learnedAt: 0,
+      until: Date.parse("2999-01-01T00:00:00.000Z"),
+      resetKnown: false,
+      message: "Claude could not authenticate.",
+    });
+    expect(refusedLearned.launched).toBe(0);
+    expect(refusedLearned.result).toMatchObject({
+      code: "provider_unavailable",
+      message: expect.stringContaining("could not sign in on this machine's last turn"),
+    });
   }),
 );
 

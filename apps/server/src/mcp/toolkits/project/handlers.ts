@@ -32,6 +32,7 @@ import * as ManagedProjectFolders from "../../../project/ManagedProjectFolders.t
 import * as Repositories from "../../../sourceControl/SourceControlRepositoryService.ts";
 import * as GitVcsDriver from "../../../vcs/GitVcsDriver.ts";
 import * as ServerSettings from "../../../serverSettings.ts";
+import { ProviderBlocks } from "../../../provider/ProviderBlocks.ts";
 import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import * as DateTime from "effect/DateTime";
 import { resolveNewThreadModelSelection } from "@t3tools/shared/usageLimits";
@@ -472,18 +473,21 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
         const startsWork = Boolean(input.message?.trim()) || attachments.length > 0;
         if (!replaying && startsWork) {
           const registry = yield* ProviderRegistry.ProviderRegistry;
+          const blocks = yield* ProviderBlocks;
           const refusalIn = (providers: ReadonlyArray<ServerProvider>) =>
             DateTime.now.pipe(
               Effect.map((now) => {
                 const provider = providers.find(
                   (candidate) => candidate.instanceId === modelSelection.instanceId,
                 );
+                const nowMs = DateTime.toEpochMillis(now);
                 return provider === undefined
                   ? undefined
                   : OrchestrationMcp.helperStartRefusal(
                       provider,
                       modelSelection.model,
-                      DateTime.toEpochMillis(now),
+                      nowMs,
+                      blocks.find(modelSelection.instanceId, modelSelection.model, nowMs),
                     );
               }),
             );

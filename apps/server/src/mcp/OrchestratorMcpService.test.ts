@@ -66,6 +66,7 @@ import * as ServerConfig from "../config.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import { ProviderBlocks } from "../provider/ProviderBlocks.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import { buildUnavailableProviderSnapshot } from "../provider/unavailableProviderSnapshot.ts";
 import * as ProjectService from "../project/ProjectService.ts";
@@ -3338,6 +3339,12 @@ describe("OrchestratorMcpService provider resolution", () => {
       resetsAt: undefined,
       refused: false,
     },
+    {
+      name: "quota a failed turn reported",
+      window: "learned",
+      resetsAt: "2026-12-13T08:00:00.000Z",
+      refused: true,
+    },
   ] as const)("starts no helper on a $name until a fresh probe says otherwise", (scenario) =>
     Effect.gen(function* () {
       const dispatched = yield* Ref.make(0);
@@ -3350,22 +3357,24 @@ describe("OrchestratorMcpService provider resolution", () => {
       const unready: ServerProvider =
         scenario.window === null
           ? { ...healthy, status: "error", auth: { status: "unauthenticated" } }
-          : {
-              ...healthy,
-              usageLimits: {
-                checkedAt: "2026-12-11T00:00:00.000Z",
-                windows: [
-                  {
-                    id: `quota-model:${scenario.window}`,
-                    kind: "other",
-                    label: scenario.window,
-                    modelIds: [scenario.window],
-                    usedPercent: 100,
-                    ...(scenario.resetsAt === undefined ? {} : { resetsAt: scenario.resetsAt }),
-                  },
-                ],
-              },
-            };
+          : scenario.window === "learned"
+            ? healthy
+            : {
+                ...healthy,
+                usageLimits: {
+                  checkedAt: "2026-12-11T00:00:00.000Z",
+                  windows: [
+                    {
+                      id: `quota-model:${scenario.window}`,
+                      kind: "other",
+                      label: scenario.window,
+                      modelIds: [scenario.window],
+                      usedPercent: 100,
+                      ...(scenario.resetsAt === undefined ? {} : { resetsAt: scenario.resetsAt }),
+                    },
+                  ],
+                },
+              };
       const task = {
         id: taskId,
         threadId: parentThreadId,
@@ -3415,6 +3424,20 @@ describe("OrchestratorMcpService provider resolution", () => {
         Layer.mock(SecretRequests.SecretRequests)({}),
         Layer.mock(RemoteDelegation.RemoteDelegation)({}),
         Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
+        Layer.succeed(ProviderBlocks, {
+          find: (instanceId, model) =>
+            scenario.window === "learned" && instanceId === codexInstanceId && model === "gpt-5.4"
+              ? {
+                  instanceId,
+                  model,
+                  kind: "quota",
+                  learnedAt: 0,
+                  until: Date.parse("2026-12-13T08:00:00.000Z"),
+                  resetKnown: true,
+                  message: "You have reached your quota for this period.",
+                }
+              : undefined,
+        }),
       );
       yield* Effect.gen(function* () {
         const service = yield* OrchestratorMcpService.OrchestratorMcpService;
@@ -3427,6 +3450,8 @@ describe("OrchestratorMcpService provider resolution", () => {
             assert.equal(result.failure.code, "provider_unavailable");
             if (scenario.window === null)
               assert.include(result.failure.message, "not authenticated");
+            else if (scenario.window === "learned")
+              assert.include(result.failure.message, "reached your quota");
             else assert.include(result.failure.message, "used up");
             if (scenario.resetsAt !== undefined)
               assert.include(result.failure.message, scenario.resetsAt);

@@ -125,6 +125,7 @@ import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { isSnoozed } from "../orchestration-v2/ThreadSettlementService.ts";
 import { userFacingDispatchErrorMessage } from "../orchestration-v2/UserFacingErrors.ts";
 import * as ProjectService from "../project/ProjectService.ts";
+import { type ProviderBlock, ProviderBlocks } from "../provider/ProviderBlocks.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -553,10 +554,23 @@ export function helperStartRefusal(
   provider: ServerProvider,
   model: string,
   now: number,
+  learned?: ProviderBlock,
 ): string | undefined {
   const name = provider.displayName ?? provider.instanceId;
+  if (!provider.enabled)
+    return `${name} is turned off on this machine. Turn it on in Settings, or pick another provider.`;
+  if (!provider.installed)
+    return `${name} is not installed on this machine. Install it, or pick another provider.`;
   if (provider.auth.status === "unauthenticated") {
     return `${name} is signed out on this machine. ${provider.message ?? "Sign in again, then retry."}`;
+  }
+  if (learned !== undefined) {
+    const until = DateTime.formatIso(DateTime.makeUnsafe(learned.until));
+    return learned.kind === "signIn"
+      ? `${name} could not sign in on this machine's last turn: ${learned.message} Sign in again and finish a turn on it, or pick another provider. Tess tries it again after ${until}.`
+      : learned.resetKnown
+        ? `${name} hit its limit for ${model} until ${until}: ${learned.message} Pick another provider or model, or start this after then.`
+        : `${name} hit its limit for ${model}: ${learned.message} It named no reset time, so Tess tries it again after ${until}. Pick another provider or model meanwhile.`;
   }
   const window = exhaustedUsageWindow(provider, now, model);
   if (window === undefined) return undefined;
@@ -1519,6 +1533,7 @@ const make = Effect.gen(function* () {
   const random = yield* SecureRandom.SecureRandom;
   const threadManagement = yield* ThreadManagementService.ThreadManagementService;
   const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
+  const providerBlocks = yield* ProviderBlocks;
   const providerAdapters = yield* ProviderAdapterRegistry.ProviderAdapterRegistryV2;
   const scheduledTasks = yield* ScheduledTaskService.ScheduledTaskService;
   const projects = yield* ProjectService.ProjectService;
@@ -1978,10 +1993,11 @@ const make = Effect.gen(function* () {
         `Provider ${instanceId} has no model available for inheritance.`,
       );
     }
+    const now = yield* Clock.currentTimeMillis;
     const refusal =
       input.replaysAcceptedCommand === true
         ? undefined
-        : helperStartRefusal(provider, model, yield* Clock.currentTimeMillis);
+        : helperStartRefusal(provider, model, now, providerBlocks.find(instanceId, model, now));
     if (refusal !== undefined) return yield* failure("provider_unavailable", refusal);
     const optionCatalogModel =
       requestedModel === undefined
@@ -3079,6 +3095,14 @@ const make = Effect.gen(function* () {
       const searchTerms = input.search?.toLowerCase().split(/\s+/).filter(Boolean) ?? [];
       const now = yield* Clock.currentTimeMillis;
       const outOfQuota = (provider: ServerProvider, model: string) => {
+        const learned = providerBlocks.find(provider.instanceId, model, now);
+        if (learned?.kind === "quota") {
+          return {
+            outOfQuotaUntil: learned.resetKnown
+              ? DateTime.formatIso(DateTime.makeUnsafe(learned.until))
+              : null,
+          };
+        }
         const window = exhaustedUsageWindow(provider, now, model);
         return window === undefined ? {} : { outOfQuotaUntil: window.resetsAt ?? null };
       };
@@ -3105,10 +3129,16 @@ const make = Effect.gen(function* () {
               parent.thread.projectId,
               provider.instanceId,
             );
-          const constraints = providerConstraints(
-            enabledForCaller ? provider : { ...provider, enabled: false },
-            orchestrationCapableInstanceIds.has(provider.instanceId),
-          );
+          const signIn = providerBlocks.find(provider.instanceId, "", now);
+          const constraints = [
+            ...providerConstraints(
+              enabledForCaller ? provider : { ...provider, enabled: false },
+              orchestrationCapableInstanceIds.has(provider.instanceId),
+            ),
+            ...(signIn?.kind === "signIn"
+              ? [`Its last turn here could not sign in: ${signIn.message}`]
+              : []),
+          ];
           const isFavorite = (model: ServerProviderModel) =>
             (settings.favorites ?? []).some(
               (favorite) =>
