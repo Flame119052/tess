@@ -51,6 +51,7 @@ import * as PubSub from "effect/PubSub";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
+import { registerRunningTessEntityState } from "../entityStateFile.ts";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -569,6 +570,7 @@ export const make = Effect.fn("TessEntityService.make")(function* (
     }
   >();
 
+  yield* registerRunningTessEntityState(config.stateDir, () => store.read(fallback));
   const read = Effect.sync(() => store.read(fallback));
   const update = (mutate: (state: TessEntityStoredState) => TessEntityStoredState) =>
     Effect.sync(() => store.update(fallback, mutate));

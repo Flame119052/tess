@@ -23,6 +23,7 @@ import * as TestClock from "effect/testing/TestClock";
 import * as Clock from "effect/Clock";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 
+import { readLocalTessEntityState } from "../entityStateFile.ts";
 import * as TessEntityServiceModule from "./TessEntityService.ts";
 import {
   TessEntityTransport,
@@ -618,6 +619,25 @@ describe("TessEntityService", () => {
           expect((yield* imac.service.getLog).changes.length).toBe(sequences.length + 1);
         }),
       ),
+  );
+
+  it.effect("model and speech placement read the running service, not the store file", () =>
+    withCluster((cluster) =>
+      Effect.gen(function* () {
+        const imac = cluster.byId("imac");
+        yield* activateImac(cluster);
+        yield* imac.service.heartbeatNow;
+        yield* imac.service.heartbeatNow;
+        const storePath = `${imac.stateDir}/tess/entity/entity-store.json`;
+        NodeFS.renameSync(storePath, `${storePath}.moved`);
+        cluster.network.blocked.add("vps");
+        for (let beat = 0; beat < 3; beat++) yield* imac.service.heartbeatNow;
+        const placement = yield* readLocalTessEntityState(imac.stateDir);
+        expect(placement.localHostId).toBe("imac");
+        expect(placement.hosts.find((host) => host.hostId === "vps")?.reachable).toBe(false);
+        expect(NodeFS.existsSync(storePath)).toBe(false);
+      }),
+    ),
   );
 
   it.effect("marks a machine unreachable only after repeated heartbeat misses", () =>
