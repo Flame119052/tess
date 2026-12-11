@@ -1540,6 +1540,7 @@ const layerMakeServer = Layer.unwrap(
       Layer.provideMerge(layerTessModelDownload),
       Layer.provideMerge(layerSpeechServices),
       Layer.provideMerge(layerRuntimeServices),
+    ).pipe(
       // One gateway for the sessions that route through it and the /mcp/up route that serves them.
       Layer.provideMerge(
         McpGateway.layer.pipe(
