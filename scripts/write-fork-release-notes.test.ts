@@ -178,6 +178,31 @@ describe("Tess release notes", () => {
     expect(release).not.toMatch(/RPC|#52|composer|opens faster/);
   });
 
+  it("explains dictation and mobile features without naming the implementation", () => {
+    const { commit, notes } = fixture();
+    commit(
+      "apps/server/src/voice.ts",
+      "feat(server): dictation cleans English transcripts with the Hex cleanup tagger (#53104)",
+    );
+    commit(
+      "apps/mobile/src/chats.ts",
+      "feat(mobile): show machine icons in the Chats environment filter (#54144)",
+    );
+    const release = notes().body;
+    expect(release).toContain("**Dictation** Dictation now cleans up English transcripts.");
+    expect(release).toContain(
+      "**Mobile** In Chats, icons now help you tell your machines apart when filtering threads.",
+    );
+    expect(release).not.toMatch(/Hex|tagger|#53|environment filter/);
+    commit(
+      "apps/web/src/speech.ts",
+      "feat(voice): prewarm the speech model on mic intent and send finish with the last frame (#53103)",
+    );
+    expect(notes().body).toContain(
+      "**Dictation** Dictation now gets ready when you hover over or focus the microphone.",
+    );
+  });
+
   it("does not publish build plumbing or unsanitized Markdown", () => {
     const { commit, notes } = fixture();
     commit("apps/web/src/chat.ts", "fix(web): chat now uses RPC hooks");

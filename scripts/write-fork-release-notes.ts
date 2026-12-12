@@ -82,6 +82,19 @@ function automaticHighlight(subject: string, mobile: boolean) {
     text = `Closing ${download[1] === "image" ? "an image" : "a video"} preview now stops the download.`;
   if (/^feat\b/i.test(subject))
     text = text
+      .replace(
+        /^Dictation cleans ([A-Z][a-z]+) transcripts with .+$/,
+        "Dictation now cleans up $1 transcripts.",
+      )
+      .replace(
+        /^Prewarm the speech model on mic intent\b.*$/i,
+        "Dictation now gets ready when you hover over or focus the microphone.",
+      )
+      .replace(
+        /^Show machine icons in the (\w+) environment filter\.?$/i,
+        "In $1, icons now help you tell your machines apart when filtering threads.",
+      )
+      .replace(/^Show (.+) in (the .+)$/, "You can now see $1 in $2")
       .replace(/\bcomposer\b/g, "message box")
       .replace(/^Take attachment photos inside /, "Take and attach photos from ")
       .replace(
@@ -97,7 +110,7 @@ function automaticHighlight(subject: string, mobile: boolean) {
       text,
     ) ||
     /[a-z][A-Z]\w/.test(text.replace(/GitHub|OpenAI|OpenCode|macOS|iOS/g, "")) ||
-    /[\\/{}=;:]|\b(?:T3 Connect|Nitro|Clerk|relay|IPC|RPC|API|SDK|ACP|MCP|SSR|SQL|CSS|DOM|CI|CLI|HTTP|JSON|OAuth|hooks?|tokens?|cache|event loop|refactor|renderers?|schemas?|fixtures?|tests?|builds?|workflows?|regression|dependency|refspecs?|dispatcher|paged out|auto-settle|un-settles?|native subagents?)\b/i.test(
+    /[\\/{}=;:]|\b(?:T3 Connect|Nitro|Clerk|relay|PCM16|prewarm|tagger|IPC|RPC|API|SDK|ACP|MCP|SSR|SQL|CSS|DOM|CI|CLI|HTTP|JSON|OAuth|hooks?|tokens?|cache|event loop|refactor|renderers?|schemas?|fixtures?|tests?|builds?|workflows?|regression|dependency|refspecs?|dispatcher|paged out|auto-settle|un-settles?|native subagents?)\b/i.test(
       text,
     ) ||
     !/\b(?:can|now|no longer|stays|keeps|shows|opens|remembers|appears|reads|works|stops|starts|returns|saves|offers|matches|supports|preserves)\b|^(?:Use|Choose|Select|Tap|Drag|Press|Open|Click|Turn on|Right-click) /i.test(
