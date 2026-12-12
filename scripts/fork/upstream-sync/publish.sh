@@ -17,10 +17,9 @@ if [[ "$(git rev-parse FETCH_HEAD)" != "$GITHUB_SHA" ]]; then
   echo "Fork main advanced while checks were running. Run sync again." >&2
   exit 1
 fi
-# This is public workflow metadata. The job has no actions:read grant.
+# Anonymous API requests share the runner's rate limit. Use the same identity as checkout.
 if ! git diff --quiet "$GITHUB_SHA" "$CANDIDATE"; then
-  workflow="https://api.github.com/repos/$GITHUB_REPOSITORY/actions/workflows/fork-release.yml"
-  if ! state=$(curl --fail --silent --show-error --retry 2 --max-time 15 "$workflow" | jq -er .state) || [[ "$state" != active ]]; then
+  if ! state=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/fork-release.yml" --jq .state) || [[ "$state" != active ]]; then
     reason="GitHub could not confirm that Fork Release is active. Check the workflow before retrying the sync. Main is unchanged."
     echo "$reason" >&2
     echo "reason=$reason" >> "$GITHUB_OUTPUT"

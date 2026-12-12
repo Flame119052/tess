@@ -1,6 +1,31 @@
 import * as NodeAssert from "node:assert/strict";
 import * as NodeTest from "node:test";
-import { scheduledAttempt } from "./schedule.mjs";
+import { readHistory, scheduledAttempt } from "./schedule.mjs";
+
+NodeTest.test("scheduled history uses the job token even when anonymous reads fail", async () => {
+  const read = async (url, options) => {
+    NodeAssert.equal(url, "https://api.github.com/repos/Flame119052/tess/actions/runs/13/jobs");
+    NodeAssert.equal(options.redirect, "error");
+    if (!options.headers?.authorization) return new Response(null, { status: 403 });
+    NodeAssert.equal(options.headers.authorization, "Bearer fixture");
+    return Response.json({ jobs: [] });
+  };
+  NodeAssert.deepEqual(await readHistory("/runs/13/jobs", read, "fixture"), { jobs: [] });
+});
+
+NodeTest.test("public history remains available to a job without Actions read access", async () => {
+  const headers = [];
+  const read = async (_, options) => {
+    headers.push(options.headers?.authorization);
+    return headers.length === 1 ? new Response(null, { status: 403 }) : Response.json({ jobs: [] });
+  };
+  NodeAssert.deepEqual(await readHistory("/runs/13/jobs", read, "fixture"), { jobs: [] });
+  NodeAssert.deepEqual(headers, ["Bearer fixture", undefined]);
+  await NodeAssert.rejects(
+    readHistory("/runs/13/jobs", async () => new Response("private", { status: 403 }), "fixture"),
+    { message: "Sync history returned HTTP 403." },
+  );
+});
 
 function run(id, time, conclusion = "success") {
   return { id, run_number: id, created_at: `2026-12-${time}:00Z`, status: "completed", conclusion };

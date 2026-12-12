@@ -367,7 +367,9 @@ Nightly and confirm the restart. The sync never restarts the running app.
 GitHub Actions requests a sync at 04:17 UTC (09:47 in India) and a recovery run at
 16:43 UTC (22:13 in India). Delivery can be late
 or missing. Both schedules share a window that starts at 04:00 UTC. Each checks the public run
-history before starting. A successful or active run suppresses a duplicate. An earlier failure
+history before starting. The check uses the prepare job’s read-only token first and can read
+public history anonymously if the token lacks access. A successful or active run suppresses
+a duplicate. An earlier failure
 before conflict resolution can be retried automatically. If resolution already started, recovery
 reports the block and leaves the original run for inspection. Missing history stops the attempt.
 A fresh run fetches the full outstanding range, so missed days need no individual replay.
@@ -409,7 +411,9 @@ language has a translation. A missing translation, different source text or chan
 retained translation stops the run. Verification installs the frozen
 lockfile and runs `vp run check:changed` on the exact candidate before a fast-forward.
 The sync and release tests run from the trusted fork base. Before moving `main`, the job
-requires that same base and confirms GitHub can run **Fork Release** for an update. If GitHub
+requires that same base and confirms GitHub can run **Fork Release** for an update. The check
+uses the same GitHub identity that checked out the trusted fork for publication. Anonymous
+requests can fail with HTTP 403 on a shared runner. If GitHub
 cannot confirm that the workflow is active, the run stops and reports the problem. It never
 changes workflow settings. If a write loses its reply, the job checks whether the exact
 candidate is already on `main` before reporting failure.
@@ -491,6 +495,13 @@ gh workflow run upstream-sync.yml --repo Flame119052/tess --ref main -f dry_run=
 ```
 
 Dry runs show the result in the Actions summary and leave branches, issues and releases alone.
+If verification passed but the release check stopped publication, confirm the current main
+and **Fork Release** state before another attempt. Check the saved candidate against the
+run’s base, upstream parent and report. A recovery can use that verified merge as the base
+of a Tess repair through `tess-ship merge` while main still matches the first parent. Recheck
+the repair and keep the merge’s original parents. This avoids paying to resolve the same
+conflicts again. If main moved, start with a fresh dispatch.
+
 GitHub may require the existing `SYNC_PUSH_TOKEN` secret for commits that touch workflow files.
 That token needs Contents and Workflows write access on this fork. The inference key and the
 publish token are used in different jobs.

@@ -5,9 +5,19 @@ import * as NodeURL from "node:url";
 const actions = "https://api.github.com/repos/Flame119052/tess/actions";
 const history = "/workflows/upstream-sync.yml/runs?branch=main&event=schedule&per_page=100";
 
-async function read(path) {
-  // The fork is public. This job has no actions:read permission and needs no token.
-  const response = await fetch(actions + path, { signal: AbortSignal.timeout(15_000) });
+export async function readHistory(path, request = fetch, token = process.env.GH_TOKEN) {
+  const get = (auth) =>
+    request(actions + path, {
+      headers: auth ? { authorization: `Bearer ${auth}` } : {},
+      redirect: "error",
+      signal: AbortSignal.timeout(15_000),
+    });
+  let response = await get(token);
+  // This history is public even when the read-only prepare job lacks Actions access.
+  if (token && (response.status === 401 || response.status === 403)) {
+    await response.body?.cancel();
+    response = await get();
+  }
   if (!response.ok) throw new Error(`Sync history returned HTTP ${response.status}.`);
   return response.json();
 }
@@ -19,7 +29,7 @@ function windowStart(created) {
   return Math.floor((time - 4 * 3_600_000) / 86_400_000);
 }
 
-export async function scheduledAttempt(runId, get = read) {
+export async function scheduledAttempt(runId, get = readHistory) {
   const { workflow_runs: runs } = await get(history);
   const current = runs.find((run) => String(run.id) === runId);
   if (!current || current.run_number == null)
