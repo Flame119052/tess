@@ -63,6 +63,7 @@ export * from "./guestStream.ts";
 export * from "./applicationEvent.ts";
 export * from "./orchestratorMcp.ts";
 export * from "./peerLink.ts";
+export * from "./sandbox.ts";
 export * from "./compute.ts";
 export * from "./threadMetadataMcp.ts";
 export * from "./threadPullRequest.ts";

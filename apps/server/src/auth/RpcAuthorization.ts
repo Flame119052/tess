@@ -6,6 +6,7 @@ import {
   authScopeRequiredResponse,
   AssetCreateUrlInput,
   AuthAccessReadScope,
+  AuthAccessWriteScope,
   ServerSettingsPatch,
   ProviderInstanceMutation,
   requiredScopesForServerSettingsPatch,
@@ -109,6 +110,13 @@ export const RPC_REQUIRED_SCOPES = {
   // Other agents' configs can name private URLs and commands; only someone who manages agents sees them.
   [WS_METHODS.toolsAgentMcpServers]: AuthProvidersManageScope,
   [WS_METHODS.peerLinksList]: AuthAccessReadScope,
+  // Base scopes only: requiredScopesForRpcCall prefers clientRpcRequiredScopes,
+  // which requires access:write + terminal:operate for provision/remove, so
+  // these entries never shadow that check. They run the host CLI, so a
+  // partial peer/guest grant is never enough.
+  [WS_METHODS.sandboxesList]: AuthAccessReadScope,
+  [WS_METHODS.sandboxesProvision]: AuthAccessWriteScope,
+  [WS_METHODS.sandboxesRemove]: AuthAccessWriteScope,
   [WS_METHODS.providerCredentialSyncStatus]: AuthOrchestrationReadScope,
   [WS_METHODS.providerCredentialSyncNow]: AuthProvidersManageScope,
   [WS_METHODS.providerCredentialSyncRemove]: AuthProvidersManageScope,

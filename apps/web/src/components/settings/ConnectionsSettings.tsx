@@ -62,6 +62,7 @@ import { EnvironmentsHomeMap } from "./EnvironmentsHomeMap";
 import { HomeEnvironmentsDialog, useHomeEnvironmentSetting } from "./EnvironmentsHomeMapSettings";
 import { toggleHomeEnvironment } from "./environmentsHomeMap.logic";
 import { LinkedEnvironmentsSettings } from "./LinkedEnvironmentsSettings";
+import { SandboxesSettings } from "./SandboxesSettings";
 import { type AddEnvironmentPrefill, addEnvironmentPrefillAtom } from "~/state/linkedThreadView";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import { useMediaQuery } from "~/hooks/useMediaQuery";
@@ -1948,6 +1949,7 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
           </>
         )}
       </SettingsSection>
+      <SandboxesSettings />
       {showLinkedEnvironmentsSettings
         ? peerLinkHosts.map((environment, index) => (
             <LinkedEnvironmentsSettings

@@ -1,6 +1,7 @@
 import * as Schema from "effect/Schema";
 import { GitPreparePullRequestThreadInput, GitRunStackedActionInput } from "./git.ts";
 import {
+  AuthAccessReadScope,
   AuthAccessWriteScope,
   AuthEnvironmentMaintainScope,
   AuthOrchestrationOperateScope,
@@ -132,6 +133,10 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.peerLinksLink]: AuthAccessWriteScope,
   [WS_METHODS.peerLinksUnlink]: AuthAccessWriteScope,
   [WS_METHODS.peerLinksSetProviderLoginSync]: AuthAccessWriteScope,
+  // Inventory names the host's CLI account boxes. Provision/remove are guarded
+  // only by clientRpcRequiredScopes below, so no single-scope map entry here
+  // can shadow their two-scope check on either client or server.
+  [WS_METHODS.sandboxesList]: AuthAccessReadScope,
   // A link lets every agent here reach the other environment: Settings' bar.
   [WS_METHODS.peerLinksAnswerRequest]: AuthAccessWriteScope,
   [WS_METHODS.peerLinksPairClient]: AuthAccessWriteScope,
@@ -175,6 +180,11 @@ export function clientRpcRequiredScopes(
   }
   if (method === WS_METHODS.peerLinksSetProviderLoginSync) {
     return [AuthAccessWriteScope, AuthProvidersManageScope];
+  }
+  // Provisioning and removal run the host's instabox CLI, as a terminal does,
+  // and can create billable boxes: partial peer/guest grants never hold both.
+  if (method === WS_METHODS.sandboxesProvision || method === WS_METHODS.sandboxesRemove) {
+    return [AuthAccessWriteScope, AuthTerminalOperateScope];
   }
   if (method === WS_METHODS.guestShareCreate) {
     return [AuthAccessWriteScope, AuthOrchestrationReadScope];

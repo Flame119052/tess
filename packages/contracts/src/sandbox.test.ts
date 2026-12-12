@@ -1,0 +1,137 @@
+import { describe, expect, it } from "vite-plus/test";
+import * as Exit from "effect/Exit";
+import * as Schema from "effect/Schema";
+
+import { AuthAccessReadScope, AuthAccessWriteScope, AuthTerminalOperateScope } from "./auth.ts";
+import { CLIENT_GUARDED_RPC_SCOPES, clientRpcRequiredScopes } from "./clientRpcPermissions.ts";
+import { WS_METHODS, WsRpcGroup } from "./rpc.ts";
+import {
+  SandboxBox,
+  SandboxOperationError,
+  SandboxesListInput,
+  SandboxesListResult,
+  SandboxesProvisionInput,
+  SandboxesProvisionResult,
+  SandboxesRemoveInput,
+  SandboxesRemoveResult,
+} from "./sandbox.ts";
+
+const box = {
+  provider: "instabox",
+  accountId: "4207",
+  boxId: "box-1",
+  name: "alpha",
+  state: "running",
+} as const;
+
+const decodeBox = Schema.decodeUnknownExit(SandboxBox);
+const decodeListInput = Schema.decodeUnknownExit(SandboxesListInput);
+const decodeListResult = Schema.decodeUnknownExit(SandboxesListResult);
+const decodeProvisionInput = Schema.decodeUnknownExit(SandboxesProvisionInput);
+const decodeProvisionResult = Schema.decodeUnknownExit(SandboxesProvisionResult);
+const decodeRemoveInput = Schema.decodeUnknownExit(SandboxesRemoveInput);
+const decodeRemoveResult = Schema.decodeUnknownExit(SandboxesRemoveResult);
+
+describe("sandbox contracts", () => {
+  it("keys the three operations by their pinned method names", () => {
+    expect(WS_METHODS.sandboxesList).toBe("sandboxes.list");
+    expect(WS_METHODS.sandboxesProvision).toBe("sandboxes.provision");
+    expect(WS_METHODS.sandboxesRemove).toBe("sandboxes.remove");
+    for (const method of [
+      WS_METHODS.sandboxesList,
+      WS_METHODS.sandboxesProvision,
+      WS_METHODS.sandboxesRemove,
+    ]) {
+      expect(WsRpcGroup.requests.has(method)).toBe(true);
+    }
+  });
+
+  it("accepts only the adapter's box shape and states", () => {
+    expect(Exit.isSuccess(decodeBox(box))).toBe(true);
+    for (const state of [
+      "running",
+      "paused",
+      "stopped",
+      "creating",
+      "deleting",
+      "error",
+      "unknown",
+    ]) {
+      expect(Exit.isSuccess(decodeBox({ ...box, state }))).toBe(true);
+    }
+    expect(Exit.isFailure(decodeBox({ ...box, provider: "other" }))).toBe(true);
+    expect(Exit.isFailure(decodeBox({ ...box, state: "mystery" }))).toBe(true);
+    expect(Exit.isFailure(decodeBox({ ...box, boxId: "" }))).toBe(true);
+    expect(Exit.isFailure(decodeBox({ ...box, accountId: " " }))).toBe(true);
+  });
+
+  it("decodes the list, provision and remove payloads and results", () => {
+    expect(Exit.isSuccess(decodeListInput({}))).toBe(true);
+    expect(Exit.isSuccess(decodeListResult({ boxes: [box] }))).toBe(true);
+    expect(Exit.isSuccess(decodeListResult({ boxes: [] }))).toBe(true);
+
+    const provision = {
+      name: "gamma",
+      requestId: "123e4567-e89b-42d3-a456-426614174000",
+    };
+    expect(Exit.isSuccess(decodeProvisionInput(provision))).toBe(true);
+    expect(Exit.isSuccess(decodeProvisionResult({ box }))).toBe(true);
+    expect(Exit.isFailure(decodeProvisionInput({ ...provision, requestId: "req-123" }))).toBe(true);
+    expect(Exit.isFailure(decodeProvisionInput({ ...provision, name: "" }))).toBe(true);
+    expect(Exit.isFailure(decodeProvisionInput({ name: "gamma" }))).toBe(true);
+
+    const remove = { accountId: "4207", boxId: "box-1", confirmedName: "alpha" };
+    expect(Exit.isSuccess(decodeRemoveInput(remove))).toBe(true);
+    expect(Exit.isSuccess(decodeRemoveResult({ box }))).toBe(true);
+    expect(Exit.isFailure(decodeRemoveInput({ ...remove, confirmedName: "" }))).toBe(true);
+    expect(Exit.isFailure(decodeRemoveInput({ ...remove, boxId: "" }))).toBe(true);
+    expect(Exit.isFailure(decodeRemoveInput({ ...remove, accountId: "" }))).toBe(true);
+  });
+
+  it("registers the payload and success schemas on the RPC group", () => {
+    for (const [method, inputSchema, resultSchema] of [
+      [WS_METHODS.sandboxesList, SandboxesListInput, SandboxesListResult],
+      [WS_METHODS.sandboxesProvision, SandboxesProvisionInput, SandboxesProvisionResult],
+      [WS_METHODS.sandboxesRemove, SandboxesRemoveInput, SandboxesRemoveResult],
+    ] as const) {
+      const rpc = WsRpcGroup.requests.get(method);
+      expect(rpc?.payloadSchema).toBe(inputSchema);
+      expect(rpc?.successSchema).toBe(resultSchema);
+    }
+  });
+
+  it("guards inventory with access:read and mutation with access:write plus terminal operate", () => {
+    // Mutation is guarded solely by clientRpcRequiredScopes: a single-scope
+    // entry in the guard map would shadow the two-scope check, so none exists.
+    expect(Object.hasOwn(CLIENT_GUARDED_RPC_SCOPES, WS_METHODS.sandboxesList)).toBe(true);
+    expect(CLIENT_GUARDED_RPC_SCOPES[WS_METHODS.sandboxesList]).toBe(AuthAccessReadScope);
+    expect(Object.hasOwn(CLIENT_GUARDED_RPC_SCOPES, WS_METHODS.sandboxesProvision)).toBe(false);
+    expect(Object.hasOwn(CLIENT_GUARDED_RPC_SCOPES, WS_METHODS.sandboxesRemove)).toBe(false);
+    expect(clientRpcRequiredScopes(WS_METHODS.sandboxesList, {})).toEqual([AuthAccessReadScope]);
+    expect(clientRpcRequiredScopes(WS_METHODS.sandboxesProvision, {})).toEqual([
+      AuthAccessWriteScope,
+      AuthTerminalOperateScope,
+    ]);
+    expect(clientRpcRequiredScopes(WS_METHODS.sandboxesRemove, {})).toEqual([
+      AuthAccessWriteScope,
+      AuthTerminalOperateScope,
+    ]);
+  });
+
+  it("builds failure messages from bounded fields only", () => {
+    const error = new SandboxOperationError({
+      operation: "remove",
+      stage: "confirmation-failed",
+      boxId: "box-1",
+    });
+    expect(error.message).toBe(
+      "Removing a sandbox could not be confirmed against the provider (box-1); nothing further was done.",
+    );
+    expect(JSON.stringify(error)).not.toContain("SECRET-OUTPUT");
+    expect(JSON.stringify(error)).not.toContain("alpha");
+
+    const bare = new SandboxOperationError({ operation: "list", stage: "not-activated" });
+    expect(bare.message).toBe("Listing sandboxes failed: the instabox account is not activated.");
+    expect(bare.boxId).toBeUndefined();
+  });
+});

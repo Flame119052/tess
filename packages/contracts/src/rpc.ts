@@ -58,6 +58,15 @@ import {
 } from "./peerLink.ts";
 import { ProviderCredentialSyncStatus } from "./providerSync.ts";
 import {
+  SandboxOperationError,
+  SandboxesListInput,
+  SandboxesListResult,
+  SandboxesProvisionInput,
+  SandboxesProvisionResult,
+  SandboxesRemoveInput,
+  SandboxesRemoveResult,
+} from "./sandbox.ts";
+import {
   ChatGptReconnectProfileInput,
   ChatGptReconnectProfile,
   ChatGptImportProfileInput,
@@ -725,6 +734,9 @@ export const WS_METHODS = {
   serverGetStorageCleanupReport: "server.getStorageCleanupReport",
   serverGetDatabaseStorage: "server.getDatabaseStorage",
   serverReclaimDatabaseSpace: "server.reclaimDatabaseSpace",
+  sandboxesList: "sandboxes.list",
+  sandboxesProvision: "sandboxes.provision",
+  sandboxesRemove: "sandboxes.remove",
   peerLinksList: "peerLinks.list",
   peerLinksNames: "peerLinks.names",
   threadHandoffOptions: "threadHandoff.options",
@@ -1278,6 +1290,26 @@ const WsPeerLinksPairLinkRpc = Rpc.make(WS_METHODS.peerLinksPairLink, {
 const WsPeerLinksAnswerRequestRpc = Rpc.make(WS_METHODS.peerLinksAnswerRequest, {
   payload: PeerLinkRequestAnswerInput,
   error: Schema.Union([PeerLinkRequestError, EnvironmentAuthorizationError]),
+});
+
+const SandboxesRpcError = Schema.Union([SandboxOperationError, EnvironmentAuthorizationError]);
+
+const WsSandboxesListRpc = Rpc.make(WS_METHODS.sandboxesList, {
+  payload: SandboxesListInput,
+  success: SandboxesListResult,
+  error: SandboxesRpcError,
+});
+
+const WsSandboxesProvisionRpc = Rpc.make(WS_METHODS.sandboxesProvision, {
+  payload: SandboxesProvisionInput,
+  success: SandboxesProvisionResult,
+  error: SandboxesRpcError,
+});
+
+const WsSandboxesRemoveRpc = Rpc.make(WS_METHODS.sandboxesRemove, {
+  payload: SandboxesRemoveInput,
+  success: SandboxesRemoveResult,
+  error: SandboxesRpcError,
 });
 
 // No in-tree caller; installed Swift TestFlight builds still request it.
@@ -3049,6 +3081,9 @@ export const WsRpcGroup = RpcGroup.make(
   WsIdentitySubscribeRpc,
   WsIdentityEventsSubscribeRpc,
   WsPeerLinksListRpc,
+  WsSandboxesListRpc,
+  WsSandboxesProvisionRpc,
+  WsSandboxesRemoveRpc,
   WsProviderCredentialSyncStatusRpc,
   WsProviderCredentialSyncNowRpc,
   WsProviderCredentialSyncRemoveRpc,

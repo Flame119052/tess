@@ -182,6 +182,7 @@ import * as HandoffGit from "./peer/handoff/HandoffGit.ts";
 import * as HandoffImport from "./peer/handoff/HandoffImport.ts";
 import * as ThreadHandoff from "./peer/handoff/ThreadHandoff.ts";
 import * as PeerLinks from "./peer/PeerLinks.ts";
+import * as SandboxProvider from "./peer/SandboxProvider.ts";
 import * as PeerMcpClient from "./peer/PeerMcpClient.ts";
 import * as PeerThreadRelay from "./peer/PeerThreadRelay.ts";
 import * as McpSessionRegistry from "./mcp/McpSessionRegistry.ts";
@@ -924,6 +925,9 @@ const layerCommandReadiness = HttpRouter.middleware(
   { global: true },
 );
 
+// The instabox adapter behind the sandboxes RPCs; it only runs when called.
+const layerSandboxProvider = SandboxProvider.layer.pipe(Layer.provide(VcsProcess.layer));
+
 const layerTessPeerServices = Layer.mergeAll(
   PeerForwarding.layer,
   PeerThreadRelay.layer,
@@ -1302,6 +1306,7 @@ const layerMakeRoutes = Layer.mergeAll(
     // Tess ownership access used by settings and voice handlers; its peer/entity inputs are fed below.
     Layer.provide(TessSettingsOutbox.layer),
     Layer.provide(TessActiveHostProxy.layer),
+    Layer.provideMerge(layerSandboxProvider),
     // Links to other environments, shared by clients (WebSocket) and agents (/mcp).
     // Provider sign-in sync pushes over these links, so it is built where they are.
     Layer.provide(

@@ -31,6 +31,7 @@ import {
   ORCHESTRATION_V2_WS_METHODS,
   OrchestrationV2ThreadFamily,
   OrchestrationV2WorktreeThreadIds,
+  EnvironmentAuthorizationError,
   EnvironmentId,
   EventId,
   GitManagerError,
@@ -157,6 +158,7 @@ import * as PeerThreadRelay from "./peer/PeerThreadRelay.ts";
 import * as PeerClientPairing from "./peer/PeerClientPairing.ts";
 import * as ThreadHandoff from "./peer/handoff/ThreadHandoff.ts";
 import * as PeerLinks from "./peer/PeerLinks.ts";
+import * as SandboxProvider from "./peer/SandboxProvider.ts";
 import * as PortScanner from "./preview/PortScanner.ts";
 import * as PreviewManager from "./preview/Manager.ts";
 import * as ProcessDiagnostics from "./diagnostics/ProcessDiagnostics.ts";
@@ -1660,6 +1662,7 @@ const layerUnusedConfigRpcServices = Layer.mergeAll(
   Layer.mock(OtlpEndpointCheck.OtlpEndpointCheck)({}),
   Layer.mock(PairingGrantStore.PairingGrantStore)({}),
   Layer.mock(PeerLinks.PeerLinks)({}),
+  Layer.mock(SandboxProvider.SandboxProvider)({}),
   Layer.mock(PeerLinkRequests.PeerLinkRequests)({}),
   Layer.mock(PeerThreadRelay.PeerThreadRelay)({}),
   Layer.mock(PeerClientPairing.PeerClientPairing)({}),
@@ -1744,6 +1747,102 @@ const layerConfigSources = Layer.mergeAll(
     ),
   ),
   Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, FetchHttpClient.layer)),
+);
+
+it.effect("guards sandbox RPCs on the server path with exact access and terminal scopes", () =>
+  Effect.gen(function* () {
+    const tested = [
+      WS_METHODS.sandboxesList,
+      WS_METHODS.sandboxesProvision,
+      WS_METHODS.sandboxesRemove,
+    ] as const;
+    const group = WsRpcGroup.omit(
+      ...[...WsRpcGroup.requests.keys()].filter(
+        (
+          tag,
+        ): tag is Exclude<
+          keyof typeof RpcAuthorization.RPC_REQUIRED_SCOPES,
+          (typeof tested)[number]
+        > => !(tested as ReadonlyArray<string>).includes(tag),
+      ),
+    );
+    const box = {
+      provider: "instabox" as const,
+      accountId: "4207",
+      boxId: "box-1",
+      name: "alpha",
+      state: "running" as const,
+    };
+    const handled: Array<string> = [];
+    const handlers = Layer.mergeAll(
+      group.toLayerHandler(WS_METHODS.sandboxesList, () =>
+        Effect.sync(() => {
+          handled.push("list");
+          return { boxes: [box] };
+        }),
+      ),
+      group.toLayerHandler(WS_METHODS.sandboxesProvision, () =>
+        Effect.sync(() => {
+          handled.push("provision");
+          return { box };
+        }),
+      ),
+      group.toLayerHandler(WS_METHODS.sandboxesRemove, () =>
+        Effect.sync(() => {
+          handled.push("remove");
+          return { box };
+        }),
+      ),
+    );
+    const clientWith = (scopes: ReadonlyArray<AuthEnvironmentScope>) =>
+      RpcTest.makeClient(group).pipe(
+        Effect.provide(Layer.merge(handlers, RpcAuthorization.layer(scopes))),
+      );
+    const provision = { name: "gamma", requestId: "123e4567-e89b-42d3-a456-426614174000" };
+    const remove = { accountId: "4207", boxId: "box-1", confirmedName: "alpha" };
+    const isAuthorizationError = Schema.is(EnvironmentAuthorizationError);
+    const assertRefusedWith = (error: unknown, requiredPermission: string) => {
+      assert.isTrue(isAuthorizationError(error));
+      if (!isAuthorizationError(error)) return;
+      assert.equal(error.requiredPermission, requiredPermission);
+    };
+
+    // Either mutation scope alone is not enough, on the server path exactly
+    // as clientRpcRequiredScopes declares it.
+    const writerOnly = yield* clientWith([AuthAccessWriteScope]);
+    const refusedProvision = yield* writerOnly[WS_METHODS.sandboxesProvision](provision).pipe(
+      Effect.flip,
+    );
+    assertRefusedWith(refusedProvision, AuthTerminalOperateScope);
+    const refusedRemove = yield* writerOnly[WS_METHODS.sandboxesRemove](remove).pipe(Effect.flip);
+    assertRefusedWith(refusedRemove, AuthTerminalOperateScope);
+    const refusedList = yield* writerOnly[WS_METHODS.sandboxesList]({}).pipe(Effect.flip);
+    assertRefusedWith(refusedList, AuthAccessReadScope);
+
+    const terminalOnly = yield* clientWith([AuthTerminalOperateScope]);
+    const refusedTerminal = yield* terminalOnly[WS_METHODS.sandboxesProvision](provision).pipe(
+      Effect.flip,
+    );
+    assertRefusedWith(refusedTerminal, AuthAccessWriteScope);
+
+    // A full-access peer/guest grant holds neither mutation scope.
+    const guest = yield* clientWith(mcpClientScopes("full-access"));
+    const refusedGuest = yield* guest[WS_METHODS.sandboxesProvision](provision).pipe(Effect.flip);
+    assertRefusedWith(refusedGuest, AuthAccessWriteScope);
+    assert.deepEqual(handled, []);
+
+    const reader = yield* clientWith([AuthAccessReadScope]);
+    assert.deepEqual(yield* reader[WS_METHODS.sandboxesList]({}), { boxes: [box] });
+
+    const full = yield* clientWith([
+      AuthAccessReadScope,
+      AuthAccessWriteScope,
+      AuthTerminalOperateScope,
+    ]);
+    assert.deepEqual(yield* full[WS_METHODS.sandboxesProvision](provision), { box });
+    assert.deepEqual(yield* full[WS_METHODS.sandboxesRemove](remove), { box });
+    assert.deepEqual(handled, ["list", "provision", "remove"]);
+  }).pipe(Effect.scoped),
 );
 
 it.live.each([
