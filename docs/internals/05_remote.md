@@ -42,29 +42,24 @@ side lists and revokes it in Sharing & access like any other session, and owns i
   outside `/mcp`); the app key never leaves the host. Unlinking a peer revokes its grant, so
   relinking needs fresh approval, and an owner reset deletes the app record, its secrets, and all
   grants.
-- **Provider sign-ins sync between full-access links.** A provider instance's login
-  credentials cross only to linked environments at full access, over an encrypted
-  handoff the receiver prepares, and only when the instance has not opted out
-  (`syncToLinkedMachines`, default on), and the owner has explicitly enabled
-  `providerLoginSync` on that outgoing link. Existing, new and introduced
-  links start with sharing off. A missing flag also means off. A machine with
-  sign-ins off still gets install tells. The receiver answers at once and installs
-  a missing CLI in the background (never over an existing one, never on removal).
-  The newest real change wins: a file's mtime, a Keychain item's own change date,
-  or, for bytes still equal to what a peer sent, that peer's time; written files
-  keep the sender's mtime and equal bytes are never rewritten, so two-way links
-  settle instead of bouncing. A signed-out or malformed credential never wins.
-  Each machine sends a link only what changed since that link last took it.
-  The receiver records what each sender wrote; removal (unlink, or the
-  provider's switch) deletes only those, and only while they still hold the
-  sender's bytes. A sender that unlinked while the receiver was off is
-  detected at start only when it has no link here and its link session here
-  has ended, so a one-way link keeps its sign-ins across restarts. Providers
-  whose login cannot be copied safely (device-bound or profile-scoped tokens)
-  are sign-in-on-this-machine instead; the map, and the reason, live in
-  [`providerCredentialMap.ts`](../../apps/server/src/provider/providerCredentialMap.ts).
-  API keys held as settings secrets ride the same handoff; the receiver adds
-  the instance's secret fields (as stored-secret markers) so its provider reads them.
+- **Provider sign-ins follow the direction of a full-access link.** A nonempty home
+  list restricts senders on both ends. With an empty list the link policy still applies.
+  Login sharing starts off and requires both link and provider management authority.
+  The sender checks opt-outs, identity and current link access again after the receiver
+  prepares the encrypted handoff. An exact instance must match on both sides. A shared
+  credential file cannot identify a custom home or one of several accounts.
+- **Installation and sign-in are separate.** A linked machine can install a missing tool
+  without receiving a login. An install attempt is pending until the receiver finds
+  the executable. Providers with device-bound logins require a local sign-in.
+  See [the provider map](../../apps/server/src/provider/providerCredentialMap.ts).
+- **Credential changes keep their original timestamps.** A received copy retains the
+  sender’s change time while its bytes match. This keeps two homes from continually
+  sending each other the same sign-in. Empty payloads never erase credentials.
+  Turning off sharing stops future sends. Explicit removal also disables that account’s
+  future sends and can remove only copies that still match the recorded sender,
+  account and digest. A former home can remove its own unchanged copies.
+  A missing reverse link alone is expected on a worker. Startup cleanup requires the
+  sender’s link session to have ended as well.
 - **Mode ceilings always narrow.** Forwarded calls carry the calling agent's modes in
   `T3-Mode-Limit`, which the receiving `/mcp` can only intersect downward with the link's approved
   access.
