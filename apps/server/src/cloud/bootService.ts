@@ -189,7 +189,7 @@ export function renderBootServicePlist(
           `    <string>${escapeXmlText(plan.installBinDir)}</string>`,
         ]),
     `    <key>${SERVICE_UNIT_ENV}</key>`,
-    `    <string>${BOOT_SERVICE_PLIST_FILE}</string>`,
+    `    <string>${options.label ?? BOOT_SERVICE_LAUNCHD_LABEL}.plist</string>`,
     `  </dict>`,
     `  <key>WorkingDirectory</key>`,
     `  <string>${escapeXmlText(options.homeDir)}</string>`,
@@ -320,8 +320,22 @@ const defaultSystemdUnitDir = (path: Path.Path, homeDir: string, xdgConfigHome: 
 const scheduledTaskPath = (path: Path.Path, localAppData: string) =>
   path.join(localAppData, "t3code", BOOT_SERVICE_TASK_FILE);
 
-const launchdPlistPath = (path: Path.Path, homeDir: string, label = BOOT_SERVICE_LAUNCHD_LABEL) =>
-  path.join(homeDir, "Library", "LaunchAgents", `${label}.plist`);
+const launchdPlistPath = (
+  path: Pick<Path.Path, "join">,
+  homeDir: string,
+  label = BOOT_SERVICE_LAUNCHD_LABEL,
+) => path.join(homeDir, "Library", "LaunchAgents", `${label}.plist`);
+
+// Setup and ownership checks must agree on an existing legacy job to prevent a second writer.
+export const installedLaunchdLabel = (
+  fs: FileSystem.FileSystem,
+  path: Pick<Path.Path, "join">,
+  homeDir: string,
+) =>
+  fs.exists(launchdPlistPath(path, homeDir, LEGACY_LAUNCHD_LABEL)).pipe(
+    Effect.orElseSucceed(() => false),
+    Effect.map((legacy) => (legacy ? LEGACY_LAUNCHD_LABEL : BOOT_SERVICE_LAUNCHD_LABEL)),
+  );
 
 function systemdManager(input: {
   readonly path: Path.Path;
@@ -1053,13 +1067,9 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
     });
   });
   const logPath = path.join(input.logsDir, BOOT_SERVICE_LOG_FILE);
-  // Keep managing an installed legacy job in place so an upgrade cannot start a second writer.
   const launchdLabel =
-    platform === "darwin" &&
-    (yield* fs
-      .exists(launchdPlistPath(path, homeDir, LEGACY_LAUNCHD_LABEL))
-      .pipe(Effect.orElseSucceed(() => false)))
-      ? LEGACY_LAUNCHD_LABEL
+    platform === "darwin"
+      ? yield* installedLaunchdLabel(fs, path, homeDir)
       : BOOT_SERVICE_LAUNCHD_LABEL;
   const resolveTarget = (systemdUnitDir: string | undefined) => {
     const manager = selectBootServiceManager({

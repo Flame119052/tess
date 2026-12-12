@@ -2,6 +2,7 @@ import { assert, describe, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -29,6 +30,7 @@ import * as TestClock from "effect/testing/TestClock";
 const startBesideBootService = Effect.fn("test.startBesideBootService")(function* (input: {
   readonly platform: "darwin" | "linux";
   readonly outputs: Readonly<Record<string, { readonly code: number; readonly stdout?: string }>>;
+  readonly launchdLabel?: string;
   readonly unitServesOtherHome?: boolean;
   readonly restartPending?: boolean;
   readonly pendingUpdateProtocol?: SupportedLauncherProtocol;
@@ -88,11 +90,12 @@ const startBesideBootService = Effect.fn("test.startBesideBootService")(function
     logPath: "",
     unitPath: "",
   };
+  const label = input.launchdLabel ?? "com.t3tools.t3code.service";
   const [unitPath, unit] =
     input.platform === "darwin"
       ? [
-          path.join(root, "Library", "LaunchAgents", "com.t3tools.t3code.service.plist"),
-          renderBootServicePlist(plan, { homeDir: root, environmentPath: "" }),
+          path.join(root, "Library", "LaunchAgents", `${label}.plist`),
+          renderBootServicePlist(plan, { homeDir: root, environmentPath: "", label }),
         ]
       : [
           path.join(root, ".config", "systemd", "user", "t3code.service"),
@@ -105,6 +108,9 @@ const startBesideBootService = Effect.fn("test.startBesideBootService")(function
   const runner = ProcessRunner.ProcessRunner.of({
     run: (run) =>
       Effect.gen(function* () {
+        if (run.command === "launchctl" && run.args[0] === "print") {
+          assert.equal(run.args[1], `gui/501/${label}`);
+        }
         const probe = `${path.basename(run.command)} ${run.args.find((arg) => !arg.startsWith("--"))}`;
         probes.push(probe);
         const output = input.outputs[probe];
@@ -224,9 +230,12 @@ describe("server ownership", () => {
     ] as const)("monitors ownership after %s", (operation) => {
       const messages: unknown[] = [];
       const warnings: unknown[] = [];
-      const logger = Logger.make(({ message, logLevel }) =>
-        (logLevel === "Warn" ? warnings : messages).push(message),
-      );
+      const warned = Deferred.makeUnsafe<void>();
+      const lost = Deferred.makeUnsafe<void>();
+      const logger = Logger.make(({ message, logLevel }) => {
+        (logLevel === "Warn" ? warnings : messages).push(message);
+        Deferred.doneUnsafe(logLevel === "Warn" ? warned : lost, Effect.void);
+      });
       return Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
         const path = yield* Path.Path;
@@ -261,6 +270,7 @@ describe("server ownership", () => {
         if (operation === "stat error") {
           yield* fs.chmod(root, 0);
           yield* TestClock.adjust("15 seconds").pipe(
+            Effect.andThen(Deferred.await(warned)),
             Effect.ensuring(fs.chmod(root, 0o700).pipe(Effect.orDie)),
           );
           assert.deepEqual(warnings, [
@@ -271,6 +281,8 @@ describe("server ownership", () => {
           yield* fs.remove(lockPath);
         }
         yield* TestClock.adjust("5 seconds");
+        // Advancing the clock starts the stat. Its filesystem callback runs on the host.
+        if (operation !== "unchanged") yield* Deferred.await(lost);
         const expected =
           operation === "unchanged"
             ? []
@@ -340,6 +352,11 @@ describe("server ownership", () => {
         for (const fixture of [
           {
             platform: "darwin",
+            launchdLabel: "codes.tess.app.service",
+            outputs: { "launchctl print": { code: 0 } },
+          },
+          {
+            platform: "darwin",
             outputs: { "launchctl print": { code: 0 } },
           },
           {
@@ -379,8 +396,8 @@ describe("server ownership", () => {
           assert.equal(result.failure._tag, "OlderBootServiceError");
           assert.equal(Runtime.getErrorExitCode(result.failure), 78);
           assert.include(result.failure.message, t3Home);
-          assert.include(result.failure.message, "t3 update");
-          assert.include(result.failure.message, "t3 service restart");
+          assert.include(result.failure.message, "tess update");
+          assert.include(result.failure.message, "tess service restart");
           assert.include(result.failure.message, "No server was stopped");
         }
       }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
