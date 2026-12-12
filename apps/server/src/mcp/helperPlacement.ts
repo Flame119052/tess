@@ -50,15 +50,15 @@ export const unreachableMachine = (
   providers: [],
 });
 
-/** A machine on an older version reports no `machine`: it takes helpers with no limit. */
+/** Older peers report neither consent nor capacity. Only explicit requests may use them. */
 export const placementMachine = (
   environmentId: EnvironmentId | null,
   label: string,
-  capabilities: OrchestratorMcpCapabilitiesResult,
+  capabilities: Pick<OrchestratorMcpCapabilitiesResult, "machine" | "providers">,
 ): PlacementMachine => ({
   environmentId,
   label,
-  helpersHere: capabilities.machine?.helpersHere ?? "always",
+  helpersHere: capabilities.machine?.helpersHere ?? "whenAsked",
   runningHelpers: capabilities.machine?.runningHelpers ?? 0,
   maxHelpers: capabilities.machine?.maxHelpers ?? null,
   load: capabilities.machine?.load ?? "calm",
@@ -106,9 +106,8 @@ function providerFor(
 }
 
 /**
- * Where a helper starts. A machine named by the task comes first; otherwise this machine, when it
- * takes helpers, then the least loaded linked machine. A machine that only takes helpers when
- * asked is never picked unasked. With no room anywhere it queues where a slot frees first.
+ * A named task stays on its machine even when it must queue. Otherwise prefer a machine
+ * with a free slot and lower load, breaking ties locally.
  */
 export function placeHelper(input: {
   readonly named: EnvironmentId | null | undefined;
@@ -119,14 +118,14 @@ export function placeHelper(input: {
     input.named !== undefined && machine.environmentId === input.named;
   const eligible = input.machines.filter(
     (machine) =>
-      machine.unreachable === undefined && (isNamed(machine) || machine.helpersHere === "always"),
+      machine.unreachable === undefined &&
+      (input.named === undefined ? machine.helpersHere === "always" : isNamed(machine)),
   );
   const rank = (machine: PlacementMachine) => [
-    isNamed(machine) ? 0 : 1,
-    machine.environmentId === null ? 0 : 1,
     LOAD_RANK[machine.load],
     machine.maxHelpers === null ? 0 : machine.runningHelpers / machine.maxHelpers,
     machine.runningHelpers,
+    machine.environmentId === null ? 0 : 1,
   ];
   const ordered = eligible.toSorted((left, right) => {
     const a = rank(left);
@@ -151,17 +150,19 @@ export function placeHelper(input: {
       }
     }
   }
-  const reasons = input.machines.map((machine) => {
-    if (machine.unreachable !== undefined) return `${machine.label}: ${machine.unreachable}`;
-    if (!isNamed(machine) && machine.helpersHere === "whenAsked") {
-      return `${machine.label}: takes helpers only when a task names it`;
-    }
-    const problems = input.choices.map((choice) => {
-      const provider = providerFor(machine, choice);
-      return "problem" in provider ? provider.problem : "";
+  const reasons = input.machines
+    .filter((machine) => input.named === undefined || isNamed(machine))
+    .map((machine) => {
+      if (machine.unreachable !== undefined) return `${machine.label}: ${machine.unreachable}`;
+      if (!isNamed(machine) && machine.helpersHere === "whenAsked") {
+        return `${machine.label}: takes helpers only when a task names it`;
+      }
+      const problems = input.choices.map((choice) => {
+        const provider = providerFor(machine, choice);
+        return "problem" in provider ? provider.problem : "";
+      });
+      return `${machine.label}: ${[...new Set(problems)].join("; ")}`;
     });
-    return `${machine.label}: ${[...new Set(problems)].join("; ")}`;
-  });
   return {
     type: "refuse",
     reason: `No machine can start this helper. ${reasons.join(". ")}.`,

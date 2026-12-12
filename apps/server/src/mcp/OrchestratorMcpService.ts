@@ -129,7 +129,8 @@ import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { isSnoozed } from "../orchestration-v2/ThreadSettlementService.ts";
 import { userFacingDispatchErrorMessage } from "../orchestration-v2/UserFacingErrors.ts";
 import * as ProjectService from "../project/ProjectService.ts";
-import { type ProviderBlock, ProviderBlocks } from "../provider/ProviderBlocks.ts";
+import { ProviderBlocks } from "../provider/ProviderBlocks.ts";
+import { helperStartRefusal } from "../provider/ProviderStartCheck.ts";
 import {
   type Placement,
   type PlacementMachine,
@@ -561,36 +562,6 @@ function providerConstraints(
     constraints.push("Provider is not authenticated.");
   }
   return constraints;
-}
-
-/** A helper started on a signed-out provider or a used-up model fails only once it runs. */
-export function helperStartRefusal(
-  provider: ServerProvider,
-  model: string,
-  now: number,
-  learned?: ProviderBlock,
-): string | undefined {
-  const name = provider.displayName ?? provider.instanceId;
-  if (!provider.enabled)
-    return `${name} is turned off on this machine. Turn it on in Settings, or pick another provider.`;
-  if (!provider.installed)
-    return `${name} is not installed on this machine. Install it, or pick another provider.`;
-  if (provider.auth.status === "unauthenticated") {
-    return `${name} is signed out on this machine. ${provider.message ?? "Sign in again, then retry."}`;
-  }
-  if (learned !== undefined) {
-    const until = DateTime.formatIso(DateTime.makeUnsafe(learned.until));
-    return learned.kind === "signIn"
-      ? `${name} could not sign in on this machine's last turn: ${learned.message} Sign in again and finish a turn on it, or pick another provider. Tess tries it again after ${until}.`
-      : learned.resetKnown
-        ? `${name} hit its limit for ${model} until ${until}: ${learned.message} Pick another provider or model, or start this after then.`
-        : `${name} hit its limit for ${model}: ${learned.message} It named no reset time, so Tess tries it again after ${until}. Pick another provider or model meanwhile.`;
-  }
-  const window = exhaustedUsageWindow(provider, now, model);
-  if (window === undefined) return undefined;
-  return window.resetsAt === undefined
-    ? `${name} has used up its ${window.label} limit for ${model}. Pick another provider or model.`
-    : `${name} has used up its ${window.label} limit for ${model} until ${window.resetsAt}. Pick another provider or model, or start this after then.`;
 }
 
 /** Older persisted selections or providers without descriptors can still hold options a model does not declare. */
@@ -1877,11 +1848,7 @@ const make = Effect.gen(function* () {
       })
       .pipe(Effect.mapError(threadManagementFailure));
 
-  /**
-   * Starts the helper on a linked machine when this one cannot or should not take it, and says
-   * why. Undefined when it runs here: this machine takes helpers, has room, and can run the
-   * provider and model, or no other machine is better.
-   */
+  /** Returns the remote task, a local queue note, or undefined for ordinary local dispatch. */
   const placeElsewhere = Effect.fn("OrchestratorMcpService.placeElsewhere")(function* (
     callerScope: McpInvocationScope,
     scope: McpThreadInvocationScope,
@@ -1907,7 +1874,14 @@ const make = Effect.gen(function* () {
         !guard.enabled ||
         guard.maxHelpers === 0 ||
         (yield* loadGuard.runningHelpers) < guard.maxHelpers;
-      if (roomForHelpers && (yield* loadGuard.state).level !== "severe") return undefined;
+      if (roomForHelpers && (yield* loadGuard.state).level === "calm") return undefined;
+    }
+    if (input.isolation === "worktree") {
+      if (guard.helpersHere === "always") return undefined;
+      return yield* failure(
+        "provider_unavailable",
+        "This machine takes helpers only when a task names it. Name its environment to create a worktree here.",
+      );
     }
     const selection = Result.isSuccess(resolved)
       ? resolved.success.modelSelection
@@ -1921,7 +1895,7 @@ const make = Effect.gen(function* () {
         ?.driver;
     if (driverKind === undefined) return undefined;
     const linked = yield* remoteDelegation.linkedMachines(scope);
-    if (linked.length === 0) return undefined;
+    if (linked.length === 0 && Result.isFailure(resolved)) return undefined;
     const here = yield* hereMachine(callerScope);
     const placed = placeHelper({
       named: undefined,
@@ -1935,7 +1909,7 @@ const make = Effect.gen(function* () {
       );
     }
     const environmentId = placed.machine.environmentId;
-    if (environmentId === null) return undefined;
+    if (environmentId === null) return placed.queued ? placementNote(placed) : undefined;
     return yield* startOnLinkedMachine(scope, input, placed, environmentId, placementNote(placed));
   });
 
@@ -2011,10 +1985,18 @@ const make = Effect.gen(function* () {
           ? []
           : yield* remoteDelegation.linkedMachines(scope);
       machines = [yield* hereMachine(callerScope), ...linked];
-      // With no linked machine to choose, delegating from here asks for this one.
-      named = linked.length === 0 ? null : undefined;
+      named = input.target?.environmentId === undefined ? undefined : null;
     }
-    const choices = reviewerChoices(author, machines);
+    const authorDriver = (yield* loadProviders).find(
+      (provider) => provider.instanceId === parent.thread.modelSelection.instanceId,
+    )?.driver;
+    if (authorDriver === undefined) {
+      return yield* failure(
+        "target_required",
+        "Tess cannot identify the author's provider. Name a reviewer.",
+      );
+    }
+    const choices = reviewerChoices(author, authorDriver, machines);
     if (choices.length === 0) {
       return yield* failure(
         "provider_unavailable",
@@ -3460,13 +3442,11 @@ const make = Effect.gen(function* () {
         replaysAcceptedCommand: isRetryOfAcceptedDelegation,
       }).pipe(Effect.result);
       // A retry keeps the machine it was accepted on; a worktree only exists here.
-      if (
-        !isRetryOfAcceptedDelegation &&
-        input.isolation !== "worktree" &&
-        reviewer === undefined
-      ) {
+      let placement = reviewer?.note;
+      if (!isRetryOfAcceptedDelegation && reviewer === undefined) {
         const elsewhere = yield* placeElsewhere(callerScope, scope, parent, input, resolved);
-        if (elsewhere !== undefined) return elsewhere;
+        if (typeof elsewhere === "string") placement = elsewhere;
+        else if (elsewhere !== undefined) return elsewhere;
       }
       if (Result.isFailure(resolved)) return yield* resolved.failure;
       const target = resolved.success;
@@ -3620,7 +3600,7 @@ const make = Effect.gen(function* () {
             : restore(readTask(scope, taskId, false, true));
         }),
       );
-      return reviewer === undefined ? started : { ...started, placement: reviewer.note };
+      return placement === undefined ? started : { ...started, placement };
     }),
     taskStatus: Effect.fn("OrchestratorMcpService.taskStatus")(function* (callerScope, taskId) {
       const scope = yield* requireThreadScope(callerScope, "task_status");

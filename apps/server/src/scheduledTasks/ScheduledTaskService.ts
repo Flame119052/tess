@@ -48,6 +48,7 @@ import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 
+import { ProviderStartCheck } from "../provider/ProviderStartCheck.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as Metrics from "../observability/Metrics.ts";
@@ -475,6 +476,7 @@ export const layer = Layer.effect(
   ScheduledTaskService,
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
+    const startCheck = yield* ProviderStartCheck;
     const random = yield* SecureRandom.SecureRandom;
     const digest = yield* Digest.Digest;
     const mac = yield* Mac.Mac;
@@ -1203,7 +1205,14 @@ export const layer = Layer.effect(
         const result =
           active.threadId === null
             ? yield* Effect.exit(
-                resolveWorkspaceStrategy(active.projectId, active.workspaceStrategy).pipe(
+                // A thread on a signed-out or used-up provider would only fail once it runs.
+                startCheck.refusal(active.modelSelection).pipe(
+                  Effect.flatMap((refusal) =>
+                    refusal === undefined ? Effect.void : Effect.fail(refusal),
+                  ),
+                  Effect.andThen(
+                    resolveWorkspaceStrategy(active.projectId, active.workspaceStrategy),
+                  ),
                   Effect.flatMap((workspaceStrategy) =>
                     threadLaunch.launch({
                       commandId,

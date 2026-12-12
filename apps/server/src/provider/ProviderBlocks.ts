@@ -130,26 +130,32 @@ export interface ProviderBlocksService {
     model: string,
     now: number,
   ) => ProviderBlock | undefined;
+  readonly observe: (event: OrchestrationV2DomainEvent, now: number) => void;
 }
 
 /** Without the live layer nothing is blocked, which is what tests and the CLI want. */
 export class ProviderBlocks extends Context.Reference<ProviderBlocksService>(
   "t3/provider/ProviderBlocks",
-  { defaultValue: () => ({ find: () => undefined }) },
+  { defaultValue: () => ({ find: () => undefined, observe: () => undefined }) },
 ) {}
 
-export const layer = Layer.effect(
-  ProviderBlocks,
+/** The one ledger every start check reads; `layerLearning` feeds it. */
+export const layer = Layer.sync(ProviderBlocks, () => {
+  const ledger = new ProviderBlockLedger();
+  return {
+    find: (instanceId, model, now) => ledger.find(instanceId, model, now),
+    observe: (event, now) => ledger.observe(event, now),
+  } satisfies ProviderBlocksService;
+});
+
+export const layerLearning = Layer.effectDiscard(
   Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;
-    const ledger = new ProviderBlockLedger();
+    const blocks = yield* ProviderBlocks;
     yield* forkParked(
       Stream.runForEach(orchestrator.streamDomainEvents, (event) =>
-        Effect.map(Clock.currentTimeMillis, (now) => ledger.observe(event, now)),
+        Effect.map(Clock.currentTimeMillis, (now) => blocks.observe(event, now)),
       ),
     );
-    return {
-      find: (instanceId, model, now) => ledger.find(instanceId, model, now),
-    } satisfies ProviderBlocksService;
   }),
 );

@@ -5,6 +5,7 @@ import {
   type PlacementMachine,
   placeHelper,
   placementNote,
+  placementMachine,
   unreachableMachine,
 } from "./helperPlacement.ts";
 
@@ -44,6 +45,29 @@ const machine = (overrides: Partial<PlacementMachine>): PlacementMachine => ({
 const opus = [{ driverKind: "claudeAgent", model: "claude-opus" }];
 
 describe("placeHelper", () => {
+  it("uses an idle peer before an elevated machine and keeps named work pinned", () => {
+    const machines = [
+      machine({ load: "elevated" }),
+      machine({ environmentId: dell, label: "Dell" }),
+    ];
+    expect(placeHelper({ named: undefined, choices: opus, machines })).toMatchObject({
+      machine: { label: "Dell" },
+    });
+    expect(
+      placeHelper({
+        named: null,
+        choices: opus,
+        machines: [machine({ load: "severe" }), machines[1]!],
+      }),
+    ).toMatchObject({ machine: { label: "Mac" }, queued: true });
+  });
+
+  it("requires a named request for an older peer with unknown capacity", () => {
+    const machines = [placementMachine(dell, "Dell", { providers: [claude()] })];
+    expect(placeHelper({ named: undefined, choices: opus, machines }).type).toBe("refuse");
+    expect(placeHelper({ named: dell, choices: opus, machines }).type).toBe("start");
+  });
+
   it("starts here when this machine takes helpers and has room", () => {
     const placed = placeHelper({
       named: undefined,

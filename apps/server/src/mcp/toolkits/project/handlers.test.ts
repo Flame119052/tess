@@ -587,7 +587,7 @@ it.effect("a launch that starts work refuses a signed-out or used-up provider", 
         const { projectId, modelSelection } = harness;
         const dependencies = Layer.merge(
           harness.dependencies,
-          Layer.succeed(ProviderBlocks, { find: () => learned }),
+          Layer.succeed(ProviderBlocks, { observe: () => undefined, find: () => learned }),
         );
         const toolkit = yield* ProjectToolkit.pipe(
           Effect.provide(

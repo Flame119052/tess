@@ -26,6 +26,7 @@ import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
 
+import { ProviderStartCheck } from "../provider/ProviderStartCheck.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
@@ -268,7 +269,7 @@ it.effect(
     }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 
-const restartAfterInterruptedOnceRun = (accepted: boolean) =>
+const restartAfterInterruptedOnceRun = (accepted: boolean, refusal?: string) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const runAt = "2026-09-09T12:00:00.000Z";
@@ -303,6 +304,7 @@ const restartAfterInterruptedOnceRun = (accepted: boolean) =>
             ScheduledTaskService.layer,
             Layer.mergeAll(
               ManagedPolicy.layerTest(),
+              Layer.succeed(ProviderStartCheck, { refusal: () => Effect.succeed(refusal) }),
               Layer.mock(ThreadLaunchService.ThreadLaunchService)({
                 launch: (input) =>
                   Ref.update(launches, (all) => [...all, input.initialMessage?.text ?? ""]).pipe(
@@ -330,9 +332,19 @@ const restartAfterInterruptedOnceRun = (accepted: boolean) =>
     const [row] = yield* sql<{
       last_run_status: string;
       next_run_at: string | null;
-    }>`SELECT last_run_status, next_run_at FROM scheduled_tasks WHERE task_id = 'once-interrupted'`;
+      last_run_error: string | null;
+    }>`SELECT last_run_status, next_run_at, last_run_error FROM scheduled_tasks WHERE task_id = 'once-interrupted'`;
     return { launches: yield* Ref.get(launches), row };
   }).pipe(Effect.provide(SqlitePersistence.layerMemory));
+
+it.effect("a scheduled launch records a provider refusal without starting a thread", () =>
+  Effect.gen(function* () {
+    const { launches, row } = yield* restartAfterInterruptedOnceRun(false, "Sign in again.");
+    assert.deepEqual(launches, []);
+    assert.equal(row?.last_run_status, "failed");
+    assert.equal(row?.last_run_error, "Sign in again.");
+  }),
+);
 
 it.effect("a one-time run a restart interrupted before dispatch still sends its prompt", () =>
   Effect.gen(function* () {

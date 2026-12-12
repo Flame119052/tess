@@ -22,12 +22,13 @@ export function modelFamily(model: string): string | null {
 }
 
 /**
- * Models a reviewer may run on: every model of another family than the author's that some
+ * Models a reviewer may run on: a different provider and family from the author's that some
  * machine offers, the user's favorites first. A model whose family is unknown never reviews, and
  * an author of unknown family gets none, since either may share the other's family.
  */
 export function reviewerChoices(
   authorModel: string,
+  authorDriver: string,
   machines: ReadonlyArray<PlacementMachine>,
 ): ReadonlyArray<PlacementChoice> {
   const author = modelFamily(authorModel);
@@ -37,7 +38,12 @@ export function reviewerChoices(
   const seen = new Set<string>();
   for (const machine of machines) {
     for (const provider of machine.providers) {
-      if (!provider.canRunChildTask) continue;
+      if (
+        provider.driverKind === authorDriver ||
+        !provider.canRunCrossProviderChildTask ||
+        !provider.canRunChildTask
+      )
+        continue;
       for (const model of provider.models) {
         const family = modelFamily(model.id);
         if (family === null || family === author) continue;

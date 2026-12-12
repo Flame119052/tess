@@ -211,6 +211,7 @@ import * as ProviderInstanceRegistry from "./provider/ProviderInstanceRegistry.t
 import * as ProviderAdapterRegistry from "./orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ProviderBlocks from "./provider/ProviderBlocks.ts";
 import * as RunningHelpers from "./loadGuard/RunningHelpers.ts";
+import * as ProviderStartCheck from "./provider/ProviderStartCheck.ts";
 import * as ProviderRegistry from "./provider/ProviderRegistry.ts";
 import * as ProviderUsageLimitsIngestion from "./provider/ProviderUsageLimitsIngestion.ts";
 import * as UsageLimitSources from "./usage/UsageLimitSources.ts";
@@ -649,6 +650,7 @@ const layerTaskFolders = TaskFolders.layer.pipe(
 
 const layerOrchestrationV2Runtime = RuntimeLayer.layerProduction.pipe(
   Layer.provide(layerLoadGuard),
+  Layer.provide(ProviderStartCheck.layer.pipe(Layer.provide(ProviderBlocks.layer))),
   Layer.provide(
     WorkflowForge.layer.pipe(
       Layer.provide(layerIssueService),
@@ -785,7 +787,7 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   ).pipe(Layer.provide(OrchestrationMilestones.layer), Layer.provide(ProjectionStoreV2.layer)),
   ProviderUsageLimitsIngestion.layer,
   // One ledger: the helper start checks read what the failed-turn watcher learned.
-  ProviderBlocks.layer,
+  ProviderBlocks.layerLearning.pipe(Layer.provideMerge(ProviderBlocks.layer)),
   layerProviderInstallationRefresh,
   ProviderInstallation.layer,
   ReplayMarkers.layer,

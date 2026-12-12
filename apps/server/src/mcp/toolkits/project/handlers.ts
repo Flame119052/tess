@@ -33,6 +33,7 @@ import * as Repositories from "../../../sourceControl/SourceControlRepositorySer
 import * as GitVcsDriver from "../../../vcs/GitVcsDriver.ts";
 import * as ServerSettings from "../../../serverSettings.ts";
 import { ProviderBlocks } from "../../../provider/ProviderBlocks.ts";
+import { helperStartRefusal } from "../../../provider/ProviderStartCheck.ts";
 import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import * as DateTime from "effect/DateTime";
 import { resolveNewThreadModelSelection } from "@t3tools/shared/usageLimits";
@@ -483,7 +484,7 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
                 const nowMs = DateTime.toEpochMillis(now);
                 return provider === undefined
                   ? undefined
-                  : OrchestrationMcp.helperStartRefusal(
+                  : helperStartRefusal(
                       provider,
                       modelSelection.model,
                       nowMs,

@@ -833,7 +833,16 @@ const makeLaptop = (
       Layer.provide(NodeCrypto.layer),
       Layer.provideMerge(layerThreads),
       Layer.provide(
-        Layer.mock(ProviderRegistry.ProviderRegistry)({ getProviders: Effect.succeed([]) }),
+        Layer.mock(ProviderRegistry.ProviderRegistry)({
+          getProviders: Effect.succeed([
+            {
+              ...boxClaude,
+              instanceId,
+              driver,
+              models: [{ slug: "gpt-5.4", name: "GPT", isCustom: false, capabilities: null }],
+            },
+          ]),
+        }),
       ),
       Layer.provide(Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({})),
       Layer.provide(Layer.mock(ScheduledTaskService.ScheduledTaskService)({})),
@@ -1572,6 +1581,10 @@ it.effect("a task's result is its own run's whole last reply, not a later run's"
       });
       expect(result.isError, JSON.stringify(result.content)).toBe(false);
       const { taskId } = result.structuredContent as { taskId: NodeId };
+      expect((yield* Ref.get(thread.launchedWith))?.modelSelection).toMatchObject({
+        instanceId: boxClaude.instanceId,
+        model: "claude-sonnet-4-6",
+      });
       // The role reaches the thread there, as it does a child here.
       expect(yield* Ref.get(thread.message)).toBe(
         "Act as the review sub-agent for this task.\n\nReview the diff.",

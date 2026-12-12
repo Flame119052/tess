@@ -51,9 +51,9 @@ export interface LoadGuardRequest {
   readonly threadId: ThreadId;
   readonly runId: RunId;
   readonly effectId?: string;
-  /** Work that must not wait, such as a continuation or a delegated result for a waiting parent. Read only when the run would wait. */
+  /** Work that must not wait, such as a continuation or a delegated result for a waiting parent. */
   readonly exempt?: Effect.Effect<boolean>;
-  /** Where this run came from, read only when the run would wait; a user's own turn is never held. */
+  /** The helper limit and the load policy both use the run's origin. */
   readonly origin?: Effect.Effect<LoadGuardRunOrigin>;
   /**
    * Worktree preparation before the turn starts: it waits its turn but does not spend the

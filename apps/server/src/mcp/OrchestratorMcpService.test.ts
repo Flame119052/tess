@@ -3446,6 +3446,7 @@ describe("OrchestratorMcpService provider resolution", () => {
         Layer.mock(RemoteDelegation.RemoteDelegation)({ linkedMachines: () => Effect.succeed([]) }),
         Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
         Layer.succeed(ProviderBlocks, {
+          observe: () => undefined,
           find: (instanceId, model) =>
             scenario.window === "learned" && instanceId === codexInstanceId && model === "gpt-5.4"
               ? {
@@ -3488,9 +3489,11 @@ describe("OrchestratorMcpService provider resolution", () => {
   );
 
   it.effect.each([
+    { name: "has no eligible peers", here: "whenAsked", quota: false, offline: true },
+    { name: "needs an isolated checkout", here: "whenAsked", quota: false, isolated: true },
     { name: "takes helpers only when asked", here: "whenAsked", quota: false },
     { name: "is out of quota for the model", here: "always", quota: true },
-  ] as const)("sends a helper to a linked machine when this one $name", (scenario) =>
+  ] as const)("keeps a helper off this machine when it $name", (scenario) =>
     Effect.gen(function* () {
       const delegated: Array<unknown> = [];
       const dispatched = yield* Ref.make(0);
@@ -3556,27 +3559,31 @@ describe("OrchestratorMcpService provider resolution", () => {
         Layer.mock(SecretRequests.SecretRequests)({}),
         Layer.mock(RemoteDelegation.RemoteDelegation)({
           linkedMachines: () =>
-            Effect.succeed([
-              {
-                environmentId: dell,
-                label: "Dell",
-                helpersHere: "always",
-                runningHelpers: 1,
-                maxHelpers: 4,
-                load: "calm",
-                providers: [
-                  {
-                    providerInstanceId: ProviderInstanceId.make("codex-dell"),
-                    driverKind: ProviderDriverKind.make("codex"),
-                    displayName: "Codex",
-                    models: [{ id: "gpt-5.4" }],
-                    canRunChildTask: true,
-                    canRunCrossProviderChildTask: true,
-                    constraints: [],
-                  },
-                ],
-              },
-            ]),
+            Effect.succeed(
+              "offline" in scenario
+                ? []
+                : [
+                    {
+                      environmentId: dell,
+                      label: "Dell",
+                      helpersHere: "always",
+                      runningHelpers: 1,
+                      maxHelpers: 4,
+                      load: "calm",
+                      providers: [
+                        {
+                          providerInstanceId: ProviderInstanceId.make("codex-dell"),
+                          driverKind: ProviderDriverKind.make("codex"),
+                          displayName: "Codex",
+                          models: [{ id: "gpt-5.4" }],
+                          canRunChildTask: true,
+                          canRunCrossProviderChildTask: true,
+                          constraints: [],
+                        },
+                      ],
+                    },
+                  ],
+            ),
           delegate: (_scope, input) => {
             delegated.push(input.target);
             return Effect.succeed({ taskId });
@@ -3587,6 +3594,19 @@ describe("OrchestratorMcpService provider resolution", () => {
       );
       yield* Effect.gen(function* () {
         const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        if ("offline" in scenario || "isolated" in scenario) {
+          const refusal = yield* service
+            .delegateTask(scope, {
+              task: "Review the change.",
+              mode: "async",
+              ...("isolated" in scenario ? { isolation: "worktree" as const } : {}),
+            })
+            .pipe(Effect.flip);
+          assert.equal(refusal.code, "provider_unavailable");
+          assert.equal(yield* Ref.get(dispatched), 0);
+          assert.deepEqual(delegated, []);
+          return;
+        }
         const result = yield* service.delegateTask(scope, {
           task: "Review the change.",
           mode: "async",
