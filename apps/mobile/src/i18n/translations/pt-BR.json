@@ -5459,11 +5459,13 @@
   "dcfb78b72269e855": ["Continuou por ", ["duration"]],
   "01d648b9b0fedad7": "Continuou",
   "5ede12d8455e7071": "Trabalho anterior",
+  "ee4d104c54e60bd3": "Agentes",
   "01a5a4203bb508e0": ["Executando ", ["program"]],
   "d0afd5296ea5b685": [["program"], " falhou"],
   "fa8fc2599c4baea4": [["program"], " recusado"],
   "9381c8db61c7b0d4": [["program"], " interrompido"],
   "2916e741be39d31d": ["Executou ", ["program"]],
+  "eaf3beb8101eccd9": "Nenhuma opção selecionada",
   "49b406b255637447": "Pré-visualização limitada a arquivos com menos de 50 MB.",
   "ad271893f311ae30": "Este arquivo compactado contém mais de 2.048 entradas.",
   "81cddad25a0e45f4": "Um caminho do arquivo compactado é longo demais para pré-visualizar.",
@@ -7638,7 +7640,6 @@
   "6c6f3fe0e66aed59": "Uso",
   "abd95723403df0ca": ["Nova thread em ", ["project"]],
   "8253bf01dd74b3f5": "Ir para arquivo",
-  "ee4d104c54e60bd3": "Agentes",
   "b0fa7077d63b1b71": "Abrir terminal",
   "e5303c69b96c06dc": "Revisar alterações",
   "d06b4f34bb41ab30": "Copiar link do PR ou thread",
@@ -9578,6 +9579,9 @@
   "e36ec1053d6d6d48": "Direcionar",
   "4f45df35356752d3": "Sua mensagem chega ao agente imediatamente, mudando o que ele está fazendo.",
   "c6b68b5251170cac": "Enquanto o agente está em execução",
+  "509a461bc24d0107": "Anexos",
+  "291741e84bb0c0fd": "Redimensionar imagens anexadas",
+  "602d54948e55dfc7": "Redimensiona imagens anexadas para no máximo 2000px no lado maior. Desative para manter as dimensões originais até 10 MB; alguns provedores rejeitam imagens grandes em threads longas.",
   "5963543c7c6a2c47": "Resposta tátil",
   "b5db608b982cf547": "Resposta tátil ao transmitir",
   "83b0225b2d79b155": "Vibrar enquanto as respostas chegam.",
@@ -10036,6 +10040,7 @@
   "bc80ec6e30170e5f": "Transcrição no dispositivo",
   "b4239818d2052662": "Indisponível neste dispositivo",
   "5d91deb6e6c5cb88": "Pronto",
+  "3d73d849ff490318": "Ativar ditado",
   "f524249a7d244eac": "Transcrever em",
   "b9ae8ebd3b9b0fa2": "O áudio fica neste dispositivo e é transcrito aqui.",
   "c632156df451dfc8": "Ambiente selecionado anteriormente",
@@ -10392,6 +10397,13 @@
   "b20b211e83d282ce": "fila",
   "70e10e8240b25752": "direcionar",
   "29af836a9813fd87": "enquanto o agente está em execução",
+  "4daec1de835dc173": "anexos",
+  "5af6e43fb2e80520": "redimensionar imagens anexadas",
+  "5875fe560386f2e8": "redimensionamento de imagem",
+  "dc0b6c3b3e9d9c2c": "reduzir",
+  "b871ee0fa3883270": "2000px",
+  "ff76abc4460e9be7": "resolução total",
+  "d54b1c23533a3a4c": "tamanho original",
   "d10ff70f121a7296": "resposta tátil",
   "b81bb062c27f461b": "resposta tátil ao transmitir",
   "a1c25237e923958d": "vibração",
@@ -10968,37 +10980,19 @@
       }
     ]
   ],
+  "a42873ec14e92426": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " pergunta"],
+        "other": [["count"], " perguntas"]
+      }
+    ]
+  ],
   "14e81fc5c0d311d9": "Recolher entrada do usuário",
   "3e6dabf84db3ba18": "Enviar respostas",
   "fab1b6c87b210073": "Dispensar sem responder",
-  "4a498d0b15b91d52": "Resposta do usuário necessária",
-  "c13b0dcd28ab3056": {
-    "t": "Plural",
-    "i": 1,
-    "d": {
-      "b": {
-        "one": {
-          "t": "C2",
-          "i": 2,
-          "c": [
-            {
-              "i": 3,
-              "v": "v"
-            },
-            " pergunta"
-          ]
-        },
-        "other": [
-          {
-            "i": 2,
-            "v": "v"
-          },
-          " perguntas"
-        ]
-      },
-      "t": "p"
-    }
-  },
   "d6b5637818cf8693": "Selecione todas as opções aplicáveis",
   "545e67cafc32dc6b": "Esta conexão não pode enviar respostas.",
   "870b48c4ace8376f": ["Clone de ", ["name"], " cancelado"],
@@ -11027,13 +11021,6 @@
   ],
   "5de8bd442d1af980": "Trabalho",
   "43d4ed1d0f0b2b36": "Abrir thread pai",
-  "438a7cae358e3219": [
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " · Roda por conta própria"
-  ],
   "3c7d6219554ab7dc": "Anexos demais.",
   "ae12c2b2be63ee1b": "Ou digite uma resposta personalizada",
   "68cefbce5ffdea09": ["Abrir ", ["host"]],
@@ -11168,6 +11155,18 @@
   "1e4799a24780496c": "Copiar link do prompt",
   "c8b554791f39f200": [["title"], " ", ["before"], " → ", ["after"], " tokens"],
   "a2195e7a986c1341": "Pendente",
+  "63765670d612e2c0": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " agente ativo"],
+        "other": [["count"], " agentes ativos"]
+      }
+    ]
+  ],
+  "fb9c21fffbf9a7a4": ["Abrir agentes, ", ["agents"]],
+  "da53e8b2e6b0f117": "Abre os subagentes deste turno",
   "c2cd1abeed1da46d": "Compactação do contexto",
   "e68b154321b2d322": "Enviado pelo Tess",
   "c37f986818531665": "Editar mensagem pendente",
@@ -11434,7 +11433,6 @@
   "5d10a3131a8d5949": "Automação",
   "9df6e76c54408bf3": "Retomar fila",
   "4fb2612d7b539d95": "Não foi possível retomar a fila",
-  "509a461bc24d0107": "Anexos",
   "a4a5a4c55a65e00d": ["Ações da mensagem da fila ", ["number"]],
   "30acc752519ca54c": "Enviar agora",
   "d6b87a22ba495d54": "Editar",
@@ -11592,8 +11590,6 @@
   "c09ec4b564598a2f": "Reiniciar",
   "1c536540feb64924": "Atualizar mensagem na fila",
   "3d99040e64e890ed": "Mostra o status completo do Pi",
-  "fb9c21fffbf9a7a4": ["Abrir agentes, ", ["agents"]],
-  "da53e8b2e6b0f117": "Abre os subagentes deste turno",
   "f7868e6f4f77c279": [
     [
       "count",
@@ -11793,7 +11789,6 @@
   "9fcf43f2644e7fe9": "Os provedores compatíveis aprovam ações rotineiras; os outros continuam perguntando.",
   "782f53e41d8cb118": "Acesso total",
   "6420d1b544e25bc0": "Permite comandos e edições sem perguntar.",
-  "e42976095384db57": [["label"], ", ", ["summary"]],
   "ae34c537dfc5679e": "Agente gerenciado pelo provedor",
   "3c857a9759c68dc6": "Gerando novamente…",
   "a63790d180d14271": "Gerar título novamente",

@@ -139,14 +139,20 @@ fi
 MOCK
   cat > "$test_dir/bin/curl" <<'MOCK'
 #!/usr/bin/env bash
+# Reproduce an anonymous API rejection on a shared GitHub runner.
+exit 22
+MOCK
+  cat > "$test_dir/bin/gh" <<'MOCK'
+#!/usr/bin/env bash
 set -eu
-[[ "${!#}" == "https://api.github.com/repos/Flame119052/tess/actions/workflows/fork-release.yml" ]]
+[[ "$*" == "api repos/Flame119052/tess/actions/workflows/fork-release.yml --jq .state" ]]
+[[ "$GH_TOKEN" == fixture ]]
 if [[ "${UNREACHABLE:-}" == true ]]; then exit 22; fi
-printf '{"state":"%s"}\n' "${WORKFLOW_STATE:-active}"
+printf '%s\n' "${WORKFLOW_STATE:-active}"
 MOCK
   export GITHUB_OUTPUT="$test_dir/output"
-  chmod +x "$test_dir/bin/git" "$test_dir/bin/curl"
-  run_publish() { env PATH="$test_dir/bin:$PATH" "$@" bash "$tools/publish.sh"; }
+  chmod +x "$test_dir/bin/git" "$test_dir/bin/curl" "$test_dir/bin/gh"
+  run_publish() { env PATH="$test_dir/bin:$PATH" GH_TOKEN=fixture "$@" bash "$tools/publish.sh"; }
   refuse() {
     if run_publish "$@"; then
       echo "Unsafe publication accepted" >&2

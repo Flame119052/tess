@@ -42,6 +42,8 @@ jobs:
       - name: Check this daily window
         id: window
         if: github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: node scripts/fork/upstream-sync/schedule.mjs
 
       - name: Start the upstream merge
@@ -300,6 +302,8 @@ jobs:
       - name: Fast-forward fork main to the verified candidate
         id: push
         if: needs.verify.result == 'success' && inputs.dry_run != true
+        env:
+          GH_TOKEN: ${{ secrets.SYNC_PUSH_TOKEN || github.token }}
         run: bash scripts/fork/upstream-sync/publish.sh
 
       - name: Ship the verified merge and confirm the Mac update
