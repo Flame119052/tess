@@ -22,11 +22,12 @@ export async function readHistory(path, request = fetch, token = process.env.GH_
   return response.json();
 }
 
-function windowStart(created) {
+const indiaDate = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" });
+
+function syncDay(created) {
   const time = Date.parse(created);
   if (!Number.isFinite(time)) throw new Error("Invalid sync run timestamp.");
-  // Group delayed runs across midnight with the previous 04:00 UTC window.
-  return Math.floor((time - 4 * 3_600_000) / 86_400_000);
+  return indiaDate.format(time);
 }
 
 export async function scheduledAttempt(runId, get = readHistory) {
@@ -34,37 +35,16 @@ export async function scheduledAttempt(runId, get = readHistory) {
   const current = runs.find((run) => String(run.id) === runId);
   if (!current || current.run_number == null)
     throw new Error("Scheduled run missing from history.");
-  const window = windowStart(current.created_at);
-  for (const run of runs) {
-    if (run.run_number >= current.run_number || windowStart(run.created_at) !== window) continue;
-    if (run.conclusion === "skipped") continue;
-    if (run.conclusion === "success")
-      return { skip: true, reason: `Run ${run.id} already succeeded.` };
-    if (run.status !== "completed") return { skip: true, reason: `Run ${run.id} is still active.` };
-    // A failed or cancelled run may already have spent its inference budget.
-    const { jobs, total_count: total } = await get(`/runs/${run.id}/jobs?filter=all&per_page=100`);
-    if (jobs.length !== total || jobs.some((job) => !Array.isArray(job.steps))) {
-      throw new Error(`Incomplete job history for run ${run.id}.`);
-    }
-    if (
-      jobs.some((job) =>
-        job.steps.some(
-          (step) => step.name === "Resolve conflicts" && step.conclusion !== "skipped",
-        ),
-      )
-    ) {
-      return {
-        skip: true,
-        blocked: true,
-        reason: `Run ${run.id} reached conflict resolution. Inspect it before a manual retry.`,
-      };
-    }
-  }
-  return {
-    skip: false,
-    reason:
-      "No earlier success or conflict resolution in this window. Checking all pending upstream changes.",
-  };
+  const today = syncDay(current.created_at);
+  const earlier = runs.find(
+    (run) =>
+      run.run_number < current.run_number &&
+      run.conclusion !== "skipped" &&
+      syncDay(run.created_at) === today,
+  );
+  return earlier
+    ? { skip: true, reason: `Run ${earlier.id} already used today's scheduled attempt.` }
+    : { skip: false, reason: "Checking all pending upstream changes." };
 }
 
 if (process.argv[1] && import.meta.url === NodeURL.pathToFileURL(process.argv[1]).href) {
@@ -78,10 +58,6 @@ if (process.argv[1] && import.meta.url === NodeURL.pathToFileURL(process.argv[1]
       const decision = await scheduledAttempt(process.env.GITHUB_RUN_ID);
       NodeFS.appendFileSync(process.env.GITHUB_OUTPUT, `skip=${decision.skip}\n`);
       NodeFS.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${decision.reason}\n`);
-      if (decision.blocked) {
-        NodeFS.appendFileSync(process.env.GITHUB_OUTPUT, "blocked=true\n");
-        process.exitCode = 1;
-      }
       break;
     } catch (error) {
       if (attempt === 3) throw error;
