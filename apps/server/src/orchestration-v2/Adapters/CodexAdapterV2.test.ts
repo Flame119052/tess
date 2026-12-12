@@ -192,6 +192,66 @@ describe("CodexAdapterV2 runtime policy", () => {
       }),
   );
 
+  it.effect("sends Persistent only when the selected model advertises it", () =>
+    Effect.gen(function* () {
+      const models: ReadonlyArray<ServerProviderModel> = ["supports", "standard", "no-effort"].map(
+        (slug) => ({
+          slug,
+          name: slug,
+          isCustom: false,
+          capabilities: {
+            optionDescriptors:
+              slug === "no-effort"
+                ? []
+                : [
+                    {
+                      id: "reasoningEffort",
+                      type: "select",
+                      label: "Reasoning",
+                      options: [
+                        { id: "low", label: "Low", isDefault: true },
+                        ...(slug === "supports" ? [{ id: "persistent", label: "Persistent" }] : []),
+                      ],
+                      currentValue: "low",
+                    },
+                  ],
+          },
+        }),
+      );
+      for (const [model, requested, expected] of [
+        ["supports", "persistent", "persistent"],
+        ["supports", undefined, "low"],
+        ["standard", "persistent", "low"],
+        ["standard", "retired", "low"],
+        ["no-effort", "persistent", undefined],
+        ["unknown", "persistent", undefined],
+        ["unknown", "high", "high"],
+      ] as const) {
+        const params = yield* CodexAdapterV2.buildCodexTurnStartParams({
+          nativeThreadId: "native-harness-options",
+          codexInput: [{ type: "text", text: "test" }],
+          runtimePolicy: {
+            runtimeMode: "approval-required",
+            interactionMode: "default",
+            cwd: null,
+          },
+          models,
+          modelSelection: {
+            instanceId: ProviderInstanceId.make("codex"),
+            model,
+            options: [
+              ...(requested ? [{ id: "reasoningEffort", value: requested }] : []),
+              { id: "serviceTier", value: "retired" },
+            ],
+          },
+        });
+        assert.equal(params.effort, expected, model);
+        assert.equal(params.collaborationMode?.settings.reasoning_effort, expected, model);
+        if (model !== "unknown") assert.isUndefined(params.serviceTier);
+      }
+    }),
+  );
+
   it.effect("derives concrete Codex turn policies from every T3 runtime mode", () =>
     Effect.gen(function* () {
       const build = (

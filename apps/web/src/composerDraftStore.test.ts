@@ -1484,6 +1484,39 @@ describe("composerDraftStore per-model sticky options", () => {
     resetComposerDraftStore();
   });
 
+  it("reopens a saved harness choice and clears only the reset instance and model", () => {
+    const store = useComposerDraftStore.getState();
+    const other = ProviderInstanceId.make("codex-second");
+    const persistent = toSelections({ reasoningEffort: "persistent" });
+    const pick = { instanceId: CODEX_INSTANCE, model: "astra", persistSticky: true };
+    const reload = () =>
+      useComposerDraftStore.persist.getOptions().merge!(
+        JSON.parse(
+          JSON.stringify(partializeComposerDraftStoreState(useComposerDraftStore.getState())),
+        ),
+        useComposerDraftStore.getInitialState(),
+      );
+    store.setProviderModelOptions(threadRef, CODEX_DRIVER, persistent, pick);
+    store.setProviderModelOptions(threadRef, CODEX_DRIVER, persistent, {
+      ...pick,
+      instanceId: other,
+    });
+    store.setProviderModelOptions(
+      threadRef,
+      CODEX_DRIVER,
+      toSelections({ reasoningEffort: "low" }),
+      { ...pick, model: "standard" },
+    );
+    expect(reload().stickyOptionsByModelByProvider[CODEX_INSTANCE]?.astra).toEqual(persistent);
+    store.setProviderModelOptions(threadRef, CODEX_DRIVER, undefined, pick);
+    const restored = reload();
+    expect(restored.stickyOptionsByModelByProvider[CODEX_INSTANCE]).toEqual({
+      standard: toSelections({ reasoningEffort: "low" }),
+    });
+    expect(restored.stickyOptionsByModelByProvider[other]?.astra).toEqual(persistent);
+    expect(restored.stickyModelSelectionByProvider[CODEX_INSTANCE]?.options).toBeUndefined();
+  });
+
   it("remembers sticky options per model and restores them on model switch", () => {
     const store = useComposerDraftStore.getState();
 

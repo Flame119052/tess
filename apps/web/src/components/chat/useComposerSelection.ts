@@ -1,3 +1,4 @@
+import { buildExplicitProviderOptionSelectionsFromDescriptors } from "@t3tools/shared/model";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import type { UnifiedSettings } from "@t3tools/contracts";
 import { useMessages } from "gt-react";
@@ -205,7 +206,7 @@ export function useComposerSelection(input: ComposerSelectionInput) {
       useComposerDraftStore.getState().stickyOptionsByModelByProvider[instanceId]?.[resolvedModel];
     const threadSelection = activeThread.modelSelection;
     // This pick replaces the stored options, so the thread's own model carries them over.
-    const pickOptions =
+    const savedOptions =
       rememberedOptions !== undefined && rememberedOptions.length > 0
         ? rememberedOptions
         : threadSelection.instanceId === instanceId &&
@@ -217,6 +218,10 @@ export function useComposerSelection(input: ComposerSelectionInput) {
             )
           ? threadSelection.options
           : undefined;
+    const caps = entry?.models.find(({ slug }) => slug === resolvedModel)?.capabilities;
+    const pickOptions = caps
+      ? buildExplicitProviderOptionSelectionsFromDescriptors(caps.optionDescriptors, savedOptions)
+      : savedOptions;
     const nextModelSelection: ModelSelection =
       pickOptions !== undefined && pickOptions.length > 0
         ? { instanceId, model: resolvedModel, options: [...pickOptions] }

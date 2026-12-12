@@ -1,6 +1,7 @@
 import {
   getPromptControlledTraits,
   getTraitSelectChange,
+  resetProviderOptions,
 } from "@t3tools/client-runtime/model-traits";
 import { T, useGT, useLocale, useMessages, plural, part } from "gt-react-native";
 import * as Dialog from "../../components/ui/Dialog";
@@ -69,6 +70,7 @@ import { useReduceMotionEnabled } from "../../lib/appState";
 import {
   buildModelOptions,
   groupByProvider,
+  normalizeSelectionOptions,
   serverConfigForCwd,
   type ModelOption,
   type ProviderGroup,
@@ -312,7 +314,9 @@ type ThreadSettingsSessionProps = {
 };
 
 /** The composer draft the sheet edits: the thread's own, or a queued message being edited. */
-export type ExistingThreadSettingsRouteParams = {
+type ThreadSettingsPage = { readonly initialPage?: "harness" | undefined };
+
+export type ExistingThreadSettingsRouteParams = ThreadSettingsPage & {
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
   readonly draftKey: string;
@@ -343,6 +347,7 @@ type ThreadSettingsSessionValue = {
   readonly providerFilter: string | null;
   readonly searchQuery: string;
   readonly showLegacy: boolean;
+  readonly resetOptions: () => void;
   readonly applyOptionChange: (id: string, value: string | boolean) => void;
   readonly commitPendingModel: () => boolean;
   readonly isApplied: (option: ModelOption) => boolean;
@@ -607,12 +612,44 @@ function ThreadSettingsSessionProvider(
     return true;
   };
 
+  const displayedModelSelection = pendingModel?.selection ?? props.selectedModel;
+  const reportedModelSelection = pendingModel ? null : (props.reportedModelSelection ?? null);
+  const updateOptions = (next: ReadonlyArray<ProviderOptionSelection>) => {
+    if (pendingModel) {
+      setPendingModel({
+        ...pendingModel,
+        selection: { ...pendingModel.selection, options: next },
+      });
+    } else {
+      props.onUpdateOptionSelections(next);
+    }
+  };
+
+  const resetOptions = () => {
+    if (promptTraits.ultrathinkPromptControlled && !promptTraits.ultrathinkInBodyText) {
+      const prompt = displayedPrompt.replace(/^Ultrathink:\s*/i, "");
+      if (pendingModel) setStagedPrompt({ source: props.prompt, prompt });
+      else props.onPromptChange(prompt);
+    }
+    updateOptions(
+      resetProviderOptions(
+        (pendingModel ?? appliedModel)?.capabilities,
+        displayedModelSelection,
+        reportedModelSelection,
+      ) ?? [],
+    );
+  };
+
   const applyOptionChange = (id: string, value: string | boolean) => {
     const descriptor = displayedDescriptors.find((entry) => entry.id === id);
     const change =
       descriptor?.type === "select" && typeof value === "string"
         ? getTraitSelectChange(
-            { ...promptTraits, descriptors: displayedDescriptors },
+            {
+              ...promptTraits,
+              descriptors: displayedDescriptors,
+              modelOptions: displayedModelSelection?.options,
+            },
             descriptor,
             displayedPrompt,
             value,
@@ -630,18 +667,15 @@ function ThreadSettingsSessionProvider(
     }
     const next = change
       ? (change.modelOptions ?? [])
-      : applyProviderOptionSelection(displayedDescriptors, { id, value });
+      : applyProviderOptionSelection(
+          displayedDescriptors,
+          { id, value },
+          displayedModelSelection?.options,
+        );
     if (!next) {
       return;
     }
-    if (pendingModel) {
-      setPendingModel({
-        ...pendingModel,
-        selection: { ...pendingModel.selection, options: next },
-      });
-    } else {
-      props.onUpdateOptionSelections(next);
-    }
+    updateOptions(next);
   };
 
   const toggleProvider = (providerKey: string) => {
@@ -689,8 +723,9 @@ function ThreadSettingsSessionProvider(
     onUpdateRuntimeMode: props.onUpdateRuntimeMode,
     displayedDescriptors,
     promptTraits,
-    displayedModelSelection: pendingModel?.selection ?? props.selectedModel,
-    reportedModelSelection: pendingModel ? null : (props.reportedModelSelection ?? null),
+    displayedModelSelection,
+    reportedModelSelection,
+    resetOptions,
     favoriteKeys,
     favoritesLoaded,
     providerExpansionOverrides,
@@ -1129,7 +1164,13 @@ function ThreadSettingsOptionsItem(props: {
             >
               <SwitchRow
                 label={descriptor.label}
-                value={descriptor.currentValue ?? false}
+                value={
+                  getProviderOptionCurrentValue(
+                    descriptor,
+                    session.displayedModelSelection,
+                    session.reportedModelSelection,
+                  ) === true
+                }
                 onValueChange={(value) => session.applyOptionChange(descriptor.id, value)}
               />
             </Animated.View>
@@ -1150,6 +1191,7 @@ function ThreadSettingsOptionsItem(props: {
         </Animated.View>
       </Animated.View>
 
+      {session.displayedDescriptors.length > 0 ? <ResetHarnessOptions /> : null}
       <Text className="px-5 pb-2 pt-7 text-sm font-t3-medium text-foreground-muted">
         {gt({ context: "section heading for the model catalog" })`Catalog`}
       </Text>
@@ -1311,11 +1353,11 @@ function ThreadSettingsMainContent(props: {
   );
 }
 
-function ThreadSettingsChoiceContent(props: {
+function ThreadSettingsChoiceRows(props: {
   readonly submenu: ThreadSettingsSubmenuPage;
-  readonly onSelected: () => void;
+  readonly compact?: boolean;
+  readonly onSelected?: () => void;
 }) {
-  const insets = useSafeAreaInsets();
   const gt = useGT();
   const m = useMessages();
   const session = useThreadSettingsSession();
@@ -1340,7 +1382,7 @@ function ThreadSettingsChoiceContent(props: {
             onPress: () => {
               void Haptics.selectionAsync();
               session.onUpdateRuntimeMode(choice.mode);
-              props.onSelected();
+              props.onSelected?.();
             },
           })),
         }
@@ -1374,16 +1416,35 @@ function ThreadSettingsChoiceContent(props: {
                   return;
                 }
                 session.applyOptionChange(activeDescriptor.id, choice.id);
-                props.onSelected();
+                props.onSelected?.();
               },
             })),
           }
         : null;
 
-  if (!submenuContent) {
-    return <View className="flex-1 bg-sheet" />;
-  }
+  if (!submenuContent) return null;
+  return (
+    <View className="overflow-hidden rounded-2xl bg-grouped-card">
+      {submenuContent.rows.map((row, index) => (
+        <ChoiceRow
+          key={row.id}
+          description={props.compact ? undefined : row.description}
+          isLast={index === submenuContent.rows.length - 1}
+          label={row.label}
+          selected={row.selected}
+          disabled={row.disabled}
+          onPress={row.onPress}
+        />
+      ))}
+    </View>
+  );
+}
 
+function ThreadSettingsChoiceContent(props: {
+  readonly submenu: ThreadSettingsSubmenuPage;
+  readonly onSelected: () => void;
+}) {
+  const insets = useSafeAreaInsets();
   return (
     <ScrollView
       className="flex-1 bg-sheet"
@@ -1396,24 +1457,93 @@ function ThreadSettingsChoiceContent(props: {
       contentInsetAdjustmentBehavior="automatic"
       showsVerticalScrollIndicator={false}
     >
-      <View className="overflow-hidden rounded-2xl bg-grouped-card">
-        {submenuContent.rows.map((row, index) => (
-          <ChoiceRow
-            key={row.id}
-            description={row.description}
-            isLast={index === submenuContent.rows.length - 1}
-            label={row.label}
-            selected={row.selected}
-            disabled={row.disabled}
-            onPress={row.onPress}
-          />
-        ))}
-      </View>
+      <ThreadSettingsChoiceRows {...props} />
     </ScrollView>
   );
 }
 
+function ResetHarnessOptions() {
+  const session = useThreadSettingsSession();
+  return (
+    <Pressable
+      accessibilityRole="button"
+      className="mx-4 mt-3 min-h-11 flex-row items-center justify-center rounded-2xl bg-grouped-card active:bg-subtle"
+      onPress={session.resetOptions}
+    >
+      <Text className="text-sm font-t3-medium text-foreground">
+        <T>Reset to defaults</T>
+      </Text>
+    </Pressable>
+  );
+}
+
+function ThreadHarnessSettingsScreen() {
+  const gt = useGT();
+  const session = useThreadSettingsSession();
+  const presentation = useThreadSettingsPickerPresentation();
+  const insets = useSafeAreaInsets();
+  return (
+    <>
+      <AppBar
+        title={gt`Harness settings`}
+        confirm={{
+          label: gt({ context: "button that closes the sheet" })`Done`,
+          onPress: presentation.onClose,
+        }}
+        hideBottomBorder
+      />
+      <ScreenContent>
+        <ScrollView
+          className="flex-1 bg-sheet"
+          style={READABLE_WIDTH_STYLE}
+          contentInsetAdjustmentBehavior="automatic"
+          contentContainerStyle={{ paddingBottom: insets.bottom + 16 }}
+        >
+          {session.displayedDescriptors.map((descriptor) =>
+            descriptor.type === "select" ? (
+              selectableChoices(descriptor).length > 0 ? (
+                <View key={descriptor.id} className="mx-4 mt-3">
+                  <Text
+                    accessibilityRole="header"
+                    className="px-1 pb-2 text-sm font-t3-medium text-foreground-muted"
+                  >
+                    {descriptor.label}
+                  </Text>
+                  <ThreadSettingsChoiceRows
+                    compact
+                    submenu={{ kind: "descriptor", id: descriptor.id }}
+                  />
+                </View>
+              ) : null
+            ) : (
+              <View
+                key={descriptor.id}
+                className="mx-4 mt-3 overflow-hidden rounded-2xl bg-grouped-card"
+              >
+                <SwitchRow
+                  label={descriptor.label}
+                  isLast
+                  value={
+                    getProviderOptionCurrentValue(
+                      descriptor,
+                      session.displayedModelSelection,
+                      session.reportedModelSelection,
+                    ) === true
+                  }
+                  onValueChange={(value) => session.applyOptionChange(descriptor.id, value)}
+                />
+              </View>
+            ),
+          )}
+          <ResetHarnessOptions />
+        </ScrollView>
+      </ScreenContent>
+    </>
+  );
+}
+
 type ThreadSettingsPickerStackParams = {
+  ThreadSettingsHarness: undefined;
   ThreadSettingsModels: undefined;
   ThreadSettingsChoice: ThreadSettingsSubmenuPage & { readonly title: string };
 };
@@ -1558,7 +1688,9 @@ function ThreadSettingsChoiceScreen() {
   );
 }
 
-function ThreadSettingsPickerNavigator(props: ThreadSettingsPickerPresentation) {
+function ThreadSettingsPickerNavigator(
+  props: ThreadSettingsPickerPresentation & ThreadSettingsPage,
+) {
   const screenOptions = useSheetStackOptions();
   const gt = useGT();
   const presentation = {
@@ -1568,9 +1700,16 @@ function ThreadSettingsPickerNavigator(props: ThreadSettingsPickerPresentation) 
   return (
     <ThreadSettingsPickerPresentationContext.Provider value={presentation}>
       <ThreadSettingsPickerStack.Navigator
-        initialRouteName="ThreadSettingsModels"
+        initialRouteName={
+          props.initialPage === "harness" ? "ThreadSettingsHarness" : "ThreadSettingsModels"
+        }
         screenOptions={screenOptions}
       >
+        <ThreadSettingsPickerStack.Screen
+          name="ThreadSettingsHarness"
+          component={ThreadHarnessSettingsScreen}
+          options={{ headerBackVisible: false, title: gt`Harness settings` }}
+        />
         <ThreadSettingsPickerStack.Screen
           name="ThreadSettingsModels"
           component={ThreadSettingsModelsScreen}
@@ -1587,11 +1726,11 @@ function ThreadSettingsPickerNavigator(props: ThreadSettingsPickerPresentation) 
 }
 
 export function ThreadSettingsPickerScreen(
-  props: ThreadSettingsSessionProps & { readonly onClose: () => void },
+  props: ThreadSettingsSessionProps & ThreadSettingsPage & { readonly onClose: () => void },
 ) {
   return (
     <ThreadSettingsSessionProvider {...props}>
-      <ThreadSettingsPickerNavigator onClose={props.onClose} />
+      <ThreadSettingsPickerNavigator initialPage={props.initialPage} onClose={props.onClose} />
     </ThreadSettingsSessionProvider>
   );
 }
@@ -1649,6 +1788,7 @@ export function ExistingThreadSettingsRouteScreen({
     <ThreadSettingsPickerScreen
       // A pick staged for a queued edit that has since ended must not land on the thread's draft.
       key={draftKey}
+      initialPage={route.params.initialPage}
       environmentId={selectedThread.environmentId}
       projectId={selectedThread.projectId}
       cwd={selectedThreadCwd}
@@ -1660,9 +1800,9 @@ export function ExistingThreadSettingsRouteScreen({
       onPromptChange={(text) => setComposerDraftText(draftKey, text)}
       reportedModelSelection={reportedModelSelection}
       onSelectModel={(option) => {
-        const selection = withStoredThreadModelOptions(
-          option.selection,
-          selectedThread.modelSelection,
+        const selection = normalizeSelectionOptions(
+          withStoredThreadModelOptions(option.selection, selectedThread.modelSelection),
+          option.capabilities,
         );
         rememberModelOptions(selection.instanceId, selection.model, selection.options ?? []);
         updateModelSelection(selection);
@@ -1684,7 +1824,9 @@ export function ExistingThreadSettingsRouteScreen({
 }
 
 /** RNS owns nested sheet dismissal; Reasoning and Runtime remain ordinary pushes. */
-export function NewTaskThreadSettingsRouteScreen() {
+export function NewTaskThreadSettingsRouteScreen({
+  route,
+}: StaticScreenProps<ThreadSettingsPage | undefined>) {
   const flow = useNewTaskFlow();
   const navigation = useNavigation<NativeStackNavigationProp<Record<string, object | undefined>>>();
   const optionDescriptors = resolveProviderOptionDescriptors({
@@ -1694,6 +1836,7 @@ export function NewTaskThreadSettingsRouteScreen() {
 
   return (
     <ThreadSettingsPickerScreen
+      initialPage={route.params?.initialPage}
       environmentId={flow.selectedEnvironmentId}
       projectId={flow.selectedProject?.id ?? null}
       cwd={flow.workspaceCwd}

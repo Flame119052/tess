@@ -83,9 +83,10 @@ it.effect(
           id: "reasoningEffort",
           label: "Reasoning",
           type: "select",
+          role: "reasoning",
           options: [
-            { id: "low", label: "Low", isDefault: true },
-            { id: "high", label: "High" },
+            { id: "low", label: "Low", description: "Fast", isDefault: true },
+            { id: "high", label: "High", description: "Deep" },
           ],
           currentValue: "low",
         },

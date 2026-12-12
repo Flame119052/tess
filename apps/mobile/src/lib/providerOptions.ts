@@ -7,7 +7,8 @@ import type {
   ServerProviderModel,
 } from "@t3tools/contracts";
 import {
-  buildProviderOptionSelectionsFromDescriptors,
+  buildExplicitProviderOptionSelectionsFromDescriptors,
+  changeProviderOption,
   getProviderOptionDescriptors,
   withImplicitFastModeDefault,
 } from "@t3tools/shared/model";
@@ -36,37 +37,18 @@ export function withImplicitFastModeSelection(
   const capabilities = providers
     .find((provider) => provider.instanceId === selection.instanceId)
     ?.models.find((model) => model.slug === selection.model)?.capabilities;
-  const options = capabilities
-    ? withImplicitFastModeDefault(capabilities, selection.options)
-    : selection.options;
+  if (!capabilities) return selection;
+  const options = buildExplicitProviderOptionSelectionsFromDescriptors(
+    capabilities.optionDescriptors,
+    withImplicitFastModeDefault(capabilities, selection.options),
+  );
   return options === selection.options ? selection : { ...selection, options };
 }
 
 export function applyProviderOptionSelection(
   descriptors: ReadonlyArray<ProviderOptionDescriptor>,
   change: ProviderOptionSelection,
+  selections?: ReadonlyArray<ProviderOptionSelection>,
 ): ReadonlyArray<ProviderOptionSelection> | null {
-  const descriptor = descriptors.find((candidate) => candidate.id === change.id);
-  if (!descriptor) {
-    return null;
-  }
-  if (
-    (descriptor.type === "boolean" && typeof change.value !== "boolean") ||
-    (descriptor.type === "select" &&
-      (typeof change.value !== "string" ||
-        !descriptor.options.some((option) => option.id === change.value)))
-  ) {
-    return null;
-  }
-
-  const nextDescriptors = descriptors.map((candidate) =>
-    candidate.id === descriptor.id
-      ? {
-          ...candidate,
-          currentValue: change.value,
-        }
-      : candidate,
-  ) as ReadonlyArray<ProviderOptionDescriptor>;
-
-  return buildProviderOptionSelectionsFromDescriptors(nextDescriptors) ?? [];
+  return changeProviderOption(descriptors, selections, change);
 }

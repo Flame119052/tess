@@ -283,6 +283,17 @@ export function getProviderOptionStatedValue(
 /** The variant choice that sends no variant; distinct from any variant name a provider defines. */
 export const DEFAULT_VARIANT_CHOICE_ID = "t3:default";
 
+function supportsOptionValue(
+  descriptor: ProviderOptionDescriptor,
+  value: string | boolean | undefined,
+): value is string | boolean {
+  return descriptor.type === "boolean"
+    ? typeof value === "boolean"
+    : typeof value === "string" &&
+        descriptor.options.some((option) => option.id === value) &&
+        !descriptor.promptInjectedValues?.includes(value);
+}
+
 export function getProviderOptionCurrentValue(
   descriptor: ProviderOptionDescriptor | null | undefined,
   selection?: ModelSelection | null,
@@ -294,7 +305,8 @@ export function getProviderOptionCurrentValue(
   const hasExplicitOption = selection?.options?.some((option) => option.id === descriptor.id);
   // Reported values are display-only; callers that build dispatch options omit this context.
   const reportedValue = getReportedOptionValue(descriptor.id, selection, reportedSelection);
-  if (reportedValue !== undefined) return reportedValue;
+  if (supportsOptionValue(descriptor, reportedValue)) return reportedValue;
+  if (descriptor.id === "variant" && typeof reportedValue === "string") return reportedValue;
   // Without an explicit variant none is sent, which is exactly the catalog's Default choice.
   if (
     descriptor.type === "select" &&
@@ -323,14 +335,10 @@ export function getProviderOptionCurrentLabel(
   if (!descriptor) {
     return undefined;
   }
-  if (descriptor.type === "boolean") {
-    return typeof descriptor.currentValue === "boolean"
-      ? descriptor.currentValue
-        ? "On"
-        : "Off"
-      : undefined;
-  }
   const currentValue = getProviderOptionCurrentValue(descriptor, selection, reportedSelection);
+  if (descriptor.type === "boolean") {
+    return typeof currentValue === "boolean" ? (currentValue ? "On" : "Off") : undefined;
+  }
   return (
     descriptor.options.find((option) => option.id === currentValue)?.label ??
     (getReportedOptionValue(descriptor.id, selection, reportedSelection) === "default"
@@ -364,16 +372,30 @@ export function buildExplicitProviderOptionSelectionsFromDescriptors(
   descriptors: ReadonlyArray<ProviderOptionDescriptor> | null | undefined,
   selections: ReadonlyArray<ProviderOptionSelection> | null | undefined,
 ): Array<ProviderOptionSelection> | undefined {
-  if (!selections || selections.length === 0) {
-    return undefined;
+  if (!descriptors?.length || !selections?.length) return undefined;
+  const explicit = withLegacyUltracodeEffort(descriptors, selections);
+  const supported: ProviderOptionSelection[] = [];
+  for (const descriptor of descriptors) {
+    const value = getRawSelectionValueById(explicit, descriptor.id);
+    if (supportsOptionValue(descriptor, value)) supported.push({ id: descriptor.id, value });
   }
-  const explicitIds = new Set(
-    withLegacyUltracodeEffort(descriptors, selections).map(({ id }) => id),
+  return supported.length > 0 ? supported : undefined;
+}
+
+export function changeProviderOption(
+  descriptors: ReadonlyArray<ProviderOptionDescriptor>,
+  selections: ReadonlyArray<ProviderOptionSelection> | null | undefined,
+  change: ProviderOptionSelection,
+): ReadonlyArray<ProviderOptionSelection> | null {
+  const descriptor = descriptors.find(({ id }) => id === change.id);
+  if (!descriptor || !supportsOptionValue(descriptor, change.value)) return null;
+  const previous = withLegacyUltracodeEffort(descriptors, selections) ?? [];
+  return (
+    buildExplicitProviderOptionSelectionsFromDescriptors(descriptors, [
+      ...previous.filter(({ id }) => id !== change.id),
+      change,
+    ]) ?? null
   );
-  const normalized = buildProviderOptionSelectionsFromDescriptors(descriptors)?.filter(
-    (selection) => explicitIds.has(selection.id),
-  );
-  return normalized && normalized.length > 0 ? normalized : undefined;
 }
 
 export function isClaudeUltrathinkPrompt(text: string | null | undefined): boolean {

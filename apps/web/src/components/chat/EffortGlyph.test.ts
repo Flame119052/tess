@@ -18,6 +18,16 @@ describe("resolveEffortGlyph", () => {
 
   const codex = descriptor(["low", "medium", "high", "xhigh", "max", "ultra"]);
 
+  it("names Persistent without turning it into another reasoning bar", () => {
+    const levels = descriptor(["low", "medium", "high", "xhigh", "max", "ultra", "persistent"]);
+    expect(resolveEffortGlyph(levels, "persistent")).toEqual({
+      count: 4,
+      filled: 4,
+      special: "Persistent",
+      label: "Persistent",
+    });
+  });
+
   it("fills bars up to the current level and leaves max and workflow levels off the scale", () => {
     for (const model of [claude, codex]) {
       expect(resolveEffortGlyph(model, "xhigh")).toEqual({

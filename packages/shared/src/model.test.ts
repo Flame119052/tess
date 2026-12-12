@@ -7,6 +7,7 @@ import {
   createModelCapabilities,
   createModelSelection,
   getProviderOptionDescriptors,
+  getProviderOptionCurrentValue,
   readCustomModelEntries,
   modelSelectionsEqual,
   pickModelSelection,
@@ -48,6 +49,22 @@ describe("descriptor helpers", () => {
         { id: "fastMode", value: true },
       ]),
     ).toEqual([{ id: "fastMode", value: true }]);
+  });
+
+  it("omits stale, mistyped and removed harness options when capabilities change", () => {
+    const stale = [
+      { id: "reasoningEffort", value: "persistent" },
+      { id: "fastMode", value: "true" },
+      { id: "retired", value: true },
+    ];
+    const descriptors = getProviderOptionDescriptors({ caps: codexCaps, selections: stale });
+    const model = { instanceId: ProviderInstanceId.make("codex"), model: "standard" };
+    expect(
+      buildExplicitProviderOptionSelectionsFromDescriptors(descriptors, stale),
+    ).toBeUndefined();
+    expect(getProviderOptionCurrentValue(descriptors[0], model, { ...model, options: stale })).toBe(
+      "high",
+    );
   });
 
   it("dispatches an old Ultracode effort as Extra High with the Ultracode toggle", () => {

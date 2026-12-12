@@ -79,7 +79,7 @@ function columnControls(
 }
 
 /**
- * What the model trigger shows after the model name: the effort word (or bars, per the
+ * What the settings trigger shows next to the model: the effort word (or bars, per the
  * Appearance setting), a bolt for Fast, a workflow icon for Ultracode, and other traits such as a
  * context window.
  */
@@ -151,13 +151,7 @@ export function describeComposerEffort(
   return {
     detail: display.label,
     suffix: (
-      <span
-        className={cn(
-          "flex shrink-0 items-center gap-1.5 text-muted-foreground group-hover/model-trigger:text-foreground group-data-pressed/model-trigger:text-foreground group-data-popup-open/model-trigger:text-foreground",
-          // A word space after the model name: the regular trigger's gap is wider than one.
-          size === "sm" && "-ms-0.5",
-        )}
-      >
+      <span className="flex min-w-0 items-center gap-1.5 text-muted-foreground group-hover/harness:text-foreground group-data-popup-open/harness:text-foreground">
         {word ? (
           <span data-composer-control-label className="max-w-24 truncate">
             {word}

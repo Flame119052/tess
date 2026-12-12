@@ -18,10 +18,7 @@ import {
   isProviderDriverKind,
   resolveProjectProviderInstanceEnabled,
 } from "@t3tools/contracts";
-import {
-  buildExplicitProviderOptionSelectionsFromDescriptors,
-  getProviderOptionDescriptors,
-} from "@t3tools/shared/model";
+import { buildExplicitProviderOptionSelectionsFromDescriptors } from "@t3tools/shared/model";
 import { resolveModelShortName } from "@t3tools/client-runtime/provider-clients";
 import { resolveProvidersForCwd } from "@t3tools/client-runtime/providerSkills";
 import { resolveUnstartedThreadModelSelection } from "@t3tools/client-runtime/state/unstarted-thread-model";
@@ -150,29 +147,21 @@ function isDriverDisallowed(config: T3ServerConfig | null | undefined, driver: s
   );
 }
 
-function normalizeSelectionOptions(
+export function normalizeSelectionOptions(
   selection: ModelSelection,
   capabilities: ModelCapabilities | null,
 ): ModelSelection {
-  if (!capabilities) {
+  if (!capabilities || !selection.options?.length) {
     return selection;
   }
-  if (!selection.options?.length) {
-    return { instanceId: selection.instanceId, model: selection.model };
-  }
-  const options = buildExplicitProviderOptionSelectionsFromDescriptors(
-    getProviderOptionDescriptors({
-      caps: capabilities,
-      selections: selection.options,
-    }),
-    selection.options,
-  );
-  return options
-    ? { ...selection, options }
-    : {
-        instanceId: selection.instanceId,
-        model: selection.model,
-      };
+  return {
+    ...selection,
+    options:
+      buildExplicitProviderOptionSelectionsFromDescriptors(
+        capabilities.optionDescriptors,
+        selection.options,
+      ) ?? [],
+  };
 }
 
 const configsForCwd = new WeakMap<T3ServerConfig, Map<string | null, T3ServerConfig>>();
@@ -355,7 +344,7 @@ export function withStoredThreadModelOptions(
   stored: ModelSelection,
 ): ModelSelection {
   if (
-    (selection.options?.length ?? 0) > 0 ||
+    selection.options !== undefined ||
     !stored.options?.length ||
     selection.instanceId !== stored.instanceId ||
     selection.model !== stored.model

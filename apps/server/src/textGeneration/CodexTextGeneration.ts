@@ -30,12 +30,11 @@ import {
   normalizeCliError,
   toJsonSchemaObject,
 } from "@t3tools/provider-core/server/textGenerationUtils";
+import { codexModelFamily, readCustomModelEntries } from "@t3tools/shared/model";
 import {
-  codexModelFamily,
-  getModelSelectionStringOptionValue,
-  readCustomModelEntries,
-} from "@t3tools/shared/model";
-import { getCodexServiceTierOptionValue } from "../codexModelOptions.ts";
+  getCodexReasoningOptionValue,
+  getCodexServiceTierOptionValue,
+} from "../codexModelOptions.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 
 const CODEX_TIMEOUT_MS = 180_000;
@@ -315,13 +314,17 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
       // The selection's options were chosen for the requested model and may not fit a fallback.
       const fellBack = matchedModel === undefined && model !== requestedModel;
       const launchArgs = resolveCodexLaunchArgs(effectiveConfig.launchArgs, effectiveEnvironment);
-      const reasoningEffort =
-        (fellBack
-          ? undefined
-          : getModelSelectionStringOptionValue(modelSelection, "reasoningEffort")) ??
-        DEFAULT_TEXT_GENERATION_REASONING_EFFORT;
-      const serviceTier =
-        resolved || fellBack ? undefined : getCodexServiceTierOptionValue(modelSelection);
+      const effectiveSelection = fellBack
+        ? { instanceId: modelSelection.instanceId, model }
+        : { ...modelSelection, model };
+      const reasoningEffort = getCodexReasoningOptionValue(
+        effectiveSelection,
+        models,
+        DEFAULT_TEXT_GENERATION_REASONING_EFFORT,
+      );
+      const serviceTier = resolved
+        ? undefined
+        : getCodexServiceTierOptionValue(effectiveSelection, models);
       const binary = effectiveConfig.binaryPath || "codex";
       const env = {
         ...codexAppServerEnvironment(effectiveEnvironment),
@@ -376,8 +379,7 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
           "read-only",
           "--model",
           model,
-          "--config",
-          `model_reasoning_effort="${reasoningEffort}"`,
+          ...(reasoningEffort ? ["--config", `model_reasoning_effort="${reasoningEffort}"`] : []),
           // Current Codex gives hooks precedence over the historical codex_hooks alias.
           "--config",
           "features.codex_hooks=false",

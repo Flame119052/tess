@@ -1,4 +1,8 @@
-import type { ModelOption, ProviderGroup } from "../../lib/modelOptions";
+import {
+  normalizeSelectionOptions,
+  type ModelOption,
+  type ProviderGroup,
+} from "../../lib/modelOptions";
 import type { ModelSelection, ProviderInstanceId } from "@t3tools/contracts";
 
 export function modelFavoriteKey(provider: ProviderInstanceId, model: string): string {
@@ -96,9 +100,14 @@ export function pendingModelAfterPress(input: {
   if (input.current?.key === input.pressed.key) {
     return input.current;
   }
-  return input.restoreSelection
-    ? { ...input.pressed, selection: input.restoreSelection(input.pressed.selection) }
-    : input.pressed;
+  if (!input.restoreSelection) return input.pressed;
+  return {
+    ...input.pressed,
+    selection: normalizeSelectionOptions(
+      input.restoreSelection(input.pressed.selection),
+      input.pressed.capabilities,
+    ),
+  };
 }
 
 export function canCommitPendingModel(
