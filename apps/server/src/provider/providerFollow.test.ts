@@ -72,6 +72,18 @@ describe("followHostProviders", () => {
     expect(followed.signInOnThisMachine).toEqual([literalId]);
   });
 
+  it("carries the linked-machine sync opt-out so it survives replication", () => {
+    const optOutId = ProviderInstanceId.make("optout");
+    const followed = followHostProviders(
+      decodeHost({
+        [id]: { driver: "codex", enabled: true },
+        [optOutId]: { driver: "opencode", syncToLinkedMachines: false },
+      }),
+    );
+    expect(followed.instances[id]?.syncToLinkedMachines).toBeUndefined();
+    expect(followed.instances[optOutId]?.syncToLinkedMachines).toBe(false);
+  });
+
   it("keeps an API key reference but flags sign-in because the secret stays on the host", () => {
     const refId = ProviderInstanceId.make("refonly");
     const vaultId = ProviderInstanceId.make("vaultonly");

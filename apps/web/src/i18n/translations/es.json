@@ -5680,7 +5680,7 @@
     ["providers"],
     "."
   ],
-  "ae26cde57e70ff51": [["source"], ": no se informaron cuentas."],
+  "31b64d7c9c779760": "No se informó ninguna cuenta.",
   "b8b564f4038a8c82": [["days"], " d ", ["hours"], " h"],
   "f721d8b0131c9d36": [["label"], " · quedan ", ["count"], " · caduca en ", ["expires"]],
   "14ee7ef93475b6cf": [["label"], " · quedan ", ["count"]],
@@ -16886,6 +16886,9 @@
   "0b6c86f601844b68": "No hay entornos vinculados",
   "1182325437a0fd2b": "Vincula otra máquina que ejecute Tess, como un VPS, para que los agentes de aquí puedan iniciar y controlar hilos allí.",
   "afd561149aa29e82": [" · Vinculado automáticamente vía ", ["label"]],
+  "d7f0c33e9e3c1c86": ["Enviar inicios de sesión de proveedores a ", ["label"]],
+  "b361e7e083707c0d": "Enviar inicios de sesión de proveedores aquí",
+  "dca9569ac0ca9d8a": "Desactivado: esta máquina sigue recibiendo avisos de instalación, pero nunca tus inicios de sesión de proveedores.",
   "193ef0f7d070bed2": [["via"], " no pudo obtener un código de emparejamiento de ", ["target"]],
   "bd3cdefd7c725f7f": "Introduce su dirección y un código de emparejamiento de esa máquina.",
   "0e731b3862330fb5": "No se pudo vincular el entorno",
@@ -17394,6 +17397,8 @@
   "965f8441ae89f0ab": ["Comando de actualización de ", ["provider"], " copiado"],
   "f8629709823c09c4": "Ejecútalo en una terminal cuando quieras actualizar.",
   "1dab73615bc88ab3": ["No se pudo copiar el comando de actualización de ", ["provider"]],
+  "ff7afc361cca444d": ["Inicio de sesión sincronizado por última vez desde ", ["machine"], "."],
+  "44bf54bd165cf2cc": "Copia el inicio de sesión de este proveedor en tus demás máquinas vinculadas con acceso completo. Desactivarlo detiene las sincronizaciones futuras.",
   "d756b352c0ab8b98": "Incompatible",
   "cefb1c0307768675": "No compatible",
   "bd07ccc79ad985fc": "Compatibilidad limitada",
@@ -17410,6 +17415,15 @@
   "502e1de56ce98af5": "Etiqueta de la instancia",
   "9cd256a649ccf009": "Acceso al uso",
   "8b47a54db7cec7b7": ["Acceso al uso de ", ["provider"]],
+  "6fcc2ce9c9fc066c": "Sincronizar con mis otras máquinas",
+  "9a2a217f0c7be423": [
+    "Sincronizar el inicio de sesión de ",
+    ["provider"],
+    " con las máquinas vinculadas"
+  ],
+  "5be14c08b04fdf50": "Copias en otras máquinas",
+  "36fcf318490b1769": "Elimina el inicio de sesión copiado de este proveedor en tus máquinas vinculadas.",
+  "25ca4e4d477b4957": "Eliminar de otras máquinas",
   "35ec87449559ba42": "Configuración",
   "245c4473a9c5c88f": "Modelos",
   "e141c49816ed7a1f": "Anulado para este proyecto",
@@ -21770,6 +21784,19 @@
   "a8a79aa2f38c0d46": "Segmento",
   "6bbf019322d4310a": "Límite de 0 $",
   "809a44f7d19a7a67": "Gestionar uso",
+  "453ddf52181a00e6": "Los inicios de sesión están desactivados para esta máquina",
+  "5b8d2243b04e2763": "Sincronizar inicio de sesión",
+  "5b68b7d55c9b6822": "Instalar CLI",
+  "8a793773f92e8014": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["No configurado en ", ["count"], " máquina"],
+        "other": ["No configurado en ", ["count"], " máquinas"]
+      }
+    ]
+  ],
   "a00e74aaa421c524": "restante",
   "13dbd2758ed966d5": [
     {

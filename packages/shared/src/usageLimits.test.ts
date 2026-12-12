@@ -27,7 +27,12 @@ import {
   unshownFailedHubAccounts,
   usesChatGptSharing,
 } from "./usageLimits.ts";
-import { collectExternalUsageLinks, collectLimitNotices } from "./usageLimitsCopy.ts";
+import {
+  collectExternalUsageLinks,
+  collectLimitNoticeEntries,
+  collectLimitNotices,
+  isVisibleLimitNoticeKind,
+} from "./usageLimitsCopy.ts";
 
 const now = Date.parse("2026-09-03T12:00:00.000Z");
 
@@ -1986,6 +1991,126 @@ describe("external usage settings", () => {
     ).toEqual([
       "Desktop · hub · claude-tg@example.com: The provider refused the hub request (HTTP 429).",
     ]);
+  });
+});
+
+describe("limit notice entries", () => {
+  const presentationOf = (providers: ServerProvider[]) => ({
+    entry: { target: { label: "omarchy" } },
+    serverConfig: { providers },
+  });
+
+  it("classifies setup noise as quiet and real failures as visible", () => {
+    const devinMissing = provider({
+      driver: ProviderDriverKind.make("devin"),
+      instanceId: ProviderInstanceId.make("devin"),
+      displayName: "Devin",
+      enabled: true,
+      installed: false,
+      status: "error",
+      message: "Devin CLI (`devin`) is not installed",
+    });
+    const acpUnconfigured = provider({
+      driver: ProviderDriverKind.make("acpRegistry"),
+      instanceId: ProviderInstanceId.make("local-acp"),
+      displayName: "Cline",
+      enabled: true,
+      installed: false,
+      status: "warning",
+      message: "Select an ACP Registry agent or configure a local ACP executable.",
+    });
+    const noSubscription = provider({
+      instanceId: ProviderInstanceId.make("opencode"),
+      driver: ProviderDriverKind.make("opencode"),
+      displayName: "OpenCode",
+      usageLimits: {
+        checkedAt: "2026-09-03T11:00:00.000Z",
+        windows: [],
+        unavailable: { reason: "unsupported" },
+      },
+    });
+    const signedOutCodex = provider({
+      displayName: "Codex",
+      status: "error",
+      auth: { status: "unauthenticated" },
+      message: "Codex CLI is not authenticated. Run `codex login` and try again.",
+    });
+    const failedMuse = provider({
+      driver: ProviderDriverKind.make("muse"),
+      instanceId: ProviderInstanceId.make("muse"),
+      displayName: "Muse Code",
+      status: "error",
+      auth: { status: "unknown" },
+      message: "Muse Code CLI version check timed out.",
+    });
+    const presentations = new Map([
+      [
+        EnvironmentId.make("omarchy"),
+        presentationOf([devinMissing, acpUnconfigured, noSubscription, signedOutCodex, failedMuse]),
+      ],
+    ]);
+    const entries = collectLimitNoticeEntries(presentations);
+    const bySubject = new Map(entries.map((entry) => [entry.subject, entry]));
+    expect(bySubject.get("Devin")?.kind).toBe("installMissing");
+    expect(bySubject.get("Cline")?.kind).toBe("installMissing");
+    expect(bySubject.get("OpenCode")?.kind).toBe("informational");
+    expect(bySubject.get("Codex")).toMatchObject({ kind: "signedOut", syncCovered: true });
+    expect(bySubject.get("Muse Code")?.kind).toBe("failedToRun");
+    expect(bySubject.get("Muse Code")?.syncCovered).toBe(false);
+    const openDesign = collectLimitNoticeEntries(
+      new Map([
+        [
+          EnvironmentId.make("omarchy"),
+          presentationOf([
+            provider({
+              driver: ProviderDriverKind.make("opendesign"),
+              instanceId: ProviderInstanceId.make("opendesign"),
+              displayName: "OpenDesign",
+              status: "error",
+              auth: { status: "unauthenticated" },
+              message: "Add an OpenDesign Cloud API key in Settings → Providers.",
+            }),
+          ]),
+        ],
+      ]),
+    );
+    expect(openDesign[0]).toMatchObject({ kind: "signedOut", syncCovered: true });
+    const visible = entries.filter((entry) => isVisibleLimitNoticeKind(entry.kind));
+    expect(visible.map((entry) => entry.subject)).toEqual(["Codex", "Muse Code"]);
+    // The string wrapper keeps every entry for callers that still render plain text.
+    expect(collectLimitNotices(presentations)).toHaveLength(entries.length);
+  });
+
+  it("classifies a configured but unavailable agent as not set up", () => {
+    const grok = ProviderDriverKind.make("grok");
+    const presentations = new Map([
+      [
+        EnvironmentId.make("a"),
+        {
+          entry: { target: { label: "Laptop" } },
+          serverConfig: {
+            providers: [
+              provider({
+                instanceId: ProviderInstanceId.make("retired"),
+                driver: grok,
+                enabled: false,
+                installed: false,
+                availability: "unavailable",
+              }),
+            ],
+            settings: {
+              providerInstances: {
+                retired: { driver: grok, displayName: "Legacy Grok", enabled: true },
+              },
+            },
+          },
+        },
+      ],
+    ]);
+    const entries = collectLimitNoticeEntries(presentations);
+    expect(entries).toHaveLength(1);
+    expect(entries[0]).toMatchObject({ kind: "notSetUp", subject: "Legacy Grok" });
+    expect(entries.filter((entry) => isVisibleLimitNoticeKind(entry.kind))).toEqual([]);
   });
 });
 

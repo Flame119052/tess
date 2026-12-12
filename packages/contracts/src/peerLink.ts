@@ -26,8 +26,17 @@ export const PeerLink = Schema.Struct({
    */
   autoLinkedViaEnvironmentId: Schema.optionalKey(EnvironmentId),
   autoLinkedViaLabel: Schema.optionalKey(Schema.String),
+  /**
+   * Whether provider sign-ins may be sent to this machine. Unset means yes;
+   * off still lets this machine be told which CLIs to install.
+   */
+  providerLoginSync: Schema.optionalKey(Schema.Boolean),
 });
 export type PeerLink = typeof PeerLink.Type;
+
+/** Whether provider sign-ins may be sent to this linked machine. */
+export const peerLinkProviderLoginSync = (link: Pick<PeerLink, "providerLoginSync">): boolean =>
+  link.providerLoginSync ?? true;
 
 /** Whether a link can be used now, as worked out when it is listed. */
 export const PeerLinkStatus = Schema.Literals(["reachable", "unreachable", "expired"]);

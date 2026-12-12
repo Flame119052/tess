@@ -1,5 +1,9 @@
 import { NodeHttpServer } from "@effect/platform-node";
-import { type ExecutionEnvironmentDescriptor, OrchestratorMcpFailure } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  type ExecutionEnvironmentDescriptor,
+  OrchestratorMcpFailure,
+} from "@t3tools/contracts";
 import { expect, it } from "@effect/vitest";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -182,6 +186,66 @@ it.effect("links with a pairing code, and the peer holds its agents to the limit
         removed: true,
         endedThere: false,
       });
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("records a per-machine provider login sync choice that survives relisting", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const b = yield* serveB(box);
+      const a = yield* makeA(laptop);
+      const pairing = yield* b.auth.issuePairingCredential({
+        access: "full-access",
+        purpose: "peer-link",
+      });
+      yield* a.links.link({ url: b.url, pairingCode: pairing.credential, access: "full-access" });
+      expect((yield* a.links.storedLinks)[0]?.providerLoginSync).toBe(true);
+
+      const off = yield* a.links.setProviderLoginSync(box.environmentId, false);
+      expect(off.providerLoginSync).toBe(false);
+      expect((yield* a.links.storedLinks)[0]?.providerLoginSync).toBe(false);
+      expect((yield* a.links.list)[0]?.providerLoginSync).toBe(false);
+
+      const on = yield* a.links.setProviderLoginSync(box.environmentId, true);
+      expect(on.providerLoginSync).toBe(true);
+
+      const unknown = yield* a.links
+        .setProviderLoginSync(EnvironmentId.make("environment-missing"), false)
+        .pipe(Effect.flip);
+      expect(unknown.reason).toBe("unknown_link");
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("starts a link another machine introduced with provider sign-ins off", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const b = yield* serveB(box);
+      const a = yield* makeA(laptop);
+      const pairing = yield* b.auth.issuePairingCredential({
+        access: "full-access",
+        purpose: "peer-link",
+      });
+      const introduced = yield* a.links.link(
+        { url: b.url, pairingCode: pairing.credential, access: "full-access" },
+        { autoViaEnvironmentId: EnvironmentId.make("environment-mac"), autoViaLabel: "Mac" },
+      );
+      expect(introduced.providerLoginSync).toBe(false);
+      expect((yield* a.links.storedLinks)[0]?.providerLoginSync).toBe(false);
+
+      yield* a.links.setProviderLoginSync(box.environmentId, true);
+      const again = yield* b.auth.issuePairingCredential({
+        access: "full-access",
+        purpose: "peer-link",
+      });
+      const relinked = yield* a.links.link({
+        url: b.url,
+        pairingCode: again.credential,
+        access: "full-access",
+      });
+      expect(relinked.providerLoginSync).toBe(true);
+      expect((yield* a.links.storedLinks)[0]?.providerLoginSync).toBe(true);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

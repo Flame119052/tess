@@ -5680,7 +5680,7 @@
     ["providers"],
     "."
   ],
-  "ae26cde57e70ff51": [["source"], ": nenhuma conta informada."],
+  "31b64d7c9c779760": "Nenhuma conta informada.",
   "b8b564f4038a8c82": [["days"], "d ", ["hours"], "h"],
   "f721d8b0131c9d36": [["label"], " · ", ["count"], " restantes · expira em ", ["expires"]],
   "14ee7ef93475b6cf": [["label"], " · ", ["count"], " restantes"],
@@ -16912,6 +16912,9 @@
   "0b6c86f601844b68": "Nenhum ambiente vinculado",
   "1182325437a0fd2b": "Vincule outra máquina que rode o Tess, como uma VPS, para que os agentes daqui possam iniciar e conduzir threads lá.",
   "afd561149aa29e82": [" · Vinculado automaticamente via ", ["label"]],
+  "d7f0c33e9e3c1c86": ["Enviar logins de provedores para ", ["label"]],
+  "b361e7e083707c0d": "Enviar logins de provedores para cá",
+  "dca9569ac0ca9d8a": "Desativado: esta máquina continua recebendo avisos de instalação, mas nunca seus logins de provedores.",
   "193ef0f7d070bed2": [["via"], " não conseguiu obter um código de pareamento de ", ["target"]],
   "bd3cdefd7c725f7f": "Informe o endereço e um código de pareamento dessa máquina.",
   "0e731b3862330fb5": "Não foi possível vincular o ambiente",
@@ -17421,6 +17424,8 @@
   "965f8441ae89f0ab": ["Comando de atualização do ", ["provider"], " copiado"],
   "f8629709823c09c4": "Execute-o em um terminal quando estiver pronto para atualizar.",
   "1dab73615bc88ab3": ["Não foi possível copiar o comando de atualização do ", ["provider"]],
+  "ff7afc361cca444d": ["Login sincronizado pela última vez de ", ["machine"], "."],
+  "44bf54bd165cf2cc": "Copia o login deste provedor para suas outras máquinas vinculadas com acesso total. Desativar interrompe sincronizações futuras.",
   "d756b352c0ab8b98": "Incompatível",
   "cefb1c0307768675": "Sem suporte",
   "bd07ccc79ad985fc": "Suporte limitado",
@@ -17437,6 +17442,11 @@
   "502e1de56ce98af5": "Rótulo da instância",
   "9cd256a649ccf009": "Acesso ao uso",
   "8b47a54db7cec7b7": ["Acesso ao uso de ", ["provider"]],
+  "6fcc2ce9c9fc066c": "Sincronizar com minhas outras máquinas",
+  "9a2a217f0c7be423": ["Sincronizar o login de ", ["provider"], " com máquinas vinculadas"],
+  "5be14c08b04fdf50": "Cópias em outras máquinas",
+  "36fcf318490b1769": "Remova o login copiado deste provedor das suas máquinas vinculadas.",
+  "25ca4e4d477b4957": "Remover das outras máquinas",
   "35ec87449559ba42": "Configuração",
   "245c4473a9c5c88f": "Modelos",
   "e141c49816ed7a1f": "Substituído neste projeto",
@@ -21783,6 +21793,19 @@
   "a8a79aa2f38c0d46": "Segmento",
   "6bbf019322d4310a": "Limite de $0",
   "809a44f7d19a7a67": "Gerenciar uso",
+  "453ddf52181a00e6": "Os logins estão desativados para esta máquina",
+  "5b8d2243b04e2763": "Sincronizar login",
+  "5b68b7d55c9b6822": "Instalar CLI",
+  "8a793773f92e8014": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Não configurado em ", ["count"], " máquina"],
+        "other": ["Não configurado em ", ["count"], " máquinas"]
+      }
+    ]
+  ],
   "a00e74aaa421c524": "restante",
   "13dbd2758ed966d5": [
     {

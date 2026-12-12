@@ -205,6 +205,7 @@ import * as ProjectEnrichmentService from "./project/ProjectEnrichmentService.ts
 import * as NativeAppIconResolver from "./assets/NativeAppIconResolver.ts";
 import * as AntigravityInstallation from "./provider/AntigravityInstallation.ts";
 import * as ProviderInstallation from "./provider/providerInstallation.ts";
+import * as ProviderCredentialSyncService from "./provider/ProviderCredentialSyncService.ts";
 import * as CodexInstallation from "./provider/CodexInstallation.ts";
 import * as ProviderInstallationGate from "./provider/ProviderInstallationGate.ts";
 import * as ProviderInstanceRegistry from "./provider/ProviderInstanceRegistry.ts";
@@ -1253,11 +1254,14 @@ const layerMakeRoutes = Layer.mergeAll(
     Layer.provide(TessSettingsOutbox.layer),
     Layer.provide(TessActiveHostProxy.layer),
     // Links to other environments, shared by clients (WebSocket) and agents (/mcp).
+    // Provider sign-in sync pushes over these links, so it is built where they are.
     Layer.provide(
-      Layer.mergeAll(PeerForwarding.layer, PeerThreadRelay.layer, PeerClientPairing.layer).pipe(
-        Layer.provideMerge(PeerMcpClient.layer),
-        Layer.provideMerge(PeerLinks.layer),
-      ),
+      Layer.mergeAll(
+        PeerForwarding.layer,
+        PeerThreadRelay.layer,
+        PeerClientPairing.layer,
+        ProviderCredentialSyncService.layer,
+      ).pipe(Layer.provideMerge(PeerMcpClient.layer), Layer.provideMerge(PeerLinks.layer)),
     ),
     Layer.provideMerge(layerSpeechServices),
     Layer.provide(CloudSpeech.layer.pipe(Layer.provide(SecretResolver.layer))),
