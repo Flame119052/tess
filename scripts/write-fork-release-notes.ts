@@ -37,6 +37,8 @@ const topics: ReadonlyArray<readonly [RegExp, string]> = [
   [/\b(?:dictation|microphone|voice input)\b/i, "Dictation"],
   [/\bread aloud\b/i, "Read Aloud"],
   [/\bthread groups?\b/i, "Thread groups"],
+  [/^Press F\d+\b/i, "Keyboard"],
+  [/\b(?:subagents?|each agent)\b/i, "Agents"],
   [/\b(?:scheduled tasks?|automations?)\b/i, "Scheduled tasks"],
   [/\b(?:right.to.left|high contrast|screen readers?|Arabic and Hebrew)\b/i, "Accessibility"],
   [/\b(?:pending approvals?|pull requests?|diffs?|reviews?)\b/i, "Review"],
@@ -64,6 +66,14 @@ function automaticHighlight(subject: string, mobile: boolean) {
     .replace(/\s*\(#\d+\)\.?$/, "")
     .trim()
     .replace(/^(?:Let (?:users|people)|Allow (?:users|people) to) ([a-z])/, "You can now $1")
+    .replace(
+      /^F6 and Shift\+F6 keep main chat and side chat areas in order\.?$/i,
+      "Press F6 to move through the main chat and then the side chat. Shift+F6 goes back.",
+    )
+    .replace(
+      /^Show subagents inline with work\b.*$/i,
+      "Expand the work summary in a chat to see each agent and open its timeline.",
+    )
     .replace(
       /^A long right-to-left ([a-z]+) name in sidebar rows keeps its start\.?$/i,
       "The sidebar now shows the start of long $1 names in right-to-left languages.",
@@ -119,14 +129,14 @@ function automaticHighlight(subject: string, mobile: boolean) {
     !plainText(text) ||
     text.length > 155 ||
     /(?:^|\s)\.[a-z][\w-]*\b/i.test(text) ||
-    /^(?:Keep|Show|Preserve|Restore|Allow|Offer|Fix|Prevent|Support|Ensure|Add|Remove|Make|Update|Move|Block|Change)\b/.test(
+    /^(?:Keep|Show|Preserve|Restore|Allow|Offer|Fix|Prevent|Support|Ensure|Add|Remove|Make|Update|Move|Block|Change|Skip|Avoid)\b/.test(
       text,
     ) ||
     /[a-z][A-Z]\w/.test(text.replace(/GitHub|OpenAI|OpenCode|macOS|iOS/g, "")) ||
     /[\\/{}=;:]|\b(?:T3 Connect|Nitro|Clerk|relay|PCM16|prewarm|tagger|IPC|RPC|API|SDK|ACP|MCP|SSR|SQL|CSS|DOM|CI|CLI|HTTP|JSON|OAuth|hooks?|tokens?|cache|event loop|refactor|renderers?|schemas?|fixtures?|tests?|builds?|workflows?|regression|dependency|refspecs?|dispatcher|paged out|auto-settle|un-settles?|native subagents?)\b/i.test(
       text,
     ) ||
-    !/\b(?:can|now|no longer|stays|keeps|shows|opens|remembers|appears|reads|works|stops|starts|returns|saves|offers|matches|supports|preserves)\b|^(?:Use|Choose|Select|Tap|Drag|Press|Open|Click|Turn on|Right-click) /i.test(
+    !/\b(?:can|now|no longer|stays|keeps|shows|opens|remembers|appears|reads|works|stops|starts|returns|saves|offers|matches|supports|preserves)\b|^(?:Use|Choose|Select|Tap|Drag|Press|Open|Click|Expand|Turn on|Right-click) /i.test(
       text,
     )
   )
@@ -201,6 +211,12 @@ function automaticNotes(cwd: string, revisions: string[], changed: Set<string> |
           !/\/(?:i18n|__tests__|fixtures)\/|\.(?:test|spec|stories)\./.test(path),
       );
     if (!shipped.length) continue;
+    // The saved preference survives on Tess even when the relay and its controls are absent.
+    if (
+      /\bpush notifications?\b/i.test(subject) &&
+      shipped.every((path) => path === "apps/mobile/src/persistence/mobile-preferences.ts")
+    )
+      continue;
     const item = automaticHighlight(
       subject,
       shipped.every((path) => path.startsWith("apps/mobile/")),

@@ -125,6 +125,24 @@ describe("Tess release notes", () => {
     expect(release.body).toContain("<details><summary>Full changelog</summary>");
   });
 
+  it("explains inline agents without advertising unavailable mobile push settings", () => {
+    const { commit, git, notes } = fixture();
+    git("switch", "-qc", "upstream");
+    commit(
+      "apps/mobile/src/persistence/mobile-preferences.ts",
+      "feat(mobile): push notifications can skip finished turns and only fire when a thread needs you (#53147)",
+    );
+    commit(
+      "apps/web/src/components/chat/TimelineV2EventRow.tsx",
+      "fix(chat): show subagents inline with work on web, desktop and mobile (#54172)",
+    );
+    git("switch", "-q", "main");
+    git("merge", "--no-ff", "-m", "chore(sync): merge upstream T3 Code", "upstream");
+    expect(notes().lines).toEqual([
+      "- **Agents** Expand the work summary in a chat to see each agent and open its timeline.",
+    ]);
+  });
+
   it("accepts a manual upstream label only when it matches the second parent", () => {
     const { commit, git, notes } = fixture();
     git("switch", "-qc", "upstream");
@@ -216,6 +234,21 @@ describe("Tess release notes", () => {
     expect(notes().lines).toEqual([
       "- **Attachments** You can now turn off image attachment resizing in Settings.",
       "- **Chat** You can now undo edits to a draft after switching chats.",
+    ]);
+  });
+
+  it("shows the keyboard shortcut and keeps engineering instructions out of chat highlights", () => {
+    const { commit, notes } = fixture();
+    commit(
+      "apps/server/src/history.ts",
+      "perf(server): skip history reads when recording a new thread (#54238)",
+    );
+    commit(
+      "apps/web/src/lib/workspaceFocus.ts",
+      "fix(web): F6 and Shift+F6 keep main chat and side chat areas in order (#54299)",
+    );
+    expect(notes().lines).toEqual([
+      "- **Keyboard** Press F6 to move through the main chat and then the side chat. Shift+F6 goes back.",
     ]);
   });
 
