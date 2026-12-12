@@ -30,7 +30,11 @@ github_paths() {
   git diff --cached --no-ext-diff --ignore-submodules=none --name-only --no-renames -z "$base" \
     -- .github > "$sync_dir/github-review"
   while IFS= read -r -d '' path; do
-    if ! GIT_LITERAL_PATHSPECS=1 git diff --cached --quiet --no-ext-diff --ignore-submodules=none "$upstream" -- "$path"; then
+    if [[ "$path" == .github/workflows/* ]] &&
+      ! GIT_LITERAL_PATHSPECS=1 git diff --cached --quiet --no-ext-diff \
+        -G "(^|[[:space:]{,])[\"']?permissions[\"']?[[:space:]]*:|:[[:space:]]*[\"']?(read|write|none)([^[:alnum:]_-]|$)" "$base" -- "$path"; then
+      printf '%s\0' "$path"
+    elif ! GIT_LITERAL_PATHSPECS=1 git diff --cached --quiet --no-ext-diff --ignore-submodules=none "$upstream" -- "$path"; then
       printf '%s\0' "$path"
     fi
   done < "$sync_dir/github-review"
@@ -122,14 +126,14 @@ LC_ALL=C git diff --cached --no-ext-diff --check --no-color "$base" > "$sync_dir
   fi
 }
 github_paths > "$sync_dir/blocked"
-[[ ! -s "$sync_dir/blocked" ]] || fail "The candidate changes a .github path to a version found in neither merge parent."
+[[ ! -s "$sync_dir/blocked" ]] || fail "Check for changed workflow permissions or a .github file that matches neither parent."
 policy_paths > "$sync_dir/blocked"
 if [[ -s "$sync_dir/blocked" ]]; then
   fail "The diff reintroduces removed Connect, Clerk, or relay wiring."
 fi
 git diff --quiet || fail "The merge left unstaged changes."
 node "$(dirname "${BASH_SOURCE[0]}")/account.mjs" "$sync_dir" "$base" "$upstream" ||
-  fail "The upstream report contains an unexplained omission or an unrelated edit. Check the blocked paths."
+  fail "Check the upstream report for missing changes, unrelated edits or unsafe database migrations."
 git commit -m "chore(sync): merge upstream T3 Code" -m "T3-Upstream: $upstream"
 [[ "$(git show -s --format=%P HEAD)" == "$base $upstream" ]] ||
   fail "The candidate does not have the expected merge parents."

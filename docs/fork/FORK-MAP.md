@@ -23,8 +23,10 @@ Stop if the right resolution is unclear.
    ancestor, Tess and upstream. Keep fixes across shared contracts, all supported clients,
    providers and server entry points, including recovery, keyboard access and translations.
 2. Keep existing data readable. Never reuse a migration number, undo a security opt-in, replace
-   the Tess update route or change workflow privileges. Stop if a migration order, provider
-   capability or security decision cannot be verified from the code.
+   the Tess update route or change workflow privileges. In the migration registry keep every
+   shipped Tess number and name. Append new upstream entries in order using the next free
+   numbers and matching imports. Stop if migration order, provider capabilities or security
+   decisions cannot be verified from the code.
 3. Adapt the portable part of mixed changes. Keep direct local, SSH and Tailscale connections,
    machine linking, voice, the effort selector and custom providers working. Never disable a
    test or discard a regression fix to get the merge through.

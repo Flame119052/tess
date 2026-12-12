@@ -218,7 +218,8 @@ then its bundle id plus that certificate, which stays the same from build to bui
 ## The Update button in Nightly
 
 Nightly shows the existing Update button and release notes as soon as Tess Ship publishes a verified stage.
-The notes list commit subjects since the installed build, grouped by staged version with the newest build first.
+Each version shows [Nightly highlights](#nightly-highlights) under **T3 upstream updates**
+and **Tess updates** when applicable, with the newest version first.
 If Tess Ship stages a newer build before you update, the button offers it and keeps the intervening builds’ notes.
 Closing the notes or quitting Nightly leaves the stage available.
 
@@ -386,7 +387,9 @@ flag and one of the reasons in the map.
 Open the run’s **upstream-report** artifact to trace every incoming commit to its paths.
 It distinguishes included, adapted, already present, excluded, regenerated and superseded
 changes. A later upstream commit can undo an earlier one. Both remain in the report. An
-unexplained missing file or unrelated edit stops the merge. The report checks file coverage.
+unexplained missing file or unrelated edit stops the merge. A conflict resolution cannot
+delete a file that upstream kept. Changes to workflow permissions, renumbered Tess database
+migrations and missing or reordered new migrations also stop the run. The report checks file coverage.
 Review the diff and focused tests when a behavior spans several files.
 
 ### How the run publishes

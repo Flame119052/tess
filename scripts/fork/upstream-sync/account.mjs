@@ -18,6 +18,9 @@ const common = git("merge-base", base, upstream).trim();
 const incoming = diff(common, upstream);
 const changed = diff(base, tree);
 const differs = diff(upstream, tree);
+const deleted = paths(
+  git("diff", "--no-renames", "--diff-filter=D", "--name-only", "-z", base, tree),
+);
 const rules = NodeFS.readFileSync(local("FORK-MAP.md"), "utf8")
   .split("<!-- sync-paths:start -->")[1]
   .split("<!-- sync-paths:end -->")[0]
@@ -46,10 +49,45 @@ const regenerated = (path) =>
       .split("\n")
       .some((app) => app && path.startsWith(`${app}/src/i18n/translations/`)));
 const blocked = [];
+const registry = "apps/server/src/persistence/Migrations.ts";
+function migrationHistory(ref) {
+  if (!git("ls-tree", ref, "--", registry)) return [];
+  const source = git("show", ref + ":" + registry);
+  const entries = source.split("const migrationEntries = [")[1]?.split("] as const;")[0];
+  const history = [];
+  for (const line of entries?.split("\n") ?? []) {
+    if (!line.trim() || line.trim().startsWith("//")) continue;
+    const row = /^\s*\[(\d+), "(\w+)", Migration(\d+)\],$/.exec(line);
+    if (!row || Number(row[1]) !== Number(row[3]) || Number(row[1]) <= (history.at(-1)?.id ?? 0))
+      throw new Error("Check migration order and registration before publishing.");
+    history.push({ id: Number(row[1]), name: row[2] });
+  }
+  if (!history.length) throw new Error("Unknown migration registry format.");
+  return history;
+}
+if (incoming.has(registry)) {
+  const previous = migrationHistory(base);
+  const original = migrationHistory(common);
+  const next = migrationHistory(upstream);
+  const merged = migrationHistory(tree);
+  const keeps = (before, after) =>
+    before.every(({ id, name }, i) => after[i]?.id === id && after[i]?.name === name);
+  const added = next
+    .slice(original.length)
+    .filter(({ name }) => !previous.some((item) => item.name === name));
+  if (
+    !keeps(original, next) ||
+    !keeps(previous, merged) ||
+    merged.length !== previous.length + added.length ||
+    added.some(({ name }, i) => merged[previous.length + i]?.name !== name)
+  )
+    blocked.push(registry);
+}
 const files = new Map();
 for (const path of new Set([...incoming, ...changed])) {
   if (!incoming.has(path) && !regenerated(path)) blocked.push(path);
   else if (!differs.has(path)) files.set(path, changed.has(path) ? "included" : "already present");
+  else if (deleted.has(path)) blocked.push(path);
   else if (changed.has(path)) files.set(path, "adapted");
   else if (reserved.has(path)) files.set(path, "excluded by fork map");
   else if (omitted.has(path)) files.set(path, omitted.get(path));

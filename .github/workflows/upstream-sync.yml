@@ -65,6 +65,8 @@ jobs:
 
           branch="sync/upstream-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           echo "branch=$branch" >> "$GITHUB_OUTPUT"
+          git config user.name "tess-upstream-sync[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
           bash "$sync_dir/tools/merge.sh" "$sync_dir" start "$GITHUB_SHA" "$upstream" "$branch"
           if [[ -f "$sync_dir/refresh-lockfile" || -s "$sync_dir/refresh-catalogs" ]]; then
             echo "needs_vp=true" >> "$GITHUB_OUTPUT"
@@ -136,8 +138,6 @@ jobs:
           SYNC_BRANCH: ${{ steps.merge.outputs.branch }}
         run: |
           sync_dir="$RUNNER_TEMP/upstream-sync"
-          git config user.name "tess-upstream-sync[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
           bash "$sync_dir/tools/merge.sh" "$sync_dir" finish "$GITHUB_SHA" "$UPSTREAM" "$SYNC_BRANCH"
           echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 

@@ -395,3 +395,58 @@ bash "$tools/merge.sh" "$sync_dir" start "$base" "$upstream" sync/fixture
 bash "$tools/merge.sh" "$sync_dir" finish "$base" "$upstream" sync/fixture
 jq -e '(.commits | length) == 5 and any(.commits[].paths[]; .path == "once.txt" and .result == "superseded upstream")' "$sync_dir/upstream-report.json" >/dev/null
 echo "PASS: the report accounts for every commit including merges, reversals and empty commits"
+
+fixture missing-file
+printf 'upstream keeps the mixed file\n' > shared.txt
+finish_fixture
+bash "$tools/merge.sh" "$sync_dir" start "$base" "$upstream" sync/fixture
+git rm -fq shared.txt
+if bash "$tools/merge.sh" "$sync_dir" finish "$base" "$upstream" sync/fixture; then
+  echo "FAIL: deleting a mixed file counted as an adaptation" >&2
+  exit 1
+fi
+test ! -e "$sync_dir/candidate.bundle"
+test "$(tr '\0' '\n' < "$sync_dir/blocked")" = shared.txt
+echo "PASS: a mixed file cannot be deleted to resolve a conflict"
+
+fixture ci-privilege
+printf 'permissions:\n  contents: write\n' >> .github/workflows/ci.yml
+finish_fixture
+bash "$tools/merge.sh" "$sync_dir" start "$base" "$upstream" sync/fixture
+if bash "$tools/merge.sh" "$sync_dir" finish "$base" "$upstream" sync/fixture; then
+  echo "FAIL: a clean merge changed workflow privileges" >&2
+  exit 1
+fi
+test ! -e "$sync_dir/candidate.bundle"
+test "$(tr '\0' '\n' < "$sync_dir/blocked")" = .github/workflows/ci.yml
+echo "PASS: even a clean upstream change cannot grant new workflow permissions"
+
+fixture migration-collision
+registry=apps/server/src/persistence/Migrations.ts
+mkdir -p "$(dirname "$registry")"
+printf 'const migrationEntries = [\n  [1, "Upstream", Migration0001],\n] as const;\n' > "$registry"
+finish_fixture
+mkdir -p "$(dirname "$registry")"
+printf 'const migrationEntries = [\n  [1, "Tess", Migration0001],\n] as const;\n' > "$registry"
+git add "$registry"
+git commit -qm 'existing migration'
+base="$(git rev-parse HEAD)"
+bash "$tools/merge.sh" "$sync_dir" start "$base" "$upstream" sync/fixture
+git restore --source="$upstream" --staged --worktree -- "$registry"
+if bash "$tools/merge.sh" "$sync_dir" finish "$base" "$upstream" sync/fixture; then
+  echo "FAIL: a migration number was reused" >&2
+  exit 1
+fi
+test ! -e "$sync_dir/candidate.bundle"
+test "$(tr '\0' '\n' < "$sync_dir/blocked")" = "$registry"
+printf 'const migrationEntries = [\n  [1, "Tess", Migration0001],\n  [2, "WrongName", Migration0002],\n] as const;\n' > "$registry"
+git add "$registry"
+if bash "$tools/merge.sh" "$sync_dir" finish "$base" "$upstream" sync/fixture; then
+  echo "FAIL: the new migration got lost" >&2
+  exit 1
+fi
+printf 'const migrationEntries = [\n  [1, "Tess", Migration0001],\n  [2, "Upstream", Migration0002],\n] as const;\n' > "$registry"
+git add "$registry"
+bash "$tools/merge.sh" "$sync_dir" finish "$base" "$upstream" sync/fixture
+test -s "$sync_dir/candidate.bundle"
+echo "PASS: migrations keep the original history and append new upstream entries"
