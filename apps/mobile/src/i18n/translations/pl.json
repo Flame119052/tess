@@ -11166,6 +11166,8 @@
     ]
   ],
   "7ac271fd763812bc": "Wiadomość w kolejce",
+  "d01cbbcbbb3545c6": "Przenieś w górę",
+  "020d18c320e5dd3f": "Przenieś w dół",
   "45fefda8ed839d5d": "Nie udało się zsynchronizować wątku.",
   "da591440b6b0d949": "Nie udało się wczytać wcześniejszej aktywności.",
   "716d2957c562c136": "Historia pracy uległa zmianie. Spróbuj wczytać ją ponownie.",
@@ -16600,7 +16602,8 @@
   "b8006d44bea13e81": "Więcej wyników wyszukiwania jest dostępnych. Doprecyzuj wyszukiwanie, aby je zobaczyć.",
   "d7cc941298fa5884": "Pliki niedostępne",
   "4d8592f80d61f581": "Nie znaleziono plików",
-  "bbb646ab4aec078f": "Zaznacz tekst",
+  "a8241e5e113bd569": "Zaznacz wiersz",
+  "3febc68d653d9a80": "Zaznacz zakres wierszy",
   "0894d32c42fe7e31": "Zwykły tekst",
   "0b303b3ba7026e1f": "Pliki",
   "3e7ac644de5ef747": "Szukaj plików",
@@ -16617,6 +16620,7 @@
   "faf75f6f50358378": "Sprawdzanie dostępu do plików...",
   "d78cfeb7477ba03b": "To połączenie nie może odczytać plików hosta.",
   "db0ba6dfd35ed1db": "Zakończ zaznaczanie",
+  "bbb646ab4aec078f": "Zaznacz tekst",
   "3ca50086601d8df1": "Skopiuj ścieżkę",
   "1215afca9f8fa0a9": "Otwórz PDF",
   "67e986f069cdaa44": "Otwórz w Safari",
@@ -16624,6 +16628,7 @@
   "19a9b9806761347e": "Odśwież",
   "2bf8727fc8b84460": "Otwieranie pliku...",
   "3def8ad09982590d": "Ta ścieżka pliku jest nieprawidłowa.",
+  "33e4f8947262aec9": "Zacytowano w szkicu",
   "e2428d6c91729176": [
     "Otwórz pełnoekranowy podgląd ",
     [
@@ -20571,6 +20576,7 @@
   "875071cd22e01c61": "Nie udało się wkleić obrazu",
   "3b7c21201052446a": "Dodaj komentarz",
   "360ead52d7163dcc": "Dodaj obraz",
+  "1d693f240f41851d": "Cytuj",
   "e0148ba13fb4142d": "Komentarz",
   "ccf0fba658268586": "Zostaw komentarz...",
   "c7d81854deaeea8d": "Brak zaznaczenia",
@@ -20585,6 +20591,10 @@
   "7a5d1c9379d91c1d": "Najnowsza tura",
   "7e1351b99dc87a64": "Tura",
   "5278f972c1aa05e9": "Repozytorium",
+  "fc09b2c29743bc12": "Wyczyść zaznaczenie wierszy",
+  "dcb66ca96253d444": "Zacytuj zaznaczenie w kompozytorze",
+  "d1e9fedec3944e77": "Skomentuj zaznaczenie",
+  "742ebcf8df19d4d8": "Skomentuj",
   "2d6b4e67d9dec4b0": "Brak diffów przeglądu",
   "7d35634b7d263808": "Ten wątek nie ma gotowych diffów tur, a diff worktree jest pusty.",
   "5e23ec9df03ed48a": "Brak zmian",
@@ -20614,6 +20624,14 @@
     " do ",
     [
       "end"
+    ]
+  ],
+  "d5fee41d56b41893": "Fragment pliku",
+  "3abbdc3094b1008f": "Przewodnik przeglądu",
+  "ceaff808ba0d18b9": [
+    "Przegląd PR #",
+    [
+      "number"
     ]
   ],
   "b0de4bd3441de464": "Przegląd",
@@ -20675,10 +20693,37 @@
   "75e52cedfdbdcedd": "Nie udało się przeanalizować łatki. Wyświetlanie surowej łatki.",
   "03964e427345c66f": "Ten podgląd przekracza limit rozmiaru. Wyświetlane zmiany są niekompletne. Liczniki obejmują wszystkie zmiany.",
   "c935146ed628e321": "Ten podgląd przekracza limit rozmiaru. Wyświetlane zmiany są niekompletne.",
-  "4638e55382990dda": [
-    "Skomentuj ",
+  "2f88c222a37f8bb1": "Stuknij inny wiersz, aby zaznaczyć zakres",
+  "96d0a9d0e6ec43e4": [
     [
-      "range"
+      "count",
+      "plural",
+      {
+        "one": [
+          [
+            "count"
+          ],
+          " wiersz"
+        ],
+        "few": [
+          [
+            "count"
+          ],
+          " wiersze"
+        ],
+        "many": [
+          [
+            "count"
+          ],
+          " wierszy"
+        ],
+        "other": [
+          [
+            "count"
+          ],
+          " wierszy"
+        ]
+      }
     ]
   ],
   "1a81ba3d88b688b6": "Zaznacz koniec zakresu",
@@ -24014,8 +24059,6 @@
     ]
   ],
   "dc00611d101531f3": "Przenieś w górę i Przenieś w dół zmieniają kolejność w tej sekcji. Pozostałe działania przenoszą między sekcjami.",
-  "d01cbbcbbb3545c6": "Przenieś w górę",
-  "020d18c320e5dd3f": "Przenieś w dół",
   "b66171431b1948db": "Uporządkuj wątki",
   "667bf02685203ecc": "Zamknij uporządkowanie wątków",
   "7f26d39b2e4645a9": "Ładowanie",
@@ -26897,7 +26940,6 @@
   "3230b4dad06dff84": "Użycie",
   "d203713c8ff65b1e": "PR-y",
   "a959d634705a5dc5": "Nowy czat",
-  "3abbdc3094b1008f": "Przewodnik przeglądu",
   "05b8028688fb47d5": "Połącz się ponownie lub poproś kogoś z dostępem do zapisu o ponowienie.",
   "3fecff5649026a6e": "Napisanie przewodnika wymaga połączenia i dostępu do zapisu.",
   "d25bb6870d32fe56": [

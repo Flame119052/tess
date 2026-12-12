@@ -7571,6 +7571,8 @@
     ]
   ],
   "7ac271fd763812bc": "Eingereihte Nachricht",
+  "d01cbbcbbb3545c6": "Nach oben",
+  "020d18c320e5dd3f": "Nach unten",
   "45fefda8ed839d5d": "Der Thread konnte nicht synchronisiert werden.",
   "da591440b6b0d949": "Frühere Aktivitäten konnten nicht geladen werden.",
   "716d2957c562c136": "Der Arbeitsverlauf hat sich geändert. Lade ihn erneut.",
@@ -14459,6 +14461,7 @@
       "title"
     ]
   ],
+  "d5fee41d56b41893": "Dateiauszug",
   "ebabfd5ade14ab44": "Review-Kommentar",
   "46514921584caa25": [
     [
@@ -16746,6 +16749,13 @@
   "3f3fb47cac945d51": "Wird gestoppt",
   "e7bc4bcbd3a22324": "Generierung stoppen",
   "5274e0fdc6fa45c5": "Wird gestoppt…",
+  "00965e5fc25107db": [
+    "Unterbrechen (",
+    [
+      "shortcut"
+    ],
+    ")"
+  ],
   "54ecd49e45235577": "Unterbrechen",
   "b81daff902d87761": "Vorherige Frage",
   "786e36352b17e2bf": "Zurück",
@@ -18889,6 +18899,29 @@
       "max"
     ],
     " Tokens"
+  ],
+  "f706aecb14cff5d5": [
+    "Eingabe: ",
+    [
+      "tokens"
+    ],
+    ", ",
+    [
+      "cached"
+    ],
+    " im Cache"
+  ],
+  "4dfea773d58f15a8": [
+    "Eingabe: ",
+    [
+      "tokens"
+    ]
+  ],
+  "a9de1f058a7e1f55": [
+    "Ausgabe: ",
+    [
+      "tokens"
+    ]
   ],
   "95937b8d260b6a03": [
     [
@@ -21055,6 +21088,7 @@
     ],
     ")."
   ],
+  "1d693f240f41851d": "Zitieren",
   "f3722f25e8b86480": "Kommentar löschen",
   "af7899e312a4e8a6": "Kommentar hinzufügen…",
   "2460963f1dc69e20": [
@@ -21386,6 +21420,9 @@
     },
     ". Prüfe den Pfad des Links oder suche die Datei unter Dateien."
   ],
+  "dcb66ca96253d444": "Auswahl im Eingabefeld zitieren",
+  "d1e9fedec3944e77": "Auswahl kommentieren",
+  "742ebcf8df19d4d8": "Kommentieren",
   "a88409ec4e4a99a3": "Die Schriftart konnte nicht geladen werden.",
   "e57f07999371a29c": "Schriftvorschauen sind auf 10 MB begrenzt.",
   "2e6b284aee404f34": "Die Schriftart ist nicht verfügbar.",

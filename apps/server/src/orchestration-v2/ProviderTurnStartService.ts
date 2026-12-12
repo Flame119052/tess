@@ -3250,7 +3250,14 @@ export const layer: Layer.Layer<
         providerThread: runningProviderThread,
         attempt: runningAttempt,
         attemptId: attempt.id,
-        baseline,
+        baseline: providerSessions.holdForTurnStart(
+          {
+            providerSessionId,
+            providerThreadId: runningProviderThread.id,
+            runOrdinal: runningRun.ordinal,
+          },
+          baseline,
+        ),
         recoverLostNativeSession,
         loadInheritedBackgroundTurnItems: runControls.loadInheritedBackgroundTurnItems,
         relatedThreadIds: routableSubagents.flatMap((subagent) =>

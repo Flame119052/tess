@@ -7660,6 +7660,8 @@
     ]
   ],
   "7ac271fd763812bc": "Köat meddelande",
+  "d01cbbcbbb3545c6": "Flytta upp",
+  "020d18c320e5dd3f": "Flytta ned",
   "45fefda8ed839d5d": "Kunde inte synkronisera tråden.",
   "da591440b6b0d949": "Kunde inte läsa in tidigare aktivitet.",
   "716d2957c562c136": "Arbetshistoriken ändrades. Försök läsa in den igen.",
@@ -14480,6 +14482,7 @@
       "title"
     ]
   ],
+  "d5fee41d56b41893": "Filutdrag",
   "ebabfd5ade14ab44": "Granskningskommentar",
   "46514921584caa25": [
     [
@@ -16778,6 +16781,13 @@
   "3f3fb47cac945d51": "Stoppar",
   "e7bc4bcbd3a22324": "Stoppa generering",
   "5274e0fdc6fa45c5": "Stoppar…",
+  "00965e5fc25107db": [
+    "Avbryt (",
+    [
+      "shortcut"
+    ],
+    ")"
+  ],
   "54ecd49e45235577": "Avbryt",
   "b81daff902d87761": "Föregående fråga",
   "786e36352b17e2bf": "Föregående",
@@ -18885,6 +18895,29 @@
       "max"
     ],
     " token"
+  ],
+  "f706aecb14cff5d5": [
+    "Indata: ",
+    [
+      "tokens"
+    ],
+    ", ",
+    [
+      "cached"
+    ],
+    " cachade"
+  ],
+  "4dfea773d58f15a8": [
+    "Indata: ",
+    [
+      "tokens"
+    ]
+  ],
+  "a9de1f058a7e1f55": [
+    "Utdata: ",
+    [
+      "tokens"
+    ]
   ],
   "95937b8d260b6a03": [
     [
@@ -21041,6 +21074,7 @@
     ],
     ")."
   ],
+  "1d693f240f41851d": "Citera",
   "f3722f25e8b86480": "Ta bort kommentar",
   "af7899e312a4e8a6": "Lägg till en kommentar…",
   "2460963f1dc69e20": [
@@ -21368,6 +21402,9 @@
     },
     ". Kontrollera länkens sökväg eller leta upp filen i Filer."
   ],
+  "dcb66ca96253d444": "Citera markering i inmatningsfältet",
+  "d1e9fedec3944e77": "Kommentera markering",
+  "742ebcf8df19d4d8": "Kommentera",
   "a88409ec4e4a99a3": "Teckensnittet kunde inte läsas in.",
   "e57f07999371a29c": "Förhandsvisningar av teckensnitt är begränsade till 10 MB.",
   "2e6b284aee404f34": "Teckensnittet är inte tillgängligt.",

@@ -7561,6 +7561,8 @@
     ]
   ],
   "7ac271fd763812bc": "Message en file d’attente",
+  "d01cbbcbbb3545c6": "Monter",
+  "020d18c320e5dd3f": "Descendre",
   "45fefda8ed839d5d": "Impossible de synchroniser le fil.",
   "da591440b6b0d949": "Impossible de charger l’activité antérieure.",
   "716d2957c562c136": "L’historique de travail a changé. Réessayez de le charger.",
@@ -12513,7 +12515,8 @@
   "b8006d44bea13e81": "D’autres résultats sont disponibles. Affinez votre recherche pour les voir.",
   "d7cc941298fa5884": "Fichiers indisponibles",
   "4d8592f80d61f581": "Aucun fichier trouvé",
-  "bbb646ab4aec078f": "Sélectionner du texte",
+  "a8241e5e113bd569": "Sélectionner la ligne",
+  "3febc68d653d9a80": "Sélectionner une plage de lignes",
   "0894d32c42fe7e31": "Texte brut",
   "0b303b3ba7026e1f": "Fichiers",
   "3e7ac644de5ef747": "Rechercher des fichiers",
@@ -12530,6 +12533,7 @@
   "faf75f6f50358378": "Vérification de l’accès aux fichiers...",
   "d78cfeb7477ba03b": "Cette connexion ne peut pas lire les fichiers de l’hôte.",
   "db0ba6dfd35ed1db": "Sélection terminée",
+  "bbb646ab4aec078f": "Sélectionner du texte",
   "3ca50086601d8df1": "Copier le chemin",
   "1215afca9f8fa0a9": "Ouvrir le PDF",
   "67e986f069cdaa44": "Ouvrir dans Safari",
@@ -12537,6 +12541,7 @@
   "19a9b9806761347e": "Actualiser",
   "2bf8727fc8b84460": "Ouverture du fichier...",
   "3def8ad09982590d": "Ce chemin de fichier n’est pas valide.",
+  "33e4f8947262aec9": "Cité dans le brouillon",
   "e2428d6c91729176": [
     "Ouvrir l’aperçu plein écran de ",
     [
@@ -15734,6 +15739,7 @@
   "875071cd22e01c61": "Impossible de coller l’image",
   "3b7c21201052446a": "Ajouter un commentaire",
   "360ead52d7163dcc": "Ajouter une image",
+  "1d693f240f41851d": "Citer",
   "e0148ba13fb4142d": "Commenter",
   "ccf0fba658268586": "Laissez un commentaire...",
   "c7d81854deaeea8d": "Aucune sélection",
@@ -15748,6 +15754,10 @@
   "7a5d1c9379d91c1d": "Dernier tour",
   "7e1351b99dc87a64": "Tour",
   "5278f972c1aa05e9": "Dépôt",
+  "fc09b2c29743bc12": "Effacer la sélection de lignes",
+  "dcb66ca96253d444": "Citer la sélection dans la zone de saisie",
+  "d1e9fedec3944e77": "Commenter la sélection",
+  "742ebcf8df19d4d8": "Commenter",
   "2d6b4e67d9dec4b0": "Aucun diff à relire",
   "7d35634b7d263808": "Ce fil n’a aucun diff de tour prêt et le diff du worktree est vide.",
   "5e23ec9df03ed48a": "Aucune modification",
@@ -15776,6 +15786,14 @@
     " à ",
     [
       "end"
+    ]
+  ],
+  "d5fee41d56b41893": "Extrait de fichier",
+  "3abbdc3094b1008f": "Guide de revue",
+  "ceaff808ba0d18b9": [
+    "Revue de la PR #",
+    [
+      "number"
     ]
   ],
   "b0de4bd3441de464": "Revue",
@@ -15825,10 +15843,25 @@
   "75e52cedfdbdcedd": "Échec de l’analyse du patch. Affichage du patch brut.",
   "03964e427345c66f": "Cet aperçu dépasse la limite de taille. Les modifications affichées sont incomplètes. Les compteurs incluent toutes les modifications.",
   "c935146ed628e321": "Cet aperçu dépasse la taille limite. Les modifications affichées sont incomplètes.",
-  "4638e55382990dda": [
-    "Commenter ",
+  "2f88c222a37f8bb1": "Touchez une autre ligne pour sélectionner une plage",
+  "96d0a9d0e6ec43e4": [
     [
-      "range"
+      "count",
+      "plural",
+      {
+        "one": [
+          [
+            "count"
+          ],
+          " ligne"
+        ],
+        "other": [
+          [
+            "count"
+          ],
+          " lignes"
+        ]
+      }
     ]
   ],
   "1a81ba3d88b688b6": "Sélectionner la fin de la plage",
@@ -18945,8 +18978,6 @@
     ]
   ],
   "dc00611d101531f3": "Monter et Descendre réordonnent dans cette section. Les autres actions déplacent entre les sections.",
-  "d01cbbcbbb3545c6": "Monter",
-  "020d18c320e5dd3f": "Descendre",
   "b66171431b1948db": "Organiser les fils",
   "667bf02685203ecc": "Fermer l’organisation des fils",
   "7f26d39b2e4645a9": "Chargement",
@@ -21592,7 +21623,6 @@
   "3230b4dad06dff84": "Utilisation",
   "d203713c8ff65b1e": "PR",
   "a959d634705a5dc5": "Nouvelle discussion",
-  "3abbdc3094b1008f": "Guide de revue",
   "05b8028688fb47d5": "Reconnectez-vous ou demandez à une personne ayant un accès en écriture de réessayer.",
   "3fecff5649026a6e": "Rédiger un guide nécessite une connexion et un accès en écriture.",
   "d25bb6870d32fe56": [

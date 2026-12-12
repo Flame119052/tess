@@ -7561,6 +7561,8 @@
     ]
   ],
   "7ac271fd763812bc": "Message en file d’attente",
+  "d01cbbcbbb3545c6": "Monter",
+  "020d18c320e5dd3f": "Descendre",
   "45fefda8ed839d5d": "Impossible de synchroniser le fil.",
   "da591440b6b0d949": "Impossible de charger l’activité antérieure.",
   "716d2957c562c136": "L’historique de travail a changé. Réessayez de le charger.",
@@ -14369,6 +14371,7 @@
       "title"
     ]
   ],
+  "d5fee41d56b41893": "Extrait de fichier",
   "ebabfd5ade14ab44": "Commentaire de revue",
   "46514921584caa25": [
     [
@@ -16653,6 +16656,13 @@
   "3f3fb47cac945d51": "Arrêt",
   "e7bc4bcbd3a22324": "Arrêter la génération",
   "5274e0fdc6fa45c5": "Arrêt…",
+  "00965e5fc25107db": [
+    "Interrompre (",
+    [
+      "shortcut"
+    ],
+    ")"
+  ],
   "54ecd49e45235577": "Interrompre",
   "b81daff902d87761": "Question précédente",
   "786e36352b17e2bf": "Précédente",
@@ -18755,6 +18765,29 @@
     " tokens sur ",
     [
       "max"
+    ]
+  ],
+  "f706aecb14cff5d5": [
+    "Entrée : ",
+    [
+      "tokens"
+    ],
+    ", ",
+    [
+      "cached"
+    ],
+    " en cache"
+  ],
+  "4dfea773d58f15a8": [
+    "Entrée : ",
+    [
+      "tokens"
+    ]
+  ],
+  "a9de1f058a7e1f55": [
+    "Sortie : ",
+    [
+      "tokens"
     ]
   ],
   "95937b8d260b6a03": [
@@ -20909,6 +20942,7 @@
     ],
     ")."
   ],
+  "1d693f240f41851d": "Citer",
   "f3722f25e8b86480": "Supprimer le commentaire",
   "af7899e312a4e8a6": "Ajouter un commentaire…",
   "2460963f1dc69e20": [
@@ -21237,6 +21271,9 @@
     },
     ". Vérifiez le chemin du lien ou retrouvez le fichier dans Fichiers."
   ],
+  "dcb66ca96253d444": "Citer la sélection dans la zone de saisie",
+  "d1e9fedec3944e77": "Commenter la sélection",
+  "742ebcf8df19d4d8": "Commenter",
   "a88409ec4e4a99a3": "Impossible de charger la police.",
   "e57f07999371a29c": "Les aperçus de polices sont limités à 10 Mo.",
   "2e6b284aee404f34": "La police est indisponible.",

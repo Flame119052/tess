@@ -7667,6 +7667,8 @@
     ]
   ],
   "7ac271fd763812bc": "Mensaje en cola",
+  "d01cbbcbbb3545c6": "Subir",
+  "020d18c320e5dd3f": "Bajar",
   "45fefda8ed839d5d": "No se pudo sincronizar el hilo.",
   "da591440b6b0d949": "No se pudo cargar la actividad anterior.",
   "716d2957c562c136": "El historial de trabajo cambió. Vuelve a cargarlo.",
@@ -14510,6 +14512,7 @@
       "title"
     ]
   ],
+  "d5fee41d56b41893": "Extracto de archivo",
   "ebabfd5ade14ab44": "Comentario de revisión",
   "46514921584caa25": [
     [
@@ -16817,6 +16820,13 @@
   "3f3fb47cac945d51": "Deteniendo",
   "e7bc4bcbd3a22324": "Detener la generación",
   "5274e0fdc6fa45c5": "Deteniendo…",
+  "00965e5fc25107db": [
+    "Interrumpir (",
+    [
+      "shortcut"
+    ],
+    ")"
+  ],
   "54ecd49e45235577": "Interrumpir",
   "b81daff902d87761": "Pregunta anterior",
   "786e36352b17e2bf": "Anterior",
@@ -18927,6 +18937,29 @@
       "max"
     ],
     " tokens"
+  ],
+  "f706aecb14cff5d5": [
+    "Entrada: ",
+    [
+      "tokens"
+    ],
+    ", ",
+    [
+      "cached"
+    ],
+    " en caché"
+  ],
+  "4dfea773d58f15a8": [
+    "Entrada: ",
+    [
+      "tokens"
+    ]
+  ],
+  "a9de1f058a7e1f55": [
+    "Salida: ",
+    [
+      "tokens"
+    ]
   ],
   "95937b8d260b6a03": [
     "Queda un ",
@@ -21086,6 +21119,7 @@
     ],
     ")."
   ],
+  "1d693f240f41851d": "Citar",
   "f3722f25e8b86480": "Eliminar comentario",
   "af7899e312a4e8a6": "Añade un comentario…",
   "2460963f1dc69e20": [
@@ -21413,6 +21447,9 @@
     },
     ". Revisa la ruta del enlace o busca el archivo en Archivos."
   ],
+  "dcb66ca96253d444": "Citar selección en el cuadro de mensaje",
+  "d1e9fedec3944e77": "Comentar la selección",
+  "742ebcf8df19d4d8": "Comentar",
   "a88409ec4e4a99a3": "No se pudo cargar la fuente.",
   "e57f07999371a29c": "Las vistas previas de fuentes están limitadas a 10 MB.",
   "2e6b284aee404f34": "La fuente no está disponible.",

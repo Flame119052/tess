@@ -7665,6 +7665,8 @@
     ]
   ],
   "7ac271fd763812bc": "Queued message",
+  "d01cbbcbbb3545c6": "Move up",
+  "020d18c320e5dd3f": "Move down",
   "45fefda8ed839d5d": "Could not synchronize the thread.",
   "da591440b6b0d949": "Could not load earlier activity.",
   "716d2957c562c136": "Work history changed. Retry loading it.",
@@ -12616,7 +12618,8 @@
   "b8006d44bea13e81": "More search results available. Refine your search to see them.",
   "d7cc941298fa5884": "Files unavailable",
   "4d8592f80d61f581": "No files found",
-  "bbb646ab4aec078f": "Select text",
+  "a8241e5e113bd569": "Select line",
+  "3febc68d653d9a80": "Select line range",
   "0894d32c42fe7e31": "Plain text",
   "0b303b3ba7026e1f": "Files",
   "3e7ac644de5ef747": "Search files",
@@ -12633,6 +12636,7 @@
   "faf75f6f50358378": "Checking file access...",
   "d78cfeb7477ba03b": "This connection cannot read host files.",
   "db0ba6dfd35ed1db": "Done selecting",
+  "bbb646ab4aec078f": "Select text",
   "3ca50086601d8df1": "Copy path",
   "1215afca9f8fa0a9": "Open PDF",
   "67e986f069cdaa44": "Open in Safari",
@@ -12640,6 +12644,7 @@
   "19a9b9806761347e": "Refresh",
   "2bf8727fc8b84460": "Opening file...",
   "3def8ad09982590d": "This file path is invalid.",
+  "33e4f8947262aec9": "Quoted in draft",
   "e2428d6c91729176": [
     "Open full-screen preview of ",
     [
@@ -15849,6 +15854,7 @@
   "875071cd22e01c61": "Could not paste image",
   "3b7c21201052446a": "Add Comment",
   "360ead52d7163dcc": "Add image",
+  "1d693f240f41851d": "Quote",
   "e0148ba13fb4142d": "Comment",
   "ccf0fba658268586": "Leave a comment...",
   "c7d81854deaeea8d": "No selection",
@@ -15863,6 +15869,10 @@
   "7a5d1c9379d91c1d": "Latest turn",
   "7e1351b99dc87a64": "Turn",
   "5278f972c1aa05e9": "Repository",
+  "fc09b2c29743bc12": "Clear line selection",
+  "dcb66ca96253d444": "Quote selection in composer",
+  "d1e9fedec3944e77": "Comment on selection",
+  "742ebcf8df19d4d8": "Comment",
   "2d6b4e67d9dec4b0": "No review diffs",
   "7d35634b7d263808": "This thread has no ready turn diffs and the worktree diff is empty.",
   "5e23ec9df03ed48a": "No changes",
@@ -15893,6 +15903,15 @@
     [
       "end"
     ]
+  ],
+  "d5fee41d56b41893": "File excerpt",
+  "3abbdc3094b1008f": "Review guide",
+  "ceaff808ba0d18b9": [
+    "PR #",
+    [
+      "number"
+    ],
+    " review"
   ],
   "b0de4bd3441de464": "Review",
   "1dfec1c0298657df": "line",
@@ -15941,10 +15960,25 @@
   "75e52cedfdbdcedd": "Failed to parse patch. Showing raw patch.",
   "03964e427345c66f": "This preview exceeds the size limit. Changes shown are incomplete. Counts include all changes.",
   "c935146ed628e321": "This preview exceeds the size limit. Changes shown are incomplete.",
-  "4638e55382990dda": [
-    "Comment on ",
+  "2f88c222a37f8bb1": "Tap another line to select a range",
+  "96d0a9d0e6ec43e4": [
     [
-      "range"
+      "count",
+      "plural",
+      {
+        "one": [
+          [
+            "count"
+          ],
+          " line"
+        ],
+        "other": [
+          [
+            "count"
+          ],
+          " lines"
+        ]
+      }
     ]
   ],
   "1a81ba3d88b688b6": "Select range end",
@@ -19068,8 +19102,6 @@
     ]
   ],
   "dc00611d101531f3": "Move up and Move down reorder within this section. Other actions move between sections.",
-  "d01cbbcbbb3545c6": "Move up",
-  "020d18c320e5dd3f": "Move down",
   "b66171431b1948db": "Arrange threads",
   "667bf02685203ecc": "Close arrange threads",
   "7f26d39b2e4645a9": "Loading",
@@ -21708,7 +21740,6 @@
   "3230b4dad06dff84": "Usage",
   "d203713c8ff65b1e": "PRs",
   "a959d634705a5dc5": "New chat",
-  "3abbdc3094b1008f": "Review guide",
   "05b8028688fb47d5": "Reconnect or ask someone with write access to retry.",
   "3fecff5649026a6e": "Writing a guide requires a connection and write access.",
   "d25bb6870d32fe56": [

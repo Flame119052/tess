@@ -7657,6 +7657,8 @@
     ]
   ],
   "7ac271fd763812bc": "Mensagem na fila",
+  "d01cbbcbbb3545c6": "Mover para cima",
+  "020d18c320e5dd3f": "Mover para baixo",
   "45fefda8ed839d5d": "Não foi possível sincronizar a thread.",
   "da591440b6b0d949": "Não foi possível carregar a atividade anterior.",
   "716d2957c562c136": "O histórico de trabalho mudou. Tente carregá-lo novamente.",
@@ -14501,6 +14503,7 @@
       "title"
     ]
   ],
+  "d5fee41d56b41893": "Trecho do arquivo",
   "ebabfd5ade14ab44": "Comentário de revisão",
   "46514921584caa25": [
     [
@@ -16792,6 +16795,13 @@
   "3f3fb47cac945d51": "Parando",
   "e7bc4bcbd3a22324": "Parar a geração",
   "5274e0fdc6fa45c5": "Parando…",
+  "00965e5fc25107db": [
+    "Interromper (",
+    [
+      "shortcut"
+    ],
+    ")"
+  ],
   "54ecd49e45235577": "Interromper",
   "b81daff902d87761": "Pergunta anterior",
   "786e36352b17e2bf": "Anterior",
@@ -18890,6 +18900,29 @@
       "max"
     ],
     " tokens"
+  ],
+  "f706aecb14cff5d5": [
+    "Entrada: ",
+    [
+      "tokens"
+    ],
+    ", ",
+    [
+      "cached"
+    ],
+    " em cache"
+  ],
+  "4dfea773d58f15a8": [
+    "Entrada: ",
+    [
+      "tokens"
+    ]
+  ],
+  "a9de1f058a7e1f55": [
+    "Saída: ",
+    [
+      "tokens"
+    ]
   ],
   "95937b8d260b6a03": [
     [
@@ -21046,6 +21079,7 @@
     ],
     ")."
   ],
+  "1d693f240f41851d": "Citar",
   "f3722f25e8b86480": "Excluir comentário",
   "af7899e312a4e8a6": "Adicione um comentário…",
   "2460963f1dc69e20": [
@@ -21375,6 +21409,9 @@
     },
     ". Verifique o caminho do link ou localize o arquivo em Arquivos."
   ],
+  "dcb66ca96253d444": "Citar seleção no editor de mensagens",
+  "d1e9fedec3944e77": "Comentar seleção",
+  "742ebcf8df19d4d8": "Comentar",
   "a88409ec4e4a99a3": "Não foi possível carregar a fonte.",
   "e57f07999371a29c": "As pré-visualizações de fontes são limitadas a 10 MB.",
   "2e6b284aee404f34": "A fonte não está disponível.",

@@ -7667,6 +7667,8 @@
     ]
   ],
   "7ac271fd763812bc": "Mensaje en cola",
+  "d01cbbcbbb3545c6": "Subir",
+  "020d18c320e5dd3f": "Bajar",
   "45fefda8ed839d5d": "No se pudo sincronizar el hilo.",
   "da591440b6b0d949": "No se pudo cargar la actividad anterior.",
   "716d2957c562c136": "El historial de trabajo cambió. Vuelve a cargarlo.",
@@ -12638,7 +12640,8 @@
   "b8006d44bea13e81": "Hay más resultados de búsqueda. Afina la búsqueda para verlos.",
   "d7cc941298fa5884": "Archivos no disponibles",
   "4d8592f80d61f581": "No se encontraron archivos",
-  "bbb646ab4aec078f": "Seleccionar texto",
+  "a8241e5e113bd569": "Seleccionar línea",
+  "3febc68d653d9a80": "Seleccionar rango de líneas",
   "0894d32c42fe7e31": "Texto sin formato",
   "0b303b3ba7026e1f": "Archivos",
   "3e7ac644de5ef747": "Buscar archivos",
@@ -12655,6 +12658,7 @@
   "faf75f6f50358378": "Comprobando el acceso a los archivos...",
   "d78cfeb7477ba03b": "Esta conexión no puede leer archivos del host.",
   "db0ba6dfd35ed1db": "Terminar selección",
+  "bbb646ab4aec078f": "Seleccionar texto",
   "3ca50086601d8df1": "Copiar ruta",
   "1215afca9f8fa0a9": "Abrir PDF",
   "67e986f069cdaa44": "Abrir en Safari",
@@ -12662,6 +12666,7 @@
   "19a9b9806761347e": "Actualizar",
   "2bf8727fc8b84460": "Abriendo archivo...",
   "3def8ad09982590d": "La ruta de este archivo no es válida.",
+  "33e4f8947262aec9": "Citado en el borrador",
   "e2428d6c91729176": [
     "Abrir vista previa a pantalla completa de ",
     [
@@ -15860,6 +15865,7 @@
   "875071cd22e01c61": "No se pudo pegar la imagen",
   "3b7c21201052446a": "Añadir comentario",
   "360ead52d7163dcc": "Añadir imagen",
+  "1d693f240f41851d": "Citar",
   "e0148ba13fb4142d": "Comentar",
   "ccf0fba658268586": "Deja un comentario...",
   "c7d81854deaeea8d": "Sin selección",
@@ -15874,6 +15880,10 @@
   "7a5d1c9379d91c1d": "Último turno",
   "7e1351b99dc87a64": "Turno",
   "5278f972c1aa05e9": "Repositorio",
+  "fc09b2c29743bc12": "Borrar selección de líneas",
+  "dcb66ca96253d444": "Citar selección en el cuadro de mensaje",
+  "d1e9fedec3944e77": "Comentar la selección",
+  "742ebcf8df19d4d8": "Comentar",
   "2d6b4e67d9dec4b0": "No hay diffs de revisión",
   "7d35634b7d263808": "Este hilo no tiene diffs de turno listos y el diff del worktree está vacío.",
   "5e23ec9df03ed48a": "Sin cambios",
@@ -15902,6 +15912,14 @@
     " a ",
     [
       "end"
+    ]
+  ],
+  "d5fee41d56b41893": "Extracto de archivo",
+  "3abbdc3094b1008f": "Guía de revisión",
+  "ceaff808ba0d18b9": [
+    "Revisión de la PR #",
+    [
+      "number"
     ]
   ],
   "b0de4bd3441de464": "Revisión",
@@ -15951,10 +15969,25 @@
   "75e52cedfdbdcedd": "No se pudo analizar el parche. Se muestra el parche sin procesar.",
   "03964e427345c66f": "Esta vista previa supera el límite de tamaño. Los cambios mostrados están incompletos. Los recuentos incluyen todos los cambios.",
   "c935146ed628e321": "Esta vista previa supera el límite de tamaño. Los cambios mostrados están incompletos.",
-  "4638e55382990dda": [
-    "Comentar en ",
+  "2f88c222a37f8bb1": "Toca otra línea para seleccionar un rango",
+  "96d0a9d0e6ec43e4": [
     [
-      "range"
+      "count",
+      "plural",
+      {
+        "one": [
+          [
+            "count"
+          ],
+          " línea"
+        ],
+        "other": [
+          [
+            "count"
+          ],
+          " líneas"
+        ]
+      }
     ]
   ],
   "1a81ba3d88b688b6": "Seleccionar el final del rango",
@@ -19082,8 +19115,6 @@
     ]
   ],
   "dc00611d101531f3": "Subir y Bajar reordenan dentro de esta sección. Las demás acciones mueven entre secciones.",
-  "d01cbbcbbb3545c6": "Subir",
-  "020d18c320e5dd3f": "Bajar",
   "b66171431b1948db": "Organizar hilos",
   "667bf02685203ecc": "Cerrar Organizar hilos",
   "7f26d39b2e4645a9": "Cargando",
@@ -21733,7 +21764,6 @@
   "3230b4dad06dff84": "Uso",
   "d203713c8ff65b1e": "PR",
   "a959d634705a5dc5": "Nuevo chat",
-  "3abbdc3094b1008f": "Guía de revisión",
   "05b8028688fb47d5": "Vuelve a conectarte o pide a alguien con acceso de escritura que lo reintente.",
   "3fecff5649026a6e": "Para escribir una guía se necesita conexión y acceso de escritura.",
   "d25bb6870d32fe56": [
