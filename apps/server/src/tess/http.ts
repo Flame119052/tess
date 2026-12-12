@@ -137,6 +137,8 @@ import {
   PROVIDER_SYNC_PEER_APPLY_PATH,
   PROVIDER_SYNC_PEER_PREPARE_PATH,
   PROVIDER_SYNC_PEER_REQUEST_PATH,
+  PROVIDER_SYNC_PEER_REQUEST_INSTANCE_PATH,
+  ProviderSyncInstancePullRequest,
   ProviderSyncEnvelope,
   ProviderDriverKind,
   TessRuntimeAbortRequest,
@@ -3800,24 +3802,44 @@ const decodeProviderSyncRequest = Schema.decodeUnknownEffect(
     }),
   ),
 );
+const decodeProviderSyncInstanceRequest = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(ProviderSyncInstancePullRequest),
+);
 
-/** A linked full-access machine asks this machine to push provider installs/sign-ins to it. */
-const providerSyncPeerRequestRoute = (
+// Legacy clients cannot identify which account to send.
+const providerSyncPeerRequestRoute = HttpRouter.add(
+  "POST",
+  PROVIDER_SYNC_PEER_REQUEST_PATH,
+  Effect.gen(function* () {
+    const session = yield* fullAccessPeerSession;
+    if (!("sessionId" in session)) return session;
+    if (session.peerEnvironmentId === undefined) return refusal(403, "peer_link_required");
+    const body = yield* readJsonWithLimit(16_384).pipe(
+      Effect.flatMap(decodeProviderSyncRequest),
+      Effect.option,
+    );
+    if (Option.isNone(body)) return invalidBody("invalid_request");
+    return refusal(400, "instance_required");
+  }),
+);
+
+/** A linked full-access machine asks this machine to push one named provider instance to it. */
+const providerSyncPeerRequestInstanceRoute = (
   sync: ProviderCredentialSyncService.ProviderCredentialSync["Service"],
 ) =>
   HttpRouter.add(
     "POST",
-    PROVIDER_SYNC_PEER_REQUEST_PATH,
+    PROVIDER_SYNC_PEER_REQUEST_INSTANCE_PATH,
     Effect.gen(function* () {
       const session = yield* fullAccessPeerSession;
       if (!("sessionId" in session)) return session;
       if (session.peerEnvironmentId === undefined) return refusal(403, "peer_link_required");
       const body = yield* readJsonWithLimit(16_384).pipe(
-        Effect.flatMap(decodeProviderSyncRequest),
+        Effect.flatMap(decodeProviderSyncInstanceRequest),
         Effect.option,
       );
-      const drivers = Option.isSome(body) ? (body.value.drivers ?? []) : [];
-      const result = yield* sync.handlePeerSyncRequest(session.peerEnvironmentId, drivers);
+      if (Option.isNone(body)) return invalidBody("invalid_request");
+      const result = yield* sync.handlePeerSyncRequest(session.peerEnvironmentId, body.value);
       return HttpServerResponse.jsonUnsafe(result, { headers: NO_STORE });
     }),
   );
@@ -3986,7 +4008,8 @@ const entityRoutes = Layer.unwrap(
         ? [
             providerSyncPeerPrepareRoute(providerSync.value),
             providerSyncPeerApplyRoute(providerSync.value),
-            providerSyncPeerRequestRoute(providerSync.value),
+            providerSyncPeerRequestRoute,
+            providerSyncPeerRequestInstanceRoute(providerSync.value),
           ]
         : []),
     );

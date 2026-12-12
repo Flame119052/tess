@@ -17,7 +17,7 @@ const decodeBeforeSlow = Schema.decodeUnknownSync(PeerLinkSummaryBeforeSlow);
 
 describe("PeerLinkSummary", () => {
   it("requires both link and provider authority to change sign-in sharing", () => {
-    expect(clientRpcRequiredScopes(WS_METHODS.peerLinksSetProviderLoginSync)).toEqual([
+    expect(clientRpcRequiredScopes(WS_METHODS.peerLinksSetProviderLoginSync, undefined)).toEqual([
       AuthAccessWriteScope,
       AuthProvidersManageScope,
     ]);

@@ -71,7 +71,7 @@ export const descriptorOf = (
 });
 
 /** A served peer with no outgoing links of its own: offers answer skipped, like a machine without the service. */
-const noLinks: PeerLinks.PeerLinks["Service"] = {
+export const noLinks: PeerLinks.PeerLinks["Service"] = {
   enabled: Effect.succeed(false),
   autoLinkEnabled: Effect.succeed(false),
   autoLinkRemoved: () => Effect.succeed(false),

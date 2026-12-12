@@ -56,7 +56,7 @@ import {
   PeerLinkThreadItemInput,
   PeerLinkThreadReadError,
 } from "./peerLink.ts";
-import { ProviderCredentialSyncStatus } from "./providerSync.ts";
+import { ProviderCredentialSyncStatus, ProviderSyncInstancePullRequest } from "./providerSync.ts";
 import {
   SandboxOperationError,
   SandboxesListInput,
@@ -289,11 +289,7 @@ import {
   ProviderUploadFeedbackInput,
   ProviderUploadFeedbackResult,
 } from "./provider.ts";
-import {
-  ProviderDriverKind,
-  ProviderInstanceId,
-  ProviderInstanceMutation,
-} from "./providerInstance.ts";
+import { ProviderInstanceId, ProviderInstanceMutation } from "./providerInstance.ts";
 import {
   IssueCandidates,
   IssueCandidatesInput,
@@ -1218,7 +1214,7 @@ const WsProviderCredentialSyncNowRpc = Rpc.make(WS_METHODS.providerCredentialSyn
 const WsProviderCredentialSyncFromLinkedMachinesRpc = Rpc.make(
   WS_METHODS.providerCredentialSyncFromLinkedMachines,
   {
-    payload: Schema.Struct({ drivers: Schema.Array(ProviderDriverKind) }),
+    payload: ProviderSyncInstancePullRequest,
     success: Schema.Struct({ machinesAsked: Schema.Int }),
     error: Schema.Union([EnvironmentAuthorizationError]),
   },

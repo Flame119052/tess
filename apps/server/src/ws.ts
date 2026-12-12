@@ -3589,7 +3589,7 @@ export const layerWsRpc = (
             : Effect.succeed({ providersSynced: 0 }),
         [WS_METHODS.providerCredentialSyncFromLinkedMachines]: (input) =>
           Option.isSome(providerCredentialSync)
-            ? providerCredentialSync.value.requestSyncFromLinkedMachines(input.drivers)
+            ? providerCredentialSync.value.requestSyncFromLinkedMachines(input)
             : Effect.succeed({ machinesAsked: 0 }),
         [WS_METHODS.providerCredentialSyncRemove]: (input) =>
           Option.isSome(providerCredentialSync)

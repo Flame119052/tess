@@ -12,10 +12,14 @@ import { TessEntitySecretHandoffPublicKey } from "./tessEntity.ts";
 export const PROVIDER_SYNC_PEER_PREPARE_PATH = "/api/links/provider-sync/prepare";
 export const PROVIDER_SYNC_PEER_APPLY_PATH = "/api/links/provider-sync/apply";
 export const PROVIDER_SYNC_PEER_REQUEST_PATH = "/api/links/provider-sync/request";
+/** Exact-instance pull: a peer without this route never receives the request, so it cannot answer a driver-wide pull by ignoring an identity field. */
+export const PROVIDER_SYNC_PEER_REQUEST_INSTANCE_PATH = "/api/links/provider-sync/request-instance";
 
 export const ProviderSyncPrepareResponse = Schema.Struct({
   handoffId: TrimmedNonEmptyString.check(Schema.isMaxLength(160)),
   publicKey: TessEntitySecretHandoffPublicKey,
+  /** Present only on receivers that match, write and remove credentials by exact provider instance. */
+  exactInstanceIdentity: Schema.optionalKey(Schema.Boolean),
 });
 export type ProviderSyncPrepareResponse = typeof ProviderSyncPrepareResponse.Type;
 
@@ -54,6 +58,8 @@ export const ProviderSyncInstance = Schema.Struct({
   enabled: Schema.optionalKey(Schema.Boolean),
   syncToLinkedMachines: Schema.optionalKey(Schema.Boolean),
   usageAccess: Schema.optionalKey(ProviderUsageAccess),
+  /** Registry agent identity for ACP registry instances; absent for first-party drivers. */
+  agentId: Schema.optionalKey(TrimmedNonEmptyString),
   /**
    * The instance's secret config fields, each holding only the stored-secret
    * marker, so the receiver's settings point at the API keys it stores.
@@ -72,6 +78,8 @@ export type ProviderSyncDriverCredentials = typeof ProviderSyncDriverCredentials
 
 export const ProviderSyncPayload = Schema.Struct({
   action: Schema.Literals(["sync", "remove"]),
+  /** Present only when the sender applied exact-instance ownership safety to credential material. */
+  exactInstanceIdentity: Schema.optionalKey(Schema.Boolean),
   sourceEnvironmentId: EnvironmentId,
   sourceLabel: Schema.String.check(Schema.isMaxLength(256)),
   providers: Schema.Array(ProviderSyncDriverCredentials),
@@ -80,6 +88,8 @@ export type ProviderSyncPayload = typeof ProviderSyncPayload.Type;
 
 export const ProviderSyncDriverResult = Schema.Struct({
   driver: ProviderDriverKind,
+  /** The instance this result answers for; absent from receivers before exact-instance results. */
+  instanceId: Schema.optionalKey(ProviderInstanceId),
   status: Schema.Literals([
     "synced",
     "sign-in-here",
@@ -101,6 +111,20 @@ export const ProviderSyncApplyResponse = Schema.Struct({
   results: Schema.Array(ProviderSyncDriverResult),
 });
 export type ProviderSyncApplyResponse = typeof ProviderSyncApplyResponse.Type;
+
+/** One account's pull: the instance and the driver it must belong to, checked together on the answering machine. */
+export const ProviderSyncInstancePullRequest = Schema.Struct({
+  instanceId: ProviderInstanceId,
+  driver: ProviderDriverKind,
+});
+export type ProviderSyncInstancePullRequest = typeof ProviderSyncInstancePullRequest.Type;
+
+export const ProviderSyncRequestResponse = Schema.Struct({
+  accepted: Schema.Boolean,
+  /** False means the accepted push did not finish or applied no sign-in; peers before this field omit it. */
+  completed: Schema.optionalKey(Schema.Boolean),
+});
+export type ProviderSyncRequestResponse = typeof ProviderSyncRequestResponse.Type;
 
 /** What Settings shows per provider instance about linked-machine sync. Never carries secret values. */
 export const ProviderCredentialSyncStatusItem = Schema.Struct({

@@ -476,9 +476,16 @@ export function UsageLimitsSection({
         const reportSyncFailure = () => {
           toastManager.add({ type: "error", title: gt`Provider sign-in failed. Try again.` });
         };
+        if (entry.instanceId === undefined || entry.driver === undefined) {
+          reportSyncFailure();
+          return;
+        }
         void syncSignInFromLinked({
           environmentId,
-          input: { drivers: entry.driver === undefined ? [] : [entry.driver] },
+          input: {
+            instanceId: ProviderInstanceId.make(entry.instanceId),
+            driver: entry.driver,
+          },
         }).then((result) => {
           if (result._tag !== "Success" || result.value.machinesAsked === 0) {
             reportSyncFailure();

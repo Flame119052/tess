@@ -1,27 +1,31 @@
-// @effect-diagnostics nodeBuiltinImport:off -- credential files, the macOS keychain, and official installers are OS processes and files.
+// oxlint-disable effecttsgo/node-builtin-import -- credential files, the macOS keychain, and official installers are OS processes and files.
 import {
   PROVIDER_SYNC_PEER_APPLY_PATH,
   PROVIDER_SYNC_PEER_PREPARE_PATH,
-  PROVIDER_SYNC_PEER_REQUEST_PATH,
+  PROVIDER_SYNC_PEER_REQUEST_INSTANCE_PATH,
+  PROVIDER_DISPLAY_NAMES,
   ProviderSyncApplyResponse,
   ProviderSyncPrepareResponse,
+  ProviderSyncRequestResponse,
+  defaultInstanceIdForDriver,
   resolveProviderInstanceEnabled,
+  isUnconfiguredDefaultInstanceEnabled,
   peerLinkProviderLoginSync,
   resolveProviderInstanceSyncToLinkedMachines,
   type EnvironmentId,
   type ProviderCredentialSyncStatusItem,
   type ProviderInstanceConfig,
-  type ProviderDriverKind,
-  type ProviderInstanceId,
+  ProviderDriverKind,
+  ProviderInstanceId,
   type ProviderSyncDriverCredentials,
   type ProviderSyncInstance,
   type ProviderSyncEnvelope,
   type ProviderSyncPayload,
+  type ProviderSyncInstancePullRequest,
   type ServerSettings as ServerSettingsValue,
 } from "@t3tools/contracts";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
-import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -87,7 +91,7 @@ import {
 } from "./providerCredentialSync.ts";
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import * as ServerSettings from "../serverSettings.ts";
-import { mapSettingsSecretValues } from "../settingsSecrets.ts";
+import { mapSettingsSecretValues, SECRET_REDACTED } from "../settingsSecrets.ts";
 
 const INSTALL_TIMEOUT_MS = 600_000;
 /** One request to a peer; a sleeping or unreachable machine must never hold a sync (or an unlink) open. */
@@ -105,7 +109,14 @@ const configRecord = (instance: ProviderInstanceConfig): Readonly<Record<string,
 
 const configString = (instance: ProviderInstanceConfig, key: string): string | undefined => {
   const value = configRecord(instance)[key];
-  return typeof value === "string" && value.length > 0 ? value : undefined;
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+};
+
+const configValuePresent = (instance: ProviderInstanceConfig, key: string): boolean => {
+  const value = configRecord(instance)[key];
+  return value !== undefined && value !== "";
 };
 
 const acpAgentId = (instance: ProviderInstanceConfig): string | undefined =>
@@ -114,11 +125,170 @@ const acpAgentId = (instance: ProviderInstanceConfig): string | undefined =>
 const entryForInstance = (instance: ProviderInstanceConfig): ProviderSyncEntry =>
   providerSyncEntryFor(instance.driver, acpAgentId(instance));
 
+const isProviderInstanceId = Schema.is(ProviderInstanceId);
+const isProviderDriverKind = Schema.is(ProviderDriverKind);
+
+const INSTANCE_PROVENANCE_PREFIX = "instance:";
+const provenanceKeyForInstance = (instanceId: ProviderInstanceId): string =>
+  `${INSTANCE_PROVENANCE_PREFIX}${instanceId}`;
+const instanceIdFromProvenanceKey = (key: string): ProviderInstanceId | undefined => {
+  if (!key.startsWith(INSTANCE_PROVENANCE_PREFIX)) return undefined;
+  const raw = key.slice(INSTANCE_PROVENANCE_PREFIX.length);
+  return isProviderInstanceId(raw) ? raw : undefined;
+};
+
+// Mirrors provider metadata without importing every driver into this service's module graph.
+const DRIVERS_WITHOUT_DEFAULT_INSTANCE: ReadonlySet<string> = new Set([
+  "acpRegistry",
+  "opencode",
+  "opendesign",
+]);
+
+type LogicalInstanceEntries = ReadonlyArray<readonly [ProviderInstanceId, ProviderInstanceConfig]>;
+
+const configuredInstanceEntries = (settings: Pick<ServerSettingsValue, "providerInstances">) =>
+  Object.entries(settings.providerInstances).map(
+    ([id, instance]) => [ProviderInstanceId.make(id), instance] as const,
+  );
+
+const implicitDefaultInstanceForId = (
+  settings: Pick<ServerSettingsValue, "providerInstances" | "removedProviderInstanceIds">,
+  instanceId: ProviderInstanceId,
+): ProviderInstanceConfig | undefined => {
+  if (!isProviderDriverKind(instanceId)) return undefined;
+  const driver = instanceId as unknown as ProviderDriverKind;
+  if (
+    DRIVERS_WITHOUT_DEFAULT_INSTANCE.has(driver) ||
+    defaultInstanceIdForDriver(driver) !== instanceId ||
+    settings.removedProviderInstanceIds.includes(instanceId)
+  ) {
+    return undefined;
+  }
+  return { driver };
+};
+
+const logicalInstancesForDriver = (
+  settings: Pick<ServerSettingsValue, "providerInstances" | "removedProviderInstanceIds">,
+  driver: ProviderDriverKind,
+): LogicalInstanceEntries => {
+  const entries = configuredInstanceEntries(settings).filter(
+    ([, instance]) => instance.driver === driver,
+  );
+  const defaultId = defaultInstanceIdForDriver(driver);
+  if (
+    !DRIVERS_WITHOUT_DEFAULT_INSTANCE.has(driver) &&
+    !settings.removedProviderInstanceIds.includes(defaultId) &&
+    !entries.some(([instanceId]) => instanceId === defaultId)
+  ) {
+    entries.push([defaultId, { driver }]);
+  }
+  return entries;
+};
+
+const credentialLocationEnvironmentNames = (entry: ProviderSyncEntry): ReadonlySet<string> => {
+  const names = new Set(["HOME", "USERPROFILE"]);
+  for (const file of entry.credentialFiles) {
+    if (file.envDir !== undefined) names.add(file.envDir.toUpperCase());
+  }
+  for (const item of entry.keychain) {
+    if (item.fileFallback?.envDir !== undefined) names.add(item.fileFallback.envDir.toUpperCase());
+  }
+  return names;
+};
+
+const hasCredentialLocationOverride = (
+  instance: ProviderInstanceConfig,
+  entry: ProviderSyncEntry,
+): boolean => {
+  if (configValuePresent(instance, "homePath")) return true;
+  if (configValuePresent(instance, "shadowHomePath")) return true;
+  if (configValuePresent(instance, "serverUrl")) return true;
+  const pathNames = credentialLocationEnvironmentNames(entry);
+  return (instance.environment ?? []).some((variable) =>
+    pathNames.has(variable.name.toUpperCase()),
+  );
+};
+
+const isSyncedSecretMarker = (value: unknown): boolean =>
+  value === SECRET_REDACTED ||
+  (isRecord(value) &&
+    Object.values(value).length > 0 &&
+    Object.values(value).every((entry) => entry === SECRET_REDACTED));
+
+const syncedSecretConfig = (config: Readonly<Record<string, unknown>> | undefined) =>
+  Object.fromEntries(
+    Object.entries(config ?? {}).filter(([, value]) => isSyncedSecretMarker(value)),
+  );
+
+const unsafeAcpRegistryInstance = (instance: ProviderInstanceConfig): boolean => {
+  if (instance.driver !== "acpRegistry") return false;
+  const config = configRecord(instance);
+  const commandArgs = config.commandArgs;
+  const source = config.source;
+  return (
+    acpAgentId(instance) === undefined ||
+    configValuePresent(instance, "commandPath") ||
+    configValuePresent(instance, "authMethodId") ||
+    (commandArgs !== undefined && (!Array.isArray(commandArgs) || commandArgs.length > 0)) ||
+    (source !== undefined && source !== "" && source !== "registry")
+  );
+};
+
+interface InstanceSyncSafety {
+  readonly entry: ProviderSyncEntry;
+  readonly hardBlocked: boolean;
+  readonly singleIdentity: boolean;
+  readonly ambientCredentials: boolean;
+  readonly scopedCredentials: boolean;
+}
+
+const instanceSyncSafety = (
+  settings: Pick<ServerSettingsValue, "providerInstances" | "removedProviderInstanceIds">,
+  instanceId: ProviderInstanceId,
+  instance: ProviderInstanceConfig,
+): InstanceSyncSafety => {
+  const entry = entryForInstance(instance);
+  const authMethod = configString(instance, "authMethod");
+  const hardBlocked =
+    hasCredentialLocationOverride(instance, entry) ||
+    configString(instance, "setupMode") === "managed" ||
+    configValuePresent(instance, "apiEndpoint") ||
+    configValuePresent(instance, "accountsDirectory") ||
+    (authMethod !== undefined && authMethod !== "oauth-personal") ||
+    unsafeAcpRegistryInstance(instance);
+  const identityInstances =
+    instance.driver === "acpRegistry"
+      ? configuredInstanceEntries(settings).filter(
+          ([, candidate]) =>
+            candidate.driver === instance.driver && acpAgentId(candidate) === acpAgentId(instance),
+        )
+      : logicalInstancesForDriver(settings, instance.driver);
+  const singleIdentity = identityInstances.length === 1 && identityInstances[0]?.[0] === instanceId;
+  const hasAmbientCredentials = entry.credentialFiles.length > 0 || entry.keychain.length > 0;
+  // Environment and launch customizations can redirect or replace the CLI's own sign-in even
+  // when they do not name one of the credential paths we know. Scoped secrets remain exact.
+  const ambientIdentityCustomized =
+    (instance.environment ?? []).length > 0 ||
+    configValuePresent(instance, "binaryPath") ||
+    configValuePresent(instance, "launchArgs");
+  return {
+    entry,
+    hardBlocked,
+    singleIdentity,
+    ambientCredentials:
+      hasAmbientCredentials && !hardBlocked && singleIdentity && !ambientIdentityCustomized,
+    scopedCredentials: !hardBlocked,
+  };
+};
+
 const encodeJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 const decodePrepare = Schema.decodeUnknownEffect(
   Schema.fromJsonString(ProviderSyncPrepareResponse),
 );
 const decodeApply = Schema.decodeUnknownEffect(Schema.fromJsonString(ProviderSyncApplyResponse));
+const decodeRequest = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(ProviderSyncRequestResponse),
+);
 const decodeAcpSettings = Schema.decodeUnknownEffect(AcpRegistrySettings);
 
 export class ProviderCredentialSyncError extends Schema.TaggedError<ProviderCredentialSyncError>()(
@@ -144,15 +314,15 @@ export class ProviderCredentialSync extends Context.Service<
       environmentId: string,
     ) => Effect.Effect<{ readonly removedFromMachines: number }>;
     readonly status: Effect.Effect<ReadonlyArray<ProviderCredentialSyncStatusItem>>;
-    /** Asks every linked full-access machine to push its providers here (installs and, unless it turned logins off for this machine, credentials). */
+    /** Asks every linked full-access machine to push its providers here; counts only accepted pulls that did not report failure. */
     readonly requestSyncFromLinkedMachines: (
-      drivers: ReadonlyArray<ProviderDriverKind>,
+      request: ProviderSyncInstancePullRequest,
     ) => Effect.Effect<{ readonly machinesAsked: number }>;
     /** Answers a linked machine's pull request: pushes only when this machine's link to it allows logins. */
     readonly handlePeerSyncRequest: (
       sourceEnvironmentId: string,
-      drivers: ReadonlyArray<ProviderDriverKind>,
-    ) => Effect.Effect<{ readonly accepted: boolean }>;
+      request: ProviderSyncInstancePullRequest,
+    ) => Effect.Effect<{ readonly accepted: boolean; readonly completed: boolean }>;
     /** Receiver side for the peer routes: prepare an encrypted handoff. */
     readonly peerPrepare: Effect.Effect<ProviderSyncPrepareResponse, ProviderCredentialSyncError>;
     /** Receiver side: decrypt and apply a sync or removal from a full-access peer. */
@@ -206,6 +376,13 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
   const acpCatalog = yield* Effect.serviceOption(AcpRegistryCatalog);
   const scope = yield* Effect.scope;
   const platform = yield* HostProcess.Platform;
+  const homeDirectory = yield* HostProcess.HomeDirectory;
+  const hostUsername = yield* HostProcess.Username;
+  const username = hostUsername?.trim() ?? "";
+  if (username.length === 0) {
+    return yield* syncError("The operating-system username is unavailable for credential sync.");
+  }
+  const hostEnvironment = { ...(yield* HostProcess.Environment) };
   const secretStoreService = yield* ServerSecretStore.ServerSecretStore;
   const capturedHttp = yield* Effect.serviceOption(HttpClient.HttpClient);
   const capturedDigest = yield* Effect.serviceOption(Digest.Digest);
@@ -241,17 +418,36 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
   const installsRunning = new Set<string>();
 
   const syncPaths = () => ({
-    homeDir: NodeOS.homedir(),
+    homeDir: homeDirectory,
     baseDir: config.baseDir,
     platform,
-    username: NodeOS.userInfo().username,
-    env: process.env as Readonly<Record<string, string | undefined>>,
+    username,
+    env: hostEnvironment as Readonly<Record<string, string | undefined>>,
+  });
+
+  // A nonempty home roster makes only its listed machines credential sources:
+  // this machine may send (and trigger installs) only while enrolled, and may
+  // take sync only from an enrolled sender. An empty roster keeps the legacy
+  // behavior for everyone; unknown settings fail closed.
+  const rosterAllows = (
+    environmentId: string,
+    roster: ReadonlyArray<EnvironmentId> | undefined,
+  ): boolean =>
+    roster !== undefined &&
+    (roster.length === 0 || roster.some((id) => String(id) === environmentId));
+
+  const canActAsHomeSource = Effect.gen(function* () {
+    const [descriptor, current] = yield* Effect.all([
+      environment.getDescriptor.pipe(Effect.option),
+      settings.getSettings.pipe(Effect.option),
+    ]);
+    if (Option.isNone(descriptor) || Option.isNone(current)) return false;
+    return rosterAllows(String(descriptor.value.environmentId), current.value.homeEnvironmentIds);
   });
 
   const secretChangedAtMs = (name: string) =>
     fs.mtimeMs(NodePath.join(config.secretsDir, `${name}.bin`));
 
-  const encodeJsonUnknown = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
   const readProvenance = Effect.gen(function* () {
     const text = yield* Effect.try({
       try: () => NodeFS.readFileSync(provenancePath, "utf8"),
@@ -264,7 +460,7 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
   const writeProvenance = Effect.fn("ProviderCredentialSync.writeProvenance")(
     (provenance: ProviderSyncProvenance) =>
       Effect.gen(function* () {
-        const encoded = yield* encodeJsonUnknown(provenance).pipe(Effect.option);
+        const encoded = yield* encodeJson(provenance).pipe(Effect.option);
         if (Option.isNone(encoded)) return;
         yield* Effect.try({
           try: () => fs.writeFile0600(provenancePath, Buffer.from(encoded.value, "utf8")),
@@ -364,6 +560,7 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
     instance: ProviderInstanceConfig,
   ) {
     const current = yield* settings.getSettings.pipe(Effect.option);
+    const agentId = acpAgentId(instance);
     const secretConfig = Option.isSome(current)
       ? secretConfigSkeleton(current.value, instanceId)
       : undefined;
@@ -372,11 +569,12 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
       driver: instance.driver,
       ...(instance.displayName === undefined ? {} : { displayName: instance.displayName }),
       ...(instance.accentColor === undefined ? {} : { accentColor: instance.accentColor }),
-      ...(instance.enabled === undefined ? {} : { enabled: instance.enabled }),
+      enabled: resolveProviderInstanceEnabled(instance),
       ...(instance.syncToLinkedMachines === undefined
         ? {}
         : { syncToLinkedMachines: instance.syncToLinkedMachines }),
       ...(instance.usageAccess === undefined ? {} : { usageAccess: instance.usageAccess }),
+      ...(agentId === undefined ? {} : { agentId }),
       ...(secretConfig === undefined ? {} : { secretConfig }),
     } satisfies ProviderSyncInstance;
   });
@@ -385,16 +583,31 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
     instanceId: ProviderInstanceId,
     instance: ProviderInstanceConfig,
     provenance: ProviderSyncProvenance,
+    options: {
+      readonly entry: ProviderSyncEntry;
+      readonly includeAmbient: boolean;
+      readonly includeScoped: boolean;
+      readonly singleIdentity: boolean;
+    },
   ) {
-    const entry = entryForInstance(instance);
-    const synced = provenance.incoming[instance.driver]?.synced;
-    const base = readProviderCredentials(entry, syncPaths(), fs, keychain, synced);
-    const secretStore = yield* readSecretStoreCredentials(entry, instanceId, synced).pipe(
-      Effect.orElseSucceed(() => []),
-    );
-    const settingsSecrets = yield* settingsSecretEntriesForInstance(instanceId, synced).pipe(
-      Effect.orElseSucceed(() => []),
-    );
+    const provenanceKey = provenanceKeyForInstance(instanceId);
+    const previous =
+      provenance.incoming[provenanceKey] ??
+      (options.singleIdentity ? provenance.incoming[instance.driver] : undefined);
+    const synced = previous?.synced;
+    const base = options.includeAmbient
+      ? readProviderCredentials(options.entry, syncPaths(), fs, keychain, synced)
+      : { files: [], keychain: [] };
+    const secretStore = options.includeScoped
+      ? yield* readSecretStoreCredentials(options.entry, instanceId, synced).pipe(
+          Effect.orElseSucceed(() => []),
+        )
+      : [];
+    const settingsSecrets = options.includeScoped
+      ? yield* settingsSecretEntriesForInstance(instanceId, synced).pipe(
+          Effect.orElseSucceed(() => []),
+        )
+      : [];
     return {
       driver: instance.driver,
       instance: yield* syncInstanceOf(instanceId, instance),
@@ -448,16 +661,28 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
     if (Option.isNone(prepared) || prepared.value.status !== 200) return null;
     const receiver = yield* decodePrepare(prepared.value.text).pipe(Effect.option);
     if (Option.isNone(receiver)) return null;
-    // The owner may have turned off sharing while this peer was preparing the transfer.
-    if (
-      input.payload.action === "sync" &&
+    const needsExactInstanceIdentity =
+      input.payload.action === "remove" ||
       input.payload.providers.some(
         (provider) =>
-          provider.instance !== undefined ||
+          provider.driver === "acpRegistry" ||
           provider.files.length > 0 ||
           provider.keychain.length > 0,
-      )
-    ) {
+      );
+    if (needsExactInstanceIdentity && receiver.value.exactInstanceIdentity !== true) return null;
+    // Last recheck before the encrypted push: a worker (even with a stale opted-in
+    // link) sends nothing, not even install tells. Explicit removals are not syncs
+    // and keep flowing so a previous sender can always take its credentials back.
+    if (input.payload.action === "sync") {
+      const maySendAsSource = yield* canActAsHomeSource;
+      if (!maySendAsSource) return null;
+    }
+    // The owner may have turned off sharing, or the instance's credential identity may
+    // have become ambiguous, while this peer was preparing the transfer.
+    const credentialProviders = input.payload.providers.filter(
+      (provider) => provider.files.length > 0 || provider.keychain.length > 0,
+    );
+    if (input.payload.action === "sync" && credentialProviders.length > 0) {
       const current = yield* peerLinksOption.value
         .get(input.environmentId)
         .pipe(Effect.option, Effect.map(Option.flatten));
@@ -468,6 +693,36 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
         DateTime.isLessThanOrEqualTo(current.value.expiresAt, yield* DateTime.now)
       )
         return null;
+      const currentSettings = yield* settings.getSettings.pipe(Effect.option);
+      if (Option.isNone(currentSettings)) return null;
+      for (const provider of credentialProviders) {
+        const incoming = provider.instance;
+        if (incoming === undefined || incoming.driver !== provider.driver) return null;
+        const configuredInstance = currentSettings.value.providerInstances[incoming.instanceId];
+        const instance =
+          configuredInstance ??
+          implicitDefaultInstanceForId(currentSettings.value, incoming.instanceId);
+        if (
+          instance === undefined ||
+          instance.driver !== incoming.driver ||
+          !resolveProviderInstanceEnabled(instance) ||
+          !resolveProviderInstanceSyncToLinkedMachines(instance) ||
+          (incoming.driver !== "acpRegistry" && incoming.agentId !== undefined) ||
+          (incoming.driver === "acpRegistry" && acpAgentId(instance) !== incoming.agentId)
+        ) {
+          return null;
+        }
+        const safety = instanceSyncSafety(currentSettings.value, incoming.instanceId, instance);
+        const partitioned = partitionSyncKeychainEntries(provider.keychain);
+        const hasAmbientMaterial = provider.files.length > 0 || partitioned.keychain.length > 0;
+        if (
+          safety.hardBlocked ||
+          (hasAmbientMaterial && !safety.ambientCredentials) ||
+          (!hasAmbientMaterial && !safety.scopedCredentials)
+        ) {
+          return null;
+        }
+      }
     }
     const envelope = encryptProviderSyncPayload(
       input.payload,
@@ -483,21 +738,163 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
     if (Option.isNone(applied) || applied.value.status !== 200) return null;
     const decoded = yield* decodeApply(applied.value.text).pipe(Effect.option);
     if (Option.isNone(decoded)) return null;
+    // A result that omits a provider, answers for the wrong instance, or cannot be
+    // attributed to one instance among duplicate drivers is not completion. A result
+    // without an instance id (an older receiver) counts only when one provider for
+    // its driver is still unmatched, so it is never guessed among siblings.
+    const unmatched = input.payload.providers.map((provider) => ({
+      driver: provider.driver,
+      instanceId: provider.instance?.instanceId,
+    }));
+    for (const result of decoded.value.results) {
+      if (result.instanceId !== undefined) {
+        const index = unmatched.findIndex(
+          (entry) => entry.instanceId === result.instanceId && entry.driver === result.driver,
+        );
+        if (index < 0) return null;
+        unmatched.splice(index, 1);
+        continue;
+      }
+      const matches = unmatched.filter((entry) => entry.driver === result.driver);
+      if (matches.length !== 1) return null;
+      unmatched.splice(unmatched.indexOf(matches[0]!), 1);
+    }
+    if (unmatched.length > 0) return null;
+    if (
+      decoded.value.results.some(
+        (result) => result.status === "error" || result.status === "install-failed",
+      )
+    ) {
+      return null;
+    }
     return decoded.value.results.filter((result) => result.status === "synced").length;
   });
+
+  const instancesWithImplicitDefaults = (
+    current: ServerSettingsValue,
+  ): ReadonlyArray<readonly [ProviderInstanceId, ProviderInstanceConfig]> => {
+    const entries = configuredInstanceEntries(current);
+    for (const driverName of Object.keys(PROVIDER_DISPLAY_NAMES)) {
+      if (!isProviderDriverKind(driverName)) continue;
+      const driver = ProviderDriverKind.make(driverName);
+      const instanceId = defaultInstanceIdForDriver(driver);
+      if (
+        isUnconfiguredDefaultInstanceEnabled(instanceId) &&
+        !entries.some(([id]) => id === instanceId)
+      ) {
+        const implicit = implicitDefaultInstanceForId(current, instanceId);
+        if (implicit !== undefined) entries.push([instanceId, implicit]);
+      }
+    }
+    return entries;
+  };
 
   const enabledInstances = Effect.fn("ProviderCredentialSync.enabledInstances")(function* () {
     const current = yield* settings.getSettings.pipe(Effect.option);
     if (Option.isNone(current)) {
       return [] as ReadonlyArray<readonly [ProviderInstanceId, ProviderInstanceConfig]>;
     }
-    const entries = Object.entries(current.value.providerInstances) as Array<
-      readonly [string, ProviderInstanceConfig]
-    >;
-    return entries.filter(([, instance]) =>
+    return instancesWithImplicitDefaults(current.value).filter(([, instance]) =>
       resolveProviderInstanceEnabled(instance),
-    ) as unknown as ReadonlyArray<readonly [ProviderInstanceId, ProviderInstanceConfig]>;
+    );
   });
+
+  const instanceConfigFromSync = (incoming: ProviderSyncInstance): ProviderInstanceConfig => {
+    const secretConfig = syncedSecretConfig(incoming.secretConfig);
+    const agentId = incoming.agentId;
+    const config = {
+      ...secretConfig,
+      ...(agentId === undefined ? {} : { agentId }),
+    };
+    return {
+      driver: incoming.driver,
+      ...(incoming.displayName === undefined ? {} : { displayName: incoming.displayName }),
+      ...(incoming.accentColor === undefined ? {} : { accentColor: incoming.accentColor }),
+      ...(incoming.enabled === undefined ? {} : { enabled: incoming.enabled }),
+      ...(incoming.syncToLinkedMachines === undefined
+        ? {}
+        : { syncToLinkedMachines: incoming.syncToLinkedMachines }),
+      ...(incoming.usageAccess === undefined ? {} : { usageAccess: incoming.usageAccess }),
+      ...(Object.keys(config).length === 0 ? {} : { config }),
+    };
+  };
+
+  const resolveIncomingTarget = Effect.fn("ProviderCredentialSync.resolveIncomingTarget")(
+    function* (
+      credentials: ProviderSyncDriverCredentials,
+      options: { readonly allowCreate: boolean },
+    ) {
+      const incoming = credentials.instance;
+      if (incoming === undefined || incoming.driver !== credentials.driver) return undefined;
+      const current = yield* settings.getSettings.pipe(Effect.option);
+      if (Option.isNone(current)) return undefined;
+      if (incoming.driver !== "acpRegistry" && incoming.agentId !== undefined) return undefined;
+
+      const existing = current.value.providerInstances[incoming.instanceId];
+      if (existing !== undefined) {
+        if (existing.driver !== incoming.driver) return undefined;
+        if (
+          incoming.driver === "acpRegistry" &&
+          (incoming.agentId === undefined || acpAgentId(existing) !== incoming.agentId)
+        ) {
+          return undefined;
+        }
+        return {
+          current: current.value,
+          instanceId: incoming.instanceId,
+          instance: existing,
+        } as const;
+      }
+
+      if (current.value.removedProviderInstanceIds.includes(incoming.instanceId)) return undefined;
+      const defaultId = defaultInstanceIdForDriver(incoming.driver);
+      if (
+        incoming.instanceId === defaultId &&
+        !DRIVERS_WITHOUT_DEFAULT_INSTANCE.has(incoming.driver) &&
+        !options.allowCreate
+      ) {
+        return {
+          current: current.value,
+          instanceId: incoming.instanceId,
+          instance: { driver: incoming.driver },
+        } as const;
+      }
+      if (!options.allowCreate) return undefined;
+
+      const candidate = instanceConfigFromSync(incoming);
+      if (incoming.driver === "acpRegistry") {
+        if (incoming.agentId === undefined) return undefined;
+        const decoded = yield* decodeAcpSettings(configRecord(candidate)).pipe(Effect.option);
+        if (
+          Option.isNone(decoded) ||
+          decoded.value.agentId !== incoming.agentId ||
+          decoded.value.source !== "registry" ||
+          decoded.value.commandPath.length > 0 ||
+          decoded.value.commandArgs.length > 0
+        ) {
+          return undefined;
+        }
+      }
+      const prospective = {
+        ...current.value,
+        providerInstances: {
+          ...current.value.providerInstances,
+          [incoming.instanceId]: candidate,
+        },
+      };
+      const safety = instanceSyncSafety(prospective, incoming.instanceId, candidate);
+      const hasAmbientCredentials =
+        safety.entry.credentialFiles.length > 0 || safety.entry.keychain.length > 0;
+      if (safety.hardBlocked || (hasAmbientCredentials && !safety.ambientCredentials)) {
+        return undefined;
+      }
+      return {
+        current: prospective,
+        instanceId: incoming.instanceId,
+        instance: candidate,
+      } as const;
+    },
+  );
 
   const fullAccessLinks = Effect.fn("ProviderCredentialSync.fullAccessLinks")(function* () {
     if (Option.isNone(peerLinksOption)) return [];
@@ -512,17 +909,28 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
     readonly snapshotFor: (
       instanceId: ProviderInstanceId,
       instance: ProviderInstanceConfig,
+      options: {
+        readonly entry: ProviderSyncEntry;
+        readonly includeAmbient: boolean;
+        readonly includeScoped: boolean;
+        readonly singleIdentity: boolean;
+      },
     ) => Effect.Effect<
       ProviderSyncDriverCredentials,
       never,
       Digest.Digest | ServerSecretStore.ServerSecretStore
     >;
     readonly drivers?: ReadonlySet<string>;
+    readonly instanceId?: ProviderInstanceId;
   }) {
+    const current = yield* settings.getSettings.pipe(Effect.option);
+    if (Option.isNone(current)) return [] as Array<ProviderSyncDriverCredentials>;
     const providers: Array<ProviderSyncDriverCredentials> = [];
     for (const [instanceId, instance] of input.instances) {
+      if (input.instanceId !== undefined && instanceId !== input.instanceId) continue;
       if (input.drivers !== undefined && !input.drivers.has(instance.driver)) continue;
-      const entry = entryForInstance(instance);
+      const safety = instanceSyncSafety(current.value, instanceId, instance);
+      if (safety.hardBlocked) continue;
       const syncEnabled = resolveProviderInstanceSyncToLinkedMachines(instance);
       if (!shouldEnsureInstalledOnPeer({ access: "full-access", syncEnabled })) continue;
       if (
@@ -530,12 +938,48 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
           access: "full-access",
           syncEnabled,
           machineLoginSync: input.machineLoginSync,
-          entry,
+          entry: safety.entry,
         })
       ) {
-        providers.push(yield* input.snapshotFor(instanceId, instance));
+        const snapshot = yield* input.snapshotFor(instanceId, instance, {
+          entry: safety.entry,
+          includeAmbient: safety.ambientCredentials,
+          includeScoped: safety.scopedCredentials,
+          singleIdentity: safety.singleIdentity,
+        });
+        const hasAmbientCredentials =
+          safety.entry.credentialFiles.length > 0 || safety.entry.keychain.length > 0;
+        const ambientIdentityBlocked =
+          input.machineLoginSync &&
+          syncEnabled &&
+          hasAmbientCredentials &&
+          !safety.ambientCredentials;
+        const implicitDefault =
+          current.value.providerInstances[instanceId] === undefined &&
+          instanceId === defaultInstanceIdForDriver(instance.driver);
+        // An identity-unsafe ambient-only provider is refused, not sent as an empty
+        // success; scoped material may still ride because it is instance-bound.
+        if (
+          ambientIdentityBlocked &&
+          snapshot.files.length === 0 &&
+          snapshot.keychain.length === 0
+        ) {
+          continue;
+        }
+        // An unwritten default must not install a CLI the person never used; it matters
+        // only once it actually has credential material.
+        if (implicitDefault && snapshot.files.length === 0 && snapshot.keychain.length === 0) {
+          continue;
+        }
+        providers.push(snapshot);
       } else {
-        providers.push({ driver: instance.driver, files: [], keychain: [] });
+        if (current.value.providerInstances[instanceId] === undefined) continue;
+        providers.push({
+          driver: instance.driver,
+          instance: yield* syncInstanceOf(instanceId, instance),
+          files: [],
+          keychain: [],
+        });
       }
     }
     return providers;
@@ -546,10 +990,16 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
     return Effect.fnUntraced(function* (
       instanceId: ProviderInstanceId,
       instance: ProviderInstanceConfig,
+      options: {
+        readonly entry: ProviderSyncEntry;
+        readonly includeAmbient: boolean;
+        readonly includeScoped: boolean;
+        readonly singleIdentity: boolean;
+      },
     ) {
       const cached = snapshots.get(instanceId);
       if (cached !== undefined) return cached;
-      const snapshot = yield* snapshotForInstance(instanceId, instance, provenance);
+      const snapshot = yield* snapshotForInstance(instanceId, instance, provenance, options);
       snapshots.set(instanceId, snapshot);
       return snapshot;
     });
@@ -558,6 +1008,9 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
   // Only what changed since a link last took it is sent, so watching busy
   // credential folders never turns into a push per prompt.
   const syncNow = Effect.fn("ProviderCredentialSync.syncNow")(function* () {
+    // A worker stays silent: no peer contact, no secret reads, no install tells.
+    const maySendAsSource = yield* canActAsHomeSource;
+    if (!maySendAsSource) return { providersSynced: 0 };
     const [instances, links, descriptor, provenance] = yield* Effect.all([
       enabledInstances(),
       fullAccessLinks(),
@@ -584,6 +1037,7 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
             environmentId: link.environmentId,
             payload: {
               action: "sync",
+              exactInstanceIdentity: true,
               sourceEnvironmentId: descriptor.value.environmentId,
               sourceLabel: descriptor.value.label,
               providers,
@@ -605,7 +1059,7 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
 
   const requestSyncFromLinkedMachines = Effect.fn(
     "ProviderCredentialSync.requestSyncFromLinkedMachines",
-  )(function* (drivers: ReadonlyArray<ProviderDriverKind>) {
+  )(function* (request: ProviderSyncInstancePullRequest) {
     if (Option.isNone(peerLinksOption)) return { machinesAsked: 0 };
     const peerLinks = peerLinksOption.value;
     const links = yield* fullAccessLinks();
@@ -620,10 +1074,17 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
           const response = yield* postToPeer(
             resolved.value.url,
             resolved.value.token,
-            PROVIDER_SYNC_PEER_REQUEST_PATH,
-            { drivers: [...drivers] },
+            PROVIDER_SYNC_PEER_REQUEST_INSTANCE_PATH,
+            { instanceId: request.instanceId, driver: request.driver },
           ).pipe(Effect.option);
-          return Option.isSome(response) && response.value.status === 200;
+          if (Option.isNone(response) || response.value.status !== 200) return false;
+          const decoded = yield* decodeRequest(response.value.text).pipe(Effect.option);
+          // An exact pull is complete only on an explicit completion: a peer that
+          // omits it (an older one, reached only if it somehow answers this route)
+          // is never assumed to have sent this one instance.
+          return (
+            Option.isSome(decoded) && decoded.value.accepted && decoded.value.completed === true
+          );
         }),
       { concurrency: 4 },
     );
@@ -631,47 +1092,73 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
   });
 
   const handlePeerSyncRequest = Effect.fn("ProviderCredentialSync.handlePeerSyncRequest")(
-    function* (sourceEnvironmentId: string, drivers: ReadonlyArray<ProviderDriverKind>) {
-      if (Option.isNone(peerLinksOption)) return { accepted: false };
+    function* (sourceEnvironmentId: string, request: ProviderSyncInstancePullRequest) {
+      const refused = { accepted: false, completed: false } as const;
+      if (Option.isNone(peerLinksOption)) return refused;
       const links = yield* fullAccessLinks();
       const link = links.find(
         (candidate) => String(candidate.environmentId) === sourceEnvironmentId,
       );
-      // The asking machine's own link flag decides: logins off here means no push, ever.
-      if (link === undefined || !peerLinkProviderLoginSync(link)) return { accepted: false };
+      // This machine's owner decides per destination: logins off for the asking machine
+      // means no push.
+      if (link === undefined || !peerLinkProviderLoginSync(link)) return refused;
+      // Only an enrolled home source answers a pull; a worker refuses before
+      // any credential is read, whatever its stale outgoing link allows.
+      const maySendAsSource = yield* canActAsHomeSource;
+      if (!maySendAsSource) return refused;
       const [instances, descriptor, provenance] = yield* Effect.all([
         enabledInstances(),
         environment.getDescriptor.pipe(Effect.option),
         readProvenance,
       ]);
-      if (Option.isNone(descriptor) || instances.length === 0) return { accepted: false };
+      if (Option.isNone(descriptor) || instances.length === 0) return refused;
+      // The driver must belong to the named instance here; a mismatched or unknown
+      // identity is refused rather than widened to that driver's other instances.
+      const exactInstance = instances.find(
+        ([instanceId, instance]) =>
+          instanceId === request.instanceId && instance.driver === request.driver,
+      );
+      if (exactInstance === undefined) return refused;
       const providers = yield* buildProvidersForLink({
         instances,
         machineLoginSync: true,
         snapshotFor: makeSnapshotCache(provenance),
-        ...(drivers.length === 0 ? {} : { drivers: new Set(drivers.map(String)) }),
+        instanceId: request.instanceId,
       });
-      if (providers.length === 0) return { accepted: false };
-      yield* pushToPeer({
+      if (providers.length === 0) return refused;
+      const hasCredentialMaterial = providers.some(
+        (provider) => provider.files.length > 0 || provider.keychain.length > 0,
+      );
+      // A pull is a sign-in transfer, not an install-tell scan: an empty signed-out
+      // snapshot must fail honestly instead of letting the receiver report "synced".
+      if (!hasCredentialMaterial) return refused;
+      const pushed = yield* pushToPeer({
         environmentId: link.environmentId,
         payload: {
           action: "sync",
+          exactInstanceIdentity: true,
           sourceEnvironmentId: descriptor.value.environmentId,
           sourceLabel: descriptor.value.label,
           providers,
         },
-      }).pipe(Effect.ignore, Effect.forkIn(scope));
-      return { accepted: true };
+      });
+      return { accepted: true, completed: pushed !== null && pushed > 0 };
     },
   );
 
   const allDriversPayload = Effect.fn("ProviderCredentialSync.allDriversPayload")(function* () {
     const current = yield* settings.getSettings.pipe(Effect.option);
-    if (Option.isNone(current)) return [];
-    const drivers = new Set(
-      Object.values(current.value.providerInstances).map((instance) => instance.driver),
+    if (Option.isNone(current)) return [] as Array<ProviderSyncDriverCredentials>;
+    return yield* Effect.forEach(
+      instancesWithImplicitDefaults(current.value),
+      ([instanceId, instance]) =>
+        Effect.map(syncInstanceOf(instanceId, instance), (syncInstance) => ({
+          driver: instance.driver,
+          instance: syncInstance,
+          files: [],
+          keychain: [],
+        })),
     );
-    return [...drivers].map((driver) => ({ driver, files: [], keychain: [] }));
   });
 
   const pushRemoval = Effect.fn("ProviderCredentialSync.pushRemoval")(function* (
@@ -685,6 +1172,7 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
       environmentId,
       payload: {
         action: "remove",
+        exactInstanceIdentity: true,
         sourceEnvironmentId: descriptor.value.environmentId,
         sourceLabel: descriptor.value.label,
         providers,
@@ -699,14 +1187,37 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
         settings.getSettings.pipe(Effect.option),
         fullAccessLinks(),
       ]);
-      const instance = Option.isSome(current)
-        ? current.value.providerInstances[instanceId]
+      const existing = Option.isSome(current)
+        ? (current.value.providerInstances[instanceId] ??
+          implicitDefaultInstanceForId(current.value, instanceId))
         : undefined;
-      if (instance === undefined) return { removedFromMachines: 0 };
+      if (existing === undefined) return { removedFromMachines: 0 };
+
+      let instance = existing;
+      if (instance.syncToLinkedMachines !== false) {
+        const updated = yield* settings
+          .updateProviderInstance(
+            {
+              operation: "upsert",
+              instanceId,
+              instance: { ...instance, syncToLinkedMachines: false },
+            },
+            {},
+          )
+          .pipe(Effect.option);
+        if (Option.isNone(updated)) return { removedFromMachines: 0 };
+        const stored = updated.value.providerInstances[instanceId];
+        if (stored?.syncToLinkedMachines !== false) return { removedFromMachines: 0 };
+        instance = stored;
+      }
+
+      const payloadInstance = yield* syncInstanceOf(instanceId, instance);
       const removed = yield* Effect.forEach(
         links,
         (link) =>
-          pushRemoval(link.environmentId, [{ driver: instance.driver, files: [], keychain: [] }]),
+          pushRemoval(link.environmentId, [
+            { driver: instance.driver, instance: payloadInstance, files: [], keychain: [] },
+          ]),
         { concurrency: 4 },
       );
       return { removedFromMachines: removed.filter(Boolean).length };
@@ -744,7 +1255,8 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
   const runAcpRegistryInstall = Effect.fn("ProviderCredentialSync.runAcpRegistryInstall")(
     function* (instance: ProviderInstanceConfig) {
       if (Option.isNone(acpCatalog)) return false;
-      if (configString(instance, "commandPath") !== undefined) return false;
+      if (configValuePresent(instance, "commandPath")) return false;
+      if (configString(instance, "source") === "local") return false;
       const decoded = yield* decodeAcpSettings(configRecord(instance)).pipe(Effect.option);
       if (Option.isNone(decoded) || decoded.value.agentId.length === 0) return false;
       const action = yield* acpCatalog.value.updateAction(decoded.value).pipe(Effect.option);
@@ -820,19 +1332,6 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
     },
   );
 
-  const instanceForDriver = Effect.fn("ProviderCredentialSync.instanceForDriver")(function* (
-    driver: string,
-  ) {
-    const current = yield* settings.getSettings.pipe(Effect.option);
-    if (Option.isNone(current)) return undefined;
-    const entries = Object.entries(current.value.providerInstances).filter(
-      ([, instance]) => instance.driver === driver,
-    ) as Array<readonly [string, ProviderInstanceConfig]>;
-    const found =
-      entries.find(([, instance]) => resolveProviderInstanceEnabled(instance)) ?? entries[0];
-    return found === undefined ? undefined : ([found[0] as ProviderInstanceId, found[1]] as const);
-  });
-
   /** Removes what a sender wrote here, only while it still holds the sender's bytes. */
   const removeSyncedFrom = Effect.fn("ProviderCredentialSync.removeSyncedFrom")(function* (
     entry: ProviderSyncProvenanceEntry,
@@ -849,8 +1348,11 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
       ) {
         continue;
       }
-      yield* secretStoreService.remove(name).pipe(Effect.ignore);
-      removed.push(name);
+      const removedSecret = yield* secretStoreService.remove(name).pipe(
+        Effect.as(true),
+        Effect.orElseSucceed(() => false),
+      );
+      if (removedSecret) removed.push(name);
     }
     return removed;
   });
@@ -861,41 +1363,33 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
     slotNames: ReadonlyArray<string>,
   ) {
     const current = yield* settings.getSettings.pipe(Effect.option);
-    if (Option.isNone(current)) return;
+    if (Option.isNone(current)) return false;
     const existing = current.value.providerInstances[incoming.instanceId];
-    const secretConfig = incoming.secretConfig ?? {};
+    const secretConfig = syncedSecretConfig(incoming.secretConfig);
     if (existing === undefined) {
-      yield* settings
+      const updated = yield* settings
         .updateProviderInstance(
           {
             operation: "upsert",
             instanceId: incoming.instanceId,
-            instance: {
-              driver: incoming.driver,
-              ...(incoming.displayName === undefined ? {} : { displayName: incoming.displayName }),
-              ...(incoming.accentColor === undefined ? {} : { accentColor: incoming.accentColor }),
-              ...(incoming.enabled === undefined ? {} : { enabled: incoming.enabled }),
-              ...(incoming.syncToLinkedMachines === undefined
-                ? {}
-                : { syncToLinkedMachines: incoming.syncToLinkedMachines }),
-              ...(incoming.usageAccess === undefined ? {} : { usageAccess: incoming.usageAccess }),
-              ...(Object.keys(secretConfig).length === 0 ? {} : { config: secretConfig }),
-            },
+            instance: instanceConfigFromSync(incoming),
             fromSync: true,
           },
           {},
         )
-        .pipe(Effect.ignore);
-      return;
+        .pipe(Effect.option);
+      return (
+        Option.isSome(updated) && updated.value.providerInstances[incoming.instanceId] !== undefined
+      );
     }
     const referenced = providerSecretSlotNames(current.value, incoming.instanceId);
-    if (slotNames.every((name) => referenced.has(name))) return;
+    if (slotNames.every((name) => referenced.has(name))) return true;
     const existingConfig = configRecord(existing);
     const missing = Object.entries(secretConfig).filter(
       ([field]) => existingConfig[field] === undefined || existingConfig[field] === "",
     );
-    if (missing.length === 0) return;
-    yield* settings
+    if (missing.length === 0) return true;
+    const updated = yield* settings
       .updateProviderInstance(
         {
           operation: "upsert",
@@ -904,7 +1398,27 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
         },
         {},
       )
-      .pipe(Effect.ignore);
+      .pipe(Effect.option);
+    return Option.isSome(updated);
+  });
+
+  const legacySecretMatchesInstance = Effect.fn(
+    "ProviderCredentialSync.legacySecretMatchesInstance",
+  )(function* (input: {
+    readonly driver: string;
+    readonly agentId?: string | undefined;
+    readonly instanceId: ProviderInstanceId;
+    readonly name: string;
+  }) {
+    if (isProviderSecretSlot(input.name)) {
+      return providerSecretSlotInstanceId(input.name, [input.instanceId]) === input.instanceId;
+    }
+    const namespace = providerSyncEntryFor(input.driver, input.agentId).credentialStoreNamespace;
+    if (namespace === undefined) return false;
+    const store = yield* ProviderCredentialStore.make(namespace, input.instanceId).pipe(
+      Effect.option,
+    );
+    return Option.isSome(store) && store.value.binding.key === input.name;
   });
 
   /** Writes one secret-store value when it is newer than what this machine holds. */
@@ -949,6 +1463,26 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
       : undefined;
   });
 
+  const resolveRemovalTarget = Effect.fn("ProviderCredentialSync.resolveRemovalTarget")(function* (
+    credentials: ProviderSyncDriverCredentials,
+  ) {
+    const exact = yield* resolveIncomingTarget(credentials, { allowCreate: false });
+    if (exact !== undefined) return exact;
+    if (credentials.instance !== undefined) return undefined;
+    const current = yield* settings.getSettings.pipe(Effect.option);
+    if (Option.isNone(current)) return undefined;
+    const candidates = logicalInstancesForDriver(current.value, credentials.driver);
+    if (candidates.length !== 1) return undefined;
+    const [instanceId, instance] = candidates[0]!;
+    const safety = instanceSyncSafety(current.value, instanceId, instance);
+    if (safety.hardBlocked) return undefined;
+    return {
+      current: current.value,
+      instanceId,
+      instance,
+    } as const;
+  });
+
   const peerReceive = Effect.fn("ProviderCredentialSync.peerReceive")(function* (
     envelope: ProviderSyncEnvelope,
     sender: { readonly environmentId: string; readonly sessionId: string },
@@ -975,20 +1509,167 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
     let nextProvenance: ProviderSyncProvenance = provenance;
     const results = [];
     const noFiles: ReadonlyArray<string> = [];
-    for (const credentials of payload.providers) {
-      const previous = nextProvenance.incoming[credentials.driver];
-      const fromThisSender = previous?.sourceEnvironmentId === payload.sourceEnvironmentId;
-
-      if (payload.action === "remove") {
-        // Removal never installs anything and only takes back what this sender put here.
-        const removedFiles =
-          fromThisSender && previous !== undefined ? yield* removeSyncedFrom(previous) : [];
-        if (fromThisSender) {
-          nextProvenance = dropProviderSyncProvenance(nextProvenance, credentials.driver);
-        }
+    const receiverSettings = yield* settings.getSettings.pipe(Effect.option);
+    const homeRoster = Option.isSome(receiverSettings)
+      ? receiverSettings.value.homeEnvironmentIds
+      : undefined;
+    const senderMaySync = rosterAllows(sender.environmentId, homeRoster);
+    // The sender id here is the authenticated link identity, already matched
+    // against the payload above. Outside the enrolled sources a sync is refused
+    // whole: nothing is applied and no install is triggered. Removals fall
+    // through to the per-provider provenance checks below.
+    if (payload.action !== "remove" && !senderMaySync) {
+      for (const credentials of payload.providers) {
         results.push({
           driver: credentials.driver,
-          status: "removed" as const,
+          ...(credentials.instance?.driver === credentials.driver
+            ? { instanceId: credentials.instance.instanceId }
+            : {}),
+          status: "error" as const,
+          installAttempted: false,
+          installed: false,
+          appliedFiles: noFiles,
+          skippedNewerLocalFiles: noFiles,
+          removedFiles: noFiles,
+        });
+      }
+      return { results };
+    }
+    for (const credentials of payload.providers) {
+      const resultInstanceId =
+        credentials.instance?.driver === credentials.driver
+          ? credentials.instance.instanceId
+          : undefined;
+      if (payload.action === "remove") {
+        // Removal never installs anything and only takes back records whose identity is exact.
+        const incoming = credentials.instance;
+        const validExactInstance =
+          incoming !== undefined &&
+          incoming.driver === credentials.driver &&
+          (credentials.driver === "acpRegistry"
+            ? incoming.agentId !== undefined
+            : incoming.agentId === undefined);
+        const target = yield* resolveRemovalTarget(credentials);
+        const exactInstanceId =
+          incoming !== undefined && validExactInstance ? incoming.instanceId : target?.instanceId;
+        const exactKey =
+          exactInstanceId === undefined ? undefined : provenanceKeyForInstance(exactInstanceId);
+        const exactEntry = exactKey === undefined ? undefined : nextProvenance.incoming[exactKey];
+        const exactFromSender =
+          exactEntry !== undefined &&
+          exactEntry.sourceEnvironmentId === payload.sourceEnvironmentId;
+        const currentSettings = yield* settings.getSettings.pipe(Effect.option);
+        let exactIdentityMismatch = false;
+        if (incoming !== undefined && validExactInstance && target === undefined) {
+          if (Option.isNone(currentSettings)) {
+            exactIdentityMismatch = true;
+          } else {
+            const existing = currentSettings.value.providerInstances[incoming.instanceId];
+            exactIdentityMismatch =
+              existing !== undefined &&
+              (existing.driver !== incoming.driver ||
+                (incoming.driver === "acpRegistry" && acpAgentId(existing) !== incoming.agentId));
+          }
+        }
+        const exactProvenanceUsable = exactFromSender && !exactIdentityMismatch;
+        const malformedExactInstance = incoming !== undefined && !validExactInstance;
+        const removalSecretInstance = (() => {
+          if (incoming !== undefined && validExactInstance) {
+            const agentId = incoming.agentId;
+            return {
+              instanceId: incoming.instanceId,
+              ...(agentId === undefined ? {} : { agentId }),
+            } as const;
+          }
+          if (incoming === undefined && target !== undefined) {
+            const agentId = acpAgentId(target.instance);
+            return {
+              instanceId: target.instanceId,
+              ...(agentId === undefined ? {} : { agentId }),
+            } as const;
+          }
+          return undefined;
+        })();
+        const removalSecretAgentId = removalSecretInstance?.agentId;
+        let removalError = malformedExactInstance || exactIdentityMismatch;
+        let removedFiles: Array<string> = [];
+        const entries: Array<{
+          readonly key: string;
+          readonly previous: ProviderSyncProvenanceEntry;
+          readonly legacyBacked: boolean;
+        }> = [];
+        if (
+          !malformedExactInstance &&
+          exactKey !== undefined &&
+          exactEntry !== undefined &&
+          exactProvenanceUsable
+        ) {
+          entries.push({ key: exactKey, previous: exactEntry, legacyBacked: false });
+        }
+
+        const legacyEntry = nextProvenance.incoming[credentials.driver];
+        const legacyFromSender =
+          !malformedExactInstance &&
+          !exactIdentityMismatch &&
+          legacyEntry !== undefined &&
+          legacyEntry.sourceEnvironmentId === payload.sourceEnvironmentId;
+        // A sender outside the enrolled sources may only revoke what it
+        // previously sent here; anything else is refused, not a silent no-op.
+        if (!senderMaySync && !exactFromSender && !legacyFromSender) removalError = true;
+        const safety =
+          target === undefined
+            ? undefined
+            : instanceSyncSafety(target.current, target.instanceId, target.instance);
+        if (legacyFromSender && legacyEntry !== undefined) {
+          entries.push({ key: credentials.driver, previous: legacyEntry, legacyBacked: true });
+        }
+
+        const removedLocations = new Set<string>();
+        for (const { key, previous, legacyBacked } of entries) {
+          // Exact instance provenance is digest-bound identity evidence even if ambient
+          // ownership later becomes ambiguous; driver-wide legacy provenance is not.
+          const removable: Array<SyncedCredentialRecord> = [];
+          for (const record of previous.synced) {
+            if (!legacyBacked) {
+              removable.push(record);
+              continue;
+            }
+            if (record.location.kind !== "secret") {
+              if (safety?.ambientCredentials === true) removable.push(record);
+              continue;
+            }
+            // A legacy driver-wide key does not say which sibling a scoped secret belonged
+            // to. Take it only when the slot or binding names the exact instance this removal
+            // names, or the sole instance an old driver-wide removal unambiguously means.
+            if (
+              record.location.kind === "secret" &&
+              (removalSecretInstance === undefined ||
+                !(yield* legacySecretMatchesInstance({
+                  driver: credentials.driver,
+                  ...(removalSecretAgentId === undefined ? {} : { agentId: removalSecretAgentId }),
+                  instanceId: removalSecretInstance.instanceId,
+                  name: record.location.name,
+                })))
+            ) {
+              continue;
+            }
+            removable.push(record);
+          }
+          removalError = removalError || removable.length !== previous.synced.length;
+          if (removable.length > 0) {
+            for (const removed of yield* removeSyncedFrom({ ...previous, synced: removable })) {
+              removedLocations.add(removed);
+            }
+          }
+          if (!removalError) {
+            nextProvenance = dropProviderSyncProvenance(nextProvenance, key);
+          }
+        }
+        removedFiles = [...removedLocations];
+        results.push({
+          driver: credentials.driver,
+          ...(resultInstanceId === undefined ? {} : { instanceId: resultInstanceId }),
+          status: removalError ? ("error" as const) : ("removed" as const),
           installAttempted: false,
           installed: false,
           appliedFiles: noFiles,
@@ -998,19 +1679,60 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
         continue;
       }
 
-      const found = yield* instanceForDriver(credentials.driver);
-      const instance = found?.[1];
-      const entry =
-        instance === undefined
-          ? providerSyncEntryFor(credentials.driver)
-          : entryForInstance(instance);
-      const instanceId = found?.[0] ?? credentials.driver;
-      const syncEnabled =
-        instance === undefined ? true : resolveProviderInstanceSyncToLinkedMachines(instance);
-
-      if (!syncEnabled) {
+      if (
+        (credentials.files.length > 0 || credentials.keychain.length > 0) &&
+        payload.exactInstanceIdentity !== true
+      ) {
         results.push({
           driver: credentials.driver,
+          ...(resultInstanceId === undefined ? {} : { instanceId: resultInstanceId }),
+          status: "error" as const,
+          installAttempted: false,
+          installed: false,
+          appliedFiles: noFiles,
+          skippedNewerLocalFiles: noFiles,
+          removedFiles: noFiles,
+        });
+        continue;
+      }
+
+      const target = yield* resolveIncomingTarget(credentials, { allowCreate: true });
+      if (target === undefined) {
+        results.push({
+          driver: credentials.driver,
+          ...(resultInstanceId === undefined ? {} : { instanceId: resultInstanceId }),
+          status: "error" as const,
+          installAttempted: false,
+          installed: false,
+          appliedFiles: noFiles,
+          skippedNewerLocalFiles: noFiles,
+          removedFiles: noFiles,
+        });
+        continue;
+      }
+      const { instanceId, instance } = target;
+      const safety = instanceSyncSafety(target.current, instanceId, instance);
+      const entry = safety.entry;
+      const syncEnabled = resolveProviderInstanceSyncToLinkedMachines(instance);
+      const enabled = resolveProviderInstanceEnabled(instance);
+
+      if (safety.hardBlocked) {
+        results.push({
+          driver: credentials.driver,
+          ...(resultInstanceId === undefined ? {} : { instanceId: resultInstanceId }),
+          status: "error" as const,
+          installAttempted: false,
+          installed: false,
+          appliedFiles: noFiles,
+          skippedNewerLocalFiles: noFiles,
+          removedFiles: noFiles,
+        });
+        continue;
+      }
+      if (!syncEnabled || !enabled) {
+        results.push({
+          driver: credentials.driver,
+          ...(resultInstanceId === undefined ? {} : { instanceId: resultInstanceId }),
           status: "opted-out" as const,
           installAttempted: false,
           installed: false,
@@ -1023,29 +1745,153 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
 
       const partitioned = partitionSyncKeychainEntries(credentials.keychain);
       const incomingInstance = credentials.instance;
-      const slotInstanceId = incomingInstance?.instanceId ?? instanceId;
+      if (incomingInstance === undefined) {
+        results.push({
+          driver: credentials.driver,
+          ...(resultInstanceId === undefined ? {} : { instanceId: resultInstanceId }),
+          status: "error" as const,
+          installAttempted: false,
+          installed: false,
+          appliedFiles: noFiles,
+          skippedNewerLocalFiles: noFiles,
+          removedFiles: noFiles,
+        });
+        continue;
+      }
       const slotItems = partitioned.settingsSecrets.filter(
         (item) =>
           isProviderSecretSlot(item.slotName) &&
-          providerSecretSlotInstanceId(item.slotName, [slotInstanceId]) === slotInstanceId,
+          providerSecretSlotInstanceId(item.slotName, [instanceId]) === instanceId,
       );
-      if (incomingInstance !== undefined) {
-        yield* ensureSyncedInstance(
-          incomingInstance,
-          slotItems.map((item) => item.slotName),
+      const mismatchedScoped =
+        partitioned.credentialStore.some(
+          (item) =>
+            entry.credentialStoreNamespace === undefined ||
+            item.namespace !== entry.credentialStoreNamespace ||
+            item.account !== instanceId,
+        ) ||
+        partitioned.settingsSecrets.some(
+          (item) =>
+            !isProviderSecretSlot(item.slotName) ||
+            providerSecretSlotInstanceId(item.slotName, [instanceId]) !== instanceId,
         );
+      if (mismatchedScoped) {
+        results.push({
+          driver: credentials.driver,
+          ...(resultInstanceId === undefined ? {} : { instanceId: resultInstanceId }),
+          status: "error" as const,
+          installAttempted: false,
+          installed: false,
+          appliedFiles: noFiles,
+          skippedNewerLocalFiles: noFiles,
+          removedFiles: noFiles,
+        });
+        continue;
+      }
+      const instanceReady = yield* ensureSyncedInstance(
+        incomingInstance,
+        slotItems.map((item) => item.slotName),
+      );
+      if (!instanceReady) {
+        results.push({
+          driver: credentials.driver,
+          ...(resultInstanceId === undefined ? {} : { instanceId: resultInstanceId }),
+          status: "error" as const,
+          installAttempted: false,
+          installed: false,
+          appliedFiles: noFiles,
+          skippedNewerLocalFiles: noFiles,
+          removedFiles: noFiles,
+        });
+        continue;
+      }
+
+      const latestSettings = yield* settings.getSettings.pipe(Effect.option);
+      const latestInstance = Option.isSome(latestSettings)
+        ? latestSettings.value.providerInstances[instanceId]
+        : undefined;
+      if (
+        Option.isNone(latestSettings) ||
+        latestInstance === undefined ||
+        latestInstance.driver !== incomingInstance.driver ||
+        (incomingInstance.driver !== "acpRegistry" && incomingInstance.agentId !== undefined) ||
+        (incomingInstance.driver === "acpRegistry" &&
+          acpAgentId(latestInstance) !== incomingInstance.agentId)
+      ) {
+        results.push({
+          driver: credentials.driver,
+          ...(resultInstanceId === undefined ? {} : { instanceId: resultInstanceId }),
+          status: "error" as const,
+          installAttempted: false,
+          installed: false,
+          appliedFiles: noFiles,
+          skippedNewerLocalFiles: noFiles,
+          removedFiles: noFiles,
+        });
+        continue;
+      }
+      const referencedSlots = providerSecretSlotNames(latestSettings.value, instanceId);
+      if (slotItems.some((item) => !referencedSlots.has(item.slotName))) {
+        results.push({
+          driver: credentials.driver,
+          ...(resultInstanceId === undefined ? {} : { instanceId: resultInstanceId }),
+          status: "error" as const,
+          installAttempted: false,
+          installed: false,
+          appliedFiles: noFiles,
+          skippedNewerLocalFiles: noFiles,
+          removedFiles: noFiles,
+        });
+        continue;
+      }
+      const activeSafety = instanceSyncSafety(latestSettings.value, instanceId, latestInstance);
+      const activeEntry = activeSafety.entry;
+      if (activeSafety.hardBlocked) {
+        results.push({
+          driver: credentials.driver,
+          ...(resultInstanceId === undefined ? {} : { instanceId: resultInstanceId }),
+          status: "error" as const,
+          installAttempted: false,
+          installed: false,
+          appliedFiles: noFiles,
+          skippedNewerLocalFiles: noFiles,
+          removedFiles: noFiles,
+        });
+        continue;
+      }
+      if (
+        !resolveProviderInstanceSyncToLinkedMachines(latestInstance) ||
+        !resolveProviderInstanceEnabled(latestInstance)
+      ) {
+        results.push({
+          driver: credentials.driver,
+          ...(resultInstanceId === undefined ? {} : { instanceId: resultInstanceId }),
+          status: "opted-out" as const,
+          installAttempted: false,
+          installed: false,
+          appliedFiles: noFiles,
+          skippedNewerLocalFiles: noFiles,
+          removedFiles: noFiles,
+        });
+        continue;
       }
 
       const { installed, installAttempted } = yield* ensureInstalledInBackground({
-        entry,
-        instance,
+        entry: activeEntry,
+        instance: latestInstance,
       });
 
-      if (entry.support !== "synced") {
+      if (activeEntry.support !== "synced") {
+        const unexpectedCredentials =
+          credentials.files.length > 0 || credentials.keychain.length > 0;
         results.push({
           driver: credentials.driver,
-          status:
-            installed || installAttempted ? ("sign-in-here" as const) : ("install-failed" as const),
+          ...(resultInstanceId === undefined ? {} : { instanceId: resultInstanceId }),
+          status: unexpectedCredentials
+            ? ("error" as const)
+            : installed || installAttempted
+              ? ("sign-in-here" as const)
+              : ("install-failed" as const),
           installAttempted,
           installed,
           appliedFiles: noFiles,
@@ -1055,23 +1901,63 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
         continue;
       }
 
-      const synced = previous?.synced;
+      const droppedAmbient =
+        !activeSafety.ambientCredentials &&
+        (credentials.files.length > 0 || partitioned.keychain.length > 0);
+      if (droppedAmbient) {
+        results.push({
+          driver: credentials.driver,
+          ...(resultInstanceId === undefined ? {} : { instanceId: resultInstanceId }),
+          status: "error" as const,
+          installAttempted,
+          installed,
+          appliedFiles: noFiles,
+          skippedNewerLocalFiles: noFiles,
+          removedFiles: noFiles,
+        });
+        continue;
+      }
+
+      const provenanceKey = provenanceKeyForInstance(instanceId);
+      const exactPrevious = nextProvenance.incoming[provenanceKey];
+      const legacyPrevious = activeSafety.singleIdentity
+        ? nextProvenance.incoming[credentials.driver]
+        : undefined;
+      const previous = exactPrevious ?? legacyPrevious;
+      const fromThisSender = previous?.sourceEnvironmentId === payload.sourceEnvironmentId;
+      const synced =
+        exactPrevious !== undefined &&
+        legacyPrevious !== undefined &&
+        exactPrevious.sourceEnvironmentId === payload.sourceEnvironmentId &&
+        legacyPrevious.sourceEnvironmentId === payload.sourceEnvironmentId
+          ? mergeSyncedRecords(legacyPrevious.synced, exactPrevious.synced)
+          : previous?.synced;
       const outcome = applyProviderCredentials({
-        entry,
-        credentials: { ...credentials, keychain: partitioned.keychain },
+        entry: activeEntry,
+        credentials: {
+          ...credentials,
+          files: activeSafety.ambientCredentials ? credentials.files : [],
+          keychain: activeSafety.ambientCredentials ? partitioned.keychain : [],
+        },
         paths,
         fs,
         keychain,
         synced,
       });
       const written: Array<SyncedCredentialRecord> = [...outcome.written];
-      if (entry.credentialStoreNamespace !== undefined) {
+      if (activeSafety.scopedCredentials && activeEntry.credentialStoreNamespace !== undefined) {
         const store = yield* ProviderCredentialStore.make(
-          entry.credentialStoreNamespace,
+          activeEntry.credentialStoreNamespace,
           instanceId,
         ).pipe(Effect.option);
         for (const item of partitioned.credentialStore) {
-          if (item.namespace !== entry.credentialStoreNamespace || Option.isNone(store)) continue;
+          if (
+            item.namespace !== activeEntry.credentialStoreNamespace ||
+            item.account !== instanceId ||
+            Option.isNone(store)
+          ) {
+            continue;
+          }
           const record = yield* applySecret({
             name: store.value.binding.key,
             valueBase64: item.valueBase64,
@@ -1081,27 +1967,32 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
           if (record !== undefined) written.push(record);
         }
       }
-      for (const item of slotItems) {
-        const record = yield* applySecret({
-          name: item.slotName,
-          valueBase64: item.valueBase64,
-          updatedAtMs: item.updatedAtMs,
-          synced,
-        });
-        if (record !== undefined) written.push(record);
+      if (activeSafety.scopedCredentials) {
+        for (const item of slotItems) {
+          const record = yield* applySecret({
+            name: item.slotName,
+            valueBase64: item.valueBase64,
+            updatedAtMs: item.updatedAtMs,
+            synced,
+          });
+          if (record !== undefined) written.push(record);
+        }
       }
       if (written.length > 0 || fromThisSender) {
-        nextProvenance = recordProviderSyncProvenance(nextProvenance, credentials.driver, {
+        nextProvenance = recordProviderSyncProvenance(nextProvenance, provenanceKey, {
           sourceEnvironmentId: payload.sourceEnvironmentId,
           sourceLabel: payload.sourceLabel,
           syncedAtMs: written.length > 0 || previous === undefined ? nowMs : previous.syncedAtMs,
           senderSessionId: sender.sessionId,
-          synced: mergeSyncedRecords(fromThisSender ? (previous?.synced ?? []) : [], written),
+          synced: mergeSyncedRecords(fromThisSender ? (synced ?? []) : [], written),
         });
+        if (legacyPrevious?.sourceEnvironmentId === payload.sourceEnvironmentId) {
+          nextProvenance = dropProviderSyncProvenance(nextProvenance, credentials.driver);
+        }
       }
       results.push({
         driver: credentials.driver,
-        // Credentials landed; `installed`/`installAttempted` carry the CLI state separately.
+        ...(resultInstanceId === undefined ? {} : { instanceId: resultInstanceId }),
         status: "synced" as const,
         installAttempted,
         installed,
@@ -1124,16 +2015,28 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
     }
     const receiver = makeProviderSyncReceiver(nowMs);
     receivers.set(receiver.handoffId, receiver);
-    return receiver.prepareResponse;
+    return { ...receiver.prepareResponse, exactInstanceIdentity: true };
   });
 
   const status = Effect.fn("ProviderCredentialSync.status")(function* () {
-    const [instances, links] = yield* Effect.all([enabledInstances(), fullAccessLinks()]);
+    const [instances, links, current] = yield* Effect.all([
+      enabledInstances(),
+      fullAccessLinks(),
+      settings.getSettings.pipe(Effect.option),
+    ]);
     const provenance = yield* readProvenance;
     const items: Array<ProviderCredentialSyncStatusItem> = [];
     for (const [instanceId, instance] of instances) {
       const entry = entryForInstance(instance);
-      const incoming = provenance.incoming[instance.driver];
+      const exact = provenance.incoming[provenanceKeyForInstance(instanceId)];
+      const safety = Option.isSome(current)
+        ? instanceSyncSafety(current.value, instanceId, instance)
+        : undefined;
+      const legacy =
+        exact === undefined && safety?.singleIdentity === true
+          ? provenance.incoming[instance.driver]
+          : undefined;
+      const incoming = exact ?? legacy;
       items.push({
         instanceId,
         driver: instance.driver,
@@ -1146,7 +2049,7 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
               sourceLabel: incoming.sourceLabel,
               syncedAt: DateTime.formatIso(DateTime.makeUnsafe(incoming.syncedAtMs)),
             }),
-        fullAccessMachines: links.filter((link) => peerLinkProviderLoginSync(link)).length,
+        fullAccessMachines: links.length,
       });
     }
     return items;
@@ -1168,21 +2071,60 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
       activeSessionIds: new Set(sessions.map((session) => String(session.sessionId))),
     });
     if (stale.length === 0) return;
+    const current = yield* settings.getSettings.pipe(Effect.option);
+    if (Option.isNone(current)) return;
     let next = provenance;
-    for (const driver of stale) {
-      const entry = next.incoming[driver];
-      if (entry !== undefined) yield* removeSyncedFrom(entry);
-      next = dropProviderSyncProvenance(next, driver);
+    for (const key of stale) {
+      const entry = next.incoming[key];
+      if (entry === undefined) {
+        next = dropProviderSyncProvenance(next, key);
+        continue;
+      }
+      let removable = false;
+      const exactInstanceId = instanceIdFromProvenanceKey(key);
+      if (exactInstanceId !== undefined) {
+        removable = true;
+      } else if (isProviderDriverKind(key)) {
+        const candidates = logicalInstancesForDriver(current.value, key);
+        if (candidates.length === 1) {
+          const [instanceId, instance] = candidates[0]!;
+          const safety = instanceSyncSafety(current.value, instanceId, instance);
+          let recordsRemovable = !safety.hardBlocked;
+          const agentId = acpAgentId(instance);
+          for (const record of entry.synced) {
+            if (!recordsRemovable) break;
+            if (record.location.kind === "secret") {
+              recordsRemovable = yield* legacySecretMatchesInstance({
+                driver: key,
+                ...(agentId === undefined ? {} : { agentId }),
+                instanceId,
+                name: record.location.name,
+              });
+            } else {
+              recordsRemovable = safety.ambientCredentials;
+            }
+          }
+          removable = recordsRemovable;
+        }
+      }
+      if (!removable) continue;
+      yield* removeSyncedFrom(entry);
+      next = dropProviderSyncProvenance(next, key);
     }
-    yield* writeProvenance(next);
+    if (next !== provenance) yield* writeProvenance(next);
   });
 
   const watchCredentialChanges = Effect.fn("ProviderCredentialSync.watch")(function* () {
-    const instances = yield* enabledInstances();
-    const namesByDir = credentialWatchTargets(
-      instances.map(([, instance]) => entryForInstance(instance)),
-      syncPaths(),
-    );
+    const [instances, current] = yield* Effect.all([
+      enabledInstances(),
+      settings.getSettings.pipe(Effect.option),
+    ]);
+    if (Option.isNone(current)) return;
+    const watchedEntries = instances.flatMap(([instanceId, instance]) => {
+      const safety = instanceSyncSafety(current.value, instanceId, instance);
+      return safety.ambientCredentials ? [safety.entry] : [];
+    });
+    const namesByDir = credentialWatchTargets(watchedEntries, syncPaths());
     if (namesByDir.size === 0) return;
     yield* Stream.callback<string>((queue) =>
       Effect.gen(function* () {
@@ -1234,18 +2176,21 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
   const removeFromLinkedMachinesBoundary = Effect.fn(
     "ProviderCredentialSync.removeFromLinkedMachines",
   )((instanceId: ProviderInstanceId) =>
-    withCapturedRequirements(removeFromLinkedMachines(instanceId)),
+    withCapturedRequirements(syncLock.withPermits(1)(removeFromLinkedMachines(instanceId))),
   );
   const removeFromPeerBoundary = Effect.fn("ProviderCredentialSync.removeFromPeer")(
-    (environmentId: string) => withCapturedRequirements(removeFromPeer(environmentId)),
+    (environmentId: string) =>
+      withCapturedRequirements(syncLock.withPermits(1)(removeFromPeer(environmentId))),
   );
   const requestSyncBoundary = Effect.fn("ProviderCredentialSync.requestSyncFromLinkedMachines")(
-    (drivers: ReadonlyArray<ProviderDriverKind>) =>
-      withCapturedRequirements(requestSyncFromLinkedMachines(drivers)),
+    (request: ProviderSyncInstancePullRequest) =>
+      withCapturedRequirements(requestSyncFromLinkedMachines(request)),
   );
   const handlePeerSyncRequestBoundary = Effect.fn("ProviderCredentialSync.handlePeerSyncRequest")(
-    (sourceEnvironmentId: string, drivers: ReadonlyArray<ProviderDriverKind>) =>
-      withCapturedRequirements(handlePeerSyncRequest(sourceEnvironmentId, drivers)),
+    (sourceEnvironmentId: string, request: ProviderSyncInstancePullRequest) =>
+      withCapturedRequirements(
+        syncLock.withPermits(1)(handlePeerSyncRequest(sourceEnvironmentId, request)),
+      ),
   );
   const peerReceiveBoundary = Effect.fn("ProviderCredentialSync.peerReceive")(
     (
