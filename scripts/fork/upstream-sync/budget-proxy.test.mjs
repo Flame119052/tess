@@ -15,7 +15,8 @@ const sse = (event) => `data: ${JSON.stringify(event)}\n\n`;
 NodeTest.test("OpenAI defaults to GPT-6.2 Sol and switching to Gemini defaults to Neon", () => {
   const sol = routeFor({});
   NodeAssert.equal(sol.model, "gpt-6.2-sol");
-  NodeAssert.equal(sol.url.href, "https://api.openai.com/v1/chat/completions");
+  NodeAssert.equal(sol.url.href, "https://api.openai.com/v1/responses");
+  NodeAssert.equal(sol.path, "/v1/responses");
   NodeAssert.equal(upperBound(sol), (922_000 * 9 + 16_384 * 15) / 1e6);
   NodeAssert.equal(routeFor({ SYNC_PROVIDER: "gemini" }).model, "gemini-4-neon");
   const carbon = routeFor({
@@ -97,14 +98,18 @@ async function harness(t, options) {
     ? { contents: [] }
     : {
         model: options.route.model,
-        messages: [],
+        ...(options.route.responses ? { input: [] } : { messages: [] }),
         service_tier: "priority",
         max_tokens: 100000,
+        max_output_tokens: 100000,
+        store: true,
+        reasoning: { effort: "none" },
+        previous_response_id: "ignored",
       };
-  return () =>
+  return (fields) =>
     fetch(`http://127.0.0.1:${server.address().port}${options.route.path}`, {
       method: "POST",
-      body: JSON.stringify(body),
+      body: JSON.stringify({ ...body, ...fields }),
     });
 }
 
@@ -126,11 +131,21 @@ NodeTest.test(
         const body = JSON.parse(options.body);
         NodeAssert.equal(body.service_tier, "default");
         NodeAssert.equal(body.max_tokens, undefined);
-        NodeAssert.equal(body.max_completion_tokens, 16_384);
+        NodeAssert.equal(body.max_output_tokens, 16_384);
+        NodeAssert.equal(body.previous_response_id, undefined);
+        NodeAssert.equal(body.store, false);
+        NodeAssert.deepEqual(body.include, ["reasoning.encrypted_content"]);
+        NodeAssert.deepEqual(body.reasoning, { effort: "medium" });
         NodeAssert.equal(options.headers.authorization, "Bearer fixture");
-        return new Response(sse({ usage: { prompt_tokens: 40000, completion_tokens: 10000 } }), {
-          headers: { "content-type": "text/event-stream" },
-        });
+        return new Response(
+          sse({
+            type: "response.completed",
+            response: { usage: { input_tokens: 40000, output_tokens: 10000 } },
+          }),
+          {
+            headers: { "content-type": "text/event-stream" },
+          },
+        );
       },
     });
     NodeAssert.equal((await request()).status, 200);
@@ -139,6 +154,80 @@ NodeTest.test(
     NodeAssert.equal(state.spend, 0.51);
   },
 );
+
+NodeTest.test("only a completed OpenAI response can settle the reservation", () => {
+  const route = routeFor({});
+  const response = { usage: { input_tokens: 20, output_tokens: 10 } };
+  for (const type of ["response.incomplete", "response.failed", "response.created"]) {
+    NodeAssert.equal(measuredCost(route, sse({ type, response })), null);
+  }
+  const chat = sse({ usage: { prompt_tokens: 40_000, completion_tokens: 10_000 } });
+  NodeAssert.equal(measuredCost(route, chat), null);
+  NodeAssert.equal(measuredCost(routeFor(chatEnv), chat), 0.3);
+});
+
+NodeTest.test("OpenAI refuses built-in tools before forwarding", async (t) => {
+  let calls = 0;
+  const request = await harness(t, {
+    route: routeFor({}),
+    save: () => {},
+    fetchUpstream: async () => {
+      calls++;
+    },
+  });
+  NodeAssert.equal((await request({ tools: [{ type: "web_search" }] })).status, 400);
+  NodeAssert.equal(calls, 0);
+});
+
+NodeTest.test(
+  "provider errors name known fields without echoing arbitrary data or retrying",
+  async (t) => {
+    const route = routeFor({});
+    let calls = 0;
+    let state;
+    const request = await harness(t, {
+      route,
+      save: (value) => {
+        state = { ...value };
+      },
+      fetchUpstream: async () => {
+        calls++;
+        return Response.json(
+          {
+            error: {
+              code: "unsupported_value",
+              type: "private",
+              param: "reasoning.effort",
+              message: "private",
+            },
+          },
+          { status: 400 },
+        );
+      },
+    });
+    const message = await (await request()).text();
+    NodeAssert.match(message, /HTTP 400.*unsupported_value.*reasoning.effort/);
+    NodeAssert.doesNotMatch(message, /private/);
+    NodeAssert.equal(await (await request()).text(), message);
+    NodeAssert.equal(state.spend, upperBound(route));
+    NodeAssert.equal(calls, 1);
+  },
+);
+
+NodeTest.test("unrecognized error codes and parameter names stay private", async (t) => {
+  const request = await harness(t, {
+    route: routeFor({}),
+    save: () => {},
+    fetchUpstream: async () =>
+      Response.json(
+        { error: { code: "private", param: "input[0].private", message: "private" } },
+        { status: 400 },
+      ),
+  });
+  const message = await (await request()).text();
+  NodeAssert.match(message, /HTTP 400/);
+  NodeAssert.doesNotMatch(message, /private/);
+});
 
 NodeTest.test(
   "an unknown Gemini charge spends the reservation and stops further requests",

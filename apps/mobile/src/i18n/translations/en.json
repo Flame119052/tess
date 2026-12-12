@@ -5369,11 +5369,13 @@
   "dcfb78b72269e855": ["Continued for ", ["duration"]],
   "01d648b9b0fedad7": "Continued",
   "5ede12d8455e7071": "Earlier work",
+  "ee4d104c54e60bd3": "Agents",
   "01a5a4203bb508e0": ["Running ", ["program"]],
   "d0afd5296ea5b685": ["Failed ", ["program"]],
   "fa8fc2599c4baea4": ["Declined ", ["program"]],
   "9381c8db61c7b0d4": ["Stopped ", ["program"]],
   "2916e741be39d31d": ["Ran ", ["program"]],
+  "eaf3beb8101eccd9": "None selected",
   "49b406b255637447": "Preview limited to files under 50 MB.",
   "ad271893f311ae30": "This archive contains more than 2,048 entries.",
   "81cddad25a0e45f4": "An archive path is too long to preview.",
@@ -7522,7 +7524,6 @@
   "6c6f3fe0e66aed59": "Usage",
   "abd95723403df0ca": ["New thread in ", ["project"]],
   "8253bf01dd74b3f5": "Go to file",
-  "ee4d104c54e60bd3": "Agents",
   "b0fa7077d63b1b71": "Open terminal",
   "e5303c69b96c06dc": "Review changes",
   "d06b4f34bb41ab30": "Copy PR link or thread",
@@ -9451,6 +9452,9 @@
   "e36ec1053d6d6d48": "Steer",
   "4f45df35356752d3": "Your message reaches the agent right away, changing what it is working on.",
   "c6b68b5251170cac": "While the agent is running",
+  "509a461bc24d0107": "Attachments",
+  "291741e84bb0c0fd": "Resize image attachments",
+  "602d54948e55dfc7": "Scale attached images to at most 2000px on the longest edge. Turn off to keep original dimensions up to 10 MB; some providers reject oversized images in long threads.",
   "5963543c7c6a2c47": "Feedback",
   "b5db608b982cf547": "Streaming haptics",
   "83b0225b2d79b155": "Vibrate while replies stream in.",
@@ -9903,6 +9907,7 @@
   "bc80ec6e30170e5f": "On-device transcription",
   "b4239818d2052662": "Not available on this device",
   "5d91deb6e6c5cb88": "Ready",
+  "3d73d849ff490318": "Enable dictation",
   "f524249a7d244eac": "Transcribe on",
   "b9ae8ebd3b9b0fa2": "Audio stays on this device and is transcribed here.",
   "c632156df451dfc8": "Previously selected environment",
@@ -10250,6 +10255,13 @@
   "b20b211e83d282ce": "queue",
   "70e10e8240b25752": "steer",
   "29af836a9813fd87": "while the agent is running",
+  "4daec1de835dc173": "attachments",
+  "5af6e43fb2e80520": "resize image attachments",
+  "5875fe560386f2e8": "image resizing",
+  "dc0b6c3b3e9d9c2c": "downscale",
+  "b871ee0fa3883270": "2000px",
+  "ff76abc4460e9be7": "full resolution",
+  "d54b1c23533a3a4c": "original size",
   "d10ff70f121a7296": "haptics",
   "b81bb062c27f461b": "streaming haptics",
   "a1c25237e923958d": "vibration",
@@ -10823,37 +10835,19 @@
       }
     ]
   ],
+  "a42873ec14e92426": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " question"],
+        "other": [["count"], " questions"]
+      }
+    ]
+  ],
   "14e81fc5c0d311d9": "Collapse user input",
   "3e6dabf84db3ba18": "Submit answers",
   "fab1b6c87b210073": "Dismiss without answering",
-  "4a498d0b15b91d52": "User input needed",
-  "c13b0dcd28ab3056": {
-    "t": "Plural",
-    "i": 1,
-    "d": {
-      "b": {
-        "one": {
-          "t": "C2",
-          "i": 2,
-          "c": [
-            {
-              "i": 3,
-              "v": "v"
-            },
-            " question"
-          ]
-        },
-        "other": [
-          {
-            "i": 2,
-            "v": "v"
-          },
-          " questions"
-        ]
-      },
-      "t": "p"
-    }
-  },
   "d6b5637818cf8693": "Select all that apply",
   "545e67cafc32dc6b": "This connection cannot submit answers.",
   "870b48c4ace8376f": ["Cancelled cloning ", ["name"]],
@@ -10881,13 +10875,6 @@
   ],
   "5de8bd442d1af980": "Work",
   "43d4ed1d0f0b2b36": "Open parent",
-  "438a7cae358e3219": [
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " · Runs on its own"
-  ],
   "3c7d6219554ab7dc": "Too many attachments.",
   "ae12c2b2be63ee1b": "Or type a custom answer",
   "68cefbce5ffdea09": ["Open ", ["host"]],
@@ -11011,6 +10998,18 @@
   "1e4799a24780496c": "Copy prompt link",
   "c8b554791f39f200": [["title"], " ", ["before"], " → ", ["after"], " tokens"],
   "a2195e7a986c1341": "Pending",
+  "63765670d612e2c0": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " active agent"],
+        "other": [["count"], " active agents"]
+      }
+    ]
+  ],
+  "fb9c21fffbf9a7a4": ["Open agents, ", ["agents"]],
+  "da53e8b2e6b0f117": "Opens this turn's subagents",
   "c2cd1abeed1da46d": "Context compaction",
   "e68b154321b2d322": "Sent by Tess",
   "c37f986818531665": "Edit pending message",
@@ -11277,7 +11276,6 @@
   "5d10a3131a8d5949": "Automation",
   "9df6e76c54408bf3": "Resume queue",
   "4fb2612d7b539d95": "Could not resume queue",
-  "509a461bc24d0107": "Attachments",
   "a4a5a4c55a65e00d": ["Actions for queued message ", ["number"]],
   "30acc752519ca54c": "Send now",
   "d6b87a22ba495d54": "Edit",
@@ -11433,8 +11431,6 @@
   "c09ec4b564598a2f": "Restart",
   "1c536540feb64924": "Update queued message",
   "3d99040e64e890ed": "Shows the full Pi status",
-  "fb9c21fffbf9a7a4": ["Open agents, ", ["agents"]],
-  "da53e8b2e6b0f117": "Opens this turn's subagents",
   "f7868e6f4f77c279": [
     [
       "count",
@@ -11634,7 +11630,6 @@
   "9fcf43f2644e7fe9": "Supported providers approve routine actions; others still ask.",
   "782f53e41d8cb118": "Full access",
   "6420d1b544e25bc0": "Allow commands and edits without prompts.",
-  "e42976095384db57": [["label"], ", ", ["summary"]],
   "ae34c537dfc5679e": "Provider-managed agent",
   "3c857a9759c68dc6": "Regenerating…",
   "a63790d180d14271": "Regenerate title",

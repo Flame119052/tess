@@ -367,7 +367,9 @@ Nightly and confirm the restart. The sync never restarts the running app.
 GitHub Actions requests a sync at 04:17 UTC (09:47 in India) and a recovery run at
 16:43 UTC (22:13 in India). Delivery can be late
 or missing. Both schedules share a window that starts at 04:00 UTC. Each checks the public run
-history before starting. A successful or active run suppresses a duplicate. An earlier failure
+history before starting. The check uses the prepare job’s read-only token first and can read
+public history anonymously if the token lacks access. A successful or active run suppresses
+a duplicate. An earlier failure
 before conflict resolution can be retried automatically. If resolution already started, recovery
 reports the block and leaves the original run for inspection. Missing history stops the attempt.
 A fresh run fetches the full outstanding range, so missed days need no individual replay.
@@ -409,14 +411,18 @@ language has a translation. A missing translation, different source text or chan
 retained translation stops the run. Verification installs the frozen
 lockfile and runs `vp run check:changed` on the exact candidate before a fast-forward.
 The sync and release tests run from the trusted fork base. Before moving `main`, the job
-requires that same base and confirms GitHub can run **Fork Release** for an update. If GitHub
+requires that same base and confirms GitHub can run **Fork Release** for an update. The check
+uses the same GitHub identity that checked out the trusted fork for publication. Anonymous
+requests can fail with HTTP 403 on a shared runner. If GitHub
 cannot confirm that the workflow is active, the run stops and reports the problem. It never
 changes workflow settings. If a write loses its reply, the job checks whether the exact
 candidate is already on `main` before reporting failure.
 
 A verified merge with a changed tree triggers the existing **Fork Release** workflow.
 The release must match the bot request, current `main` and both checked parents. The version
-uses the merge time in India. If a Nightly on the checked base already used that number,\nit takes the next number for that day. A retry keeps the same number. The sync confirms the tag, published prerelease, Mac zip,
+uses the merge time in India. If a Nightly on the checked base already used that number,
+it takes the next number for that day. A retry keeps the same number. The sync confirms the
+tag, published prerelease, Mac zip,
 checksum and update feed. A lost dispatch reply is checked without sending another request.
 Dry runs, failed checks, a moved branch and batches with no net change do not start builds.
 Only the verified upstream merge ships through this path. Independent Tess changes still use
@@ -428,7 +434,11 @@ Conflict resolution has 24 minutes. Blocked runs open an issue with the reason a
 the upstream commits that touched the unresolved paths in
 [Flame119052/tess](https://github.com/Flame119052/tess/issues).
 
-The default is OpenAI GPT-6.2 Sol using the existing `OPENAI_API_KEY` Actions secret. To switch
+The default is OpenAI GPT-6.2 Sol using the existing `OPENAI_API_KEY` Actions secret. The
+resolver uses the Responses API with storage off. It passes encrypted reasoning between
+tool calls and counts input and output tokens from the completed response. If usage is missing
+or the provider rejects a request, it reserves the full cost and stops. Failure reports can
+identify known error codes and fields but never copy the provider's message. To switch
 to Gemini, use the commands below and paste a Gemini API key from a Google Cloud project with
 active billing when `gh` prompts. Gemini defaults to Neon when `SYNC_MODEL` is unset.
 
@@ -485,6 +495,13 @@ gh workflow run upstream-sync.yml --repo Flame119052/tess --ref main -f dry_run=
 ```
 
 Dry runs show the result in the Actions summary and leave branches, issues and releases alone.
+If verification passed but the release check stopped publication, confirm the current main
+and **Fork Release** state before another attempt. Check the saved candidate against the
+run’s base, upstream parent and report. A recovery can use that verified merge as the base
+of a Tess repair through `tess-ship merge` while main still matches the first parent. Recheck
+the repair and keep the merge’s original parents. This avoids paying to resolve the same
+conflicts again. If main moved, start with a fresh dispatch.
+
 GitHub may require the existing `SYNC_PUSH_TOKEN` secret for commits that touch workflow files.
 That token needs Contents and Workflows write access on this fork. The inference key and the
 publish token are used in different jobs.
