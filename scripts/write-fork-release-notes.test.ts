@@ -1,104 +1,134 @@
-// oxlint-disable effecttsgo/node-builtin-import -- builds a real git fixture.
-
+// oxlint-disable effecttsgo/node-builtin-import -- Test the actual repository and tag selection.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
+import { describe, expect, it, onTestFinished } from "vite-plus/test";
+import { writeForkReleaseNotes } from "./write-fork-release-notes.ts";
 
-import { describe, expect, it } from "vite-plus/test";
+function fixture() {
+  const cwd = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "fork-release-notes-"));
+  onTestFinished(() => NodeFS.rmSync(cwd, { recursive: true, force: true }));
+  const output = NodePath.join(cwd, "body.md");
+  const git = (...args: string[]) =>
+    NodeChildProcess.execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
+  const commit = (path: string, subject: string, text = subject) => {
+    const file = NodePath.join(cwd, path);
+    NodeFS.mkdirSync(NodePath.dirname(file), { recursive: true });
+    NodeFS.writeFileSync(file, text);
+    git("add", path);
+    git("commit", "-qm", subject);
+    return git("rev-parse", "HEAD");
+  };
+  git("init", "-qb", "main");
+  git("config", "user.name", "Fixture");
+  git("config", "user.email", "fixture@example.invalid");
+  const base = commit("apps/web/src/chat.ts", "feat(web): chats now open instantly");
+  const previousTag = "v0.1.14-nightly.20261210.1510";
+  git("tag", previousTag);
+  const notes = (sourceCommit = "HEAD", daily = false) => ({
+    ...writeForkReleaseNotes({
+      cwd,
+      output,
+      sourceCommit,
+      ...(daily ? { base } : { version: "0.1.14-nightly.20261212.1200" }),
+    }),
+    body: NodeFS.readFileSync(output, "utf8"),
+  });
+  return { git, commit, notes, previousTag };
+}
 
-import {
-  formatForkReleaseNoteEntries,
-  writeForkReleaseNotes,
-  type ForkReleaseNoteEntry,
-} from "./write-fork-release-notes.ts";
-
-const commitEntries = (subjects: ReadonlyArray<string>): ReadonlyArray<ForkReleaseNoteEntry> =>
-  subjects.map((subject) => ({ kind: "commit", subject }));
-
-describe("formatForkReleaseNoteEntries", () => {
-  it("drops internal fork noise from the real 20261202.1834 range", () => {
-    const lines = formatForkReleaseNoteEntries(
-      commitEntries([
-        "fix(fork): fork releases carry T3 Connect's public sign-in config",
-        "fix(fork): tess-ship remembers launch checks that failed",
-        "fix(fork): a failed release typecheck names its failing tasks",
-        "fix(desktop): tess-ship handoff tests typecheck again",
-        "fix(fork): release typecheck runs one package at a time so it stops running out of memory",
-        "test(server): reproduce stale peer loopback routes",
-        "fix(server): remove stale peer loopback routes",
-        "fix(client-runtime): provider sync keeps which ACP agent a provider runs and skips machine-only agents",
-        "fix(server): a malformed saved peer route cannot break route filtering",
-        "test(providers): reproduce passive probe regressions",
-        "fix(providers): keep ACP health checks passive and diagnosable",
-        "fix(provider-devin): move usage scans off the event loop",
-        "fix(providers): keep periodic provider checks as before; fix sync, scan and peer-route review findings",
-      ]),
+describe("Tess release notes", () => {
+  it("uses only new instructions at the exact release commit and links the complete history", () => {
+    const { commit, git, notes, previousTag } = fixture();
+    const file = "docs/fork/releases/threads.md";
+    const bullet = "- **Threads** Right-click a thread and choose Add to group.";
+    commit("apps/web/src/chat.ts", "fix(web): chats now remember their titles");
+    const source = commit(
+      file,
+      "docs: announce groups",
+      `# Try groups\n\n${bullet}\n\n## Organize\n\nDetails.\n`,
     );
+    git("tag", "v0.1.14-nightly.20261212.1200");
+    commit(file, "docs: clarify", "- **Older** This edit belongs to the old guide.");
+    const result = notes(source);
+    expect(result.previousTag).toBe(previousTag);
+    expect(result.lines).toEqual([bullet]);
+    expect(result.body).toContain(`/compare/${previousTag}...${source}`);
+    expect(result.body).toContain(`/blob/${source}/${file}`);
+    expect(result.body).not.toContain("Details.");
+    git("tag", "v0.1.14-nightly.20261213.1200");
+    expect(notes().body).not.toContain("Older");
+  });
 
-    expect(lines).toEqual([
-      "- Remove stale peer loopback routes",
-      "- Provider sync keeps which ACP agent a provider runs and skips machine-only agents",
-      "- A malformed saved peer route cannot break route filtering",
-      "- Keep ACP health checks passive and diagnosable",
-      "- Move usage scans off the event loop",
+  it("summarizes an actual sync once, ignoring omitted code, tests, jargon and reverted changes", () => {
+    const { git, commit, notes } = fixture();
+    git("switch", "-qc", "upstream");
+    commit(
+      "apps/web/src/Video.tsx",
+      "fix(web): cancel pending video downloads when the player closes (#54191)",
+    );
+    commit("apps/web/src/Video.test.tsx", "fix(web): previews now open in every tab");
+    commit("apps/mobile-nitro/src/Threads.tsx", "feat(mobile): threads can now sing");
+    commit(
+      "apps/server/src/session.ts",
+      "fix(server): project import now uses sessionDir (#54179)",
+    );
+    commit(
+      "apps/web/src/sidebar.ts",
+      "fix(web): a right-to-left thread title reads right to left in the link picker (#54195)",
+    );
+    commit(
+      "apps/web/src/link.ts",
+      "fix(web): a right-to-left archived thread title reads right to left (#54202)",
+    );
+    commit(
+      "apps/web/src/secret.ts",
+      "fix(web): threads now use [my server](https://example.invalid)",
+    );
+    commit("apps/web/src/chat.ts", "feat(web): chat now opens on another machine");
+    git("switch", "-q", "main");
+    commit("scripts/tool.ts", "fix(fork): Nightly builds faster");
+    git("merge", "--no-ff", "--no-commit", "upstream");
+    git("restore", "--source=HEAD", "--worktree", "--staged", "--", "apps/web/src/chat.ts");
+    git("commit", "-qm", "chore(sync): merge upstream T3 Code");
+    const release = notes();
+    const daily = notes("HEAD", true);
+    expect(daily.lines).toEqual(release.lines);
+    expect(daily.lines).toHaveLength(2);
+    expect(daily.body).toContain("**Accessibility**");
+    expect(daily.body).toContain("**Previews** Closing a video preview now stops the download.");
+    expect(daily.body).not.toMatch(
+      /#54|sessionDir|example.invalid|another machine|GitHub|\bsing\b/,
+    );
+    expect(release.body).toContain("<details><summary>Full changelog</summary>");
+  });
+
+  it("does not publish build plumbing or unsanitized Markdown", () => {
+    const { commit, notes } = fixture();
+    commit("apps/web/src/chat.ts", "fix(web): chat now uses RPC hooks");
+    commit("apps/server/src/peer.ts", "fix(server): remove stale peer loopback routes");
+    commit("apps/web/src/log.ts", "fix(web): threads now mention @someone");
+    expect(notes().lines).toEqual([
+      "- **Maintenance** There are no new feature notes for this update.",
     ]);
+    commit("docs/fork/releases/guide.md", "docs: add highlights", "- **News** Use <script>.");
+    expect(() => notes()).toThrow("plain-language bullet");
   });
 
-  it("keeps only the newest position of a repeated subject", () => {
-    expect(
-      formatForkReleaseNoteEntries(
-        commitEntries(["fix: shared change", "fix: other change", "fix: shared change"]),
-      ),
-    ).toEqual(["- Other change", "- Shared change"]);
-  });
-});
-
-describe("writeForkReleaseNotes", () => {
-  it("folds a large upstream merge into one summary line", () => {
-    const cwd = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "fork-release-notes-"));
-    const git = (args: ReadonlyArray<string>) =>
-      NodeChildProcess.execFileSync("git", [...args], { cwd });
-    const commitFile = (path: string, contents: string, subject: string) => {
-      NodeFS.writeFileSync(NodePath.join(cwd, path), contents);
-      git(["add", path]);
-      git(["commit", "-m", subject]);
-    };
-
-    try {
-      git(["init", "-b", "main"]);
-      git(["config", "user.name", "Fixture"]);
-      git(["config", "user.email", "fixture@example.com"]);
-      commitFile("base.txt", "base\n", "fix(server): base change");
-      git(["tag", "v0.1.12-nightly.20261201.1"]);
-
-      git(["checkout", "-b", "upstream-main"]);
-      for (let index = 1; index <= 10; index += 1) {
-        commitFile("upstream.txt", `${index}\n`, `fix(web): upstream change ${index}`);
-      }
-      git(["checkout", "main"]);
-      git([
-        "merge",
-        "--no-ff",
-        "upstream-main",
-        "-m",
-        "Merge remote-tracking branch 'upstream/main'",
-      ]);
-      commitFile("fork.txt", "fork\n", "fix(server): fork change");
-
-      const output = NodePath.join(cwd, "notes.md");
-      const result = writeForkReleaseNotes({
-        version: "0.1.12-nightly.20261202.1",
-        sourceCommit: "HEAD",
-        output,
-        cwd,
-      });
-
-      expect(result.previousTag).toBe("v0.1.12-nightly.20261201.1");
-      expect(result.lines).toEqual(["- Synced 10 changes from upstream T3 Code", "- Fork change"]);
-      expect(NodeFS.readFileSync(output, "utf8")).toBe(`${result.lines.join("\n")}\n`);
-    } finally {
-      NodeFS.rmSync(cwd, { recursive: true, force: true });
-    }
+  it("caps highlights and keeps a useful first release when there is no earlier tag", () => {
+    const { commit, git, notes, previousTag } = fixture();
+    git("tag", "-d", previousTag);
+    const bullets = Array.from(
+      { length: 10 },
+      (_, index) => `- **Topic ${index}** Check the sidebar.`,
+    );
+    commit(
+      "docs/fork/releases/guide.md",
+      "docs: first release",
+      [bullets[0], ...bullets].join("\n"),
+    );
+    expect(notes().lines).toEqual(bullets.slice(0, 8));
+    expect(notes().body).toContain("/commits/");
   });
 });

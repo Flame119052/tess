@@ -248,16 +248,35 @@ export function normalizeDesktopUpdateReleaseNotes(
 export function stagedDesktopUpdateReleaseNotes(
   groups: ReadonlyArray<{ readonly version: string; readonly subjects: ReadonlyArray<string> }>,
 ): NormalizedDesktopUpdateReleaseNotes {
-  return {
-    releaseNotes: groups.map(({ version, subjects }) => {
-      const releasedAt = resolveReleasedAt(version, version, undefined);
-      return {
+  const seenItems = new Set<string>();
+  const notes = groups.flatMap(({ version, subjects }) => {
+    const items: string[] = [];
+    for (const subject of subjects) {
+      const item = subject.trim();
+      // A stage written before highlights shipped may contain the entire Git log.
+      if (
+        /^(?:[a-z]+(?:\([^)]+\))?!?: |merge |revert ")/i.test(item) ||
+        !isUserFacingReleaseNoteItem(item)
+      )
+        continue;
+      const key = releaseNoteItemKey(item);
+      if (seenItems.has(key)) continue;
+      seenItems.add(key);
+      items.push(truncateReleaseNoteItem(item));
+    }
+    if (!items.length) return [];
+    const releasedAt = resolveReleasedAt(version, version, undefined);
+    return [
+      {
         version,
-        items: subjects,
-        totalItems: subjects.length,
+        items: items.slice(0, MAX_RELEASE_NOTE_ITEMS_PER_GROUP),
+        totalItems: items.length,
         ...(releasedAt ? { releasedAt } : {}),
-      };
-    }),
-    omittedReleaseCount: 0,
+      },
+    ];
+  });
+  return {
+    releaseNotes: notes.slice(0, MAX_RELEASE_NOTE_GROUPS),
+    omittedReleaseCount: Math.max(0, notes.length - MAX_RELEASE_NOTE_GROUPS),
   };
 }

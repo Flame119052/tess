@@ -1,179 +1,215 @@
 #!/usr/bin/env node
-// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-console -- runs in the publish job before dependencies install.
-
+// oxlint-disable effecttsgo/node-builtin-import -- The release job has no dependencies installed.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeUtil from "node:util";
-
-// The publish job runs before dependencies install, so this imports the shared source by path.
 import {
   isUserFacingReleaseNoteItem,
   releaseNoteItemKey,
   releaseNoteItemText,
 } from "../packages/shared/src/releaseNoteItems.ts";
 
-const MAX_RELEASE_NOTE_LINES = 50;
+const REPOSITORY = "https://github.com/Flame119052/tess";
+const NOTES = "docs/fork/releases/";
+const MAX_ITEMS = 8;
 const FALLBACK_COMMIT_COUNT = 20;
-const UPSTREAM_SYNC_MERGE_MIN_CHANGES = 10;
-const UPSTREAM_SYNC_MERGE_SUBJECT = /^merge\b.*(?:upstream|pingdotgg\/t3code)/i;
 
-interface GitCommit {
-  readonly hash: string;
-  readonly parents: ReadonlyArray<string>;
-  readonly subject: string;
+function git(cwd: string, ...args: string[]) {
+  return NodeChildProcess.execFileSync("git", args, {
+    cwd,
+    encoding: "utf8",
+    maxBuffer: 32 * 1024 * 1024,
+  });
 }
 
-export type ForkReleaseNoteEntry =
-  | { readonly kind: "commit"; readonly subject: string }
-  | {
-      readonly kind: "upstreamSync";
-      readonly mergeCommit: string;
-      readonly changeCount: number;
-    };
-
-export interface ForkReleaseNotesResult {
-  readonly lines: ReadonlyArray<string>;
-  readonly previousTag: string | undefined;
+function resolveCommit(cwd: string, ref: string) {
+  return git(cwd, "rev-parse", "--verify", "--end-of-options", `${ref}^{commit}`).trim();
 }
 
-function git(args: ReadonlyArray<string>, cwd: string): string {
-  return NodeChildProcess.execFileSync("git", [...args], { cwd, encoding: "utf8" });
-}
-
-function gitSucceeds(args: ReadonlyArray<string>, cwd: string): boolean {
-  return NodeChildProcess.spawnSync("git", [...args], { cwd, stdio: "ignore" }).status === 0;
-}
-
-function previousNightlyTag(
-  version: string,
-  sourceCommit: string,
-  cwd: string,
-): string | undefined {
-  const tag = `v${version}`;
-  const tags = git(["tag", "--list", "v*-nightly.*", "--sort=-v:refname"], cwd)
+function previousNightly(cwd: string, version: string, source: string) {
+  return git(cwd, "tag", "--merged", source, "--list", "v*-nightly.*", "--sort=-v:refname")
     .split("\n")
-    .filter((candidate) => candidate !== "" && candidate !== tag);
-  return tags.find((candidate) =>
-    gitSucceeds(["merge-base", "--is-ancestor", `${candidate}^{commit}`, sourceCommit], cwd),
-  );
+    .find((tag) => tag !== `v${version}` && /^v\d+\.\d+\.\d+-nightly\.\d{8}\.\d+$/.test(tag));
 }
 
-function readCommits(revisionArgs: ReadonlyArray<string>, cwd: string): ReadonlyArray<GitCommit> {
-  return git(["log", "--reverse", "--format=%H%x1f%P%x1f%s", ...revisionArgs], cwd)
-    .split("\n")
-    .filter((line) => line !== "")
-    .map((line) => {
-      const [hash = "", parentList = "", subject = ""] = line.split("\x1f");
-      return {
-        hash,
-        parents: parentList.split(" ").filter((parent) => parent !== ""),
-        subject,
-      };
-    });
+const topics: ReadonlyArray<readonly [RegExp, string]> = [
+  [/\b(?:queued?|follow-up) (?:messages?|prompts?)\b/i, "Message queue"],
+  [/\b(?:dictation|microphone|voice input)\b/i, "Dictation"],
+  [/\bread aloud\b/i, "Read Aloud"],
+  [/\bthread groups?\b/i, "Thread groups"],
+  [/\b(?:scheduled tasks?|automations?)\b/i, "Scheduled tasks"],
+  [/\b(?:right.to.left|high contrast|screen readers?|Arabic and Hebrew)\b/i, "Accessibility"],
+  [/\b(?:pending approvals?|pull requests?|diffs?|reviews?)\b/i, "Review"],
+  [/\b(?:previews?|videos?|images?|attachments?|photos?)\b/i, "Previews"],
+  [/\b(?:sidebar|pinned|archived|snoozed)\b/i, "Sidebar"],
+  [/\b(?:threads?|chats?|replies|messages?|drafts?|composer)\b/i, "Chat"],
+  [/\b(?:terminals?|shortcuts?|keyboard)\b/i, "Keyboard and terminal"],
+  [/\b(?:files?|folders?|projects?|branches)\b/i, "Projects"],
+  [/\b(?:models?|providers?|usage|limits?|reasoning|effort)\b/i, "Models and usage"],
+  [/\bsettings\b/i, "Settings"],
+];
+
+function plainText(text: string) {
+  return text.length <= 200 && !/[\p{Cc}\p{Cf}<>`*_[\]@#]|https?:|www\./iu.test(text);
 }
 
-function upstreamSyncChangeCount(commit: GitCommit, cwd: string): number {
-  const [firstParent, secondParent] = commit.parents;
+function automaticHighlight(subject: string, mobile: boolean) {
   if (
-    firstParent === undefined ||
-    secondParent === undefined ||
-    !UPSTREAM_SYNC_MERGE_SUBJECT.test(commit.subject)
-  ) {
-    return 0;
-  }
-  const count = Number(
-    git(["rev-list", "--no-merges", "--count", `${firstParent}..${secondParent}`], cwd).trim(),
+    !/^(?:feat|fix|perf)(?:\([^)]+\))?!?: /i.test(subject) ||
+    !isUserFacingReleaseNoteItem(subject)
+  )
+    return;
+  let text = releaseNoteItemText(subject)
+    .replace(/\s*\(#\d+\)\.?$/, "")
+    .trim();
+  const rtl =
+    /^A right-to-left ([a-z ]+) reads right to left( in [a-z ]+| when [a-z ]+)?\.?$/i.exec(text);
+  if (rtl)
+    text = `In Arabic and Hebrew, the ${rtl[1]} now reads in the correct direction${rtl[2] ?? ""}.`;
+  const download =
+    /^Cancel (?:pending |unfinished )?(image|video) downloads when (the player closes|previews close)\.?$/i.exec(
+      text,
+    );
+  if (download)
+    text = `Closing ${download[1] === "image" ? "an image" : "a video"} preview now stops the download.`;
+  // Only surface a short user action or observable result. Technical subjects stay in the comparison.
+  if (
+    !plainText(text) ||
+    text.length > 155 ||
+    /^(?:Keep|Show|Preserve|Restore|Allow|Offer|Fix|Prevent|Support|Ensure|Add|Remove|Make|Update|Move|Block|Change)\b/.test(
+      text,
+    ) ||
+    /[a-z][A-Z]\w/.test(text.replace(/GitHub|OpenAI|OpenCode|macOS|iOS/g, "")) ||
+    /[\\/{}=;:]|\b(?:T3 Connect|Nitro|Clerk|relay|IPC|RPC|API|SDK|ACP|MCP|SSR|SQL|CSS|DOM|CI|CLI|HTTP|JSON|OAuth|hooks?|tokens?|cache|event loop|refactor|renderers?|schemas?|fixtures?|tests?|builds?|workflows?|regression|dependency|refspecs?|dispatcher|paged out|auto-settle|un-settles?|native subagents?)\b/i.test(
+      text,
+    ) ||
+    !/\b(?:can|now|no longer|stays|keeps|shows|opens|remembers|appears|reads|works|stops|starts|returns|saves|offers|matches|supports|preserves)\b|^(?:Use|Choose|Select|Tap|Drag|Press|Open|Click|Turn on|Right-click) /i.test(
+      text,
+    )
+  )
+    return;
+  const topic = topics.find(([pattern]) => pattern.test(text))?.[1];
+  if (!topic) return;
+  const title = mobile ? "Mobile" : topic;
+  return `**${title}** ${text}${/[.!?]$/.test(text) ? "" : "."}`;
+}
+
+function automaticNotes(cwd: string, revisions: string[], changed: Set<string> | undefined) {
+  const log = git(
+    cwd,
+    "log",
+    "--no-merges",
+    "--no-renames",
+    "-z",
+    "--format=%x00%H%x00%s",
+    "--name-only",
+    ...revisions,
+    "--",
+    "apps",
+    "packages",
   );
-  return count >= UPSTREAM_SYNC_MERGE_MIN_CHANGES ? count : 0;
-}
-
-function formatEntries(entries: ReadonlyArray<ForkReleaseNoteEntry>): ReadonlyArray<string> {
-  const linesByKey = new Map<string, string>();
-  for (const entry of entries) {
-    if (entry.kind === "commit" && !isUserFacingReleaseNoteItem(entry.subject)) continue;
-    const key =
-      entry.kind === "commit"
-        ? `commit:${releaseNoteItemKey(entry.subject)}`
-        : `upstream-sync:${entry.mergeCommit}`;
-    const line =
-      entry.kind === "commit"
-        ? `- ${releaseNoteItemText(entry.subject)}`
-        : `- Synced ${entry.changeCount} change${entry.changeCount === 1 ? "" : "s"} from upstream T3 Code`;
-    linesByKey.delete(key);
-    linesByKey.set(key, line);
+  const notes = new Map<string, string>();
+  const entries = log.slice(1).split("\0\0");
+  for (const record of entries) {
+    const [, subject, ...paths] = record.split("\0");
+    if (!subject) continue;
+    const shipped = paths
+      .map((path) => path.trimStart())
+      .filter(
+        (path) =>
+          (!changed || changed.has(path)) &&
+          /^(?:apps\/(?:web|desktop|mobile|server)|packages\/[^/]+)\/src\//.test(path) &&
+          !/\/(?:i18n|__tests__|fixtures)\/|\.(?:test|spec|stories)\./.test(path),
+      );
+    if (!shipped.length) continue;
+    const item = automaticHighlight(
+      subject,
+      shipped.every((path) => path.startsWith("apps/mobile/")),
+    );
+    if (item) {
+      const key = item.split("**")[1] ?? item;
+      if (!notes.has(key)) notes.set(key, item);
+      if (notes.size === MAX_ITEMS) break;
+    }
   }
-  return [...linesByKey.values()].slice(-MAX_RELEASE_NOTE_LINES);
-}
-
-export function formatForkReleaseNoteEntries(
-  entries: ReadonlyArray<ForkReleaseNoteEntry>,
-): ReadonlyArray<string> {
-  return formatEntries(entries);
+  return [...notes.values()];
 }
 
 export function writeForkReleaseNotes(options: {
-  readonly version: string;
+  readonly version?: string;
+  readonly base?: string;
   readonly sourceCommit: string;
   readonly output: string;
-  readonly cwd?: string | undefined;
-}): ForkReleaseNotesResult {
+  readonly cwd?: string;
+}) {
   const cwd = options.cwd ?? process.cwd();
-  const previousTag = previousNightlyTag(options.version, options.sourceCommit, cwd);
-  const revisionArgs = previousTag
-    ? [`${previousTag}..${options.sourceCommit}`]
-    : ["-n", String(FALLBACK_COMMIT_COUNT), options.sourceCommit];
-  const commits = readCommits(revisionArgs, cwd);
-
-  const collapsedMerges = new Map<
-    string,
-    { readonly changeCount: number; readonly range: string }
-  >();
-  for (const commit of commits) {
-    const changeCount = upstreamSyncChangeCount(commit, cwd);
-    const [firstParent, secondParent] = commit.parents;
-    if (changeCount > 0 && firstParent !== undefined && secondParent !== undefined) {
-      collapsedMerges.set(commit.hash, {
-        changeCount,
-        range: `${firstParent}..${secondParent}`,
-      });
+  const source = resolveCommit(cwd, options.sourceCommit);
+  const previousTag = options.version ? previousNightly(cwd, options.version, source) : undefined;
+  const base = options.base ? resolveCommit(cwd, options.base) : previousTag;
+  const revisions = base ? [`${base}..${source}`] : ["-n", String(FALLBACK_COMMIT_COUNT), source];
+  const changed = base
+    ? new Set(git(cwd, "diff", "--no-renames", "--name-only", "-z", base, source).split("\0"))
+    : undefined;
+  const fragments = (
+    base
+      ? git(
+          cwd,
+          "diff",
+          "--no-renames",
+          "--diff-filter=A",
+          "--name-only",
+          base,
+          source,
+          "--",
+          NOTES,
+        )
+      : git(cwd, "ls-tree", "-r", "--name-only", source, "--", NOTES)
+  )
+    .split("\n")
+    .filter((file) => /^docs\/fork\/releases\/[a-z0-9-]+\.md$/.test(file));
+  const highlights = new Map<string, string>();
+  const guides = new Set<string>();
+  for (const file of fragments.toReversed()) {
+    const [brief = "", ...guide] = git(cwd, "show", `${source}:${file}`).split(/^## /m);
+    if (guide.length) guides.add(file);
+    for (const line of brief.split("\n")) {
+      if (!line || line.startsWith("# ")) continue;
+      const item = line.slice(2);
+      if (!/^- \*\*[^*]{1,42}\*\* [^*]+[.!?]$/.test(line) || !plainText(item.replaceAll("**", "")))
+        throw new Error(
+          `${file} needs a short plain-language bullet with a bold title and a sentence.`,
+        );
+      highlights.set(releaseNoteItemKey(item), item);
     }
   }
-
-  const upstreamCommits = new Set<string>();
-  for (const merge of collapsedMerges.values()) {
-    for (const hash of git(["rev-list", "--no-merges", merge.range], cwd).split("\n")) {
-      if (hash !== "") upstreamCommits.add(hash);
-    }
-  }
-
-  const entries: ForkReleaseNoteEntry[] = [];
-  let nonMergeCommitCount = 0;
-  for (const commit of commits) {
-    const merge = collapsedMerges.get(commit.hash);
-    if (merge) {
-      entries.push({
-        kind: "upstreamSync",
-        mergeCommit: commit.hash,
-        changeCount: merge.changeCount,
-      });
-      continue;
-    }
-    if (commit.parents.length > 1 || upstreamCommits.has(commit.hash)) continue;
-    nonMergeCommitCount += 1;
-    if (isUserFacingReleaseNoteItem(commit.subject)) {
-      entries.push({ kind: "commit", subject: commit.subject });
-    }
-  }
-
-  let lines = formatForkReleaseNoteEntries(entries);
-  if (lines.length === 0) {
-    lines = [
-      nonMergeCommitCount === 0
-        ? `- Built from ${options.sourceCommit}.`
-        : "- No user-facing changes in this build.",
-    ];
-  }
-  NodeFS.writeFileSync(options.output, `${lines.join("\n")}\n`);
+  const items = highlights.size
+    ? [...highlights.values()]
+    : automaticNotes(cwd, revisions, changed);
+  if (!items.length) items.push("**Maintenance** There are no new feature notes for this update.");
+  const lines = items.slice(0, MAX_ITEMS).map((item) => `- ${item}`);
+  const history = base
+    ? `${REPOSITORY}/compare/${base}...${source}`
+    : `${REPOSITORY}/commits/${source}`;
+  const body = [
+    "## What's new in Tess",
+    "",
+    ...lines,
+    "",
+    ...(!options.base
+      ? [
+          "<details><summary>Full changelog</summary>",
+          "",
+          `[View all changes on GitHub](${history})`,
+          "",
+          "</details>",
+          "",
+          ...[...guides].map(
+            (guide) => `[How to use these features](${REPOSITORY}/blob/${source}/${guide})`,
+          ),
+        ]
+      : []),
+  ];
+  NodeFS.writeFileSync(options.output, `${body.join("\n").trimEnd()}\n`);
   return { lines, previousTag };
 }
 
@@ -181,23 +217,20 @@ if (import.meta.main) {
   const { values } = NodeUtil.parseArgs({
     options: {
       version: { type: "string" },
+      base: { type: "string" },
       commit: { type: "string" },
       output: { type: "string" },
     },
   });
-  if (!values.version || !values.commit || !values.output) {
+  if (Boolean(values.version) === Boolean(values.base) || !values.commit || !values.output) {
     throw new Error(
-      "Usage: node scripts/write-fork-release-notes.ts --version VERSION --commit COMMIT --output FILE",
+      "Usage: node scripts/write-fork-release-notes.ts (--version VERSION | --base BASE) --commit COMMIT --output FILE",
     );
   }
-  const result = writeForkReleaseNotes({
-    version: values.version,
+  writeForkReleaseNotes({
+    ...(values.version ? { version: values.version } : {}),
+    ...(values.base ? { base: values.base } : {}),
     sourceCommit: values.commit,
     output: values.output,
   });
-  console.log(
-    result.previousTag
-      ? `Notes cover ${result.previousTag}..${values.commit}.`
-      : `No earlier Nightly tag; notes cover the last ${FALLBACK_COMMIT_COUNT} commits.`,
-  );
 }

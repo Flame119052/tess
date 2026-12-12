@@ -1,7 +1,7 @@
 #!/bin/zsh
 # Proves release selection, staging and the merge plumbing without touching GitHub.
 tmp=$(mktemp -d /private/tmp/tess-ship-update.XXXXXXXX)
-export HOME="$tmp/home" TESS_SHIP_STATE="$tmp/state"
+export HOME="$tmp/home" TESS_SHIP_STATE="$tmp/state" TESS_SHIP_STAGE_ROOT="$tmp/state"
 source "${0:A:h}/tess-ship"
 trap 'rm -rf "$tmp"' EXIT
 APP="$tmp/$APP_NAME"
@@ -16,6 +16,7 @@ app_running() { (( APP_IS_RUNNING )); }
 start_waiter() { print -r -- "$*" >>"$tmp/waiters"; }
 notify() { :; }
 install_self() { :; }
+schedule_instabox_plants_after_update() { :; }
 cmd_release() { :; }
 
 fixtures="$tmp/fixtures"
@@ -232,36 +233,53 @@ button_tests_failed=0
   next_commit=$(git_main rev-parse HEAD)
   print -r -- "version=$installed
 commit=$installed_commit" >"$STATE/installed"
-  (stage_zip "$fixtures/Tess-$late-arm64.zip" "$late" "$first_commit") >>"$tmp/check.log" 2>&1 ||
+  feed=$(/usr/bin/python3 - "$late" "$own" "$transition" <<'PYTHON'
+import json, sys
+def entry(version, note, draft=False):
+    return dict(tag_name="v" + version, draft=draft, body="## What's new in Tess\n\n" + note)
+late, own, transition = sys.argv[1:]
+old = "- **Threads** Drag a thread to reorder it."
+new = "- **Messages** Move a queued message up or down."
+noise = "\n- fix(server): jargon\ncommit=override\n- **Unsafe** <script>.\n" + new
+fold = "\n<details><summary>Full changelog</summary>\n- **Hidden** Ignore this.\n</details>"
+print(json.dumps([entry(own, old, True), entry(late, old), entry(own, new + noise + fold), entry(transition, new)]))
+PYTHON
+)
+  (stage_zip "$fixtures/Tess-$late-arm64.zip" "$late" "$first_commit" "$feed") >>"$tmp/check.log" 2>&1 ||
     die "the first verified update did not stage"
-  (stage_zip "$fixtures/Tess-$own-arm64.zip" "$own" "$next_commit") >>"$tmp/check.log" 2>&1 ||
+  (stage_zip "$fixtures/Tess-$own-arm64.zip" "$own" "$next_commit" "$feed") >>"$tmp/check.log" 2>&1 ||
     die "the verified replacement did not stage"
   expected="baseCommit=$installed_commit
 build=$own
 buildCommit=$next_commit
-note=latest change = ready
+note=**Messages** Move a queued message up or down.
 build=$late
 buildCommit=$first_commit
-note=first change"
+note=**Threads** Drag a thread to reorder it."
   [[ "$(sed -n '/^baseCommit=/,$p' "$STAGED/info")" == "$expected" ]] ||
-    die "the newest stage did not group the exact commits since the installed build"
+    die "the newest stage did not group published highlights since the installed build"
   print -r -- "version=$late
-commit=$first_commit" >"$STAGED/info"
-  (stage_zip "$fixtures/Tess-$own-arm64.zip" "$own" "$next_commit") >>"$tmp/check.log" 2>&1 ||
+commit=$first_commit
+build=$late
+buildCommit=$first_commit
+note=fix(server): raw commit noise" >"$STAGED/info"
+  (stage_zip "$fixtures/Tess-$own-arm64.zip" "$own" "$next_commit" "$feed") >>"$tmp/check.log" 2>&1 ||
     die "the replacement of a legacy stage did not finish"
   [[ "$(sed -n '/^baseCommit=/,$p' "$STAGED/info")" == "$expected" ]] ||
     die "the newest stage lost the changelog group for a legacy stage"
   print -r -- "version=$installed
 commit=$first_commit" >"$STATE/installed"
-  (stage_zip "$fixtures/Tess-$transition-arm64.zip" "$transition" "$next_commit") >>"$tmp/check.log" 2>&1 ||
+  (stage_zip "$fixtures/Tess-$transition-arm64.zip" "$transition" "$next_commit" "$feed") >>"$tmp/check.log" 2>&1 ||
     die "the stage against the new installed base did not finish"
   expected="baseCommit=$first_commit
 build=$transition
 buildCommit=$next_commit
-note=latest change = ready"
+note=**Messages** Move a queued message up or down."
   [[ "$(sed -n '/^baseCommit=/,$p' "$STAGED/info")" == "$expected" ]] ||
     die "the stage carried forward notes from a different installed base"
-  print 'PASS superseded stages preserve version groups only from the current installed base'
+  [[ -z "$(print -r -- "$feed" | release_highlights "$installed")" ]] || die "a missing release inherited notes"
+  [[ -z "$(releases_json "$late" | release_highlights "$late")" ]] || die "an older release supplied raw commit titles"
+  print 'PASS only published highlights for verified builds survive replacement, including legacy stages'
 ) || button_tests_failed=1
 (
   original=$(cat "$STAGED/info")
