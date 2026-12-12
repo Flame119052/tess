@@ -237,6 +237,21 @@ describe("Tess release notes", () => {
     ]);
   });
 
+  it("shows the keyboard shortcut and keeps engineering instructions out of chat highlights", () => {
+    const { commit, notes } = fixture();
+    commit(
+      "apps/server/src/history.ts",
+      "perf(server): skip history reads when recording a new thread (#54238)",
+    );
+    commit(
+      "apps/web/src/lib/workspaceFocus.ts",
+      "fix(web): F6 and Shift+F6 keep main chat and side chat areas in order (#54299)",
+    );
+    expect(notes().lines).toEqual([
+      "- **Keyboard** Press F6 to move through the main chat and then the side chat. Shift+F6 goes back.",
+    ]);
+  });
+
   it("explains optional device controls and readable sidebar names", () => {
     const { commit, notes } = fixture();
     commit(

@@ -37,6 +37,7 @@ const topics: ReadonlyArray<readonly [RegExp, string]> = [
   [/\b(?:dictation|microphone|voice input)\b/i, "Dictation"],
   [/\bread aloud\b/i, "Read Aloud"],
   [/\bthread groups?\b/i, "Thread groups"],
+  [/^Press F\d+\b/i, "Keyboard"],
   [/\b(?:subagents?|each agent)\b/i, "Agents"],
   [/\b(?:scheduled tasks?|automations?)\b/i, "Scheduled tasks"],
   [/\b(?:right.to.left|high contrast|screen readers?|Arabic and Hebrew)\b/i, "Accessibility"],
@@ -65,6 +66,10 @@ function automaticHighlight(subject: string, mobile: boolean) {
     .replace(/\s*\(#\d+\)\.?$/, "")
     .trim()
     .replace(/^(?:Let (?:users|people)|Allow (?:users|people) to) ([a-z])/, "You can now $1")
+    .replace(
+      /^F6 and Shift\+F6 keep main chat and side chat areas in order\.?$/i,
+      "Press F6 to move through the main chat and then the side chat. Shift+F6 goes back.",
+    )
     .replace(
       /^Show subagents inline with work\b.*$/i,
       "Expand the work summary in a chat to see each agent and open its timeline.",
@@ -124,7 +129,7 @@ function automaticHighlight(subject: string, mobile: boolean) {
     !plainText(text) ||
     text.length > 155 ||
     /(?:^|\s)\.[a-z][\w-]*\b/i.test(text) ||
-    /^(?:Keep|Show|Preserve|Restore|Allow|Offer|Fix|Prevent|Support|Ensure|Add|Remove|Make|Update|Move|Block|Change)\b/.test(
+    /^(?:Keep|Show|Preserve|Restore|Allow|Offer|Fix|Prevent|Support|Ensure|Add|Remove|Make|Update|Move|Block|Change|Skip|Avoid)\b/.test(
       text,
     ) ||
     /[a-z][A-Z]\w/.test(text.replace(/GitHub|OpenAI|OpenCode|macOS|iOS/g, "")) ||
