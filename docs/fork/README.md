@@ -113,8 +113,12 @@ added guides are announced, so editing an old guide does not repeat its notes.
 The generator reads the exact release commit and compares it with the previous reachable
 Nightly tag. Written highlights take priority within their section. For an unwritten section
 it uses short, user-visible changes from files present in the final difference, grouped by
-topic. It follows the second parent of daily sync merges for attribution. It skips internal
-work, tests, duplicates and features excluded from Tess. It shows at most eight highlights.
+topic, with new features ahead of fixes. It skips internal work, tests, duplicates and features
+excluded from Tess. It shows at most eight highlights.
+
+The daily run marks its merge with `T3-Upstream: <full upstream commit>`. When recovering
+manually, keep that line in the merge message with a blank line before it. It must match the
+second parent. For changes adapted outside a merge, write a **T3 upstream updates** section.
 Check both sections locally after committing with the command below. Use the version being
 prepared in place of the example.
 

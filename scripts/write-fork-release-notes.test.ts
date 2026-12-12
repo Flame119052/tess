@@ -125,6 +125,59 @@ describe("Tess release notes", () => {
     expect(release.body).toContain("<details><summary>Full changelog</summary>");
   });
 
+  it("accepts a manual upstream label only when it matches the second parent", () => {
+    const { commit, git, notes } = fixture();
+    git("switch", "-qc", "upstream");
+    const tip = commit("apps/web/src/video.ts", "fix(web): videos now start faster");
+    git("switch", "-q", "main");
+    commit("apps/web/src/voice.ts", "feat(web): dictation now works offline");
+    git(
+      "merge",
+      "--no-ff",
+      "-m",
+      "Bring in T3 video fixes",
+      "-m",
+      `T3-Upstream: ${tip}`,
+      "upstream",
+    );
+    const release = notes().body;
+    expect(release).toContain("### T3 upstream updates\n\n- **Previews** Videos now start faster.");
+    expect(release).toContain("### Tess updates\n\n- **Dictation** Dictation now works offline.");
+    git(
+      "commit",
+      "--amend",
+      "-qm",
+      "Bring in T3 video fixes",
+      "-m",
+      `T3-Upstream: ${git("rev-parse", "HEAD^1")}`,
+    );
+    expect(notes().body).not.toContain("### T3 upstream updates");
+  });
+
+  it("leads with things people can try even when a smaller fix landed later", () => {
+    const { commit, notes } = fixture();
+    commit(
+      "apps/web/src/files.ts",
+      "feat(files): quote selected lines in the composer and highlight them in chat (#52099)",
+    );
+    commit("apps/web/src/chat.ts", "fix(web): chat now opens faster");
+    commit(
+      "apps/mobile/src/camera.ts",
+      "feat(mobile): take attachment photos inside the composer (#53997)",
+    );
+    commit("apps/web/src/queue.ts", "feat(web): reorder queued messages");
+    commit("apps/web/src/internal.ts", "feat(web): move chat RPC hooks to the API");
+    const release = notes().body;
+    expect(release).toContain(
+      "**Chat** You can now quote selected lines in the message box and highlight them in chat.",
+    );
+    expect(release).toContain(
+      "**Mobile** You can now take and attach photos from the message box.",
+    );
+    expect(release).toContain("**Message queue** You can now reorder queued messages.");
+    expect(release).not.toMatch(/RPC|#52|composer|opens faster/);
+  });
+
   it("does not publish build plumbing or unsanitized Markdown", () => {
     const { commit, notes } = fixture();
     commit("apps/web/src/chat.ts", "fix(web): chat now uses RPC hooks");

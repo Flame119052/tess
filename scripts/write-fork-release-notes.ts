@@ -80,6 +80,14 @@ function automaticHighlight(subject: string, mobile: boolean) {
     );
   if (download)
     text = `Closing ${download[1] === "image" ? "an image" : "a video"} preview now stops the download.`;
+  if (/^feat\b/i.test(subject))
+    text = text
+      .replace(/\bcomposer\b/g, "message box")
+      .replace(/^Take attachment photos inside /, "Take and attach photos from ")
+      .replace(
+        /^(Quote|Reorder|Rename|Pin|Unpin|Search|Find|Take|Drag|Drop|Save|Copy|Paste|Filter|Group) /,
+        (verb) => `You can now ${verb.toLowerCase()}`,
+      );
   // Only surface a short user action or observable result. Technical subjects stay in the comparison.
   if (
     !plainText(text) ||
@@ -121,8 +129,7 @@ function upstreamCommits(cwd: string, revisions: string[]) {
       !base ||
       !tip ||
       extra ||
-      subject !== "chore(sync): merge upstream T3 Code" ||
-      (marker && marker !== tip)
+      (marker ? marker !== tip : subject !== "chore(sync): merge upstream T3 Code")
     )
       continue;
     for (const id of git(cwd, "rev-list", "--no-merges", `${base}..${tip}`).trim().split("\n")) {
@@ -148,9 +155,14 @@ function automaticNotes(cwd: string, revisions: string[], changed: Set<string> |
   );
   const upstream = upstreamCommits(cwd, revisions);
   const bySource = { t3: new Map<string, string>(), tess: new Map<string, string>() };
-  const entries = log.slice(1).split("\0\0");
-  for (const record of entries) {
-    const [id, subject, ...paths] = record.split("\0");
+  const entries = log
+    .slice(1)
+    .split("\0\0")
+    .map((record) => record.split("\0"));
+  const isFeature = (entry: string[]) => /^feat\b/i.test(entry[1] ?? "");
+  for (const [id, subject, ...paths] of entries.sort(
+    (a, b) => Number(isFeature(b)) - Number(isFeature(a)),
+  )) {
     if (!id || !subject) continue;
     const notes = upstream.has(id) ? bySource.t3 : bySource.tess;
     if (notes.size >= MAX_ITEMS) continue;
