@@ -60,6 +60,18 @@ const configOptions = [
   },
 ] as const satisfies ReadonlyArray<EffectAcpSchema.SessionConfigOption>;
 
+const liveConfiguration = (ids: ReadonlyArray<string>) =>
+  normalizeDevinLiveConfiguration([
+    {
+      id: "model",
+      name: "Model",
+      category: "model",
+      type: "select",
+      currentValue: ids[0] ?? "",
+      options: ids.map((value) => ({ value, name: value })),
+    },
+  ] satisfies ReadonlyArray<EffectAcpSchema.SessionConfigOption>);
+
 const modeState = {
   currentModeId: "accept-edits",
   availableModes: [
@@ -134,6 +146,165 @@ describe("Devin driver", () => {
       assert.deepEqual(
         state.sharedOptions.map((option) => option.id),
         ["_t3/session-mode"],
+      );
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("confirms newly advertised choices from a shorter partial report", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const cacheDir = yield* fs.makeTempDirectoryScoped();
+      const store = yield* makeDevinModelCatalogStore({
+        cacheDir,
+        instanceId: ProviderInstanceId.make("devin-partial"),
+        settings: DevinDriver.defaultConfig(),
+      });
+      yield* store.learn(liveConfiguration(["swe-2-1", "claude-opus-5-5-high", "gpt-5"]));
+      yield* store.learn(liveConfiguration(["swe-2-1", "gpt-6"]));
+      const state = yield* store.get;
+      assert.deepEqual(state.selectableModelIds, [
+        "swe-2-1",
+        "claude-opus-5-5-high",
+        "gpt-5",
+        "gpt-6",
+      ]);
+      assert.isTrue(state.models.some((model) => model.id === "gpt-6"));
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("keeps confirmed choices when an equal-sized report swaps members", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const cacheDir = yield* fs.makeTempDirectoryScoped();
+      const store = yield* makeDevinModelCatalogStore({
+        cacheDir,
+        instanceId: ProviderInstanceId.make("devin-equal"),
+        settings: DevinDriver.defaultConfig(),
+      });
+      yield* store.learn(liveConfiguration(["swe-2-1", "claude-opus-5-5-high"]));
+      yield* store.learn(liveConfiguration(["swe-2-1", "gpt-6"]));
+      assert.deepEqual((yield* store.get).selectableModelIds, [
+        "swe-2-1",
+        "claude-opus-5-5-high",
+        "gpt-6",
+      ]);
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("replaces a disjoint catalog", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const cacheDir = yield* fs.makeTempDirectoryScoped();
+      const store = yield* makeDevinModelCatalogStore({
+        cacheDir,
+        instanceId: ProviderInstanceId.make("devin-foreign"),
+        settings: DevinDriver.defaultConfig(),
+      });
+      yield* store.learn(liveConfiguration(["swe-2-1", "claude-opus-5-5-high", "gpt-5"]));
+      yield* store.learn(liveConfiguration(["other-a", "other-b"]));
+      assert.deepEqual((yield* store.get).selectableModelIds, ["other-a", "other-b"]);
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "keeps the confirmed catalog when the first report after a restart is fallback-only",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const cacheDir = yield* fs.makeTempDirectoryScoped();
+        const input = {
+          cacheDir,
+          instanceId: ProviderInstanceId.make("devin-restart"),
+          settings: DevinDriver.defaultConfig(),
+        };
+        const store = yield* makeDevinModelCatalogStore(input);
+        yield* store.learn(liveConfiguration(["swe-2-1", "claude-opus-5-5-high", "gpt-5"]));
+        const restarted = yield* makeDevinModelCatalogStore(input);
+        yield* restarted.learn(liveConfiguration(["swe-2-1"]));
+        const reloaded = yield* makeDevinModelCatalogStore(input);
+        assert.deepEqual((yield* reloaded.get).selectableModelIds, [
+          "swe-2-1",
+          "claude-opus-5-5-high",
+          "gpt-5",
+        ]);
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("recovers when a fallback-only first report is followed by the full catalog", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const cacheDir = yield* fs.makeTempDirectoryScoped();
+      const store = yield* makeDevinModelCatalogStore({
+        cacheDir,
+        instanceId: ProviderInstanceId.make("devin-fallback"),
+        settings: DevinDriver.defaultConfig(),
+      });
+      yield* store.learn(liveConfiguration(["fallback-a", "fallback-b"]));
+      assert.deepEqual((yield* store.get).selectableModelIds, ["fallback-a", "fallback-b"]);
+      yield* store.learn(
+        liveConfiguration(["fallback-a", "fallback-b", "swe-2-1", "claude-opus-5-5-high"]),
+      );
+      assert.deepEqual((yield* store.get).selectableModelIds, [
+        "fallback-a",
+        "fallback-b",
+        "swe-2-1",
+        "claude-opus-5-5-high",
+      ]);
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("refreshes model settings even when the model list is unchanged", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const store = yield* makeDevinModelCatalogStore({
+        cacheDir: yield* fs.makeTempDirectoryScoped(),
+        instanceId: ProviderInstanceId.make("devin-same"),
+        settings: DevinDriver.defaultConfig(),
+      });
+      yield* store.learn(normalizeDevinLiveConfiguration([configOptions[0]]));
+      yield* store.learn(normalizeDevinLiveConfiguration(configOptions, modeState));
+      const state = yield* store.get;
+      assert.deepEqual(
+        state.modelOptions["swe-2-1"]?.map((option) => option.id),
+        ["thought_level", "speed"],
+      );
+      assert.deepEqual(
+        state.sharedOptions.map((option) => option.id),
+        ["_t3/session-mode"],
+      );
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("keeps shared options when a partial report advertises fewer capabilities", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const cacheDir = yield* fs.makeTempDirectoryScoped();
+      const store = yield* makeDevinModelCatalogStore({
+        cacheDir,
+        instanceId: ProviderInstanceId.make("devin-options"),
+        settings: DevinDriver.defaultConfig(),
+      });
+      yield* store.learn(normalizeDevinLiveConfiguration(configOptions, modeState));
+      yield* store.learn(
+        normalizeDevinLiveConfiguration([
+          {
+            id: "model",
+            name: "Model",
+            category: "model",
+            type: "select",
+            currentValue: "swe-2-1",
+            options: [{ value: "swe-2-1", name: "SWE 2.1" }],
+          },
+        ] satisfies ReadonlyArray<EffectAcpSchema.SessionConfigOption>),
+      );
+      const state = yield* store.get;
+      assert.deepEqual(
+        state.sharedOptions.map((option) => option.id),
+        ["_t3/session-mode"],
+      );
+      assert.deepEqual(
+        state.modelOptions["swe-2-1"]?.map((option) => option.id),
+        ["thought_level", "speed"],
       );
     }).pipe(Effect.provide(NodeServices.layer)),
   );

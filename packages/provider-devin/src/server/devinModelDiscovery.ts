@@ -310,10 +310,19 @@ export const makeDevinModelCatalogStore = Effect.fn("makeDevinModelCatalogStore"
           }
           // CLI inventory can include models the ACP account cannot select.
           const hasAdvertisedModels = configuration.models.length > 0;
-          // A quota-limited account can temporarily advertise only its fallback models.
-          const narrower =
-            hasAdvertisedModels &&
-            configuration.models.length < (current.selectableModelIds?.length ?? 0);
+          const advertisedIds = configuration.models.map((model) => model.id);
+          const confirmedIds = current.selectableModelIds ?? [];
+          const confirmedSet = new Set(confirmedIds);
+          // A pooled session may advertise a subset plus newly available models.
+          // An unchanged list can still bring fresh Thinking and Speed settings.
+          const partial =
+            advertisedIds.length <= confirmedIds.length &&
+            advertisedIds.some((id) => confirmedSet.has(id)) &&
+            (advertisedIds.length < confirmedIds.length ||
+              advertisedIds.some((id) => !confirmedSet.has(id)));
+          const selectableModelIds = partial
+            ? [...new Set([...confirmedIds, ...advertisedIds])].slice(-MAX_MODELS)
+            : advertisedIds;
           const seen = new Set(current.models.map((model) => model.id));
           const additions = configuration.models.filter((model) => !seen.has(model.id));
           const currentModelId = configuration.currentModelId ?? current.currentModelId;
@@ -326,18 +335,16 @@ export const makeDevinModelCatalogStore = Effect.fn("makeDevinModelCatalogStore"
           );
           const modelOptions =
             configuration.currentModelId !== null &&
-            (!narrower || !Object.hasOwn(current.modelOptions, configuration.currentModelId))
+            (!partial || !Object.hasOwn(current.modelOptions, configuration.currentModelId))
               ? { ...current.modelOptions, [configuration.currentModelId]: ownOptions }
               : current.modelOptions;
           return {
             ...current,
             models: additions.length > 0 ? [...current.models, ...additions] : current.models,
             currentModelId,
-            ...(hasAdvertisedModels && !narrower
-              ? { selectableModelIds: configuration.models.map((model) => model.id) }
-              : {}),
+            ...(hasAdvertisedModels ? { selectableModelIds } : {}),
             sharedOptions:
-              !narrower && (hasAdvertisedModels || sharedOptions.length > 0)
+              !partial && (hasAdvertisedModels || sharedOptions.length > 0)
                 ? sharedOptions
                 : current.sharedOptions,
             modelOptions,
