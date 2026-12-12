@@ -2,7 +2,7 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeUtil from "node:util";
 
-const app = process.argv[2];
+const [, , app, upstream] = process.argv;
 if (!["apps/desktop", "apps/web", "apps/mobile"].includes(app)) throw new Error("Unknown app.");
 
 function git(...args) {
@@ -30,20 +30,34 @@ const generate = (...args) =>
     },
   );
 
-// The fork may have removed a screen which still uses a message upstream. Only drop stale
-// keys and reorder existing entries. A missing or altered translation needs a real fix.
 generate();
+const english = `${directory}/en.json`;
+const source = JSON.parse(NodeFS.readFileSync(english, "utf8"));
+let original;
 for (const path of paths) {
   const before = JSON.parse(git("show", `:${path}`));
   const after = JSON.parse(NodeFS.readFileSync(path, "utf8"));
-  if (
-    !Object.keys(after).length ||
-    Object.entries(after).some(
-      ([key, value]) =>
-        !Object.hasOwn(before, key) || !NodeUtil.isDeepStrictEqual(before[key], value),
+  if (!Object.keys(after).length) throw new Error(`Empty translations in ${path}.`);
+  let translations;
+  for (const [key, value] of Object.entries(after)) {
+    if (Object.hasOwn(before, key)) {
+      if (!NodeUtil.isDeepStrictEqual(before[key], value))
+        throw new Error(`Review translations in ${path}.`);
+      continue;
+    }
+    // A new screen can reuse a message that was only on a screen Tess removed.
+    // The generator inserts English there. Recover the exact upstream translation.
+    original ??= JSON.parse(git("show", `${upstream}:${english}`));
+    translations ??= JSON.parse(git("show", `${upstream}:${path}`));
+    if (
+      !Object.hasOwn(translations, key) ||
+      !Object.hasOwn(source, key) ||
+      !NodeUtil.isDeepStrictEqual(source[key], original[key])
     )
-  )
-    throw new Error(`Review translations in ${path}.`);
+      throw new Error(`Review translations in ${path}.`);
+    after[key] = translations[key];
+  }
+  if (translations) NodeFS.writeFileSync(path, JSON.stringify(after, null, 2) + "\n");
 }
 NodeChildProcess.execFileSync("vp", ["fmt", ...paths], { stdio: "inherit" });
 generate("--check");

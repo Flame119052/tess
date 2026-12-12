@@ -112,7 +112,7 @@ if [[ -s "$sync_dir/refresh-catalogs" ]]; then
   vp install --frozen-lockfile --ignore-scripts ||
     fail "Could not install the translation tools from the merged lockfile."
   while IFS= read -r app; do
-    node "$(dirname "${BASH_SOURCE[0]}")/refresh-catalogs.mjs" "$app" ||
+    node "$(dirname "${BASH_SOURCE[0]}")/refresh-catalogs.mjs" "$app" "$upstream" ||
       fail "Regenerating $app translations failed. Check for missing or changed text."
   done < "$sync_dir/refresh-catalogs"
 fi

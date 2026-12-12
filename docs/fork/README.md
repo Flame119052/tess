@@ -402,8 +402,11 @@ The sync reconciles translation catalogs by message key.
 Competing edits to one key go to OpenCode with the remaining conflicts and fork-policy changes.
 The sync refreshes the lockfile from the merged workspace with scripts disabled,
 starting from the fork lockfile when the two copies conflict. If catalogs changed, regenerate
-them from the merged sources. Only reordering and removal of stale keys are automatic.
-New or altered text from regeneration blocks the run. Verification installs the frozen
+them from the merged sources. Keep the merged wording and remove stale messages.
+A new feature can reuse text from an old screen that Tess left out. In that case, restore
+translations from the exact upstream commit only when the English text matches and each
+language has a translation. A missing translation, different source text or change to a
+retained translation stops the run. Verification installs the frozen
 lockfile and runs `vp run check:changed` on the exact candidate before a fast-forward.
 The sync and release tests run from the trusted fork base. Before moving `main`, the job
 requires that same base and confirms GitHub can run **Fork Release** for an update. If GitHub

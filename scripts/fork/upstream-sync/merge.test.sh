@@ -366,30 +366,43 @@ echo "PASS: silently dropping an upstream fix blocks publication"
 fixture refresh
 catalogs=apps/mobile/src/i18n/translations
 mkdir -p "$catalogs"
-printf '{"one":"Keep","two":"Stale"}\n' > "$catalogs/en.json"
+printf '{"one":"Keep","two":"Stale","shared":"Questions"}\n' > "$catalogs/en.json"
+printf '{"one":"Behalten","two":"Alt","shared":"Fragen"}\n' > "$catalogs/de.json"
 finish_fixture
 bash "$tools/merge.sh" "$sync_dir" start "$base" "$upstream" sync/fixture
 test "$(cat "$sync_dir/refresh-catalogs")" = apps/mobile
+# Tess removed the only screen using this key. A new upstream screen now needs it.
+for catalog in "$catalogs"/*.json; do
+  jq 'del(.shared)' "$catalog" > "$sync_dir/partial"
+  cp "$sync_dir/partial" "$catalog"
+done
+git add "$catalogs"
 mkdir -p "$sync_dir/bin" apps/mobile/node_modules/gt/bin
 cat > "$sync_dir/bin/vp" <<'MOCK'
 #!/usr/bin/env bash
 set -eu
-[[ "$*" == 'install --frozen-lockfile --ignore-scripts' || "$*" == 'fmt apps/mobile/src/i18n/translations/en.json' ]]
+[[ "$*" == 'install --frozen-lockfile --ignore-scripts' || "$*" == 'fmt apps/mobile/src/i18n/translations/de.json apps/mobile/src/i18n/translations/en.json' ]]
 MOCK
 chmod +x "$sync_dir/bin/vp"
 cat > apps/mobile/node_modules/gt/bin/main.js <<'MOCK'
 const fs = require("node:fs");
 const file = "src/i18n/translations/en.json";
 if (!process.argv.includes("--check")) {
-  fs.writeFileSync(file, JSON.stringify({one: process.env.CHANGE ? "Changed" : "Keep"}) + "\n");
+  const shared = process.env.MISMATCH ? "Answers" : "Questions";
+  fs.writeFileSync(file, JSON.stringify({one: process.env.CHANGE ? "Changed" : "Keep", shared}) + "\n");
+  fs.writeFileSync("src/i18n/translations/de.json", JSON.stringify({one: "Behalten", shared}) + "\n");
 }
 MOCK
 if PATH="$sync_dir/bin:$PATH" CHANGE=yes bash "$tools/merge.sh" "$sync_dir" finish "$base" "$upstream" sync/fixture; then exit 1; fi
 test ! -e "$sync_dir/candidate.bundle"
-git restore --worktree -- "$catalogs/en.json"
+git restore --worktree -- "$catalogs"
+if PATH="$sync_dir/bin:$PATH" MISMATCH=yes bash "$tools/merge.sh" "$sync_dir" finish "$base" "$upstream" sync/fixture; then exit 1; fi
+test ! -e "$sync_dir/candidate.bundle"
+git restore --worktree -- "$catalogs"
 PATH="$sync_dir/bin:$PATH" bash "$tools/merge.sh" "$sync_dir" finish "$base" "$upstream" sync/fixture
-test "$(git show "HEAD:$catalogs/en.json")" = '{"one":"Keep"}'
-echo "PASS: refresh drops stale keys but refuses changes to existing translations"
+git show "HEAD:$catalogs/en.json" | jq -e '. == {"one":"Keep","shared":"Questions"}' >/dev/null
+git show "HEAD:$catalogs/de.json" | jq -e '. == {"one":"Behalten","shared":"Fragen"}' >/dev/null
+echo "PASS: refresh drops stale keys and restores exact upstream translations only for matching messages"
 
 fixture history
 echo first > once.txt
