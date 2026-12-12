@@ -1,18 +1,17 @@
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Effect's symlink has no type argument, and Windows needs a junction to link without elevation.
 import * as NodeFSP from "node:fs/promises";
 
-import type {
-  AntigravitySettings,
-  ServerProviderUsageLimits,
-  ServerProviderUsageWindow,
+import {
+  ProviderDriverKind,
+  type AntigravitySettings,
+  type ServerProviderUsageLimits,
+  type ServerProviderUsageWindow,
 } from "@t3tools/contracts";
 import { collectUint8StreamText } from "@t3tools/provider-core/server/collectStreamText";
-import {
-  makeUnavailableUsageLimits,
-  makeUsageLimits,
-} from "@t3tools/provider-core/server/usageLimits";
+import { makeUnavailableUsageLimits } from "@t3tools/provider-core/server/usageLimits";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { compareSemverVersions } from "@t3tools/shared/semver";
+import { sortUsageWindows } from "@t3tools/shared/usageLimits";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
 import { resolveAntigravityCaBundle } from "./antigravityAuthSupport.ts";
 import * as Clock from "effect/Clock";
@@ -521,7 +520,10 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
             message: "Antigravity did not return usable quota information.",
           });
         }
-        return makeUsageLimits({ checkedAt, windows });
+        return {
+          checkedAt,
+          windows: sortUsageWindows(ProviderDriverKind.make("antigravity"), windows),
+        };
       }),
     );
 
