@@ -416,7 +416,9 @@ candidate is already on `main` before reporting failure.
 
 A verified merge with a changed tree triggers the existing **Fork Release** workflow.
 The release must match the bot request, current `main` and both checked parents. The version
-uses the merge time in India. If a Nightly on the checked base already used that number,\nit takes the next number for that day. A retry keeps the same number. The sync confirms the tag, published prerelease, Mac zip,
+uses the merge time in India. If a Nightly on the checked base already used that number,
+it takes the next number for that day. A retry keeps the same number. The sync confirms the
+tag, published prerelease, Mac zip,
 checksum and update feed. A lost dispatch reply is checked without sending another request.
 Dry runs, failed checks, a moved branch and batches with no net change do not start builds.
 Only the verified upstream merge ships through this path. Independent Tess changes still use
@@ -428,7 +430,11 @@ Conflict resolution has 24 minutes. Blocked runs open an issue with the reason a
 the upstream commits that touched the unresolved paths in
 [Flame119052/tess](https://github.com/Flame119052/tess/issues).
 
-The default is OpenAI GPT-6.2 Sol using the existing `OPENAI_API_KEY` Actions secret. To switch
+The default is OpenAI GPT-6.2 Sol using the existing `OPENAI_API_KEY` Actions secret. The
+resolver uses the Responses API with storage off. It passes encrypted reasoning between
+tool calls and counts input and output tokens from the completed response. If usage is missing
+or the provider rejects a request, it reserves the full cost and stops. Failure reports can
+identify known error codes and fields but never copy the provider's message. To switch
 to Gemini, use the commands below and paste a Gemini API key from a Google Cloud project with
 active billing when `gh` prompts. Gemini defaults to Neon when `SYNC_MODEL` is unset.
 
