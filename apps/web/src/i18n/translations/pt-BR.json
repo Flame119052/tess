@@ -16304,6 +16304,7 @@
   "49176210c2822002": "Desligados",
   "0fe287ef0e9482b7": "Precisam de atualização",
   "b3f75956c0383b83": "Expirado",
+  "a9f1eb30b5560aae": "Slow to answer",
   "515e51144f464bb3": "Sem resposta",
   "64cb46f72002c126": "Com falha",
   "b76bd86598f18228": "Acessível",
@@ -16454,6 +16455,7 @@
   "33eebd6e0005965c": ["Não foi possível carregar os vínculos de ", ["label"], ": ", ["error"]],
   "e0817800dcff657b": "Carregando ambientes vinculados…",
   "795a90347cecb382": "Expirado. Vincule novamente com um novo código de pareamento.",
+  "a4640fe53c8fb5c5": "Slow to answer. It may still be waking up; try again in a moment.",
   "5b60debdda719afc": "Sem resposta no momento.",
   "8814083b2c0276ea": [
     [
@@ -16916,7 +16918,7 @@
   "afd561149aa29e82": [" · Vinculado automaticamente via ", ["label"]],
   "d7f0c33e9e3c1c86": ["Enviar logins de provedores para ", ["label"]],
   "b361e7e083707c0d": "Enviar logins de provedores para cá",
-  "dca9569ac0ca9d8a": "Desativado: esta máquina continua recebendo avisos de instalação, mas nunca seus logins de provedores.",
+  "12fcb424692af6f5": "Mesmo com a opção desativada, a máquina pode instalar provedores. Os dados de acesso ficam aqui.",
   "193ef0f7d070bed2": [["via"], " não conseguiu obter um código de pareamento de ", ["target"]],
   "bd3cdefd7c725f7f": "Informe o endereço e um código de pareamento dessa máquina.",
   "0e731b3862330fb5": "Não foi possível vincular o ambiente",
@@ -17433,7 +17435,7 @@
   "f8629709823c09c4": "Execute-o em um terminal quando estiver pronto para atualizar.",
   "1dab73615bc88ab3": ["Não foi possível copiar o comando de atualização do ", ["provider"]],
   "ff7afc361cca444d": ["Login sincronizado pela última vez de ", ["machine"], "."],
-  "44bf54bd165cf2cc": "Copia o login deste provedor para suas outras máquinas vinculadas com acesso total. Desativar interrompe sincronizações futuras.",
+  "ca8d27c23c244873": "Compartilha este login apenas com as máquinas ativadas em Ambientes vinculados. Desative para interromper a sincronização.",
   "d756b352c0ab8b98": "Incompatível",
   "cefb1c0307768675": "Sem suporte",
   "bd07ccc79ad985fc": "Suporte limitado",
@@ -21805,9 +21807,20 @@
   "a8a79aa2f38c0d46": "Segmento",
   "6bbf019322d4310a": "Limite de $0",
   "809a44f7d19a7a67": "Gerenciar uso",
-  "453ddf52181a00e6": "Os logins estão desativados para esta máquina",
+  "3463b74d903987e8": [
+    ["label"],
+    " · ",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " execução na fila"],
+        "other": [["count"], " execuções na fila"]
+      }
+    ]
+  ],
+  "9de56438b790ea40": "Configurações do provedor",
   "5b8d2243b04e2763": "Sincronizar login",
-  "5b68b7d55c9b6822": "Instalar CLI",
   "8a793773f92e8014": [
     [
       "count",
@@ -22713,7 +22726,5 @@
   "8a7fde7c3ead39fc": "Guia de revisão pronto",
   "6d7f7e9d1c304fbf": "O guia de revisão falhou",
   "3c0251c48f1b09b1": "Abrir guia",
-  "f105ebba00bd4f07": "Não foi possível iniciar um guia de revisão",
-  "a9f1eb30b5560aae": "Slow to answer",
-  "a4640fe53c8fb5c5": "Slow to answer. It may still be waking up; try again in a moment."
+  "f105ebba00bd4f07": "Não foi possível iniciar um guia de revisão"
 }

@@ -12,6 +12,8 @@ import {
   remainingPercent,
   type ResetCreditChoice,
 } from "@t3tools/shared/usageLimits";
+import { Link } from "@tanstack/react-router";
+import { EnvironmentId, ProviderInstanceId } from "@t3tools/contracts";
 import { T, Var, useGT, useMessages, plural, part } from "gt-react";
 import type { Popover as PopoverPrimitive } from "@base-ui/react/popover";
 import { normalizeProviderAccentColor } from "@t3tools/client-runtime/state/provider-instance-display";
@@ -36,7 +38,7 @@ import { providerClients } from "../settings/providerDriverMeta";
 import { RedactedSensitiveText } from "../settings/RedactedSensitiveText";
 import { Button } from "../ui/button";
 import { OpenAI } from "../Icons";
-import { Alert, AlertTitle } from "../ui/alert";
+import { AlertTitle } from "../ui/alert";
 import { Popover, PopoverCreateHandle, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import { PaceIcon, ResetCreditDialog, barColor, usePaceMark, useResetCredit } from "./UsageLimits";
 import {
@@ -695,11 +697,16 @@ export function UsageLimitsPooled({
   now,
   loginSyncDisabledEnvironmentIds,
   onRequestSync,
+  queuedByEnvironment,
 }: {
   readonly presentations: Parameters<typeof collectLimitAccounts>[0];
   readonly now: number;
   readonly loginSyncDisabledEnvironmentIds?: ReadonlySet<string> | undefined;
   readonly onRequestSync?: ((entry: LimitNoticeEntry) => void) | undefined;
+  /** Runs the load guard is holding, per machine. Only machines holding runs appear. */
+  readonly queuedByEnvironment?:
+    | ReadonlyMap<string, { readonly label: string; readonly count: number }>
+    | undefined;
 }) {
   const gt = useGT();
   const m = useMessages();
@@ -797,11 +804,33 @@ export function UsageLimitsPooled({
           </Button>
         </section>
       ))}
+      <QueuedLines queuedByEnvironment={queuedByEnvironment} />
       <LimitNotices
         entries={noticeEntries}
         loginSyncDisabledEnvironmentIds={loginSyncDisabledEnvironmentIds}
         onRequestSync={onRequestSync}
       />
+    </div>
+  );
+}
+
+function QueuedLines({
+  queuedByEnvironment,
+}: {
+  readonly queuedByEnvironment:
+    | ReadonlyMap<string, { readonly label: string; readonly count: number }>
+    | undefined;
+}) {
+  const gt = useGT();
+  const lines = [...(queuedByEnvironment ?? [])].filter(([, queued]) => queued.count > 0);
+  if (lines.length === 0) return null;
+  return (
+    <div className="flex flex-col gap-1 text-xs text-muted-foreground">
+      {lines.map(([environmentId, queued]) => (
+        <span key={environmentId} className="tabular-nums">
+          {gt`${{ label: queued.label }} · ${plural({ count: queued.count }, { one: part`${{ count: queued.count }} run queued`, other: part`${{ count: queued.count }} runs queued` })}`}
+        </span>
+      ))}
     </div>
   );
 }
@@ -837,24 +866,46 @@ function LimitNotices({
     }
   }
   const quietMachines = new Set(quiet.map((entry) => entry.environmentId)).size;
-  const actionFor = (entry: LimitNoticeEntry) => {
-    if (entry.kind === "signedOut" && entry.syncCovered) {
-      const disabled = loginSyncDisabledEnvironmentIds?.has(entry.environmentId) ?? false;
+  // Actions stay on the row's own machine: sync asks that machine's linked machines,
+  // and provider settings opens scoped to that machine and instance.
+  const actionsFor = (entry: LimitNoticeEntry) => {
+    const providerSettings = (
+      <Button
+        type="button"
+        size="xs"
+        variant="outline"
+        render={
+          <Link
+            to="/settings/providers"
+            search={{
+              environmentId: EnvironmentId.make(entry.environmentId),
+              instanceId: entry.instanceId ? ProviderInstanceId.make(entry.instanceId) : undefined,
+            }}
+          />
+        }
+      >
+        {gt`Provider settings`}
+      </Button>
+    );
+    if (entry.kind !== "signedOut" || !entry.syncCovered) return providerSettings;
+    const disabled = loginSyncDisabledEnvironmentIds?.has(entry.environmentId) ?? false;
+    if (disabled) {
       return (
-        <Button
-          type="button"
-          size="xs"
-          variant="outline"
-          disabled={disabled || onRequestSync === undefined}
-          title={disabled ? gt`Logins are off for this machine` : undefined}
-          onClick={() => onRequestSync?.(entry)}
-        >
-          {gt`Sync sign-in`}
-        </Button>
+        <>
+          <Button
+            type="button"
+            size="xs"
+            variant="outline"
+            render={<Link to="/settings/connections" />}
+          >
+            {gt`Linked machines`}
+          </Button>
+          {providerSettings}
+        </>
       );
     }
-    if (entry.kind === "failedToRun" && entry.canInstall) {
-      return (
+    return (
+      <>
         <Button
           type="button"
           size="xs"
@@ -862,31 +913,43 @@ function LimitNotices({
           disabled={onRequestSync === undefined}
           onClick={() => onRequestSync?.(entry)}
         >
-          {gt`Install CLI`}
+          {gt`Sync sign-in`}
         </Button>
-      );
-    }
-    return null;
+        {providerSettings}
+      </>
+    );
   };
   return (
     <div className="flex flex-col gap-2">
       {visible.length > 0 ? (
-        <Alert variant="warning" controlAlignment="first-line">
-          <AlertTriangleIcon />
-          {groups.map((group) => (
-            <div key={group.environmentId} className="flex flex-col gap-1.5">
-              {groups.length > 1 ? (
+        // Grouped by machine, so this cannot use Alert: Alert buckets only its direct
+        // title/description/action children and would clip the per-machine groups.
+        <div
+          role="alert"
+          className="flex gap-2 rounded-xl border border-warning/32 bg-warning-surface px-3.5 py-3 text-sm text-warning-foreground [&_[data-slot=alert-icon]]:text-warning-foreground"
+        >
+          <AlertTriangleIcon data-slot="alert-icon" className="mt-0.5 size-4 shrink-0" />
+          <div className="flex min-w-0 grow flex-col gap-3">
+            {groups.map((group) => (
+              <div key={group.environmentId} className="flex flex-col gap-1.5">
                 <div className="text-sm font-semibold">{group.label}</div>
-              ) : null}
-              {group.entries.map((entry) => (
-                <div key={entry.text} className="flex items-start justify-between gap-2">
-                  <AlertTitle className="min-w-0 flex-1 break-words">{entry.text}</AlertTitle>
-                  {actionFor(entry)}
-                </div>
-              ))}
-            </div>
-          ))}
-        </Alert>
+                {group.entries.map((entry) => (
+                  <div
+                    key={entry.text}
+                    className="flex flex-wrap items-start justify-between gap-2"
+                  >
+                    <AlertTitle className="min-w-0 flex-1 basis-48 break-words">
+                      {entry.subject}: {entry.message}
+                    </AlertTitle>
+                    <span className="flex max-w-full flex-wrap items-center justify-end gap-1.5">
+                      {actionsFor(entry)}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            ))}
+          </div>
+        </div>
       ) : null}
       {quiet.length > 0 ? (
         <details className="text-xs text-muted-foreground">
@@ -895,8 +958,9 @@ function LimitNotices({
           </summary>
           <ul className="mt-1 flex list-none flex-col gap-0.5 pl-0">
             {quiet.map((entry) => (
-              <li key={entry.text} className="break-words">
-                {entry.text}
+              <li key={entry.text} className="flex flex-wrap items-center justify-between gap-2">
+                <span className="min-w-0 break-words">{entry.text}</span>
+                {actionsFor(entry)}
               </li>
             ))}
           </ul>

@@ -16338,6 +16338,7 @@
   "49176210c2822002": "Désactivés",
   "0fe287ef0e9482b7": "Mise à jour requise",
   "b3f75956c0383b83": "Expirée",
+  "a9f1eb30b5560aae": "Slow to answer",
   "515e51144f464bb3": "Ne répond pas",
   "64cb46f72002c126": "En échec",
   "b76bd86598f18228": "Joignable",
@@ -16488,6 +16489,7 @@
   "33eebd6e0005965c": ["Impossible de charger les associations de ", ["label"], " : ", ["error"]],
   "e0817800dcff657b": "Chargement des environnements associés…",
   "795a90347cecb382": "Expirée. Associez-la à nouveau avec un nouveau code d’appairage.",
+  "a4640fe53c8fb5c5": "Slow to answer. It may still be waking up; try again in a moment.",
   "5b60debdda719afc": "Ne répond pas pour le moment.",
   "8814083b2c0276ea": [
     [
@@ -16954,7 +16956,7 @@
   "afd561149aa29e82": [" · Liée automatiquement via ", ["label"]],
   "d7f0c33e9e3c1c86": ["Envoyer les connexions fournisseurs à ", ["label"]],
   "b361e7e083707c0d": "Envoyer les connexions fournisseurs ici",
-  "dca9569ac0ca9d8a": "Désactivé : cette machine reçoit toujours les consignes d'installation, mais jamais vos connexions fournisseurs.",
+  "12fcb424692af6f5": "Si cette option est désactivée, la machine peut encore installer des fournisseurs. Les identifiants restent ici.",
   "193ef0f7d070bed2": [["via"], " n’a pas pu obtenir de code d’appairage auprès de ", ["target"]],
   "bd3cdefd7c725f7f": "Saisissez plutôt son adresse et un code d’appairage fourni par cette machine.",
   "0e731b3862330fb5": "Impossible d’associer l’environnement",
@@ -17470,7 +17472,7 @@
   "f8629709823c09c4": "Lancez-la dans un terminal quand vous êtes prêt à mettre à jour.",
   "1dab73615bc88ab3": ["Impossible de copier la commande de mise à jour de ", ["provider"]],
   "ff7afc361cca444d": ["Connexion synchronisée pour la dernière fois depuis ", ["machine"], "."],
-  "44bf54bd165cf2cc": "Copie la connexion de ce fournisseur sur vos autres machines liées en accès complet. La désactivation arrête les synchronisations futures.",
+  "ca8d27c23c244873": "Partage cette connexion uniquement avec les machines activées dans Environnements liés. Désactivez cette option pour arrêter la synchronisation.",
   "d756b352c0ab8b98": "Incompatible",
   "cefb1c0307768675": "Non pris en charge",
   "bd07ccc79ad985fc": "Prise en charge limitée",
@@ -21878,9 +21880,20 @@
   "a8a79aa2f38c0d46": "Segment",
   "6bbf019322d4310a": "Plafond de 0 $",
   "809a44f7d19a7a67": "Gérer l’utilisation",
-  "453ddf52181a00e6": "Les connexions sont désactivées pour cette machine",
+  "3463b74d903987e8": [
+    ["label"],
+    " · ",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " exécution en attente"],
+        "other": [["count"], " exécutions en attente"]
+      }
+    ]
+  ],
+  "9de56438b790ea40": "Paramètres du fournisseur",
   "5b8d2243b04e2763": "Synchroniser la connexion",
-  "5b68b7d55c9b6822": "Installer le CLI",
   "8a793773f92e8014": [
     [
       "count",
@@ -22790,7 +22803,5 @@
   "8a7fde7c3ead39fc": "Guide de revue prêt",
   "6d7f7e9d1c304fbf": "Échec du guide de revue",
   "3c0251c48f1b09b1": "Ouvrir le guide",
-  "f105ebba00bd4f07": "Impossible de démarrer un guide de revue",
-  "a9f1eb30b5560aae": "Slow to answer",
-  "a4640fe53c8fb5c5": "Slow to answer. It may still be waking up; try again in a moment."
+  "f105ebba00bd4f07": "Impossible de démarrer un guide de revue"
 }

@@ -16317,6 +16317,7 @@
   "49176210c2822002": "Ausgeschaltet",
   "0fe287ef0e9482b7": "Update nötig",
   "b3f75956c0383b83": "Abgelaufen",
+  "a9f1eb30b5560aae": "Slow to answer",
   "515e51144f464bb3": "Antwortet nicht",
   "64cb46f72002c126": "Fehlerhaft",
   "b76bd86598f18228": "Erreichbar",
@@ -16472,6 +16473,7 @@
   ],
   "e0817800dcff657b": "Verknüpfte Umgebungen werden geladen…",
   "795a90347cecb382": "Abgelaufen. Verknüpfe es erneut mit einem neuen Kopplungscode.",
+  "a4640fe53c8fb5c5": "Slow to answer. It may still be waking up; try again in a moment.",
   "5b60debdda719afc": "Antwortet gerade nicht.",
   "8814083b2c0276ea": [
     [
@@ -16933,7 +16935,7 @@
   "afd561149aa29e82": [" · Automatisch verknüpft über ", ["label"]],
   "d7f0c33e9e3c1c86": ["Anbieter-Anmeldungen an ", ["label"], " senden"],
   "b361e7e083707c0d": "Anbieter-Anmeldungen hierher senden",
-  "dca9569ac0ca9d8a": "Aus: Diese Maschine erhält weiterhin Installationshinweise, aber niemals deine Anbieter-Anmeldungen.",
+  "12fcb424692af6f5": "Bei deaktivierter Option kann dieser Computer weiterhin Anbieter installieren. Anmeldedaten bleiben hier.",
   "193ef0f7d070bed2": [["via"], " konnte keinen Kopplungscode von ", ["target"], " abrufen"],
   "bd3cdefd7c725f7f": "Gib stattdessen die Adresse und einen Kopplungscode von dort ein.",
   "0e731b3862330fb5": "Umgebung konnte nicht verknüpft werden",
@@ -17454,7 +17456,7 @@
   "f8629709823c09c4": "Führe ihn in einem Terminal aus, wenn du bereit für das Update bist.",
   "1dab73615bc88ab3": ["Update-Befehl für ", ["provider"], " konnte nicht kopiert werden"],
   "ff7afc361cca444d": ["Anmeldung zuletzt synchronisiert von ", ["machine"], "."],
-  "44bf54bd165cf2cc": "Kopiert die Anmeldung dieses Anbieters auf deine anderen verknüpften Maschinen mit vollem Zugriff. Ausschalten stoppt künftige Synchronisierungen.",
+  "ca8d27c23c244873": "Teilt diese Anmeldung nur mit Computern, die du unter „Verknüpfte Umgebungen“ aktivierst. Deaktiviere die Option, um die Synchronisierung zu beenden.",
   "d756b352c0ab8b98": "Inkompatibel",
   "cefb1c0307768675": "Nicht unterstützt",
   "bd07ccc79ad985fc": "Eingeschränkt unterstützt",
@@ -21845,9 +21847,20 @@
   "a8a79aa2f38c0d46": "Segment",
   "6bbf019322d4310a": "0-$-Limit",
   "809a44f7d19a7a67": "Nutzung verwalten",
-  "453ddf52181a00e6": "Anmeldungen sind für diese Maschine ausgeschaltet",
+  "3463b74d903987e8": [
+    ["label"],
+    " · ",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " Lauf in der Warteschlange"],
+        "other": [["count"], " Läufe in der Warteschlange"]
+      }
+    ]
+  ],
+  "9de56438b790ea40": "Anbietereinstellungen",
   "5b8d2243b04e2763": "Anmeldung synchronisieren",
-  "5b68b7d55c9b6822": "CLI installieren",
   "8a793773f92e8014": [
     [
       "count",
@@ -22747,7 +22760,5 @@
   "8a7fde7c3ead39fc": "Review-Leitfaden bereit",
   "6d7f7e9d1c304fbf": "Review-Leitfaden fehlgeschlagen",
   "3c0251c48f1b09b1": "Leitfaden öffnen",
-  "f105ebba00bd4f07": "Review-Leitfaden konnte nicht gestartet werden",
-  "a9f1eb30b5560aae": "Slow to answer",
-  "a4640fe53c8fb5c5": "Slow to answer. It may still be waking up; try again in a moment."
+  "f105ebba00bd4f07": "Review-Leitfaden konnte nicht gestartet werden"
 }

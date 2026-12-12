@@ -1,5 +1,6 @@
 import {
   AuthProvidersManageScope,
+  peerLinkProviderLoginSync,
   type EnvironmentId,
   type ProviderConsumeResetCreditOutcome,
   ProviderConsumeResetCreditInput,
@@ -10,7 +11,7 @@ import {
 } from "@t3tools/contracts";
 import { useAtomValue } from "@effect/atom-react";
 import { normalizeProviderAccentColor } from "@t3tools/client-runtime/state/provider-instance-display";
-import { resetCreditFailureText } from "@t3tools/client-runtime/state/usage";
+import { refreshUsageLimits, resetCreditFailureText } from "@t3tools/client-runtime/state/usage";
 import {
   type LimitPace,
   paceOf,
@@ -24,7 +25,7 @@ import { Fragment, useLayoutEffect, useState } from "react";
 
 import { usePrimarySettings } from "../../hooks/useSettings";
 import { observeResize } from "../../lib/observeResize";
-import { environmentPresentations } from "../../state/presentation";
+import { environmentLoadGuardAtom, environmentPresentations } from "../../state/presentation";
 import { useEnvironmentScope, readEnvironmentScope } from "../../state/session";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -431,25 +432,61 @@ export function UsageLimitsSection({
       ? null
       : peerLinkEnvironment.list({ environmentId: primaryEnvironmentId, input: {} }),
   );
-  const loginSyncDisabledEnvironmentIds = new Set(
+  const loginSyncEnabled = new Set(
     (primaryLinks.data?.links ?? [])
-      .filter((link) => link.access === "full-access" && link.providerLoginSync === false)
+      .filter(
+        (link) =>
+          link.access === "full-access" &&
+          link.status !== "expired" &&
+          peerLinkProviderLoginSync(link),
+      )
       .map((link) => String(link.environmentId)),
+  );
+  const loginSyncDisabledEnvironmentIds = new Set(
+    [...selected.keys()].filter((id) => id !== primaryEnvironmentId && !loginSyncEnabled.has(id)),
   );
   const syncSignInFromLinked = useAtomCommand(peerLinkEnvironment.syncSignInFromLinkedMachines, {
     label: "sync provider sign-in from linked machines",
   });
+  const refreshProviders = useAtomCommand(serverEnvironment.refreshProviders, {
+    reportFailure: false,
+    label: "refresh provider limits after sign-in sync",
+  });
+  const loadGuard = useAtomValue(environmentLoadGuardAtom);
+  const queuedByEnvironment = new Map(
+    [...selected].flatMap(([environmentId, presentation]) => {
+      const held = loadGuard.get(environmentId)?.held.length ?? 0;
+      return held > 0
+        ? [
+            [
+              String(environmentId),
+              { label: presentation.entry.target.label, count: held },
+            ] as const,
+          ]
+        : [];
+    }),
+  );
   return (
     <UsageLimitsPooled
       presentations={selected}
       now={now}
       loginSyncDisabledEnvironmentIds={loginSyncDisabledEnvironmentIds}
-      onRequestSync={(entry) =>
+      queuedByEnvironment={queuedByEnvironment}
+      onRequestSync={(entry) => {
+        const environmentId = entry.environmentId as EnvironmentId;
         void syncSignInFromLinked({
-          environmentId: entry.environmentId as EnvironmentId,
+          environmentId,
           input: { drivers: entry.driver === undefined ? [] : [entry.driver] },
-        })
-      }
+        }).then((result) => {
+          if (result._tag !== "Success") return;
+          void refreshUsageLimits(environmentId, () =>
+            refreshProviders({ environmentId, input: {} }),
+          ).then(
+            () => {},
+            () => {},
+          );
+        });
+      }}
     />
   );
 }

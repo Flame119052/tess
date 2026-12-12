@@ -16272,6 +16272,7 @@
   "49176210c2822002": "Apagados",
   "0fe287ef0e9482b7": "Necesitan actualización",
   "b3f75956c0383b83": "Caducado",
+  "a9f1eb30b5560aae": "Slow to answer",
   "515e51144f464bb3": "No responde",
   "64cb46f72002c126": "Con errores",
   "b76bd86598f18228": "Accesible",
@@ -16422,6 +16423,7 @@
   "33eebd6e0005965c": ["No se pudieron cargar los vínculos de ", ["label"], ": ", ["error"]],
   "e0817800dcff657b": "Cargando entornos vinculados…",
   "795a90347cecb382": "Caducado. Vuelve a vincularlo con un código de emparejamiento nuevo.",
+  "a4640fe53c8fb5c5": "Slow to answer. It may still be waking up; try again in a moment.",
   "5b60debdda719afc": "No responde en este momento.",
   "8814083b2c0276ea": [
     [
@@ -16890,7 +16892,7 @@
   "afd561149aa29e82": [" · Vinculado automáticamente vía ", ["label"]],
   "d7f0c33e9e3c1c86": ["Enviar inicios de sesión de proveedores a ", ["label"]],
   "b361e7e083707c0d": "Enviar inicios de sesión de proveedores aquí",
-  "dca9569ac0ca9d8a": "Desactivado: esta máquina sigue recibiendo avisos de instalación, pero nunca tus inicios de sesión de proveedores.",
+  "12fcb424692af6f5": "Si se desactiva, el equipo aún podrá instalar proveedores. Las credenciales se quedarán aquí.",
   "193ef0f7d070bed2": [["via"], " no pudo obtener un código de emparejamiento de ", ["target"]],
   "bd3cdefd7c725f7f": "Introduce su dirección y un código de emparejamiento de esa máquina.",
   "0e731b3862330fb5": "No se pudo vincular el entorno",
@@ -17406,7 +17408,7 @@
   "f8629709823c09c4": "Ejecútalo en una terminal cuando quieras actualizar.",
   "1dab73615bc88ab3": ["No se pudo copiar el comando de actualización de ", ["provider"]],
   "ff7afc361cca444d": ["Inicio de sesión sincronizado por última vez desde ", ["machine"], "."],
-  "44bf54bd165cf2cc": "Copia el inicio de sesión de este proveedor en tus demás máquinas vinculadas con acceso completo. Desactivarlo detiene las sincronizaciones futuras.",
+  "ca8d27c23c244873": "Comparte este inicio de sesión solo con los equipos que actives en Entornos vinculados. Desactiva la opción para detener la sincronización.",
   "d756b352c0ab8b98": "Incompatible",
   "cefb1c0307768675": "No compatible",
   "bd07ccc79ad985fc": "Compatibilidad limitada",
@@ -21796,9 +21798,20 @@
   "a8a79aa2f38c0d46": "Segmento",
   "6bbf019322d4310a": "Límite de 0 $",
   "809a44f7d19a7a67": "Gestionar uso",
-  "453ddf52181a00e6": "Los inicios de sesión están desactivados para esta máquina",
+  "3463b74d903987e8": [
+    ["label"],
+    " · ",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " ejecución en cola"],
+        "other": [["count"], " ejecuciones en cola"]
+      }
+    ]
+  ],
+  "9de56438b790ea40": "Ajustes del proveedor",
   "5b8d2243b04e2763": "Sincronizar inicio de sesión",
-  "5b68b7d55c9b6822": "Instalar CLI",
   "8a793773f92e8014": [
     [
       "count",
@@ -22712,7 +22725,5 @@
   "8a7fde7c3ead39fc": "Guía de revisión lista",
   "6d7f7e9d1c304fbf": "Falló la guía de revisión",
   "3c0251c48f1b09b1": "Abrir guía",
-  "f105ebba00bd4f07": "No se pudo iniciar una guía de revisión",
-  "a9f1eb30b5560aae": "Slow to answer",
-  "a4640fe53c8fb5c5": "Slow to answer. It may still be waking up; try again in a moment."
+  "f105ebba00bd4f07": "No se pudo iniciar una guía de revisión"
 }
