@@ -1,4 +1,5 @@
 import * as NodeAssert from "node:assert/strict";
+import * as NodeFS from "node:fs";
 import * as NodeTest from "node:test";
 import { readHistory, scheduledAttempt } from "./schedule.mjs";
 
@@ -31,58 +32,51 @@ function run(id, time, conclusion = "success") {
   return { id, run_number: id, created_at: `2026-12-${time}:00Z`, status: "completed", conclusion };
 }
 
-const primary = run(12, "12T04:17");
-const recovery = run(13, "12T16:43");
-const decision = (runs, jobs = []) =>
-  scheduledAttempt("13", async (path) =>
-    path.startsWith("/workflows/") ? { workflow_runs: runs } : { jobs, total_count: jobs.length },
+const current = run(13, "12T04:17");
+const decision = (runs) => scheduledAttempt("13", async () => ({ workflow_runs: runs }));
+
+NodeTest.test("the only automatic sync is at 09:47 in India", () => {
+  const workflow = NodeFS.readFileSync(
+    new URL("../../../.github/workflows/upstream-sync.yml", import.meta.url),
+    "utf8",
   );
-
-NodeTest.test("a missing primary and an earlier day's success still run a catch-up", async () => {
-  NodeAssert.equal((await decision([recovery, run(5, "11T16:43")])).skip, false);
-  NodeAssert.equal((await decision([recovery])).skip, false);
-});
-
-NodeTest.test("an earlier success suppresses the fallback even across UTC midnight", async () => {
-  NodeAssert.equal((await decision([recovery, primary])).skip, true);
-  NodeAssert.equal((await decision([run(13, "13T02:30"), primary])).skip, true);
-  NodeAssert.equal((await decision([run(13, "13T04:17"), primary])).skip, false);
+  NodeAssert.deepEqual(
+    [...workflow.matchAll(/^\s*- cron: "([^"]+)"/gm)].map((entry) => entry[1]),
+    ["17 4 * * *"],
+  );
 });
 
 NodeTest.test(
-  "a delayed primary cannot duplicate a recovery and a later run cannot suppress the first",
+  "an earlier scheduled attempt uses the day even after failure or cancellation",
   async () => {
-    NodeAssert.equal((await decision([run(13, "12T19:00"), run(12, "12T16:43")])).skip, true);
-    NodeAssert.equal((await decision([run(14, "12T19:00"), recovery])).skip, false);
-    NodeAssert.equal(
-      (await decision([recovery, { ...primary, status: "in_progress", conclusion: null }])).skip,
-      true,
-    );
-  },
-);
-
-NodeTest.test(
-  "recover a failed checkout but never retry an attempted model call automatically",
-  async () => {
-    for (const conclusion of ["failure", "cancelled", "timed_out"]) {
-      const runs = [recovery, { ...primary, conclusion }];
-      const jobs = (outcome) => [{ steps: [{ name: "Resolve conflicts", conclusion: outcome }] }];
-      NodeAssert.equal((await decision(runs, jobs("skipped"))).skip, false);
-      const blocked = await decision(runs, jobs(conclusion));
-      NodeAssert.equal(blocked.skip, true);
-      NodeAssert.equal(blocked.blocked, true);
-      NodeAssert.equal((await decision(runs, jobs("success"))).skip, true);
+    for (const conclusion of ["success", "failure", "cancelled", "timed_out", null]) {
+      const earlier = {
+        ...run(12, "12T03:00", conclusion),
+        status: conclusion ? "completed" : "in_progress",
+      };
+      NodeAssert.equal((await decision([current, earlier])).skip, true);
     }
   },
 );
 
-NodeTest.test("history errors, missing timestamps, and partial job lists fail closed", async () => {
+NodeTest.test("India midnight separates days even for a delayed run", async () => {
+  NodeAssert.equal((await decision([current, run(12, "11T18:30")])).skip, true);
+  NodeAssert.equal((await decision([current, run(12, "11T18:29")])).skip, false);
+});
+
+NodeTest.test(
+  "a missed day, skipped job or later run cannot suppress the first attempt",
+  async () => {
+    NodeAssert.equal((await decision([current])).skip, false);
+    NodeAssert.equal((await decision([current, run(12, "10T04:17")])).skip, false);
+    NodeAssert.equal((await decision([current, run(12, "12T02:00", "skipped")])).skip, false);
+    NodeAssert.equal((await decision([run(14, "12T04:20"), current])).skip, false);
+  },
+);
+
+NodeTest.test("missing history and invalid timestamps fail closed", async () => {
   await NodeAssert.rejects(decision([]), /missing/);
-  await NodeAssert.rejects(decision([{ ...recovery, created_at: "bad" }]), /timestamp/);
-  await NodeAssert.rejects(
-    decision([recovery, { ...primary, conclusion: "failure" }], [{}]),
-    /Incomplete/,
-  );
+  await NodeAssert.rejects(decision([{ ...current, created_at: "bad" }]), /timestamp/);
   await NodeAssert.rejects(
     scheduledAttempt("13", () => {
       throw new Error("unavailable");

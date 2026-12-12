@@ -3,7 +3,6 @@ name: Daily Upstream Sync
 on:
   schedule:
     - cron: "17 4 * * *"
-    - cron: "43 16 * * *"
   workflow_dispatch:
     inputs:
       dry_run:
@@ -28,7 +27,6 @@ jobs:
       upstream: ${{ steps.merge.outputs.upstream }}
       branch: ${{ steps.merge.outputs.branch }}
       candidate: ${{ steps.candidate.outputs.sha }}
-      previous_blocker: ${{ steps.window.outputs.blocked }}
       reason: ${{ steps.reason.outputs.message }}
       blocked_commits: ${{ steps.reason.outputs.blocked_commits }}
     steps:
@@ -39,7 +37,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Check this daily window
+      - name: Check for an earlier sync today
         id: window
         if: github.event_name == 'schedule'
         env:
@@ -266,7 +264,6 @@ jobs:
     needs: [prepare, verify]
     if: >-
       ${{ !cancelled() && github.repository == 'Flame119052/tess' && github.ref == 'refs/heads/main' &&
-          needs.prepare.outputs.previous_blocker != 'true' &&
           (needs.prepare.result != 'success' || needs.prepare.outputs.branch != '') }}
     runs-on: ubuntu-latest
     timeout-minutes: 85
