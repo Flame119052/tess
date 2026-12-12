@@ -60,6 +60,8 @@ finish_fixture() {
 fixture clean
 removed_paths=(
   apps/mobile/src/components/ui/WelcomeIntro.tsx
+  apps/mobile/src/features/agent-awareness/registrationPayload.ts
+  apps/mobile/src/features/settings/SettingsNotificationsRouteScreen.tsx
   packages/client-runtime/src/welcomeMotion.ts
   scripts/write-fork-release-notes.ts
   apps/server/src/cli/connectRequest.ts
@@ -84,6 +86,7 @@ for path in "${removed_paths[@]}"; do
   mkdir -p "$(dirname "$path")"
   printf 'removed upstream component\n' > "$path"
 done
+printf 'portable fix\n' > apps/mobile/src/features/agent-awareness/notificationPayload.ts
 finish_fixture
 bash "$tools/merge.sh" "$sync_dir" start "$base" "$upstream" sync/fixture
 test ! -s "$sync_dir/conflicts"
@@ -91,6 +94,7 @@ test ! -e infra/relay/new
 test ! -e infra/relay/settings
 test ! -e .github/workflows/mobile-cd.yml
 for path in "${removed_paths[@]}"; do test ! -e "$path"; done
+test "$(cat apps/mobile/src/features/agent-awareness/notificationPayload.ts)" = 'portable fix'
 test "$(cat .github/workflows/fork-release.yml)" = 'fork deployment'
 test "$(cat .github/workflows/ci.yml)" = 'updated CI'
 test "$(cat .github/workflows/windows-tests.yml)" = 'updated Windows CI'

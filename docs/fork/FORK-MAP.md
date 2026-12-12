@@ -51,7 +51,9 @@ Every path in `.github/` must match one of the two merge parents exactly.
 Keep the fork's security and installation guidance. Shared code and other guides still carry
 upstream fixes. Preserve Tess names and distribution URLs when resolving those files. The
 Connect purge also removed the mobile environment-section and client relay registry tests,
-plus the hosted MCP connection dialog. The old wire-transfer report and its runner were
+plus the hosted MCP connection dialog. Mobile push registration needs the hosted relay.
+Keep the unavailable notice in Notifications. Bring over portable notification handling,
+saved preferences and accessibility fixes. The old wire-transfer report and its runner were
 removed after the benchmark workflow was retired. Keep the existing mobile welcome flow.
 If a package export points only at the removed welcome animation, remove that export too.
 Tess owns the Nightly highlights, the Mac update manifest and the guides under `docs/fork/releases`.
@@ -102,7 +104,9 @@ infra/task-cache
 apps/mobile/clerk-theme.json
 apps/mobile/src/components/ui/WelcomeIntro.tsx
 packages/client-runtime/src/welcomeMotion.ts
+apps/mobile/src/features/agent-awareness/registrationPayload.ts
 :(glob)apps/mobile/src/features/agent-awareness/remoteRegistration*
+apps/mobile/src/features/settings/SettingsNotificationsRouteScreen.tsx
 apps/mobile/src/features/cloud
 apps/mobile/src/lib/HostRequestsSection.tsx
 apps/mobile/src/features/connection/CloudEnvironmentRows.tsx
