@@ -312,9 +312,21 @@ floor. Rollback from a local stage was proven under a simulated DellSSD wedge in
 
 ## Daily upstream sync
 
-GitHub Actions merges upstream at 04:00 UTC every day. Each run applies the
-[fork map](FORK-MAP.md), resolves remaining conflicts and fork-policy changes with OpenCode, and runs
-`vp run check:changed` before fast-forwarding the fork's `main`. It reserves each request's
+GitHub Actions requests a sync at 04:17 UTC and a recovery run at 16:43 UTC. Delivery can be late
+or missing. Both schedules share a window that starts at 04:00 UTC. Each checks the public run
+history before starting. A successful or active run suppresses a duplicate. An earlier failure
+before conflict resolution can be retried automatically. If resolution already started, recovery
+reports the block and leaves the original run for inspection. Missing history stops the attempt.
+A fresh run fetches the full outstanding range, so missed days need no individual replay.
+
+The sync applies the [fork map](FORK-MAP.md) and uses OpenCode for outstanding conflicts and
+fork-policy changes. It refreshes the lockfile from the merged workspace with scripts disabled,
+starting from the fork lockfile when the two copies conflict. Verification installs the frozen
+lockfile and runs `vp run check:changed` on the exact candidate before a fast-forward. The fork
+must still be at the checked base. If a write loses its reply, the job checks whether the exact
+candidate is already on `main` before reporting failure.
+
+The resolver reserves each request's
 worst-case cost under an $80 inference budget using the configured prices and model limits.
 Conflict resolution has 24 minutes. Blocked runs open an issue with the reason and, when available,
 the upstream commits that touched the unresolved paths in
@@ -354,7 +366,17 @@ For an OpenAI-compatible endpoint, use `--body openai-compatible` on the provide
 GPT-6.2 Sol on the `openai` route and Gemini 4 Neon, Carbon, and Hydrogen have built-in pricing.
 Set either price variable to override its default. Other models require both prices and a context limit.
 
+### Recover a missed or blocked sync
+
+Check the latest scheduled runs, their summaries, and both branch tips. A delayed run can still
+arrive. If the candidate already landed, no replay is needed. Otherwise resolve the blocker and
+start a new dispatch from current `main`. Rerunning an old job would reuse its old base.
+A dry run and a publishing dispatch each have their own inference budget. Review the dry run
+and any intervening commits before requesting publication. Never force an old bundle onto a
+newer branch or reuse an incomplete draft merge.
+
 ```sh
+gh run list --repo Flame119052/tess --workflow upstream-sync.yml --limit 10
 gh workflow run upstream-sync.yml --repo Flame119052/tess --ref main -f dry_run=true
 gh workflow run upstream-sync.yml --repo Flame119052/tess --ref main -f dry_run=false
 ```

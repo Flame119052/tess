@@ -56,6 +56,16 @@ finish_fixture() {
 fixture clean
 removed_paths=(
   apps/server/src/cli/connectRequest.ts
+  apps/server/src/cli/up.connect.test.ts
+  apps/server/src/cli/triage.test.ts
+  apps/server/src/cloud/CliTokenManager.ts
+  apps/server/src/mcp/ToolFailures.ts
+  apps/server/src/triage/triagePrompt.test.ts
+  apps/web/src/components/chat/FeedbackRequestCard.tsx
+  apps/web/src/components/mcp/useInAnotherAppDialogStore.ts
+  apps/web/src/components/onboarding/DesktopSignInStep.tsx
+  docs/operations/03_release.md
+  docs/operations/05_relay-observability.md
   apps/server/src/cloud/HostEnrollment.ts
   apps/server/src/cloud/environmentKeys.ts
   apps/server/src/cloud/publicConfig.test.ts
@@ -86,6 +96,61 @@ git clone --quiet --no-local --single-branch --branch fork . "$test_dir/receiver
 git -C "$test_dir/receiver" fetch "$sync_dir/candidate.bundle" refs/heads/sync/fixture
 test "$(git -C "$test_dir/receiver" show -s --format=%P FETCH_HEAD)" = "$base $upstream"
 echo "PASS: clean improvements merge while intentional removals stay out"
+
+# The receiver has the real candidate DAG, but every remote operation is a
+# local ref in this disposable clone. No push command reaches a network remote.
+(
+  cd "$test_dir/receiver"
+  export GITHUB_SHA="$base" UPSTREAM="$upstream" CANDIDATE
+  CANDIDATE="$(git rev-parse FETCH_HEAD)"
+  export GITHUB_REF=refs/heads/main GITHUB_REPOSITORY=Flame119052/tess GITHUB_EVENT_NAME=schedule
+  export VERIFY_RESULT=success PREPARE_RESULT=success DRY_RUN="" SYNC_BRANCH=sync/fixture
+  export RUNNER_TEMP="$test_dir" GITHUB_STEP_SUMMARY="$test_dir/summary" REAL_GIT
+  REAL_GIT="$(command -v git)"
+  mkdir -p "$test_dir/bin" "$RUNNER_TEMP/upstream-sync"
+  cp "$sync_dir/candidate.bundle" "$RUNNER_TEMP/upstream-sync/"
+  git update-ref refs/heads/main "$base"
+  cat > "$test_dir/bin/git" <<'MOCK'
+#!/usr/bin/env bash
+set -eu
+if [[ "$1" == fetch && "$2" == origin ]]; then
+  "$REAL_GIT" rev-parse refs/heads/main > .git/FETCH_HEAD
+elif [[ "$1" == push ]]; then
+  [[ "$*" == "push --force-with-lease=refs/heads/main:$GITHUB_SHA origin $CANDIDATE:refs/heads/main" ]]
+  echo attempt >> "$RUNNER_TEMP/attempts"
+  if [[ "${REJECT:-}" == true ]]; then exit 1; fi
+  "$REAL_GIT" update-ref refs/heads/main "$CANDIDATE" "$GITHUB_SHA"
+  exit 1 # The write succeeded, but the acknowledgement was lost.
+else
+  exec "$REAL_GIT" "$@"
+fi
+MOCK
+  chmod +x "$test_dir/bin/git"
+  run_publish() { env PATH="$test_dir/bin:$PATH" "$@" bash "$tools/publish.sh"; }
+  refuse() {
+    if run_publish "$@"; then
+      echo "Unsafe publication accepted" >&2
+      exit 1
+    fi
+  }
+  refuse DRY_RUN=true GITHUB_EVENT_NAME=workflow_dispatch
+  refuse VERIFY_RESULT=failure
+  refuse PREPARE_RESULT=cancelled
+  refuse GITHUB_REF=refs/heads/other
+  refuse CANDIDATE="$base"
+  refuse UPSTREAM="$base"
+  git update-ref refs/heads/main "$upstream"
+  refuse
+  test ! -e "$RUNNER_TEMP/attempts"
+  git update-ref refs/heads/main "$base"
+  refuse REJECT=true
+  test "$(git rev-parse main)" = "$base"
+  run_publish
+  test "$(git rev-parse main)" = "$CANDIDATE"
+  run_publish
+  test "$(wc -l < "$RUNNER_TEMP/attempts")" -eq 2
+  echo "PASS: failed checks, stale base, wrong parents, lease rejection and lost replies are safe"
+)
 
 fixture conflict
 printf 'upstream edit\n' > shared.txt
@@ -182,3 +247,46 @@ test "$(tr '\000' '\n' < "$sync_dir/blocked")" = \
   "$(printf '%s\n' .github/actions/setup-ci-deps/action.yml .github/workflows/{ci,windows-tests}.yml)"
 test ! -e "$sync_dir/candidate.bundle"
 echo "PASS: the GitHub guard rejects new content, deletions, and file modes"
+
+fixture final-guard
+finish_fixture
+bash "$tools/merge.sh" "$sync_dir" start "$base" "$upstream" sync/fixture
+mkdir -p infra/relay
+printf "resurrected\n" > infra/relay/removed
+git add infra/relay/removed
+if bash "$tools/merge.sh" "$sync_dir" finish "$base" "$upstream" sync/fixture; then exit 1; fi
+test "$(tr '\000' '\n' < "$sync_dir/blocked")" = infra/relay/removed
+git rm -qf infra/relay/removed
+printf '%s\n' '<<<<<<< HEAD' 'ours' '=======' 'theirs' '>>>>>>> upstream' > portable.txt
+git add portable.txt
+if bash "$tools/merge.sh" "$sync_dir" finish "$base" "$upstream" sync/fixture; then exit 1; fi
+grep -q 'conflict marker' "$sync_dir/reason"
+test ! -e "$sync_dir/candidate.bundle"
+echo "PASS: final validation rejects protected files and staged conflict markers"
+
+fixture lock
+printf 'upstream lock\n' > pnpm-lock.yaml
+finish_fixture
+printf 'fork lock\n' > pnpm-lock.yaml
+git add pnpm-lock.yaml
+git commit -qm 'fork dependencies'
+base="$(git rev-parse HEAD)"
+bash "$tools/merge.sh" "$sync_dir" start "$base" "$upstream" sync/fixture
+test -f "$sync_dir/refresh-lockfile"
+test ! -s "$sync_dir/conflicts"
+test ! -s "$sync_dir/policy-paths"
+test "$(cat pnpm-lock.yaml)" = 'fork lock'
+mkdir -p "$sync_dir/bin"
+cat > "$sync_dir/bin/vp" <<'MOCK'
+#!/usr/bin/env bash
+set -eu
+[[ "$*" == 'install --lockfile-only --ignore-scripts --no-frozen-lockfile' ]]
+if [[ "${FAIL_INSTALL:-}" == true ]]; then exit 1; fi
+printf 'reconciled lock\n' > pnpm-lock.yaml
+MOCK
+chmod +x "$sync_dir/bin/vp"
+if PATH="$sync_dir/bin:$PATH" FAIL_INSTALL=true bash "$tools/merge.sh" "$sync_dir" finish "$base" "$upstream" sync/fixture; then exit 1; fi
+test ! -e "$sync_dir/candidate.bundle"
+PATH="$sync_dir/bin:$PATH" bash "$tools/merge.sh" "$sync_dir" finish "$base" "$upstream" sync/fixture
+test "$(git show HEAD:pnpm-lock.yaml)" = 'reconciled lock'
+echo "PASS: pnpm resolves the lock from the fork, and a failed install cannot be published"

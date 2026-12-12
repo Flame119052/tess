@@ -92,6 +92,7 @@ apps/server/src/cli/triage.ts
 :(glob)apps/server/src/cloud/managedTunnelStartup*
 :(glob)apps/server/src/cloud/relay*
 apps/server/src/cloud/cliAuthHtml.ts
+apps/server/src/cloud/CliTokenManager.ts
 apps/server/src/cloud/config.ts
 :(glob)apps/server/src/cloud/environmentKeys.*
 apps/server/src/cloud/http.test.ts
@@ -103,6 +104,10 @@ apps/server/integration/wireTransferBenchmark.integration.test.ts
 :(glob)apps/server/integration/WireTransferBenchmarkReport.*
 apps/server/scripts/acp-thread-spawn-helper.c
 apps/server/src/feedback
+apps/server/src/triage
+:(glob)apps/server/src/cli/triage*
+:(glob)apps/server/src/cli/up.connect.*
+apps/server/src/mcp/ToolFailures.ts
 apps/server/src/mcp/toolkits/feedback
 :(glob)apps/server/src/cli/feedback*
 apps/web/src/cloud
@@ -110,6 +115,9 @@ apps/web/src/components/clerk
 apps/web/src/components/cloud
 apps/web/src/components/ConnectDeviceApprovalCoordinator.tsx
 apps/web/src/components/mcp/UseInAnotherAppDialog.tsx
+apps/web/src/components/mcp/useInAnotherAppDialogStore.ts
+apps/web/src/components/onboarding/DesktopSignInStep.tsx
+apps/web/src/components/chat/FeedbackRequestCard.tsx
 packages/client-runtime/src/relay
 packages/client-runtime/src/connection/registry.test.ts
 :(glob)packages/client-runtime/src/**/relayDiscovery*
@@ -141,6 +149,8 @@ evals/voice-cleanup
 evals/thread-titles
 evals/mcp-tool-use/cases/agent-feedback.ndjson
 docs/internals/06_t3-connect.md
+docs/operations/03_release.md
+docs/operations/05_relay-observability.md
 docs/fork
 scripts/fork
 ```

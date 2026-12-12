@@ -1,7 +1,7 @@
-import http from "node:http";
-import { realpathSync, renameSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
-import { pathToFileURL } from "node:url";
+import * as NodeHttp from "node:http";
+import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
+import * as NodeURL from "node:url";
 
 export const CAP_USD = 80;
 const GEMINI_RATES = {
@@ -160,7 +160,7 @@ export function createProxy({ route, key, save, fetchUpstream = fetch, cap = CAP
   let inFlight = 0;
   save(state);
 
-  return http.createServer(async (req, res) => {
+  return NodeHttp.createServer(async (req, res) => {
     const reject = (status, message) => {
       res.writeHead(status, { "content-type": "application/json" });
       res.end(JSON.stringify({ error: { message } }));
@@ -238,7 +238,7 @@ async function main(dir) {
   const server = createProxy({
     route,
     key,
-    save: (state) => writeFileSync(join(dir, "budget.json"), JSON.stringify(state)),
+    save: (state) => NodeFS.writeFileSync(NodePath.join(dir, "budget.json"), JSON.stringify(state)),
   });
   server.listen(0, "127.0.0.1", () => {
     const config = {
@@ -264,12 +264,18 @@ async function main(dir) {
         },
       },
     };
-    writeFileSync(join(dir, "model"), route.model);
-    writeFileSync(join(dir, "agent-config.tmp"), JSON.stringify(config));
-    renameSync(join(dir, "agent-config.tmp"), join(dir, "agent-config.json"));
+    NodeFS.writeFileSync(NodePath.join(dir, "model"), route.model);
+    NodeFS.writeFileSync(NodePath.join(dir, "agent-config.tmp"), JSON.stringify(config));
+    NodeFS.renameSync(
+      NodePath.join(dir, "agent-config.tmp"),
+      NodePath.join(dir, "agent-config.json"),
+    );
   });
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
+if (
+  process.argv[1] &&
+  import.meta.url === NodeURL.pathToFileURL(NodeFS.realpathSync(process.argv[1])).href
+) {
   await main(process.argv[2]);
 }

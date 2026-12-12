@@ -2,7 +2,8 @@ name: Daily Upstream Sync
 
 on:
   schedule:
-    - cron: "0 4 * * *"
+    - cron: "17 4 * * *"
+    - cron: "43 16 * * *"
   workflow_dispatch:
     inputs:
       dry_run:
@@ -27,6 +28,7 @@ jobs:
       upstream: ${{ steps.merge.outputs.upstream }}
       branch: ${{ steps.merge.outputs.branch }}
       candidate: ${{ steps.candidate.outputs.sha }}
+      previous_blocker: ${{ steps.window.outputs.blocked }}
       reason: ${{ steps.reason.outputs.message }}
       blocked_commits: ${{ steps.reason.outputs.blocked_commits }}
     steps:
@@ -37,12 +39,22 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      - name: Check this daily window
+        id: window
+        if: github.event_name == 'schedule'
+        run: node scripts/fork/upstream-sync/schedule.mjs
+
       - name: Start the upstream merge
         id: merge
+        if: steps.window.outputs.skip != 'true'
         run: |
           sync_dir="$RUNNER_TEMP/upstream-sync"
           mkdir -p "$sync_dir"
           cp -R scripts/fork/upstream-sync "$sync_dir/tools"
+          if [[ "$(git ls-remote --refs origin refs/heads/main | cut -f1)" != "$GITHUB_SHA" ]]; then
+            echo "Fork main moved before preparation. Start a fresh dispatch from main." > "$sync_dir/reason"
+            exit 1
+          fi
           git fetch --no-tags https://github.com/pingdotgg/t3code.git refs/heads/main
           upstream="$(git rev-parse FETCH_HEAD)"
           echo "upstream=$upstream" >> "$GITHUB_OUTPUT"
@@ -54,6 +66,9 @@ jobs:
           branch="sync/upstream-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           echo "branch=$branch" >> "$GITHUB_OUTPUT"
           bash "$sync_dir/tools/merge.sh" "$sync_dir" start "$GITHUB_SHA" "$upstream" "$branch"
+          if [[ -f "$sync_dir/refresh-lockfile" ]]; then
+            echo "refresh_lockfile=true" >> "$GITHUB_OUTPUT"
+          fi
           if [[ -s "$sync_dir/conflicts" || -s "$sync_dir/policy-paths" ]]; then
             echo "needs_agent=true" >> "$GITHUB_OUTPUT"
             {
@@ -105,6 +120,14 @@ jobs:
           fi
           exit "$resolver_status"
 
+      - name: Set up the package manager for the merged workspace
+        if: steps.merge.outputs.refresh_lockfile == 'true'
+        uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1.15.0
+        with:
+          node-version-file: package.json
+          cache: false
+          run-install: false
+
       - name: Record the candidate merge
         id: candidate
         if: steps.merge.outputs.branch != ''
@@ -132,6 +155,7 @@ jobs:
         id: reason
         if: failure()
         env:
+          WINDOW_OUTCOME: ${{ steps.window.outcome }}
           MERGE_OUTCOME: ${{ steps.merge.outcome }}
           INSTALL_OUTCOME: ${{ steps.install_agent.outcome }}
           RESOLVE_OUTCOME: ${{ steps.resolve.outcome }}
@@ -140,6 +164,8 @@ jobs:
           reason_file="$RUNNER_TEMP/upstream-sync/reason"
           if [[ -s "$reason_file" ]]; then
             message="$(cat "$reason_file")"
+          elif [[ "$WINDOW_OUTCOME" == failure ]]; then
+            message="Could not confirm the scheduled run history. Check for an earlier attempt before a fresh dispatch."
           elif [[ "$MERGE_OUTCOME" == failure ]]; then
             message="Fetching, merging or applying the fork map failed."
           elif [[ "$INSTALL_OUTCOME" == failure ]]; then
@@ -199,6 +225,8 @@ jobs:
 
       - name: Setup Vite+ and install dependencies
         uses: ./.github/actions/setup-ci-deps
+        with:
+          install-args: --frozen-lockfile
 
       - name: Install Playwright Chromium
         run: node apps/web/node_modules/playwright/cli.js install --with-deps --only-shell chromium
@@ -206,12 +234,14 @@ jobs:
       - name: Check the changes against the fork base
         env:
           CHECK_CHANGED_TIMEOUT: "2400"
+          CHECK_CHANGED_CONCURRENCY: "2"
         run: vp run check:changed "$GITHUB_SHA"
 
   finish:
     needs: [prepare, verify]
     if: >-
       ${{ !cancelled() && github.repository == 'Flame119052/tess' && github.ref == 'refs/heads/main' &&
+          needs.prepare.outputs.previous_blocker != 'true' &&
           (needs.prepare.result != 'success' || needs.prepare.outputs.branch != '') }}
     runs-on: ubuntu-latest
     timeout-minutes: 12
@@ -247,21 +277,7 @@ jobs:
       - name: Fast-forward fork main to the verified candidate
         id: push
         if: needs.verify.result == 'success' && inputs.dry_run != true
-        run: |
-          git fetch "$RUNNER_TEMP/upstream-sync/candidate.bundle" "refs/heads/$SYNC_BRANCH"
-          test "$(git rev-parse FETCH_HEAD)" = "$CANDIDATE"
-          test "$(git show -s --format=%P "$CANDIDATE")" = "$GITHUB_SHA $UPSTREAM"
-          git fetch origin refs/heads/main
-          if [[ "$(git rev-parse FETCH_HEAD)" != "$GITHUB_SHA" ]]; then
-            echo "Fork main advanced while checks were running. Run sync again." >&2
-            exit 1
-          fi
-          # The verified first parent is the lease value, so a successful update is a fast-forward.
-          if ! git push --force-with-lease="refs/heads/main:$GITHUB_SHA" origin "$CANDIDATE:refs/heads/main"; then
-            git fetch origin refs/heads/main
-            git merge-base --is-ancestor "$CANDIDATE" FETCH_HEAD
-          fi
-          echo "Merged upstream $UPSTREAM into main at $CANDIDATE." >> "$GITHUB_STEP_SUMMARY"
+        run: bash scripts/fork/upstream-sync/publish.sh
 
       - name: Summarize dry run
         if: inputs.dry_run == true
