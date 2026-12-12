@@ -238,8 +238,8 @@ import json, sys
 def entry(version, note, draft=False):
     return dict(tag_name="v" + version, draft=draft, body="## What's new in Tess\n\n" + note)
 late, own, transition = sys.argv[1:]
-old = "- **Threads** Drag a thread to reorder it."
-new = "- **Messages** Move a queued message up or down."
+old = "### T3 upstream updates\n\n- **Threads** Drag a thread to reorder it."
+new = "### Tess updates\n\n- **Messages** Move a queued message up or down."
 noise = "\n- fix(server): jargon\ncommit=override\n- **Unsafe** <script>.\n" + new
 fold = "\n<details><summary>Full changelog</summary>\n- **Hidden** Ignore this.\n</details>"
 print(json.dumps([entry(own, old, True), entry(late, old), entry(own, new + noise + fold), entry(transition, new)]))
@@ -252,9 +252,11 @@ PYTHON
   expected="baseCommit=$installed_commit
 build=$own
 buildCommit=$next_commit
+note=Tess updates
 note=**Messages** Move a queued message up or down.
 build=$late
 buildCommit=$first_commit
+note=T3 upstream updates
 note=**Threads** Drag a thread to reorder it."
   [[ "$(sed -n '/^baseCommit=/,$p' "$STAGED/info")" == "$expected" ]] ||
     die "the newest stage did not group published highlights since the installed build"
@@ -274,6 +276,7 @@ commit=$first_commit" >"$STATE/installed"
   expected="baseCommit=$first_commit
 build=$transition
 buildCommit=$next_commit
+note=Tess updates
 note=**Messages** Move a queued message up or down."
   [[ "$(sed -n '/^baseCommit=/,$p' "$STAGED/info")" == "$expected" ]] ||
     die "the stage carried forward notes from a different installed base"

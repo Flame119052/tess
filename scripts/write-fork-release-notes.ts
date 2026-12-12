@@ -94,6 +94,35 @@ function automaticHighlight(subject: string, mobile: boolean) {
   return `**${title}** ${text}${/[.!?]$/.test(text) ? "" : "."}`;
 }
 
+// The second parent of a sync is the exact upstream tip. A regular Tess merge can
+// contain both histories, so commit prefixes and author names cannot establish origin.
+function upstreamCommits(cwd: string, revisions: string[]) {
+  const ids = new Set<string>();
+  const merges = git(
+    cwd,
+    "log",
+    "--merges",
+    "--format=%P%x09%s%x09%(trailers:key=T3-Upstream,valueonly)",
+    ...revisions,
+  );
+  for (const line of merges.split("\n")) {
+    const [parents = "", subject, marker] = line.split("\t");
+    const [base, tip, extra] = parents.split(" ");
+    if (
+      !base ||
+      !tip ||
+      extra ||
+      subject !== "chore(sync): merge upstream T3 Code" ||
+      (marker && marker !== tip)
+    )
+      continue;
+    for (const id of git(cwd, "rev-list", "--no-merges", `${base}..${tip}`).trim().split("\n")) {
+      if (id) ids.add(id);
+    }
+  }
+  return ids;
+}
+
 function automaticNotes(cwd: string, revisions: string[], changed: Set<string> | undefined) {
   const log = git(
     cwd,
@@ -108,11 +137,14 @@ function automaticNotes(cwd: string, revisions: string[], changed: Set<string> |
     "apps",
     "packages",
   );
-  const notes = new Map<string, string>();
+  const upstream = upstreamCommits(cwd, revisions);
+  const bySource = { t3: new Map<string, string>(), tess: new Map<string, string>() };
   const entries = log.slice(1).split("\0\0");
   for (const record of entries) {
-    const [, subject, ...paths] = record.split("\0");
-    if (!subject) continue;
+    const [id, subject, ...paths] = record.split("\0");
+    if (!id || !subject) continue;
+    const notes = upstream.has(id) ? bySource.t3 : bySource.tess;
+    if (notes.size >= MAX_ITEMS) continue;
     const shipped = paths
       .map((path) => path.trimStart())
       .filter(
@@ -129,10 +161,13 @@ function automaticNotes(cwd: string, revisions: string[], changed: Set<string> |
     if (item) {
       const key = item.split("**")[1] ?? item;
       if (!notes.has(key)) notes.set(key, item);
-      if (notes.size === MAX_ITEMS) break;
     }
   }
-  return [...notes.values()];
+  return {
+    t3: [...bySource.t3.values()],
+    tess: [...bySource.tess.values()],
+    hasUpstream: upstream.size > 0,
+  };
 }
 
 export function writeForkReleaseNotes(options: {
@@ -167,34 +202,52 @@ export function writeForkReleaseNotes(options: {
   )
     .split("\n")
     .filter((file) => /^docs\/fork\/releases\/[a-z0-9-]+\.md$/.test(file));
-  const highlights = new Map<string, string>();
+  const highlights = { t3: new Map<string, string>(), tess: new Map<string, string>() };
   const guides = new Set<string>();
   for (const file of fragments.toReversed()) {
-    const [brief = "", ...guide] = git(cwd, "show", `${source}:${file}`).split(/^## /m);
-    if (guide.length) guides.add(file);
+    const brief = git(cwd, "show", `${source}:${file}`);
+    let section = highlights.tess;
     for (const line of brief.split("\n")) {
       if (!line || line.startsWith("# ")) continue;
+      if (line === "## T3 upstream updates" || line === "## Tess updates") {
+        section = line === "## Tess updates" ? highlights.tess : highlights.t3;
+        continue;
+      }
+      if (line.startsWith("## ")) {
+        guides.add(file);
+        break;
+      }
       const item = line.slice(2);
       if (!/^- \*\*[^*]{1,42}\*\* [^*]+[.!?]$/.test(line) || !plainText(item.replaceAll("**", "")))
         throw new Error(
           `${file} needs a short plain-language bullet with a bold title and a sentence.`,
         );
-      highlights.set(releaseNoteItemKey(item), item);
+      section.set(releaseNoteItemKey(item), item);
     }
   }
-  const items = highlights.size
-    ? [...highlights.values()]
-    : automaticNotes(cwd, revisions, changed);
-  if (!items.length) items.push("**Maintenance** There are no new feature notes for this update.");
-  const lines = items.slice(0, MAX_ITEMS).map((item) => `- ${item}`);
+  const auto =
+    highlights.t3.size && highlights.tess.size
+      ? { t3: [], tess: [], hasUpstream: true }
+      : automaticNotes(cwd, revisions, changed);
+  const t3 = highlights.t3.size ? [...highlights.t3.values()] : auto.t3;
+  const tess = highlights.tess.size ? [...highlights.tess.values()] : auto.tess;
+  if (auto.hasUpstream && !t3.length)
+    t3.push("**Maintenance** This T3 update has no new feature notes.");
+  if (!t3.length && !tess.length)
+    tess.push("**Maintenance** There are no new feature notes for this update.");
+  const upstreamLines = t3
+    .slice(0, MAX_ITEMS - Math.min(tess.length, MAX_ITEMS / 2))
+    .map((item) => `- ${item}`);
+  const tessLines = tess.slice(0, MAX_ITEMS - upstreamLines.length).map((item) => `- ${item}`);
+  const lines = [...upstreamLines, ...tessLines];
   const history = base
     ? `${REPOSITORY}/compare/${base}...${source}`
     : `${REPOSITORY}/commits/${source}`;
   const body = [
     "## What's new in Tess",
     "",
-    ...lines,
-    "",
+    ...(upstreamLines.length ? ["### T3 upstream updates", "", ...upstreamLines, ""] : []),
+    ...(tessLines.length ? ["### Tess updates", "", ...tessLines, ""] : []),
     ...(!options.base
       ? [
           "<details><summary>Full changelog</summary>",

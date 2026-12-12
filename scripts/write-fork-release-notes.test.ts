@@ -95,6 +95,8 @@ describe("Tess release notes", () => {
     const release = notes();
     const daily = notes("HEAD", true);
     expect(daily.lines).toEqual(release.lines);
+    expect(daily.body).toContain("### T3 upstream updates");
+    expect(daily.body).not.toContain("### Tess updates");
     expect(daily.lines).toHaveLength(2);
     expect(daily.body).toContain("**Accessibility**");
     expect(daily.body).toContain("**Previews** Closing a video preview now stops the download.");
@@ -131,4 +133,35 @@ describe("Tess release notes", () => {
     expect(notes().lines).toEqual(bullets.slice(0, 8));
     expect(notes().body).toContain("/commits/");
   });
+});
+
+it("keeps upstream and Tess notes separate even when the same developer changes the same area", () => {
+  const { git, commit, notes } = fixture();
+  git("switch", "-qc", "upstream");
+  const tip = commit("apps/web/src/threads.ts", "feat(web): threads can now move between projects");
+  git("switch", "-q", "main");
+  commit("apps/web/src/effort.ts", "feat(web): chats now remember your chosen effort");
+  git(
+    "merge",
+    "--no-ff",
+    "-qm",
+    "chore(sync): merge upstream T3 Code",
+    "-m",
+    `T3-Upstream: ${tip}`,
+    "upstream",
+  );
+  const mixed = notes();
+  expect(mixed.body).toMatch(
+    /### T3 upstream updates[\s\S]+Threads can now move[\s\S]+### Tess updates[\s\S]+Chats now remember/,
+  );
+  commit(
+    "docs/fork/releases/effort.md",
+    "docs: how to use effort",
+    "## Tess updates\n\n- **Effort** Use the bars by the model.",
+  );
+  const curated = notes();
+  expect(curated.body).toMatch(
+    /### T3 upstream updates[\s\S]+Threads can now move[\s\S]+### Tess updates[\s\S]+Use the bars/,
+  );
+  expect(curated.body).not.toContain("Chats now remember");
 });

@@ -384,12 +384,15 @@ describe("Nightly highlights", () => {
     const version = "0.1.14-nightly.20261212.1300";
     const items = [
       "**Thread groups** Turn on Settings → Labs → Thread groups for each machine.",
-      "**Queued messages** Use the arrows to pick what goes next.",
-    ];
+      "**Reasoning effort** Choose Persistent next to the model.",
+    ] as const;
     const body = [
       "## What's new in Tess",
       "",
-      ...items.map((item) => `- ${item}`),
+      "### T3 upstream updates",
+      `- ${items[0]}`,
+      "### Tess updates",
+      `- ${items[1]}`,
       "",
       "<details><summary>Full changelog</summary>",
       "- internal change",
@@ -397,9 +400,26 @@ describe("Nightly highlights", () => {
       "[How to use these features](https://example.invalid)",
     ].join("\n");
     const feed = normalizeDesktopUpdateReleaseNotes(body, version, "nightly");
-    const staged = stagedDesktopUpdateReleaseNotes([{ version, subjects: items }]);
+    const staged = stagedDesktopUpdateReleaseNotes([
+      { version, subjects: ["T3 upstream updates", items[0], "Tess updates", items[1]] },
+    ]);
+    expect(staged.releaseNotes[0]?.upstreamItemCount).toBe(1);
+    expect(feed.releaseNotes[0]?.upstreamItemCount).toBe(1);
+    expect(feed.releaseNotes[0]?.totalItems).toBe(2);
     expect(staged.releaseNotes[0]?.items).toEqual(items);
     expect(feed.releaseNotes[0]?.items).toEqual(items);
+  });
+
+  it("keeps a single-source release in its own section after deduplication", () => {
+    const groups = stagedDesktopUpdateReleaseNotes([
+      { version: "1.0.3", subjects: ["T3 upstream updates", "New chat menu"] },
+      {
+        version: "1.0.2",
+        subjects: ["T3 upstream updates", "New chat menu", "Tess updates", "New voice setting"],
+      },
+      { version: "1.0.1", subjects: ["Original build"] },
+    ]);
+    expect(groups.releaseNotes.map((note) => note.upstreamItemCount)).toEqual([1, 0, undefined]);
   });
 
   it("hides commit titles from old stages and bounds repeated history", () => {

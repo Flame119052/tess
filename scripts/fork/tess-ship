@@ -662,16 +662,23 @@ import json, re, sys
 for release in json.load(sys.stdin):
     if release.get("draft") or release.get("tag_name") != "v" + sys.argv[1]:
         continue
-    body = (release.get("body") or "").split("<details>", 1)[0]
+    body = (release.get("body") or "").replace("\r\n", "\n").split("<details>", 1)[0]
     if not body.startswith("## What\x27s new in Tess\n"):
         break
     seen = set()
+    heading = None
     for line in body.splitlines():
+        if line in ("### T3 upstream updates", "### Tess updates"):
+            heading = line[4:]
+            continue
         if not re.fullmatch(r"- \*\*[^*]{1,42}\*\* [^*]+[.!?]", line):
             continue
         item = line[2:]
         if len(item) > 210 or item in seen or not item.isprintable() or re.search(r"[<>`@\[\]]|https?:", item):
             continue
+        if heading:
+            print("note=" + heading)
+            heading = None
         print("note=" + item)
         seen.add(item)
         if len(seen) == 8:

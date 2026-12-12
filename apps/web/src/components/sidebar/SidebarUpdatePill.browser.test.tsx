@@ -97,6 +97,40 @@ function setup(
 }
 
 describe("SidebarUpdatePill update everything", () => {
+  it("opens the Nightly highlights from the keyboard with separate T3 and Tess sections", async () => {
+    setup(
+      nightlyUpdate([
+        {
+          version: "0.0.50-nightly.2",
+          items: [
+            "**Thread groups** Open Settings → Labs → Thread groups.",
+            "**Reasoning effort** Choose Persistent beside the model.",
+          ],
+          totalItems: 2,
+          upstreamItemCount: 1,
+        },
+      ]),
+    );
+    await using screen = await render(<SidebarUpdatePill />);
+    const trigger = screen.getByRole("button");
+    await expect.element(trigger).toBeVisible();
+    await userEvent.tab();
+    await expect.element(page.getByRole("heading", { name: "T3 upstream updates" })).toBeVisible();
+    await expect.element(page.getByRole("heading", { name: "Tess updates" })).toBeVisible();
+    await expect.element(page.getByText("Thread groups", { exact: true })).toBeVisible();
+    await expect.element(page.getByText("Reasoning effort", { exact: true })).toBeVisible();
+    await expect
+      .element(page.getByRole("link", { name: "View release on GitHub" }))
+      .toHaveAttribute(
+        "href",
+        "https://github.com/Flame119052/tess/releases/tag/v0.0.50-nightly.2",
+      );
+    await userEvent.keyboard("{Escape}");
+    await expect
+      .element(page.getByRole("heading", { name: "Tess updates" }))
+      .not.toBeInTheDocument();
+  });
+
   it("checks this app too when it has no update on offer", async () => {
     const upToDate: DesktopUpdateState = {
       ...nightlyUpdate([]),

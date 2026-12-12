@@ -305,6 +305,8 @@ export interface DesktopUpdateReleaseNote {
   version: string;
   items: ReadonlyArray<string>;
   totalItems: number;
+  /** Split Nightly notes after the leading T3 items. Older releases are ungrouped. */
+  upstreamItemCount?: number;
   /** ISO time from the update feed for the offered version, else `YYYY-MM-DD` from a prerelease version. */
   releasedAt?: string;
   /** Paragraph-style summaries from older releases keep their fixes in `items`. */
@@ -318,6 +320,7 @@ export const DesktopUpdateReleaseNoteSchema = Schema.Struct({
   version: Schema.String,
   items: Schema.Array(Schema.String),
   totalItems: Schema.Number,
+  upstreamItemCount: Schema.optionalKey(Schema.Number),
   releasedAt: Schema.optionalKey(Schema.String),
   intro: Schema.optionalKey(Schema.String),
   stats: Schema.optionalKey(Schema.String),

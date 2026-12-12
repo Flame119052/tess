@@ -116,6 +116,10 @@ function extractReleaseNoteSummary(summary: string): ExtractedReleaseNoteItems {
       .replace(/\s*\((?:#\d+(?:,\s*)?)+\)\.?$/, "")
       .trim();
     const plain = line.replace(/\*\*([^*]+)\*\*/g, "$1");
+    if (plain === "### T3 upstream updates" || plain === "### Tess updates") {
+      items.push(plain.slice(4));
+      continue;
+    }
     if (/^### Plus \d+ more /.test(plain)) {
       footer = plain.slice(4);
       continue;
@@ -197,6 +201,29 @@ export function releaseNotesOfOfferedVersion(info: {
   return namesVersion.test(info.releaseName) ? info.releaseNotes : undefined;
 }
 
+function selectReleaseItems(subjects: ReadonlyArray<string>, seen: Set<string>) {
+  const items: string[] = [];
+  let upstream: boolean | undefined;
+  let count = 0;
+  for (const item of subjects) {
+    if (item === "T3 upstream updates" || item === "Tess updates") {
+      upstream = item === "T3 upstream updates";
+      continue;
+    }
+    const key = releaseNoteItemKey(item);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    if (upstream) count++;
+    items.push(item);
+  }
+  return {
+    items,
+    ...(upstream === undefined
+      ? {}
+      : { upstreamItemCount: Math.min(count, MAX_RELEASE_NOTE_ITEMS_PER_GROUP) }),
+  };
+}
+
 /** fullChangelog includes all greater semvers, so preview cuts sort above nightlies of the same base version. */
 export function normalizeDesktopUpdateReleaseNotes(
   releaseNotes: unknown,
@@ -215,12 +242,7 @@ export function normalizeDesktopUpdateReleaseNotes(
   const seenItems = new Set<string>();
   const normalizedNotes = rawNotes.flatMap((entry) => {
     const note = extractReleaseNoteItems(entry.note);
-    const items = note.items.filter((item) => {
-      const key = releaseNoteItemKey(item);
-      if (seenItems.has(key)) return false;
-      seenItems.add(key);
-      return true;
-    });
+    const { items, ...section } = selectReleaseItems(note.items, seenItems);
     const totalItems = Math.max(0, note.totalItems - (note.items.length - items.length));
     if (totalItems === 0 && !note.stats) return [];
     const releasedAt = resolveReleasedAt(entry.version, fallbackVersion, releaseDate);
@@ -232,6 +254,7 @@ export function normalizeDesktopUpdateReleaseNotes(
       {
         version: entry.version,
         ...note,
+        ...section,
         items: visibleItems,
         totalItems,
         ...(releasedAt ? { releasedAt } : {}),
@@ -250,26 +273,22 @@ export function stagedDesktopUpdateReleaseNotes(
 ): NormalizedDesktopUpdateReleaseNotes {
   const seenItems = new Set<string>();
   const notes = groups.flatMap(({ version, subjects }) => {
-    const items: string[] = [];
-    for (const subject of subjects) {
-      const item = subject.trim();
-      // A stage written before highlights shipped may contain the entire Git log.
-      if (
-        /^(?:[a-z]+(?:\([^)]+\))?!?: |merge |revert ")/i.test(item) ||
-        !isUserFacingReleaseNoteItem(item)
-      )
-        continue;
-      const key = releaseNoteItemKey(item);
-      if (seenItems.has(key)) continue;
-      seenItems.add(key);
-      items.push(truncateReleaseNoteItem(item));
-    }
+    // A stage written before highlights shipped may contain the entire Git log.
+    const visible = subjects
+      .map((subject) => subject.trim())
+      .filter(
+        (item) =>
+          !/^(?:[a-z]+(?:\([^)]+\))?!?: |merge |revert ")/i.test(item) &&
+          isUserFacingReleaseNoteItem(item),
+      );
+    const { items, ...section } = selectReleaseItems(visible, seenItems);
     if (!items.length) return [];
     const releasedAt = resolveReleasedAt(version, version, undefined);
     return [
       {
         version,
-        items: items.slice(0, MAX_RELEASE_NOTE_ITEMS_PER_GROUP),
+        ...section,
+        items: items.slice(0, MAX_RELEASE_NOTE_ITEMS_PER_GROUP).map(truncateReleaseNoteItem),
         totalItems: items.length,
         ...(releasedAt ? { releasedAt } : {}),
       },

@@ -17,6 +17,26 @@ Stop if the right resolution is unclear.
 - **Upstream feedback and npm publishing** were removed. Keep the fork's support guidance,
   launcher, service commands, and release-based updates.
 
+## Rules for the daily resolver
+
+1. Check every pending commit. Start from a three-way merge. For each conflict, compare the
+   ancestor, Tess and upstream. Keep fixes across shared contracts, all supported clients,
+   providers and server entry points, including recovery, keyboard access and translations.
+2. Keep existing data readable. Never reuse a migration number, undo a security opt-in, replace
+   the Tess update route or change workflow privileges. Stop if a migration order, provider
+   capability or security decision cannot be verified from the code.
+3. Adapt the portable part of mixed changes. Keep direct local, SSH and Tailscale connections,
+   machine linking, voice, the effort selector and custom providers working. Never disable a
+   test or discard a regression fix to get the merge through.
+4. Reserve whole-file omissions for the paths below. Outside that list, only a policy-flagged
+   file containing solely removed wiring can be omitted. List its path and reason in
+   `omissions` in the resolution report. Use `hosted-connect`, `upstream-distribution` or
+   `upstream-feedback`. A mixed file needs an adaptation. Put uncertainty in `blocked`.
+5. Confirm the exact candidate and its parents. Account for the complete commit range and
+   every net path. The daily workflow alone advances `main` and requests the Nightly update
+   after verification. Classify adapted T3 features under **T3 upstream updates** and original
+   fork work under **Tess updates**. See the [daily runbook](README.md#daily-upstream-sync).
+
 ## Paths kept at the Tess base
 
 The workflow reads these Git pathspecs before checking for unresolved conflicts. A path absent in
