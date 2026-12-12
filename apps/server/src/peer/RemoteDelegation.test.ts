@@ -236,8 +236,8 @@ const boxProjects: ReadonlyArray<Project> = [
   },
 ];
 
-const serveBox = (thread: BoxThread) => {
-  return servePeer(box, boxToolkitLayer(thread));
+const serveBox = (thread: BoxThread, helpersHere: "always" | "whenAsked" = "always") => {
+  return servePeer(box, boxToolkitLayer(thread, helpersHere));
 };
 
 const boxRunId = RunId.make("run:box");
@@ -245,7 +245,7 @@ const boxLaterRunId = RunId.make("run:box-later");
 const boxQueuedRunId = RunId.make("run:box-queued");
 const continuationOf = (runId: RunId) => RunId.make(`${runId}:restarted`);
 
-const boxToolkitLayer = (thread: BoxThread) => {
+const boxToolkitLayer = (thread: BoxThread, helpersHere: "always" | "whenAsked") => {
   const runId = boxRunId;
   const interrupts = new Set<string>();
   const shellOf = (threadId: ThreadId) =>
@@ -700,7 +700,7 @@ const boxToolkitLayer = (thread: BoxThread) => {
     ),
     Layer.provide(Layer.mock(ProjectCloneTracker.ProjectCloneTracker)({})),
     Layer.provide(Layer.mock(SecretRequests.SecretRequests)({})),
-    Layer.provide(ServerSettings.layerTest()),
+    Layer.provide(ServerSettings.layerTest({ loadGuard: { helpersHere } })),
     Layer.provide(NodeServices.layer),
   );
 };
@@ -2400,11 +2400,41 @@ it.effect("placement auto delegates to the linked machine that can run it", () =
 
       const result = yield* a.call("delegate_task", {
         task: "Run the suite on the least loaded machine.",
-        target: { placement: "auto" },
+        target: { placement: "auto", driverKind: "claudeAgent", model: "claude-sonnet-4-6" },
       });
       expect(result.isError, JSON.stringify(result.content)).toBe(false);
       expect(yield* Ref.get(thread.launched)).not.toBeNull();
       expect(JSON.stringify(result.content)).toContain(box.environmentId);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("automatic placement respects a machine that accepts only named tasks", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const thread = yield* makeBoxThread;
+      const b = yield* serveBox(thread, "whenAsked");
+      const offers = yield* SubscriptionRef.make<
+        ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+      >([]);
+      const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+      const a = yield* makeLaptop(database, offers);
+      yield* linkTo(a.links, b, "full-access");
+      yield* seedParent(a);
+
+      const target = { driverKind: "claudeAgent", model: "claude-sonnet-4-6" };
+      const refused = yield* a.call("delegate_task", {
+        task: "Pick a machine.",
+        target: { ...target, placement: "auto" },
+      });
+      expect(refused.isError).toBe(true);
+      expect(yield* Ref.get(thread.launched)).toBeNull();
+      const named = yield* a.call("delegate_task", {
+        task: "Run on this machine.",
+        target: { ...target, environmentId: box.environmentId },
+      });
+      expect(named.isError).toBe(false);
+      expect(yield* Ref.get(thread.launched)).not.toBeNull();
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

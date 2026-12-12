@@ -3406,7 +3406,11 @@ const make = Effect.gen(function* () {
         const { taskId } = yield* remoteDelegation.delegate(scope, {
           ...input,
           ...(title === undefined ? {} : { title }),
-          target: { ...input.target, environmentId: chosenEnvironmentId },
+          target: {
+            ...input.target,
+            ...placed,
+            environmentId: chosenEnvironmentId,
+          },
         });
         return yield* input.mode === "wait"
           ? awaitTask(scope, taskId, taskId, input.timeoutMs)

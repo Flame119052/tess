@@ -135,7 +135,10 @@ export class RemoteDelegation extends Context.Service<
     readonly place: (
       scope: ThreadScope,
       input: OrchestratorMcpDelegateTaskInput,
-    ) => Effect.Effect<{ readonly environmentId: EnvironmentId }, OrchestratorMcpFailure>;
+    ) => Effect.Effect<
+      { readonly environmentId: EnvironmentId; readonly providerInstanceId?: ProviderInstanceId },
+      OrchestratorMcpFailure
+    >;
     /**
      * `delegate_task` with placement "cloud": dispatch a GitHub Actions
      * build/test run at this thread's exact base commit and complete the
@@ -330,7 +333,7 @@ const make = Effect.gen(function* () {
 
   const place: RemoteDelegation["Service"]["place"] = Effect.fn("RemoteDelegation.place")(
     function* (scope, input) {
-      yield* threads.getThreadRecords(scope.thread.threadId, []).pipe(
+      const parent = yield* threads.getThreadRecords(scope.thread.threadId, []).pipe(
         Effect.mapError(
           () =>
             new OrchestratorMcpFailure({
@@ -340,7 +343,17 @@ const make = Effect.gen(function* () {
         ),
       );
       const target = input.target ?? {};
-      const requestedInstance = target.providerInstanceId;
+      const inherited = parent.thread.modelSelection;
+      const autoReview =
+        input.role === "review" &&
+        target.providerInstanceId === undefined &&
+        target.driverKind === undefined &&
+        target.model === undefined;
+      const requestedInstance =
+        target.providerInstanceId ??
+        (target.driverKind === undefined && !autoReview ? inherited.instanceId : undefined);
+      const requestedModel = target.model ?? (autoReview ? undefined : inherited.model);
+      const selectedInstances = new Map<EnvironmentId, ProviderInstanceId>();
       const listed = yield* links.list.pipe(
         Effect.mapError(
           (error) =>
@@ -368,23 +381,30 @@ const make = Effect.gen(function* () {
         const machine = yield* forwarding
           .call(scope, EnvironmentToolkit.tools.t3_environment_read, environmentId, {})
           .pipe(Effect.option);
-        const { providers } = yield* forwarding
+        const capabilities = yield* forwarding
           .call(scope, RemoteCapabilitiesTool, environmentId, {})
-          .pipe(Effect.orElseSucceed(() => ({ providers: [] as never })));
-        const hasProvider = providers.some(
-          (provider) =>
-            provider.canRunChildTask &&
-            (requestedInstance !== undefined
-              ? provider.providerInstanceId === requestedInstance
-              : target.driverKind !== undefined
-                ? provider.driverKind === target.driverKind &&
-                  (target.model === undefined ||
-                    provider.models.some((model) => model.id === target.model))
-                : // No driver or instance named: delegation inherits as-is and
-                  // the remote validates, so any child-capable provider there
-                  // makes the machine placeable.
-                  true),
-        );
+          .pipe(Effect.timeout(LINKED_MACHINE_ANSWER_TIMEOUT), Effect.option);
+        const reported = Option.getOrUndefined(capabilities);
+        const policy = reported?.machine;
+        const available = reported?.providers.find((provider) => {
+          if (!provider.canRunChildTask) return false;
+          if (requestedInstance !== undefined && provider.providerInstanceId !== requestedInstance)
+            return false;
+          if (target.driverKind !== undefined && provider.driverKind !== target.driverKind)
+            return false;
+          if (autoReview) return provider.canRunCrossProviderChildTask;
+          if (target.model === undefined && provider.providerInstanceId !== inherited.instanceId)
+            return false;
+          const model = provider.models.find((candidate) => candidate.id === requestedModel);
+          return model === undefined
+            ? (provider.omittedModels ?? 0) > 0
+            : model.outOfQuotaUntil === undefined;
+        });
+        if (available !== undefined && !autoReview) {
+          selectedInstances.set(environmentId, available.providerInstanceId);
+        }
+        const hasProvider = available !== undefined && policy?.helpersHere === "always";
+        const atCapacity = policy?.maxHelpers != null && policy.runningHelpers >= policy.maxHelpers;
         const read = Option.isSome(machine) ? machine.value.machine : undefined;
         candidates.push({
           environmentId,
@@ -396,6 +416,7 @@ const make = Effect.gen(function* () {
           memoryTotalGb: read?.memoryTotalGb ?? 0,
           diskFreeGb: read?.diskFreeGb ?? null,
           severePressure:
+            policy?.load === "severe" ||
             read?.pressure.memory === "severe" ||
             read?.pressure.cpu === "severe" ||
             read?.pressure.io === "severe" ||
@@ -406,7 +427,7 @@ const make = Effect.gen(function* () {
           // The label is this machine's own PeerLinks record, never a
           // peer-sent descriptor label.
           protectedHost: /imac/i.test(link.label),
-          loadGuardState: read?.loadGuard?.state,
+          loadGuardState: atCapacity ? "queueing" : read?.loadGuard?.state,
           queuedCount: read?.loadGuard?.queuedCount,
         });
       }
@@ -424,7 +445,11 @@ const make = Effect.gen(function* () {
           }. Link a machine with t3_environment_link, or name target.environmentId.`,
         });
       }
-      return { environmentId: picked.environmentId };
+      const instance = selectedInstances.get(picked.environmentId);
+      return {
+        environmentId: picked.environmentId,
+        ...(instance === undefined ? {} : { providerInstanceId: instance }),
+      };
     },
   );
 
