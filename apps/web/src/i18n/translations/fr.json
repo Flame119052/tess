@@ -3344,6 +3344,7 @@
     ]
   ],
   "f5655e9e3559a718": "En cours",
+  "5fd3e9d8430ef53c": "En file d’attente",
   "8f87dd57633cf866": "Approbation requise",
   "775c4a4f12684201": "Attend votre réponse",
   "0a85b907cb9dc873": "Terminé",
@@ -5755,6 +5756,7 @@
     ["providers"],
     "."
   ],
+  "31b64d7c9c779760": "Aucun compte signalé.",
   "b8b564f4038a8c82": [["days"], " j ", ["hours"], " h"],
   "f721d8b0131c9d36": [["label"], " · ", ["count"], " restants · expire dans ", ["expires"]],
   "14ee7ef93475b6cf": [["label"], " · ", ["count"], " restants"],
@@ -10004,6 +10006,7 @@
   "be258efc83b0ebfe": "Tess is slow to respond. It starts when the load drops.",
   "58b0fc94f12291c9": "Disk space is running low. It starts when space frees up.",
   "73c37ee5171d2989": ["Disk: ", ["reading"], " free. It starts when space frees up."],
+  "7780d276b7778d92": "Cette machine exécute autant d’assistants que vous l’autorisez. Un nouveau démarre quand l’un d’eux se termine.",
   "977cfc4547402d7d": "Queued: this machine is busy",
   "07738a0c196148f6": ["Start now anyway. ", ["cause"]],
   "2eeb2777b4b59949": "Start now anyway",
@@ -16204,8 +16207,11 @@
   "732f68fd72e6c3ad": "Connectez un environnement pour voir ses paramètres et ses accès.",
   "e07af20313f28479": "Cette app",
   "26562aa6a47c090c": "Afficher les environnements en",
+  "2cc35a70a26c0dee": "Principale",
+  "8036e1a6d863435c": "Tous les itinéraires",
   "32ba54fde0d97929": "Carte",
   "b11c890761d84354": "Liste",
+  "539b6350b2417a75": "Machines principales",
   "493685e264877b13": "Accès affichés pour",
   "5b2287f7b10cfa2f": "Hors ligne",
   "03f150efa96ec728": "Passer à Windows",
@@ -16229,6 +16235,8 @@
   "2a0148ea9068a814": "Port HTTPS",
   "7f4f2ba57d3d1c76": "Saisissez un port entre 1 et 65535.",
   "82af9c66caf2f40c": "Point de terminaison HTTPS",
+  "a4c28e7dce1cb898": "Choisissez les machines depuis lesquelles vous travaillez pour les voir dans une seule rangée, liées entre elles, avec vos machines de travail en dessous.",
+  "174b6de3b9a9873d": "Choisir les machines principales…",
   "3f48a92617b7e6ce": "Épinglés",
   "f505b62311ba6476": "Autres environnements",
   "7925ae502ce5cf55": "valeur",
@@ -16544,6 +16552,309 @@
   "191fa21f1cfda1ef": "L’hôte a refusé la connexion de cet appareil. Appairez à nouveau cette adresse avec Ajouter une route.",
   "219bc3612d646a01": "Supprimer la route",
   "e2095f820dbc3072": ["via ", ["route"]],
+  "ac318723f7326f67": "Liée dans les deux sens avec",
+  "181612f458abc0bf": "Liens vers",
+  "f6cdc2e60a9a77b7": "Liée depuis",
+  "44b33cecd5a5cf7b": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["et ", 0, " de plus"],
+        "other": ["et ", 0, " de plus"]
+      }
+    ]
+  ],
+  "1540a3e0bce4f79a": "Injoignable depuis cet appareil",
+  "2972f2817ea47c52": "Connexion…",
+  "ccff83568af63351": "Se connecter",
+  "9bc7ef59155a7ae4": "Ajouter…",
+  "49fbf8ba7db41503": ["App : ", ["status"]],
+  "a261c7d0ec9fba84": ["Agents : ", ["links"]],
+  "c3e77b8d24f24f41": "App",
+  "c5b68c212e076670": "Agents",
+  "b45a8f2424c1c7c1": ["Cet appareil n’a pas pu joindre ", ["label"], " à ses adresses liées."],
+  "b57049738a9f227c": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [0, " machine de travail supplémentaire"],
+        "other": [0, " machines de travail supplémentaires"]
+      }
+    ]
+  ],
+  "f4f68c28f94c5b6f": [["usable"], " que les agents peuvent joindre"],
+  "5a42afbd6757501c": "Machines de travail",
+  "b4bcccd727949cd2": [
+    [
+      "homes",
+      "plural",
+      {
+        "one": [0, " machine principale"],
+        "other": [0, " machines principales"]
+      }
+    ],
+    ", ",
+    [
+      "workers",
+      "plural",
+      {
+        "=0": "aucune machine de travail",
+        "one": [0, " machine de travail"],
+        "other": [0, " machines de travail"]
+      }
+    ]
+  ],
+  "42b15eb6da1f5352": "Aucun lien lu pour l’instant",
+  "f8466b51a2b17d6d": "Aucun lien",
+  "bacc7c327f85d291": [["usable"], " sur ", ["total"], " liens utilisables par les agents"],
+  "6e1713f2c6729b70": [
+    ["linked"],
+    " sur ",
+    ["total"],
+    " paires de machines principales liées dans les deux sens"
+  ],
+  "fb2f047c93fbdd05": [
+    "Les liens détenus par ",
+    ["machines"],
+    " ne sont pas affichés : cette app ne peut pas les lister pour le moment, donc une ligne absente ne prouve pas l’absence de lien."
+  ],
+  "fa2853e5d0acea89": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [
+          0,
+          " machine principale est introuvable dans cette app et dans tous les liens qu’elle peut lire."
+        ],
+        "other": [
+          0,
+          " machines principales sont introuvables dans cette app et dans tous les liens qu’elle peut lire."
+        ]
+      }
+    ]
+  ],
+  "6cb0a7a329680be4": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [0, " lien entre machines principales est manquant."],
+        "other": [0, " liens entre machines principales sont manquants."]
+      }
+    ]
+  ],
+  "80eea8bf570080ab": "Examiner",
+  "8eaca83676c25e41": "Liée dans les deux sens",
+  "6b59efdf032d5b9c": "Plus lourd : plus d’accès",
+  "a9f1eb30b5560aae": "Lent à répondre",
+  "c8b93eff52f2cff2": "En échec ou expiré",
+  "515e51144f464bb3": "Ne répond pas",
+  "68e242fbb4e1a37a": "est associé à",
+  "20b87e7f49f66711": "Détails",
+  "59b78827eb2e4c11": "Aucun lien. Les machines de travail ne font que recevoir des liens.",
+  "f708fe396c32b6ba": "Aucun lien.",
+  "13874d6edd9e7ab1": [
+    "Inconnu : cette app ne peut pas lister les liens détenus par ",
+    ["label"],
+    "."
+  ],
+  "b95c11bcd54bf70c": "Renouveler…",
+  "e556b1baf47d9e1e": "Lier…",
+  "b8b32fd9cc83a32d": "En faire une machine de travail",
+  "fc2bf0fbd7998d25": "En faire une machine principale",
+  "e38558c488dc1871": "Les machines de travail ne font que recevoir des liens. Seules les machines principales initient des liens d’agents et envoient les connexions aux fournisseurs.",
+  "c4992ee167924f0b": "Choisie comme machine principale, mais cette app n’a aucune entrée pour elle et aucun lien qu’elle peut lire ne la nomme.",
+  "fff6204c94ef6fb2": "La connexion de cette app fonctionne. Les itinéraires enregistrés sont listés ci-dessous.",
+  "ae0e32105d3967ae": [
+    "Se connecter associe cette app à ",
+    ["label"],
+    " via le lien à accès complet de ",
+    ["via"],
+    ", après avoir vérifié qu’elle répond bien comme cette machine. Rien ne change sur le lien lui-même."
+  ],
+  "b750ce51b835175c": [
+    "Aucun lien à accès complet qui réponde ne peut associer cette app à ",
+    ["label"],
+    ". Ajoutez-la avec un code d’association de cette machine : Réglages → Partage et accès → Clients autorisés → Créer un lien."
+  ],
+  "4df84de1254eee35": [
+    "Cet appareil n’a pas pu joindre ",
+    ["label"],
+    " à ses adresses liées. Ajoutez-la avec un code d’association à une adresse que cet appareil peut joindre."
+  ],
+  "59e790e6c67bf7f9": [
+    "Cette app ne peut pas lister pour le moment les liens détenus par ",
+    ["label"],
+    ", donc des lignes de cette machine peuvent manquer."
+  ],
+  "edf844a23a544c8a": [["from"], ": lien expiré vers ", ["to"], "."],
+  "11d36b81d9ee0144": [["from"], " n’est pas liée à ", ["to"], "."],
+  "fe3ce02a4869218c": "Carte principale",
+  "66c633cec36bb2bf": "Sélectionnée sur la carte principale",
+  "911f3d6653a796d4": "Toutes les machines de travail, dans l’ordre où la carte les place. Sélectionnez-en une pour ses liens et ses commandes.",
+  "b3f75956c0383b83": "Expirée",
+  "64cb46f72002c126": "En échec",
+  "b76bd86598f18228": "Joignable",
+  "2786de6f143eba15": [
+    [
+      "days",
+      "plural",
+      {
+        "one": ["Expire dans ", ["days"], " jour"],
+        "other": ["Expire dans ", ["days"], " jours"]
+      }
+    ]
+  ],
+  "92d18d0e6303d40b": ["Connectée · ", ["route"]],
+  "5d0ba2a0ed888e1c": "Connexion refusée sur tous les itinéraires",
+  "959a8f9941ef5e8b": "Désactivée dans cette app",
+  "51f4e522e4360a9f": "Nécessite une mise à jour pour se connecter",
+  "3faeab8d01ba341c": "Non ajoutée à cette app",
+  "7e42ba5a68cca2de": "Introuvable",
+  "88b828ed9946bc9a": [
+    [
+      "count",
+      "plural",
+      {
+        "=0": "Aucun lien dans",
+        "one": [0, " lien dans"],
+        "other": [0, " liens dans"]
+      }
+    ]
+  ],
+  "d8eb16873a27c838": [["out"], " sortants · ", ["in"], " entrants"],
+  "2c65616bc51cfc28": "Liaison désactivée là-bas",
+  "cbc14e9d7857bca9": "Chargement de ses propres liens…",
+  "2bad44a77b0c77ad": "Ses propres liens n’ont pas pu se charger",
+  "c5e2c87416a3bcad": "Ses propres liens inconnus",
+  "889a91816cf80e0c": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [0, " itinéraire supplémentaire en attente"],
+        "other": [0, " itinéraires supplémentaires en attente"]
+      }
+    ]
+  ],
+  "46db0dabb1663eab": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [0, " itinéraire a refusé la connexion"],
+        "other": [0, " itinéraires ont refusé la connexion"]
+      }
+    ]
+  ],
+  "46db8ac602ac9df4": "Machine principale",
+  "75077a76ff46ac25": "Machine de travail",
+  "69d18e18f41915dc": ["Connectez cette app à ", ["from"], " pour créer un lien depuis elle."],
+  "6c0af040b1ed0841": [
+    "Activez Environnements liés dans les réglages Labs de ",
+    ["from"],
+    " pour créer un lien depuis elle."
+  ],
+  "812f76ed6bca72b2": [
+    "La session de cette app sur ",
+    ["from"],
+    " ne peut peut-être pas gérer les accès, donc elle ne peut pas créer de lien depuis là."
+  ],
+  "e4205013d25c19c1": ["Ajoutez ", ["from"], " à cette app pour créer un lien depuis elle."],
+  "9d05421baf6e6d4b": "Local",
+  "af62f47adc48f93d": "Publique",
+  "fce3f6e470201cf9": "Serveur de cette app",
+  "ecb3cb6877ce50d5": "Enregistrement principal",
+  "51527c1c27fd8bc9": "cette app",
+  "80fd4f90f72c2b35": "mettre à jour la liste principale",
+  "b701ec0fa50de074": "liste principale déjà enregistrée",
+  "4381d39ef4f6ec22": [
+    "Envoyer les connexions aux fournisseurs depuis ",
+    ["host"],
+    " vers ",
+    ["target"]
+  ],
+  "30cc3c9501cd4ea5": [
+    "Ne plus envoyer les connexions aux fournisseurs depuis ",
+    ["host"],
+    " vers ",
+    ["target"]
+  ],
+  "8ac778925725d0b7": ["commencer à envoyer les connexions vers ", ["targets"]],
+  "8e2f582475c73205": ["arrêter d’envoyer les connexions vers ", ["targets"]],
+  "99d738908775f68d": ["recevoir les connexions depuis ", ["hosts"]],
+  "96f92398f077a95b": "Introuvable dans cette app ou dans ses liens",
+  "6ee680ce140df035": "Connue uniquement par une association",
+  "5e9c9161d231f145": ["Déplacer ", ["label"], " vers la gauche dans la rangée principale"],
+  "1db9785dfa84ff19": ["Déplacer ", ["label"], " vers la droite dans la rangée principale"],
+  "58e2a23154ee1062": [["label"], " est une machine principale"],
+  "d86fe310832a6827": ["Ne pas synchroniser les connexions vers ", ["label"]],
+  "5a342fa0fc09b7b2": ["Modifications de liens pour ", ["label"]],
+  "3bb4686a5bea27bb": "Impossible d’enregistrer sur le serveur de cette app ici",
+  "8c912ca34212a192": [
+    "Impossible de lire les liens depuis ",
+    ["label"],
+    ", donc rien ne changera là-bas"
+  ],
+  "dac97bc8ff187df4": ["Mise à jour de ", ["label"]],
+  "ba7fb461ce759c47": ["Impossible de mettre à jour ", ["label"]],
+  "c7a145c1bfd6cc61": "Enregistrer les machines principales",
+  "63ee7b43e24cf8c4": [
+    "Impossible de mettre à jour ",
+    ["label"],
+    " : cette app n’a aucune connexion enregistrée vers elle"
+  ],
+  "651dfab00df16979": [
+    "Impossible de mettre à jour ",
+    ["label"],
+    " pour le moment : elle n’est pas connectée"
+  ],
+  "1ace9cdba3d40fd7": [
+    "Impossible de mettre à jour ",
+    ["label"],
+    " : cette connexion ne peut pas modifier ses réglages"
+  ],
+  "05d7f78bdf33723f": [
+    "Impossible de mettre à jour ",
+    ["label"],
+    " pour le moment : ses réglages actuels n’ont pas pu être lus"
+  ],
+  "b75e40407ae41ae8": "cette connexion ne peut pas les modifier",
+  "472711ccabe6a7e4": [["host"], " n’est pas une machine enregistrée ici"],
+  "9081ff809103ab53": [["host"], " n’est pas encore enregistrée et lisible"],
+  "0c2d40e6bf4e3ba0": [["target"], " n’est pas encore enregistrée et lisible"],
+  "f4cd47c96f20dfd8": [
+    "Ne commencera pas à envoyer les connexions depuis ",
+    ["host"],
+    " vers ",
+    ["target"],
+    " : ",
+    ["reason"]
+  ],
+  "286893d322e9febd": [
+    "N’arrêtera pas d’envoyer les connexions depuis ",
+    ["host"],
+    " vers ",
+    ["target"],
+    " : ",
+    ["reason"]
+  ],
+  "54ac4c58ca75680b": "Machines principales",
+  "8246a1c78db8784d": "Les machines principales sont celles depuis lesquelles vous travaillez. Seules elles initient les liens d’agents et envoient les connexions aux fournisseurs, et uniquement via des liens où vous activez cette option. Toute autre machine est une machine de travail qui ne fait que recevoir des liens. Le choix ne modifie aucun lien, aucune connexion ni aucun accès existant avant l’enregistrement.",
+  "deb1c9e2299b5551": "Ajoutez d’abord un environnement. Les machines que cette app enregistre ou auxquelles elle se lie sont listées ici.",
+  "68a3c2da144bc26c": "Envoyer aussi les connexions aux fournisseurs vers ces machines",
+  "1792add87399e547": "Le consentement est distinct du choix des machines principales. Seule une machine principale envoie, uniquement via un lien à accès complet, et uniquement vers une machine que vous ne marquez pas Ne pas synchroniser. Les machines de travail n’envoient jamais. En mode principal, une machine vers laquelle les connexions ne sont pas déjà envoyées reste désactivée jusqu’à ce que vous retiriez son Ne pas synchroniser.",
+  "732f4cf6771c14fa": "connexions actives maintenant",
+  "7e16bd6e2e0793f3": "désactivées maintenant",
+  "9bbfd6082e5277cc": "Ne pas synchroniser",
+  "f5336bad8b65ee6a": "Ce que l’enregistrement va modifier",
+  "344f5b01f1971c1f": "L’enregistrement met à jour les réglages propres de chaque machine nommée avec cette même liste principale. Il ne crée aucun nouveau lien et n’accorde aucun nouvel accès.",
+  "0ff28e8848efa4cf": "Rien ne changera.",
+  "be7bccced27fd4e2": "Certaines machines n’ont pas été mises à jour. Corrigez le problème et enregistrez à nouveau pour réessayer.",
+  "5157aa113fd206b5": "Effacer les machines principales",
   "b6c07ff58fac32f9": "Ce navigateur",
   "8d7e603e04935522": "Maj-clic ou Maj-glisser pour en sélectionner plusieurs",
   "fd4641ee78daf931": "Trouver une machine sur la carte",
@@ -16679,25 +16990,9 @@
     " : ",
     ["back"]
   ],
-  "af62f47adc48f93d": "Publique",
   "49176210c2822002": "Désactivés",
   "0fe287ef0e9482b7": "Mise à jour requise",
-  "b3f75956c0383b83": "Expirée",
-  "515e51144f464bb3": "Ne répond pas",
-  "64cb46f72002c126": "En échec",
-  "b76bd86598f18228": "Joignable",
-  "2786de6f143eba15": [
-    [
-      "days",
-      "plural",
-      {
-        "one": ["Expire dans ", ["days"], " jour"],
-        "other": ["Expire dans ", ["days"], " jours"]
-      }
-    ]
-  ],
   "61f6d6b3d5470ca7": "Éteint",
-  "2972f2817ea47c52": "Connexion…",
   "54749e4dbf685fcb": "Reconnexion…",
   "f72516a40690ca9b": "Chargement des associations…",
   "d3f32dede5097df3": "Impossible de charger les associations",
@@ -16801,7 +17096,6 @@
       }
     ]
   ],
-  "6ee680ce140df035": "Connue uniquement par une association",
   "f9e672cf5df2d078": "Non connectée, ses associations ne sont donc pas affichées.",
   "a5a81207a4c4b080": [
     [
@@ -16814,7 +17108,6 @@
       }
     ]
   ],
-  "68e242fbb4e1a37a": "est associé à",
   "dcc6b032569c1cb0": "Associer en retour…",
   "27f71c8c19d5b9e2": "Oubli en cours…",
   "fe2704928c9f0189": "Oublier",
@@ -16833,6 +17126,7 @@
   "33eebd6e0005965c": ["Impossible de charger les associations de ", ["label"], " : ", ["error"]],
   "e0817800dcff657b": "Chargement des environnements associés…",
   "795a90347cecb382": "Expirée. Associez-la à nouveau avec un nouveau code d’appairage.",
+  "a4640fe53c8fb5c5": "Lente à répondre. Elle est peut-être encore en train de démarrer ; réessayez dans un instant.",
   "5b60debdda719afc": "Ne répond pas pour le moment.",
   "8814083b2c0276ea": [
     [
@@ -17221,6 +17515,7 @@
   "80bbda74ee500b82": "Machine",
   "613383a88d730855": "Associer plusieurs environnements",
   "5b94e4df777b5267": ["Lier plusieurs machines depuis ", ["source"]],
+  "10e0071dee9fc143": "Seules les machines principales initient les liens d’agents.",
   "7a06c344a44a1337": "Tout désélectionner",
   "9dd213c5175c8eca": "Tout sélectionner",
   "9a39c49efb0558f8": [
@@ -17303,6 +17598,11 @@
   "0b6c86f601844b68": "Aucun environnement associé",
   "1182325437a0fd2b": "Associez une autre machine qui exécute Tess, comme un VPS, pour que les agents d’ici puissent y lancer et piloter des fils.",
   "afd561149aa29e82": [" · Liée automatiquement via ", ["label"]],
+  "d7f0c33e9e3c1c86": ["Envoyer les connexions fournisseurs à ", ["label"]],
+  "b361e7e083707c0d": "Envoyer les connexions fournisseurs ici",
+  "12fcb424692af6f5": "Si cette option est désactivée, la machine peut encore installer des fournisseurs. Les identifiants restent ici.",
+  "66d80d66c63dd4a4": "Seules les machines principales envoient les connexions aux fournisseurs. Cette machine peut toujours installer des fournisseurs.",
+  "38b53c0ae1d0726a": "Cette machine n’est plus une machine principale. La désactivation de l’envoi des connexions fonctionne toujours.",
   "193ef0f7d070bed2": [["via"], " n’a pas pu obtenir de code d’appairage auprès de ", ["target"]],
   "bd3cdefd7c725f7f": "Saisissez plutôt son adresse et un code d’appairage fourni par cette machine.",
   "0e731b3862330fb5": "Impossible d’associer l’environnement",
@@ -17352,9 +17652,12 @@
   "cba32673d613be50": "Désactivé",
   "7cbf6648fc51999c": "Répartir automatiquement la charge",
   "0437f14dc850d81d": ["Préférence de charge de ", ["environment"]],
+  "99c9cf02d95f25c6": "Les préférences guident les nouveaux fils des projets partagés et les agents lancés ici. Les machines uniquement liées peuvent exécuter des tâches d’agent. « Manuel uniquement » exclut une machine de la sélection automatique.",
   "a49a651079f9664d": "Les nouveaux fils des projets partagés démarrent sur la machine qui a le plus de CPU et de mémoire libres, pondéré par la préférence de chaque machine.",
   "a5c510be6394cee8": "All threads",
   "15321a8c1731a4b4": "Only work an agent started",
+  "90674c5ba6ef45a8": "Dès qu’elle a de la place",
+  "8325460d9904362d": "Uniquement quand une tâche la nomme",
   "c0a89b2c5f508fc0": "When it is struggling",
   "e006ec16b44c30b6": "As soon as it is busy",
   "6ad40238f898dc1a": "When this machine runs short of memory, disk space, or processing power, new work waits in a queue instead of making it unresponsive. Running turns keep going, and queued work starts by itself, oldest first, once the load drops. Each queued item has a Start now anyway button. Swap, event-loop stalls and disk I/O always count unless this is off.",
@@ -17376,6 +17679,10 @@
   "abb842a83a7ab3c5": "Disk free threshold in GiB",
   "6d3356dd4a159acf": "GiB free",
   "e37249d1a8040019": "Wait when disk space is low",
+  "617d782e9ca2889c": "Quand un sous-agent ou une tâche déléguée ne nomme aucune machine, Tess la démarre sur une machine liée où le fournisseur est connecté, où il reste du quota et de la place. Choisissez « Uniquement quand une tâche la nomme » pour la machine depuis laquelle vous travaillez.",
+  "845ff0a4e0b1cb6b": "Assistants ici",
+  "aeeca79c23a2ab6d": "Sous-agents et tâches déléguées qui peuvent s’exécuter ici à la fois. D’autres attendent dans la file et démarrent quand les autres se terminent. 0 signifie sans limite.",
+  "f28ed3aac6281622": "Plus d’assistants à la fois",
   "eee9cceb562f819c": "Impossible de modifier ce paramètre.",
   "2c72b6c96170cafe": "Exécute des agents sur cet ordinateur. Désactivez l’option pour utiliser Tess uniquement avec des environnements distants.",
   "6dae9abc78e31699": "Désactivé. Les agents ne s’exécutent que dans des environnements distants.",
@@ -17835,6 +18142,8 @@
   "965f8441ae89f0ab": ["Commande de mise à jour de ", ["provider"], " copiée"],
   "f8629709823c09c4": "Lancez-la dans un terminal quand vous êtes prêt à mettre à jour.",
   "1dab73615bc88ab3": ["Impossible de copier la commande de mise à jour de ", ["provider"]],
+  "ff7afc361cca444d": ["Connexion synchronisée pour la dernière fois depuis ", ["machine"], "."],
+  "ca8d27c23c244873": "Partage cette connexion uniquement avec les machines activées dans Environnements liés. Désactivez cette option pour arrêter la synchronisation.",
   "d756b352c0ab8b98": "Incompatible",
   "cefb1c0307768675": "Non pris en charge",
   "bd07ccc79ad985fc": "Prise en charge limitée",
@@ -17851,6 +18160,11 @@
   "502e1de56ce98af5": "Libellé de l’instance",
   "9cd256a649ccf009": "Accès à l'utilisation",
   "8b47a54db7cec7b7": ["Accès à l'utilisation pour ", ["provider"]],
+  "6fcc2ce9c9fc066c": "Synchroniser avec mes autres machines",
+  "9a2a217f0c7be423": ["Synchroniser la connexion de ", ["provider"], " avec les machines liées"],
+  "5be14c08b04fdf50": "Copies sur d'autres machines",
+  "36fcf318490b1769": "Supprimez la connexion copiée de ce fournisseur de vos machines liées.",
+  "25ca4e4d477b4957": "Supprimer des autres machines",
   "35ec87449559ba42": "Configuration",
   "245c4473a9c5c88f": "Modèles",
   "e141c49816ed7a1f": "Remplacé pour ce projet",
@@ -18436,6 +18750,79 @@
   ],
   "e3f32bcf2e8f7f4e": "Octets logiques par opération",
   "d569919e62b36eb2": "Les compteurs natifs indiquent quel processus lit ou écrit. Ces compteurs applicatifs identifient des opérations Tess connues, pour relier les pics des processus à des chemins de persistance et de journalisation précis.",
+  "268b4fd0dd3f2125": "Ce sandbox ne peut pas être créé ici car ce navigateur ne peut pas générer un id de requête sécurisé. Ouvrez Tess via HTTPS ou localhost et réessayez.",
+  "e1835516456cec7f": ["Sandbox créé : ", ["name"]],
+  "e161b7152864492f": ["Créé via ", ["provider"], ". Il n’est pas connecté à Tess."],
+  "4563aee5f2ccc71c": "Impossible de confirmer que le sandbox a été créé",
+  "e0714cf5ceac0a0c": "Nous n’avons pas pu confirmer sa création. Réessayez : la même requête est réutilisée, donc aucun doublon n’est créé si la première tentative a abouti.",
+  "9b93487f59e33bf5": ["Sandbox supprimé : ", ["name"]],
+  "27a9f94aa03e7d1d": ["Le sandbox a été supprimé de votre compte ", ["provider"], "."],
+  "ae875e22f1d3f062": "Impossible de confirmer que le sandbox a été supprimé",
+  "16c8b3aa436aff28": "Nous n’avons pas pu confirmer sa suppression. S’il figure toujours dans la liste, réessayez.",
+  "5b132854834064d3": "Sandboxes",
+  "9c691d87cb2c8b46": "Sandboxes cloud",
+  "1f5c65362aa7f960": "Aucun environnement principal n’est disponible sur cet appareil.",
+  "6c491fc39d182225": [
+    "Sandboxes cloud via ",
+    ["provider"],
+    " sur cette machine. Rien n’est chargé tant que vous n’ouvrez pas cette section."
+  ],
+  "dcf2cc19288227d6": "Aucun environnement principal",
+  "386c2b4abcfea62d": "Les sandboxes sont gérés sur l’environnement principal de cette machine, qui n’est pas disponible pour le moment.",
+  "c5521296f423d4c2": ["Votre compte ", ["provider"], " sur cette machine"],
+  "e724a2ac3132ebe4": "Sandboxes sur l’environnement principal. En créer un ne le connecte pas à Tess.",
+  "1444c1110ac1412d": "Cette liste répète un sandbox",
+  "96644d5347e58c75": "La suppression est désactivée tant qu’une liste récente ne montre pas chaque sandbox une seule fois.",
+  "a1ab6178d9e02a79": "Impossible de charger les sandboxes",
+  "a9878cef2732372c": "Chargement des sandboxes…",
+  "36f0c55356c9bb2c": "Aucun sandbox",
+  "e433c6a579414fb3": ["Il n’y a aucun sandbox sur ce compte ", ["provider"], "."],
+  "ab33356c8b1c56de": [
+    ["state"],
+    " · ",
+    ["provider"],
+    " · Compte ",
+    ["accountId"],
+    " · ",
+    ["boxId"]
+  ],
+  "795f6b613f378165": "Supprimer",
+  "6a50ebc1213b56c8": "Nom du sandbox",
+  "8c7782e604ded9f8": "Je comprends que la création de ce sandbox peut entraîner des coûts",
+  "9754a05005797367": "Créer le sandbox",
+  "3d82e47755a19e14": ["Supprimer ", ["name"], " ?"],
+  "05d5b8e186165368": "Supprimer le sandbox ?",
+  "ff6142236d6b01da": [
+    "Cela supprime définitivement ",
+    ["name"],
+    " de votre compte ",
+    ["provider"],
+    ". Tous ses fichiers et données seront perdus. Aucune connexion Tess n’est supprimée."
+  ],
+  "3d65e5f9852a76ef": ["Tapez ", ["name"], " pour confirmer"],
+  "7756ac188feba3c1": "Tapez le nom du sandbox pour confirmer",
+  "af1abb8d2a4ec326": "Supprimer définitivement",
+  "921e608e5fef7ef6": "Erreur",
+  "605ed96ad765e74e": "Afficher les sandboxes",
+  "23a98d3f9b9adcd8": "Masquer les sandboxes",
+  "40d89cca524849fa": "Créer un sandbox",
+  "c1e955de96831cf0": "La liste n’a pas pu être fiable pour la suppression.",
+  "8fcd9cf23d2c00aa": "Échec du listage.",
+  "456067b8efc83eb5": "État inconnu. Actualisez pour vérifier à nouveau ; la suppression est indisponible.",
+  "b560e471d8534d46": [
+    "Créez un sandbox cloud via ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " sur cette machine. Il peut entraîner des coûts et n’est pas connecté à Tess."
+  ],
+  "882c36f1972999bc": "Nom du sandbox",
+  "057dda76737185f4": "Utilisez de 1 à 64 caractères, en commençant par une lettre ou un chiffre, puis des lettres, des chiffres, des espaces, des points, des tirets ou des traits de soulignement.",
+  "12e594dba901825b": "Je comprends que la création de ce sandbox peut entraîner des coûts.",
+  "509cfed476ae41ab": "Votre connexion n’a pas l’autorisation de créer des sandboxes ici.",
+  "c7dac84ac28e6935": "Supprimer ce sandbox ?",
+  "1e6c774705ab6378": "Tapez le nom du sandbox pour confirmer",
   "7df42b68a7c35187": ["Reconnexion : ", ["error"]],
   "03c0131f9b8891fe": ["Échec de la connexion : ", ["error"]],
   "217b8df0fc8e3f8c": "L’API Presse-papiers n’est pas disponible pour copier l’URL MCP.",
@@ -20234,7 +20621,6 @@
   "9db30902441e85e6": "En revue",
   "c854729e8601fdde": "Judge",
   "dc2a6d999d0f1c18": "Nuage",
-  "9d05421baf6e6d4b": "Local",
   "55eb56e09f6312b3": "Background models",
   "4ef352c3ef1ee133": "This background job is paused.",
   "f5edece3b1022153": "The local model server is not answering, so this job will not run.",
@@ -20272,7 +20658,6 @@
   "9e80ea752c47ada6": "Wrong",
   "8d6fe73fd5a35d6e": "Aliases",
   "c82d63fb2245c183": "No aliases yet.",
-  "795f6b613f378165": "Supprimer",
   "96a3fe099564149a": "Add an alias",
   "d6eed2adb47f4174": "A phrase you use, and who or what Tess should take it to mean.",
   "13edf6366d846727": "When I say",
@@ -20794,7 +21179,6 @@
   "93bcc448d9f131d0": "Contrôles de la barre latérale",
   "5351d8c32e601f49": "Sélection de la barre latérale",
   "4206a8260db40259": "Arrière-plan du terminal",
-  "921e608e5fef7ef6": "Erreur",
   "f9dacebb4b0c056b": [
     "« ",
     ["label"],
@@ -21556,6 +21940,9 @@
   "e782eebe65c6b644": "load guard cpu load average per core threshold queue wait",
   "d9691328d43afe16": "Disk space threshold for queueing",
   "8ec366f326aa497d": "load guard disk free space gib threshold queue wait",
+  "e3b051e15406ab80": "Assistants sur cette machine",
+  "3d9b5fa6de57465d": "assistants sous-agents tâches déléguées placement autre machine liée uniquement à la demande",
+  "10e7ffd34fe88e7c": "assistants sous-agents tâches déléguées limite maximum simultanés file attente",
   "97da9f198299a802": "équilibré performances économie batterie avancé git fetch fournisseur état actualisation hôte énergie surveillance inactif politique",
   "2daed4667c7dad3b": "espace de travail par défaut mode brouillon local worktree",
   "bc2c491bd598d957": "Sous-modules",
@@ -21833,6 +22220,7 @@
   ],
   "5b43574dce682f85": "Une erreur s’est produite",
   "f923e3ed6cf7fd31": "Reporter le fil",
+  "9132026329ae25da": "En file d’attente",
   "9440a93941cd8f94": "Configuration",
   "9d97a7f9e1151ede": "Objectif",
   "a64bf8a49e0b84ca": "En cours",
@@ -22440,6 +22828,30 @@
   "a8a79aa2f38c0d46": "Segment",
   "6bbf019322d4310a": "Plafond de 0 $",
   "809a44f7d19a7a67": "Gérer l’utilisation",
+  "3463b74d903987e8": [
+    ["label"],
+    " · ",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " exécution en attente"],
+        "other": [["count"], " exécutions en attente"]
+      }
+    ]
+  ],
+  "9de56438b790ea40": "Paramètres du fournisseur",
+  "5b8d2243b04e2763": "Synchroniser la connexion",
+  "8a793773f92e8014": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Non configuré sur ", ["count"], " machine"],
+        "other": ["Non configuré sur ", ["count"], " machines"]
+      }
+    ]
+  ],
   "8df7cab528d61531": "utilisés",
   "a00e74aaa421c524": "restant",
   "13dbd2758ed966d5": [
@@ -23340,55 +23752,5 @@
   "8a7fde7c3ead39fc": "Guide de revue prêt",
   "6d7f7e9d1c304fbf": "Échec du guide de revue",
   "3c0251c48f1b09b1": "Ouvrir le guide",
-  "f105ebba00bd4f07": "Impossible de démarrer un guide de revue",
-  "5fd3e9d8430ef53c": "Queued",
-  "31b64d7c9c779760": "Aucun compte signalé.",
-  "7780d276b7778d92": "This machine runs as many helpers as you allow. It starts when one finishes.",
-  "a9f1eb30b5560aae": "Slow to answer",
-  "a4640fe53c8fb5c5": "Slow to answer. It may still be waking up; try again in a moment.",
-  "d7f0c33e9e3c1c86": ["Envoyer les connexions fournisseurs à ", ["label"]],
-  "b361e7e083707c0d": "Envoyer les connexions fournisseurs ici",
-  "12fcb424692af6f5": "Si cette option est désactivée, la machine peut encore installer des fournisseurs. Les identifiants restent ici.",
-  "99c9cf02d95f25c6": "Les préférences guident les nouveaux fils des projets partagés et les agents lancés ici. Les machines uniquement liées peuvent exécuter des tâches d’agent. « Manuel uniquement » exclut une machine de la sélection automatique.",
-  "90674c5ba6ef45a8": "Whenever it has room",
-  "8325460d9904362d": "Only when a task names it",
-  "617d782e9ca2889c": "When a subagent or delegated task names no machine, Tess starts it on a linked machine that has the provider signed in, quota left, and room. Choose \"Only when a task names it\" for the machine you work at.",
-  "845ff0a4e0b1cb6b": "Helpers here",
-  "aeeca79c23a2ab6d": "Subagents and delegated tasks that may run here at once. More wait in the queue and start as others finish. 0 means no limit.",
-  "f28ed3aac6281622": "Most helpers at once",
-  "ff7afc361cca444d": ["Connexion synchronisée pour la dernière fois depuis ", ["machine"], "."],
-  "ca8d27c23c244873": "Partage cette connexion uniquement avec les machines activées dans Environnements liés. Désactivez cette option pour arrêter la synchronisation.",
-  "6fcc2ce9c9fc066c": "Synchroniser avec mes autres machines",
-  "9a2a217f0c7be423": ["Synchroniser la connexion de ", ["provider"], " avec les machines liées"],
-  "5be14c08b04fdf50": "Copies sur d'autres machines",
-  "36fcf318490b1769": "Supprimez la connexion copiée de ce fournisseur de vos machines liées.",
-  "25ca4e4d477b4957": "Supprimer des autres machines",
-  "e3b051e15406ab80": "Helpers on this machine",
-  "3d9b5fa6de57465d": "helpers subagents delegated tasks placement other machine linked only when asked",
-  "10e7ffd34fe88e7c": "helpers subagents delegated limit maximum concurrent queue wait",
-  "9132026329ae25da": "Queued",
-  "3463b74d903987e8": [
-    ["label"],
-    " · ",
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " exécution en attente"],
-        "other": [["count"], " exécutions en attente"]
-      }
-    ]
-  ],
-  "9de56438b790ea40": "Paramètres du fournisseur",
-  "5b8d2243b04e2763": "Synchroniser la connexion",
-  "8a793773f92e8014": [
-    [
-      "count",
-      "plural",
-      {
-        "one": ["Non configuré sur ", ["count"], " machine"],
-        "other": ["Non configuré sur ", ["count"], " machines"]
-      }
-    ]
-  ]
+  "f105ebba00bd4f07": "Impossible de démarrer un guide de revue"
 }

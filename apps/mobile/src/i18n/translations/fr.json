@@ -3344,7 +3344,7 @@
     ]
   ],
   "f5655e9e3559a718": "En cours",
-  "5fd3e9d8430ef53c": "Queued",
+  "5fd3e9d8430ef53c": "En file d’attente",
   "8f87dd57633cf866": "Approbation requise",
   "775c4a4f12684201": "Attend votre réponse",
   "0a85b907cb9dc873": "Terminé",
@@ -10786,7 +10786,7 @@
   "4346b13b879dddc4": "T3 Code répond lentement. Il démarre dès que la charge baisse.",
   "58b0fc94f12291c9": "L'espace disque est presque plein. Il démarre dès que de l'espace se libère.",
   "73c37ee5171d2989": ["Disk: ", ["reading"], " free. It starts when space frees up."],
-  "7780d276b7778d92": "This machine runs as many helpers as you allow. It starts when one finishes.",
+  "7780d276b7778d92": "Cette machine exécute autant d’assistants que vous l’autorisez. Un nouveau démarre quand l’un d’eux se termine.",
   "977cfc4547402d7d": "En attente : cette machine est occupée",
   "2eeb2777b4b59949": "Démarrer quand même",
   "07738a0c196148f6": ["Start now anyway. ", ["cause"]],
@@ -11710,7 +11710,7 @@
   "6e1d559a3856612e": "Réponse",
   "9c1bd163f5d267d7": "Demande",
   "a7c7e020c4e22e3b": "Configuration",
-  "9132026329ae25da": "Queued",
+  "9132026329ae25da": "En file d’attente",
   "a64bf8a49e0b84ca": "En cours",
   "9842880493c5d4b3": "En attente",
   "f2c2d92538d121a6": "Échec",
@@ -12973,5 +12973,5 @@
   "85e05be6a9ae3c23": "Zen",
   "9ef3a733ac26bb62": "Appels d’outils dans la discussion",
   "8d545d54c0a9e950": "Masque les commandes, modifications et recherches lancées par les agents. Masquer les réussis garde les échecs. Zen n’affiche que les réponses finales. Les approbations, questions et erreurs s’affichent toujours.",
-  "a4640fe53c8fb5c5": "Slow to answer. It may still be waking up; try again in a moment."
+  "a4640fe53c8fb5c5": "Lente à répondre. Elle est peut-être encore en train de démarrer ; réessayez dans un instant."
 }

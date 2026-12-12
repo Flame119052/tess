@@ -2871,6 +2871,7 @@
     ]
   ],
   "f5655e9e3559a718": "工作中",
+  "5fd3e9d8430ef53c": "Queued",
   "8f87dd57633cf866": "待批准",
   "775c4a4f12684201": "需要你的输入",
   "0a85b907cb9dc873": "完成",
@@ -5214,6 +5215,7 @@
     ["providers"],
     "。"
   ],
+  "31b64d7c9c779760": "未报告任何帐户。",
   "b8b564f4038a8c82": [["days"], " 天 ", ["hours"], " 小时"],
   "f721d8b0131c9d36": [["label"], " · 剩余 ", ["count"], " 个 · ", ["expires"], " 后过期"],
   "14ee7ef93475b6cf": [["label"], " · 剩余 ", ["count"], " 次"],
@@ -9197,6 +9199,7 @@
   "be258efc83b0ebfe": "Tess is slow to respond. It starts when the load drops.",
   "58b0fc94f12291c9": "Disk space is running low. It starts when space frees up.",
   "73c37ee5171d2989": ["Disk: ", ["reading"], " free. It starts when space frees up."],
+  "7780d276b7778d92": "This machine runs as many helpers as you allow. It starts when one finishes.",
   "977cfc4547402d7d": "Queued: this machine is busy",
   "07738a0c196148f6": ["Start now anyway. ", ["cause"]],
   "2eeb2777b4b59949": "Start now anyway",
@@ -15038,8 +15041,11 @@
   "732f68fd72e6c3ad": "连接一个环境，查看其设置和访问权限。",
   "e07af20313f28479": "此应用",
   "26562aa6a47c090c": "环境显示方式",
+  "2cc35a70a26c0dee": "Home",
+  "8036e1a6d863435c": "All routes",
   "32ba54fde0d97929": "地图",
   "b11c890761d84354": "列表",
+  "539b6350b2417a75": "Home machines",
   "493685e264877b13": "权限所属环境",
   "5b2287f7b10cfa2f": "离线",
   "03f150efa96ec728": "切换到 Windows",
@@ -15063,6 +15069,8 @@
   "2a0148ea9068a814": "HTTPS 端口",
   "7f4f2ba57d3d1c76": "请输入 1 到 65535 之间的端口。",
   "82af9c66caf2f40c": "HTTPS 端点",
+  "a4c28e7dce1cb898": "Choose the machines you work from to see them in one row, linked to each other, with your workers below.",
+  "174b6de3b9a9873d": "Choose home machines…",
   "3f48a92617b7e6ce": "已置顶",
   "f505b62311ba6476": "其他环境",
   "7925ae502ce5cf55": "值",
@@ -15357,6 +15365,263 @@
   "191fa21f1cfda1ef": "主机拒绝了此设备的登录。请通过“添加线路”重新配对此地址。",
   "219bc3612d646a01": "移除线路",
   "e2095f820dbc3072": ["通过 ", ["route"]],
+  "ac318723f7326f67": "Linked both ways with",
+  "181612f458abc0bf": "Links to",
+  "f6cdc2e60a9a77b7": "Linked from",
+  "44b33cecd5a5cf7b": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["and ", 0, " more"],
+        "other": ["and ", 0, " more"]
+      }
+    ]
+  ],
+  "1540a3e0bce4f79a": "Unreachable from this device",
+  "2972f2817ea47c52": "正在连接…",
+  "ccff83568af63351": "Connect",
+  "9bc7ef59155a7ae4": "Add…",
+  "49fbf8ba7db41503": ["App: ", ["status"]],
+  "a261c7d0ec9fba84": ["Agents: ", ["links"]],
+  "c3e77b8d24f24f41": "App",
+  "c5b68c212e076670": "Agents",
+  "b45a8f2424c1c7c1": ["This device could not reach ", ["label"], " at its linked addresses."],
+  "b57049738a9f227c": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [0, " more worker"],
+        "other": [0, " more workers"]
+      }
+    ]
+  ],
+  "f4f68c28f94c5b6f": [["usable"], " reachable by agents"],
+  "5a42afbd6757501c": "Workers",
+  "b4bcccd727949cd2": [
+    [
+      "homes",
+      "plural",
+      {
+        "one": [0, " home machine"],
+        "other": [0, " home machines"]
+      }
+    ],
+    ", ",
+    [
+      "workers",
+      "plural",
+      {
+        "=0": "no workers",
+        "one": [0, " worker"],
+        "other": [0, " workers"]
+      }
+    ]
+  ],
+  "42b15eb6da1f5352": "No links read yet",
+  "f8466b51a2b17d6d": "No links",
+  "bacc7c327f85d291": [["usable"], " of ", ["total"], " links usable by agents"],
+  "6e1713f2c6729b70": [["linked"], " of ", ["total"], " home pairs linked both ways"],
+  "fb2f047c93fbdd05": [
+    "Links held by ",
+    ["machines"],
+    " are not shown: this app cannot list them right now, so a missing line there is not proof of no link."
+  ],
+  "fa2853e5d0acea89": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [0, " home machine is not found in this app or in any link it can read."],
+        "other": [0, " home machines are not found in this app or in any link it can read."]
+      }
+    ]
+  ],
+  "6cb0a7a329680be4": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [0, " link between home machines is missing."],
+        "other": [0, " links between home machines are missing."]
+      }
+    ]
+  ],
+  "80eea8bf570080ab": "Review",
+  "8eaca83676c25e41": "Linked both ways",
+  "6b59efdf032d5b9c": "Heavier: more access",
+  "a9f1eb30b5560aae": "Slow to answer",
+  "c8b93eff52f2cff2": "Failing or expired",
+  "515e51144f464bb3": "无响应",
+  "68e242fbb4e1a37a": "关联到",
+  "20b87e7f49f66711": "Details",
+  "59b78827eb2e4c11": "No link. Workers only receive links.",
+  "f708fe396c32b6ba": "No link.",
+  "13874d6edd9e7ab1": ["Unknown: this app cannot list the links ", ["label"], " holds."],
+  "b95c11bcd54bf70c": "Renew…",
+  "e556b1baf47d9e1e": "Link…",
+  "b8b32fd9cc83a32d": "Make it a worker",
+  "fc2bf0fbd7998d25": "Make it a home machine",
+  "e38558c488dc1871": "Workers only receive links. Only home machines start agent links and send provider sign-ins.",
+  "c4992ee167924f0b": "Chosen as a home machine, but this app has no entry for it and no link it can read names it.",
+  "fff6204c94ef6fb2": "This app's connection works. The saved routes are listed below.",
+  "ae0e32105d3967ae": [
+    "Connect pairs this app with ",
+    ["label"],
+    " through ",
+    ["via"],
+    "'s full-access link, after checking it answers as that machine. Nothing changes on the link itself."
+  ],
+  "b750ce51b835175c": [
+    "No full-access link that answers can pair this app with ",
+    ["label"],
+    ". Add it with a pairing code from that machine: Settings → Sharing & access → Authorized clients → Create link."
+  ],
+  "4df84de1254eee35": [
+    "This device could not reach ",
+    ["label"],
+    " at its linked addresses. Add it with a pairing code at an address this device can reach."
+  ],
+  "59e790e6c67bf7f9": [
+    "This app cannot list the links ",
+    ["label"],
+    " holds right now, so lines from it may be missing."
+  ],
+  "edf844a23a544c8a": [["from"], "'s link to ", ["to"], " has expired."],
+  "11d36b81d9ee0144": [["from"], " does not link to ", ["to"], "."],
+  "fe3ce02a4869218c": "Home map",
+  "66c633cec36bb2bf": "Selected on the home map",
+  "911f3d6653a796d4": "Every worker, in the order the map places them. Select one for its links and controls.",
+  "b3f75956c0383b83": "已过期",
+  "64cb46f72002c126": "出错",
+  "b76bd86598f18228": "可访问",
+  "2786de6f143eba15": [
+    [
+      "days",
+      "plural",
+      {
+        "other": [["days"], " 天后过期"]
+      }
+    ]
+  ],
+  "92d18d0e6303d40b": ["Connected · ", ["route"]],
+  "5d0ba2a0ed888e1c": "Sign-in refused on every route",
+  "959a8f9941ef5e8b": "Switched off in this app",
+  "51f4e522e4360a9f": "Needs an update to connect",
+  "3faeab8d01ba341c": "Not added to this app",
+  "7e42ba5a68cca2de": "Not found",
+  "88b828ed9946bc9a": [
+    [
+      "count",
+      "plural",
+      {
+        "=0": "No links in",
+        "one": [0, " link in"],
+        "other": [0, " links in"]
+      }
+    ]
+  ],
+  "d8eb16873a27c838": [["out"], " out · ", ["in"], " in"],
+  "2c65616bc51cfc28": "Linking off there",
+  "cbc14e9d7857bca9": "Loading its own links…",
+  "2bad44a77b0c77ad": "Its own links could not load",
+  "c5e2c87416a3bcad": "Its own links unknown",
+  "889a91816cf80e0c": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [0, " more route on standby"],
+        "other": [0, " more routes on standby"]
+      }
+    ]
+  ],
+  "46db0dabb1663eab": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [0, " route refused sign-in"],
+        "other": [0, " routes refused sign-in"]
+      }
+    ]
+  ],
+  "46db8ac602ac9df4": "Home machine",
+  "75077a76ff46ac25": "Worker",
+  "69d18e18f41915dc": ["Connect this app to ", ["from"], " to link from it."],
+  "6c0af040b1ed0841": [
+    "Turn on Linked environments in ",
+    ["from"],
+    "'s Labs settings to link from it."
+  ],
+  "812f76ed6bca72b2": [
+    "This app's session on ",
+    ["from"],
+    " may not manage access, so it cannot link from there."
+  ],
+  "e4205013d25c19c1": ["Add ", ["from"], " to this app to link from it."],
+  "9d05421baf6e6d4b": "本地",
+  "af62f47adc48f93d": "公网",
+  "fce3f6e470201cf9": "This app's server",
+  "ecb3cb6877ce50d5": "Home enrollment",
+  "51527c1c27fd8bc9": "this app",
+  "80fd4f90f72c2b35": "update home list",
+  "b701ec0fa50de074": "home list already saved",
+  "4381d39ef4f6ec22": ["Send provider sign-ins from ", ["host"], " to ", ["target"]],
+  "30cc3c9501cd4ea5": ["Stop sending provider sign-ins from ", ["host"], " to ", ["target"]],
+  "8ac778925725d0b7": ["start sending sign-ins to ", ["targets"]],
+  "8e2f582475c73205": ["stop sending sign-ins to ", ["targets"]],
+  "99d738908775f68d": ["receive sign-ins from ", ["hosts"]],
+  "96f92398f077a95b": "Not found in this app or its links",
+  "6ee680ce140df035": "仅通过关联得知",
+  "5e9c9161d231f145": ["Move ", ["label"], " left in the home row"],
+  "1db9785dfa84ff19": ["Move ", ["label"], " right in the home row"],
+  "58e2a23154ee1062": [["label"], " is a home machine"],
+  "d86fe310832a6827": ["Don’t sync sign-ins to ", ["label"]],
+  "5a342fa0fc09b7b2": ["Link changes for ", ["label"]],
+  "3bb4686a5bea27bb": "Can't save on this app's server here",
+  "8c912ca34212a192": ["Couldn't read links from ", ["label"], ", so nothing will change there"],
+  "dac97bc8ff187df4": ["Updated ", ["label"]],
+  "ba7fb461ce759c47": ["Couldn't update ", ["label"]],
+  "c7a145c1bfd6cc61": "Save home machines",
+  "63ee7b43e24cf8c4": ["Can't update ", ["label"], ": this app has no saved connection to it"],
+  "651dfab00df16979": ["Can't update ", ["label"], " yet: it isn't connected"],
+  "1ace9cdba3d40fd7": ["Can't update ", ["label"], ": this connection can't change its settings"],
+  "05d7f78bdf33723f": ["Can't update ", ["label"], " yet: its current settings couldn't be read"],
+  "b75e40407ae41ae8": "this connection can't change them",
+  "472711ccabe6a7e4": [["host"], " is not a saved machine here"],
+  "9081ff809103ab53": [["host"], " is not enrolled and readable yet"],
+  "0c2d40e6bf4e3ba0": [["target"], " is not enrolled and readable yet"],
+  "f4cd47c96f20dfd8": [
+    "Won't start sending sign-ins from ",
+    ["host"],
+    " to ",
+    ["target"],
+    ": ",
+    ["reason"]
+  ],
+  "286893d322e9febd": [
+    "Won't stop sending sign-ins from ",
+    ["host"],
+    " to ",
+    ["target"],
+    ": ",
+    ["reason"]
+  ],
+  "54ac4c58ca75680b": "Home machines",
+  "8246a1c78db8784d": "Home machines are the ones you work from. Only they start agent links and send provider sign-ins, and only over links where you turn that on. Every other machine is a worker that only receives links. Choosing changes no existing link, sign-in or access until you save.",
+  "deb1c9e2299b5551": "Add an environment first. Machines this app saves or links to are listed here.",
+  "68a3c2da144bc26c": "Also send provider sign-ins to these machines",
+  "1792add87399e547": "Separate consent from choosing home machines. Only a home machine sends, only over a full-access link, and only to a machine you do not mark Don’t sync. Workers never send. In home mode, a machine sign-ins are not already sent to stays off until you turn its Don’t sync off.",
+  "732f4cf6771c14fa": "sign-ins on now",
+  "7e16bd6e2e0793f3": "off now",
+  "9bbfd6082e5277cc": "Don’t sync",
+  "f5336bad8b65ee6a": "What saving will change",
+  "344f5b01f1971c1f": "Saving updates each named machine’s own settings with this same home list. It creates no new links and grants no new access.",
+  "0ff28e8848efa4cf": "Nothing will change.",
+  "be7bccced27fd4e2": "Some machines weren’t updated. Fix the problem and save again to retry.",
+  "5157aa113fd206b5": "Clear home machines",
   "b6c07ff58fac32f9": "此浏览器",
   "8d7e603e04935522": "按住 Shift 点击或拖动可选择多台",
   "fd4641ee78daf931": "在地图上查找机器",
@@ -15478,24 +15743,9 @@
     "：",
     ["back"]
   ],
-  "af62f47adc48f93d": "公网",
   "49176210c2822002": "已关闭",
   "0fe287ef0e9482b7": "需要更新",
-  "b3f75956c0383b83": "已过期",
-  "515e51144f464bb3": "无响应",
-  "64cb46f72002c126": "出错",
-  "b76bd86598f18228": "可访问",
-  "2786de6f143eba15": [
-    [
-      "days",
-      "plural",
-      {
-        "other": [["days"], " 天后过期"]
-      }
-    ]
-  ],
   "61f6d6b3d5470ca7": "关闭",
-  "2972f2817ea47c52": "正在连接…",
   "54749e4dbf685fcb": "正在重新连接…",
   "f72516a40690ca9b": "正在加载关联…",
   "d3f32dede5097df3": "无法加载关联",
@@ -15591,7 +15841,6 @@
       }
     ]
   ],
-  "6ee680ce140df035": "仅通过关联得知",
   "f9e672cf5df2d078": "未连接，因此不显示它的关联。",
   "a5a81207a4c4b080": [
     [
@@ -15603,7 +15852,6 @@
       }
     ]
   ],
-  "68e242fbb4e1a37a": "关联到",
   "dcc6b032569c1cb0": "反向关联…",
   "27f71c8c19d5b9e2": "正在移除…",
   "fe2704928c9f0189": "移除",
@@ -15618,6 +15866,7 @@
   "33eebd6e0005965c": ["无法加载 ", ["label"], " 的关联：", ["error"]],
   "e0817800dcff657b": "正在加载已关联的环境…",
   "795a90347cecb382": "已过期。请使用新的配对码重新关联。",
+  "a4640fe53c8fb5c5": "Slow to answer. It may still be waking up; try again in a moment.",
   "5b60debdda719afc": "暂时没有响应。",
   "8814083b2c0276ea": [
     [
@@ -16004,6 +16253,7 @@
   "80bbda74ee500b82": "机器",
   "613383a88d730855": "关联多个环境",
   "5b94e4df777b5267": ["从 ", ["source"], " 链接多台机器"],
+  "10e0071dee9fc143": "Only home machines start agent links.",
   "7a06c344a44a1337": "取消全选",
   "9dd213c5175c8eca": "全选",
   "9a39c49efb0558f8": ["无法检查哪些机器已关联，因此暂时无法选择：", ["error"]],
@@ -16075,6 +16325,11 @@
   "0b6c86f601844b68": "没有已关联的环境",
   "1182325437a0fd2b": "关联另一台运行 Tess 的机器（例如 VPS），让这里的智能体能够在那台机器上启动和操作会话。",
   "afd561149aa29e82": [" · 通过 ", ["label"], " 自动链接"],
+  "d7f0c33e9e3c1c86": ["将提供商登录发送到 ", ["label"]],
+  "b361e7e083707c0d": "将提供商登录发送到这里",
+  "12fcb424692af6f5": "关闭后，此设备仍可安装提供商。登录信息不会发送。",
+  "66d80d66c63dd4a4": "Only home machines send provider sign-ins. This machine can still install providers.",
+  "38b53c0ae1d0726a": "This machine is no longer a home machine. Turning sign-in sending off still works.",
   "193ef0f7d070bed2": [["via"], " 无法从 ", ["target"], " 获取配对码"],
   "bd3cdefd7c725f7f": "请改为输入它的地址和从它获取的配对码。",
   "0e731b3862330fb5": "无法关联环境",
@@ -16120,9 +16375,12 @@
   "cba32673d613be50": "关闭",
   "7cbf6648fc51999c": "自动均衡负载",
   "0437f14dc850d81d": [["environment"], " 的负载偏好"],
+  "99c9cf02d95f25c6": "偏好设置适用于共享项目中的新会话和在此启动的智能体。仅通过关联接入的机器也可以执行智能体任务。选择“仅手动”可将机器排除在自动选择范围之外。",
   "a49a651079f9664d": "共享项目的新会话会根据各机器的偏好权重，在空闲 CPU 和内存最多的机器上启动。",
   "a5c510be6394cee8": "All threads",
   "15321a8c1731a4b4": "Only work an agent started",
+  "90674c5ba6ef45a8": "Whenever it has room",
+  "8325460d9904362d": "Only when a task names it",
   "c0a89b2c5f508fc0": "When it is struggling",
   "e006ec16b44c30b6": "As soon as it is busy",
   "6ad40238f898dc1a": "When this machine runs short of memory, disk space, or processing power, new work waits in a queue instead of making it unresponsive. Running turns keep going, and queued work starts by itself, oldest first, once the load drops. Each queued item has a Start now anyway button. Swap, event-loop stalls and disk I/O always count unless this is off.",
@@ -16144,6 +16402,10 @@
   "abb842a83a7ab3c5": "Disk free threshold in GiB",
   "6d3356dd4a159acf": "GiB free",
   "e37249d1a8040019": "Wait when disk space is low",
+  "617d782e9ca2889c": "When a subagent or delegated task names no machine, Tess starts it on a linked machine that has the provider signed in, quota left, and room. Choose \"Only when a task names it\" for the machine you work at.",
+  "845ff0a4e0b1cb6b": "Helpers here",
+  "aeeca79c23a2ab6d": "Subagents and delegated tasks that may run here at once. More wait in the queue and start as others finish. 0 means no limit.",
+  "f28ed3aac6281622": "Most helpers at once",
   "eee9cceb562f819c": "无法更改此设置。",
   "2c72b6c96170cafe": "在本机上运行智能体。关闭后，Tess 将仅使用远程环境。",
   "6dae9abc78e31699": "已关闭。智能体仅在远程环境中运行。",
@@ -16598,6 +16860,8 @@
   "965f8441ae89f0ab": ["已复制 ", ["provider"], " 更新命令"],
   "f8629709823c09c4": "准备好更新时，在终端中运行此命令。",
   "1dab73615bc88ab3": ["无法复制 ", ["provider"], " 更新命令"],
+  "ff7afc361cca444d": ["登录上次从 ", ["machine"], " 同步。"],
+  "ca8d27c23c244873": "仅与在“已关联环境”中启用的设备共享此登录信息。关闭即可停止同步。",
   "d756b352c0ab8b98": "不兼容",
   "cefb1c0307768675": "不支持",
   "bd07ccc79ad985fc": "有限支持",
@@ -16614,6 +16878,11 @@
   "502e1de56ce98af5": "实例标签",
   "9cd256a649ccf009": "用量访问",
   "8b47a54db7cec7b7": [["provider"], " 的用量访问"],
+  "6fcc2ce9c9fc066c": "与我的其他机器同步",
+  "9a2a217f0c7be423": ["将 ", ["provider"], " 登录同步到链接的机器"],
+  "5be14c08b04fdf50": "其他机器上的副本",
+  "36fcf318490b1769": "从您的链接机器中删除此提供商已复制的登录。",
+  "25ca4e4d477b4957": "从其他机器删除",
   "35ec87449559ba42": "设置",
   "245c4473a9c5c88f": "模型",
   "e141c49816ed7a1f": "已为此项目覆盖",
@@ -17149,6 +17418,79 @@
   ],
   "e3f32bcf2e8f7f4e": "按操作统计的逻辑字节数",
   "d569919e62b36eb2": "原生统计显示正在读写的进程。应用层统计标记已知的 Tess 操作，帮助你找出进程占用骤增与哪些数据保存和日志写入操作有关。",
+  "268b4fd0dd3f2125": "This sandbox can't be created here because this browser can't generate a secure request id. Open Tess over HTTPS or localhost and try again.",
+  "e1835516456cec7f": ["Created sandbox ", ["name"]],
+  "e161b7152864492f": ["Created through ", ["provider"], ". It is not connected to Tess."],
+  "4563aee5f2ccc71c": "Could not confirm the sandbox was created",
+  "e0714cf5ceac0a0c": "We couldn't confirm it was created. Try again: the same request is reused, so no duplicate is created if the first attempt went through.",
+  "9b93487f59e33bf5": ["Removed sandbox ", ["name"]],
+  "27a9f94aa03e7d1d": ["The sandbox was removed from your ", ["provider"], " account."],
+  "ae875e22f1d3f062": "Could not confirm the sandbox was removed",
+  "16c8b3aa436aff28": "We couldn't confirm it was removed. If it's still listed, try again.",
+  "5b132854834064d3": "Sandboxes",
+  "9c691d87cb2c8b46": "Cloud sandboxes",
+  "1f5c65362aa7f960": "No primary environment is available on this device.",
+  "6c491fc39d182225": [
+    "Cloud sandboxes through ",
+    ["provider"],
+    " on this machine. Nothing is loaded until you open this section."
+  ],
+  "dcf2cc19288227d6": "No primary environment",
+  "386c2b4abcfea62d": "Sandboxes are managed on this machine's primary environment, which is not available right now.",
+  "c5521296f423d4c2": ["This machine's ", ["provider"], " account"],
+  "e724a2ac3132ebe4": "Sandboxes on the primary environment. Creating one does not connect it to Tess.",
+  "1444c1110ac1412d": "This list repeats a sandbox",
+  "96644d5347e58c75": "Removal is off until a fresh list shows each sandbox once.",
+  "a1ab6178d9e02a79": "Could not load sandboxes",
+  "a9878cef2732372c": "Loading sandboxes…",
+  "36f0c55356c9bb2c": "No sandboxes",
+  "e433c6a579414fb3": ["There are no sandboxes on this ", ["provider"], " account."],
+  "ab33356c8b1c56de": [
+    ["state"],
+    " · ",
+    ["provider"],
+    " · Account ",
+    ["accountId"],
+    " · ",
+    ["boxId"]
+  ],
+  "795f6b613f378165": "移除",
+  "6a50ebc1213b56c8": "Sandbox name",
+  "8c7782e604ded9f8": "I understand creating this sandbox may incur cost",
+  "9754a05005797367": "Create sandbox",
+  "3d82e47755a19e14": ["Remove ", ["name"], "?"],
+  "05d5b8e186165368": "Remove sandbox?",
+  "ff6142236d6b01da": [
+    "This permanently deletes ",
+    ["name"],
+    " from your ",
+    ["provider"],
+    " account. All its files and data will be lost. No Tess connection is removed."
+  ],
+  "3d65e5f9852a76ef": ["Type ", ["name"], " to confirm"],
+  "7756ac188feba3c1": "Type the sandbox name to confirm",
+  "af1abb8d2a4ec326": "Remove permanently",
+  "921e608e5fef7ef6": "错误",
+  "605ed96ad765e74e": "Show sandboxes",
+  "23a98d3f9b9adcd8": "Hide sandboxes",
+  "40d89cca524849fa": "Create a sandbox",
+  "c1e955de96831cf0": "The list could not be trusted for removal.",
+  "8fcd9cf23d2c00aa": "Listing failed.",
+  "456067b8efc83eb5": "Unknown state. Refresh to check again; removal is unavailable.",
+  "b560e471d8534d46": [
+    "Create a cloud sandbox through ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " on this machine. It may incur cost, and it is not connected to Tess."
+  ],
+  "882c36f1972999bc": "Sandbox name",
+  "057dda76737185f4": "Use 1 to 64 characters, starting with a letter or number, then letters, numbers, spaces, dots, hyphens or underscores.",
+  "12e594dba901825b": "I understand creating this sandbox may incur cost.",
+  "509cfed476ae41ab": "Your connection doesn't have permission to create sandboxes here.",
+  "c7dac84ac28e6935": "Remove this sandbox?",
+  "1e6c774705ab6378": "Type the sandbox name to confirm",
   "7df42b68a7c35187": ["正在重新连接：", ["error"]],
   "03c0131f9b8891fe": ["连接失败：", ["error"]],
   "217b8df0fc8e3f8c": "复制 MCP URL 时剪贴板 API 不可用。",
@@ -18909,7 +19251,6 @@
   "9db30902441e85e6": "我审查的",
   "c854729e8601fdde": "Judge",
   "dc2a6d999d0f1c18": "云",
-  "9d05421baf6e6d4b": "本地",
   "55eb56e09f6312b3": "Background models",
   "4ef352c3ef1ee133": "This background job is paused.",
   "f5edece3b1022153": "The local model server is not answering, so this job will not run.",
@@ -18947,7 +19288,6 @@
   "9e80ea752c47ada6": "Wrong",
   "8d6fe73fd5a35d6e": "Aliases",
   "c82d63fb2245c183": "No aliases yet.",
-  "795f6b613f378165": "移除",
   "96a3fe099564149a": "Add an alias",
   "d6eed2adb47f4174": "A phrase you use, and who or what Tess should take it to mean.",
   "13edf6366d846727": "When I say",
@@ -19452,7 +19792,6 @@
   "93bcc448d9f131d0": "侧边栏控件",
   "5351d8c32e601f49": "侧边栏选中项",
   "4206a8260db40259": "终端背景",
-  "921e608e5fef7ef6": "错误",
   "f9dacebb4b0c056b": ["“", ["label"], "”没有浅色调色板。创建同名主题即可添加。"],
   "e2963dc9e5aa5b5d": ["“", ["label"], "”没有深色调色板。创建同名主题即可添加。"],
   "e34c0cf9c4be0faf": ["“", ["label"], "”已有浅色调色板。"],
@@ -20160,6 +20499,9 @@
   "e782eebe65c6b644": "load guard cpu load average per core threshold queue wait",
   "d9691328d43afe16": "Disk space threshold for queueing",
   "8ec366f326aa497d": "load guard disk free space gib threshold queue wait",
+  "e3b051e15406ab80": "Helpers on this machine",
+  "3d9b5fa6de57465d": "helpers subagents delegated tasks placement other machine linked only when asked",
+  "10e7ffd34fe88e7c": "helpers subagents delegated limit maximum concurrent queue wait",
   "97da9f198299a802": "平衡 性能 省电 高级 git 获取 提供方 健康 刷新 主机 电源 监控 空闲 策略",
   "2daed4667c7dad3b": "默认 工作区 模式 草稿 本地 工作树",
   "bc2c491bd598d957": "子模块",
@@ -20400,6 +20742,7 @@
   ],
   "5b43574dce682f85": "发生错误",
   "f923e3ed6cf7fd31": "稍后处理",
+  "9132026329ae25da": "Queued",
   "9440a93941cd8f94": "正在设置",
   "9d97a7f9e1151ede": "目标",
   "a64bf8a49e0b84ca": "工作中",
@@ -20946,6 +21289,30 @@
   "a8a79aa2f38c0d46": "分段",
   "6bbf019322d4310a": "上限 $0",
   "809a44f7d19a7a67": "管理用量",
+  "3463b74d903987e8": [
+    ["label"],
+    " · ",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " 次运行排队中"],
+        "other": [["count"], " 次运行排队中"]
+      }
+    ]
+  ],
+  "9de56438b790ea40": "提供商设置",
+  "5b8d2243b04e2763": "同步登录",
+  "8a793773f92e8014": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["在 ", ["count"], " 台机器"],
+        "other": ["在 ", ["count"], " 台机器"]
+      }
+    ]
+  ],
   "8df7cab528d61531": "已用",
   "a00e74aaa421c524": "剩余",
   "13dbd2758ed966d5": [
@@ -21773,55 +22140,5 @@
   "8a7fde7c3ead39fc": "审查导览已就绪",
   "6d7f7e9d1c304fbf": "审查导览生成失败",
   "3c0251c48f1b09b1": "打开导览",
-  "f105ebba00bd4f07": "无法开始生成审查导览",
-  "5fd3e9d8430ef53c": "Queued",
-  "31b64d7c9c779760": "未报告任何帐户。",
-  "7780d276b7778d92": "This machine runs as many helpers as you allow. It starts when one finishes.",
-  "a9f1eb30b5560aae": "Slow to answer",
-  "a4640fe53c8fb5c5": "Slow to answer. It may still be waking up; try again in a moment.",
-  "d7f0c33e9e3c1c86": ["将提供商登录发送到 ", ["label"]],
-  "b361e7e083707c0d": "将提供商登录发送到这里",
-  "12fcb424692af6f5": "关闭后，此设备仍可安装提供商。登录信息不会发送。",
-  "99c9cf02d95f25c6": "偏好设置适用于共享项目中的新会话和在此启动的智能体。仅通过关联接入的机器也可以执行智能体任务。选择“仅手动”可将机器排除在自动选择范围之外。",
-  "90674c5ba6ef45a8": "Whenever it has room",
-  "8325460d9904362d": "Only when a task names it",
-  "617d782e9ca2889c": "When a subagent or delegated task names no machine, Tess starts it on a linked machine that has the provider signed in, quota left, and room. Choose \"Only when a task names it\" for the machine you work at.",
-  "845ff0a4e0b1cb6b": "Helpers here",
-  "aeeca79c23a2ab6d": "Subagents and delegated tasks that may run here at once. More wait in the queue and start as others finish. 0 means no limit.",
-  "f28ed3aac6281622": "Most helpers at once",
-  "ff7afc361cca444d": ["登录上次从 ", ["machine"], " 同步。"],
-  "ca8d27c23c244873": "仅与在“已关联环境”中启用的设备共享此登录信息。关闭即可停止同步。",
-  "6fcc2ce9c9fc066c": "与我的其他机器同步",
-  "9a2a217f0c7be423": ["将 ", ["provider"], " 登录同步到链接的机器"],
-  "5be14c08b04fdf50": "其他机器上的副本",
-  "36fcf318490b1769": "从您的链接机器中删除此提供商已复制的登录。",
-  "25ca4e4d477b4957": "从其他机器删除",
-  "e3b051e15406ab80": "Helpers on this machine",
-  "3d9b5fa6de57465d": "helpers subagents delegated tasks placement other machine linked only when asked",
-  "10e7ffd34fe88e7c": "helpers subagents delegated limit maximum concurrent queue wait",
-  "9132026329ae25da": "Queued",
-  "3463b74d903987e8": [
-    ["label"],
-    " · ",
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " 次运行排队中"],
-        "other": [["count"], " 次运行排队中"]
-      }
-    ]
-  ],
-  "9de56438b790ea40": "提供商设置",
-  "5b8d2243b04e2763": "同步登录",
-  "8a793773f92e8014": [
-    [
-      "count",
-      "plural",
-      {
-        "one": ["在 ", ["count"], " 台机器"],
-        "other": ["在 ", ["count"], " 台机器"]
-      }
-    ]
-  ]
+  "f105ebba00bd4f07": "无法开始生成审查导览"
 }

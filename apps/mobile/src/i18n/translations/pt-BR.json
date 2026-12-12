@@ -3333,7 +3333,7 @@
     ]
   ],
   "f5655e9e3559a718": "Trabalhando",
-  "5fd3e9d8430ef53c": "Queued",
+  "5fd3e9d8430ef53c": "Na fila",
   "8f87dd57633cf866": "Precisa de aprovação",
   "775c4a4f12684201": "Precisa da sua resposta",
   "0a85b907cb9dc873": "Concluído",
@@ -10749,7 +10749,7 @@
   "4346b13b879dddc4": "O T3 Code está demorando para responder. Começa quando a carga cair.",
   "58b0fc94f12291c9": "O espaço em disco está acabando. Começa quando houver espaço livre.",
   "73c37ee5171d2989": ["Disk: ", ["reading"], " free. It starts when space frees up."],
-  "7780d276b7778d92": "This machine runs as many helpers as you allow. It starts when one finishes.",
+  "7780d276b7778d92": "Esta máquina executa tantos ajudantes quanto você permitir. Outro começa quando um termina.",
   "977cfc4547402d7d": "Na fila: esta máquina está ocupada",
   "2eeb2777b4b59949": "Iniciar agora mesmo assim",
   "07738a0c196148f6": ["Start now anyway. ", ["cause"]],
@@ -11679,7 +11679,7 @@
   "6e1d559a3856612e": "Resposta",
   "9c1bd163f5d267d7": "Pedido",
   "a7c7e020c4e22e3b": "Configurando",
-  "9132026329ae25da": "Queued",
+  "9132026329ae25da": "Na fila",
   "a64bf8a49e0b84ca": "Trabalhando",
   "9842880493c5d4b3": "Aguardando",
   "f2c2d92538d121a6": "Falhou",
@@ -12942,5 +12942,5 @@
   "85e05be6a9ae3c23": "Zen",
   "9ef3a733ac26bb62": "Chamadas de ferramentas no chat",
   "8d545d54c0a9e950": "Oculta os comandos, edições e pesquisas que os agentes executam. \"Ocultar bem-sucedidas\" mantém as falhas. Zen mostra só as respostas finais. Aprovações, perguntas e erros sempre aparecem.",
-  "a4640fe53c8fb5c5": "Slow to answer. It may still be waking up; try again in a moment."
+  "a4640fe53c8fb5c5": "Lenta para responder. Ela ainda pode estar iniciando; tente de novo em um instante."
 }
