@@ -17,6 +17,7 @@ import { devinUsageReader } from "./devinUsageScan.ts";
 import { devinQuotaWindows } from "./devinUsageLimits.ts";
 import {
   decodeDevinNativeCatalog,
+  type DevinModelCatalogState,
   emptyDevinModelCatalogState,
   makeDevinModelCatalogStore,
   normalizeDevinLiveConfiguration,
@@ -71,6 +72,78 @@ const liveConfiguration = (ids: ReadonlyArray<string>) =>
       options: ids.map((value) => ({ value, name: value })),
     },
   ] satisfies ReadonlyArray<EffectAcpSchema.SessionConfigOption>);
+
+const sweFixtureNames: Readonly<Record<string, string>> = {
+  "swe-2-1": "SWE-2.1",
+  "swe-2-1-medium": "SWE-2.1 Medium",
+  "swe-2-high": "SWE-2 High",
+  "swe-2-1-priority": "SWE-2.1 Priority",
+  "swe-2-medium-priority": "SWE-2 Medium Priority",
+  "swe-2-flash-medium": "SWE-2 Flash Medium",
+  "swe-2-flash-max": "SWE-2 Flash Max",
+  "swe-2-flash-medium-priority": "SWE-2 Flash Medium Priority",
+};
+
+const sweLiveConfiguration = (input: {
+  readonly ids: ReadonlyArray<string>;
+  readonly currentModelId?: string;
+  readonly thoughtLevels?: ReadonlyArray<string>;
+  readonly speeds?: ReadonlyArray<string>;
+}) => {
+  const config: EffectAcpSchema.SessionConfigOption[] = [
+    {
+      id: "model",
+      name: "Model",
+      category: "model",
+      type: "select",
+      currentValue: input.currentModelId ?? input.ids[0] ?? "",
+      options: input.ids.map((value) => ({ value, name: sweFixtureNames[value] ?? value })),
+    },
+  ];
+  if (input.thoughtLevels !== undefined) {
+    config.push({
+      id: "thought_level",
+      name: "Thinking Level",
+      category: "thought_level",
+      type: "select",
+      currentValue: input.thoughtLevels[0] ?? "",
+      options: input.thoughtLevels.map((value) => ({
+        value,
+        name: value === "xhigh" ? "XHigh" : value.slice(0, 1).toUpperCase() + value.slice(1),
+      })),
+    });
+  }
+  if (input.speeds !== undefined) {
+    config.push({
+      id: "speed",
+      name: "Speed",
+      category: "speed",
+      type: "select",
+      currentValue: input.speeds[0] ?? "",
+      options: input.speeds.map((value) => ({
+        value,
+        name: value.slice(0, 1).toUpperCase() + value.slice(1),
+      })),
+    });
+  }
+  return normalizeDevinLiveConfiguration(config);
+};
+
+const providerWithCatalog = (instanceId: ProviderInstanceId, state: DevinModelCatalogState) =>
+  Effect.map(
+    buildInitialDevinProviderSnapshot({ ...DevinDriver.defaultConfig(), enabled: true }),
+    (base) =>
+      withDevinModelCatalog(
+        {
+          ...base,
+          instanceId,
+          driver: ProviderDriverKind.make("devin"),
+          displayName: "Devin",
+        },
+        state,
+        [],
+      ),
+  );
 
 const modeState = {
   currentModeId: "accept-edits",
@@ -305,6 +378,150 @@ describe("Devin driver", () => {
       assert.deepEqual(
         state.modelOptions["swe-2-1"]?.map((option) => option.id),
         ["thought_level", "speed"],
+      );
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("renders clear SWE names without changing transport IDs or live options", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const instanceId = ProviderInstanceId.make("devin-swe-names");
+      const input = {
+        cacheDir: yield* fs.makeTempDirectoryScoped(),
+        instanceId,
+        settings: DevinDriver.defaultConfig(),
+      };
+      const store = yield* makeDevinModelCatalogStore(input);
+      yield* store.learn(
+        sweLiveConfiguration({
+          ids: [
+            "swe-2-1-medium",
+            "swe-2-1-priority",
+            "swe-2-high",
+            "swe-2-medium-priority",
+            "swe-2-flash-medium",
+            "swe-2-flash-medium-priority",
+            "swe-2-flash-max",
+          ],
+          currentModelId: "swe-2-1-medium",
+          thoughtLevels: ["medium", "low", "high", "xhigh", "max"],
+          speeds: ["standard", "ultrafast"],
+        }),
+      );
+      const restarted = yield* makeDevinModelCatalogStore(input);
+      const provider = yield* providerWithCatalog(instanceId, yield* restarted.get);
+      assert.deepEqual(
+        provider.models.map((model) => [model.slug, model.name]),
+        [
+          ["swe-2-1-medium", "SWE-2.1"],
+          ["swe-2-1-priority", "SWE-2.1 Priority"],
+          ["swe-2-high", "SWE-2"],
+          ["swe-2-medium-priority", "SWE-2 Priority"],
+          ["swe-2-flash-medium", "SWE-2 Flash"],
+          ["swe-2-flash-medium-priority", "SWE-2 Flash Priority"],
+          ["swe-2-flash-max", "SWE-2 Flash Max"],
+        ],
+      );
+      const swe = provider.models.find((model) => model.slug === "swe-2-1-medium");
+      assert.deepEqual(
+        swe?.capabilities?.optionDescriptors?.flatMap((option) =>
+          option.type === "select"
+            ? [[option.id, option.currentValue, option.options.map((choice) => choice.id)]]
+            : [],
+        ),
+        [
+          ["thought_level", "medium", ["low", "medium", "high", "xhigh", "max"]],
+          ["speed", "standard", ["standard", "ultrafast"]],
+        ],
+      );
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("keeps a bare SWE variant distinct from its configurable transport", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const instanceId = ProviderInstanceId.make("devin-swe-collision");
+      const store = yield* makeDevinModelCatalogStore({
+        cacheDir: yield* fs.makeTempDirectoryScoped(),
+        instanceId,
+        settings: DevinDriver.defaultConfig(),
+      });
+      yield* store.learn(
+        sweLiveConfiguration({
+          ids: ["swe-2-1", "swe-2-1-medium"],
+          currentModelId: "swe-2-1",
+        }),
+      );
+      const provider = yield* providerWithCatalog(instanceId, yield* store.get);
+      assert.deepEqual(
+        provider.models.map((model) => [model.slug, model.name]),
+        [
+          ["swe-2-1", "SWE-2.1"],
+          ["swe-2-1-medium", "SWE-2.1 Medium"],
+        ],
+      );
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("recovers Flash options after a fallback-only report omits them", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const instanceId = ProviderInstanceId.make("devin-flash-fallback");
+      const input = {
+        cacheDir: yield* fs.makeTempDirectoryScoped(),
+        instanceId,
+        settings: DevinDriver.defaultConfig(),
+      };
+      const store = yield* makeDevinModelCatalogStore(input);
+      yield* store.learn(
+        sweLiveConfiguration({
+          ids: ["swe-2-1-medium", "swe-2-flash-medium"],
+          currentModelId: "swe-2-1-medium",
+          thoughtLevels: ["medium", "low", "high", "xhigh", "max"],
+          speeds: ["standard", "ultrafast"],
+        }),
+      );
+      yield* store.learn(
+        sweLiveConfiguration({
+          ids: ["swe-2-flash-medium"],
+          currentModelId: "swe-2-flash-medium",
+        }),
+      );
+      assert.isFalse(Object.hasOwn((yield* store.get).modelOptions, "swe-2-flash-medium"));
+      const restarted = yield* makeDevinModelCatalogStore(input);
+      yield* restarted.learn(
+        sweLiveConfiguration({
+          ids: ["swe-2-flash-medium"],
+          currentModelId: "swe-2-flash-medium",
+          thoughtLevels: ["medium", "high", "max"],
+          speeds: ["standard", "ultrafast"],
+        }),
+      );
+      const provider = yield* providerWithCatalog(instanceId, yield* restarted.get);
+      const flash = provider.models.find((model) => model.slug === "swe-2-flash-medium");
+      const flashThought = flash?.capabilities?.optionDescriptors?.find(
+        (option) => option.id === "thought_level",
+      );
+      const flashSpeed = flash?.capabilities?.optionDescriptors?.find(
+        (option) => option.id === "speed",
+      );
+      assert.deepEqual(
+        flashThought?.type === "select"
+          ? flashThought.options.map((choice) => choice.id)
+          : undefined,
+        ["medium", "high", "max"],
+      );
+      assert.deepEqual(
+        flashSpeed?.type === "select" ? flashSpeed.options.map((choice) => choice.id) : undefined,
+        ["standard", "ultrafast"],
+      );
+      const swe = provider.models.find((model) => model.slug === "swe-2-1-medium");
+      const sweThought = swe?.capabilities?.optionDescriptors?.find(
+        (option) => option.id === "thought_level",
+      );
+      assert.deepEqual(
+        sweThought?.type === "select" ? sweThought.options.map((choice) => choice.id) : undefined,
+        ["low", "medium", "high", "xhigh", "max"],
       );
     }).pipe(Effect.provide(NodeServices.layer)),
   );

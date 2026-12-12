@@ -24,6 +24,7 @@ import { buildDevinAcpSpawnInput } from "./adapter.ts";
 import { DEVIN_CLIENT_CAPABILITIES_META } from "./devinAcp.ts";
 import {
   decodeDevinNativeCatalog,
+  type DevinLiveConfiguration,
   normalizeDevinLiveConfiguration,
 } from "./devinModelDiscovery.ts";
 
@@ -31,7 +32,7 @@ const NATIVE_CATALOG_TIMEOUT_MS = 15_000;
 const PROBE_TIMEOUT_MS = 45_000;
 const MODEL_ADVERTISEMENT_GRACE = "5 seconds";
 const PROBE_SESSION_DELETE_TIMEOUT = "5 seconds";
-const SWE_MODEL_FOR_OPTIONS = "swe-2-1-medium";
+const SWE_MODELS_FOR_OPTIONS = ["swe-2-1-medium", "swe-2-flash-medium"] as const;
 
 class DevinProbeTimeoutError extends Schema.TaggedError<
   DevinProbeTimeoutError,
@@ -147,21 +148,28 @@ export const probeDevinLiveConfiguration = Effect.fn("probeDevinLiveConfiguratio
       started.sessionSetupResult.models,
     );
     const modelOption = findModelConfigOption(configOptions);
-    // Devin advertises SWE-2.1's Thinking and Speed only after selecting the model.
-    if (
-      modelOption === undefined ||
-      initial.currentModelId === SWE_MODEL_FOR_OPTIONS ||
-      !initial.models.some((model) => model.id === SWE_MODEL_FOR_OPTIONS)
-    ) {
-      return [initial];
+    if (modelOption === undefined) return [initial];
+    // Devin advertises SWE Thinking and Speed lazily, even for the session's current model.
+    const currentModelId = initial.currentModelId;
+    const probeModelIds = [
+      ...SWE_MODELS_FOR_OPTIONS,
+      ...(currentModelId !== null && currentModelId.startsWith("swe-") ? [currentModelId] : []),
+    ];
+    const advertised = new Set(initial.models.map((model) => model.id));
+    const probedConfigurations: Array<DevinLiveConfiguration> = [];
+    const probedIds = new Set<string>();
+    for (const modelId of probeModelIds) {
+      if (probedIds.has(modelId) || !advertised.has(modelId)) continue;
+      probedIds.add(modelId);
+      const selected = yield* runtime
+        .setConfigOption(modelOption.id, modelId, { resendCurrentValue: true })
+        .pipe(Effect.option);
+      if (selected._tag === "None") continue;
+      const probed = normalizeDevinLiveConfiguration(yield* runtime.getConfigOptions, modeState);
+      if (probed.currentModelId === modelId) probedConfigurations.push(probed);
     }
-    const selected = yield* runtime
-      .setConfigOption(modelOption.id, SWE_MODEL_FOR_OPTIONS)
-      .pipe(Effect.option);
-    if (selected._tag === "None") return [initial];
-    const swe = normalizeDevinLiveConfiguration(yield* runtime.getConfigOptions, modeState);
     // Learn the initial selection last so the probe leaves Devin's default unchanged in the picker.
-    return swe.currentModelId === SWE_MODEL_FOR_OPTIONS ? [swe, initial] : [initial];
+    return [...probedConfigurations, initial];
   },
   Effect.scoped,
   (effect, input) =>
