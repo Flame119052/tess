@@ -152,6 +152,51 @@ MOCK
   echo "PASS: failed checks, stale base, wrong parents, lease rejection and lost replies are safe"
 )
 
+fixture catalogs
+catalogs=apps/mobile/src/i18n/translations
+mkdir -p "$catalogs"
+cat > "$catalogs/en.json" <<'JSON'
+{
+  "0000000000000001": "Shared",
+  "0000000000000002": "Removed from Tess",
+  "0000000000000003": "Removed upstream"
+}
+JSON
+cp "$catalogs/en.json" "$catalogs/de.json"
+git add "$catalogs"
+git commit -qm catalogs -- "$catalogs"
+git branch -f fork HEAD
+cat > "$catalogs/en.json" <<'JSON'
+{
+  "0000000000000001": "Shared",
+  "0000000000000002": "Removed from Tess",
+  "0000000000000004": ["Upstream ", ["label"]]
+}
+JSON
+printf '{\n  "0000000000000001": "Upstream"\n}\n' > "$catalogs/de.json"
+finish_fixture
+cat > "$catalogs/en.json" <<'JSON'
+{
+  "0000000000000001": "Shared",
+  "0000000000000003": "Removed upstream",
+  "0000000000000005": "Tess"
+}
+JSON
+printf '{\n  "0000000000000001": "Tess"\n}\n' > "$catalogs/de.json"
+git commit -qam 'adapt Tess catalogs'
+base="$(git rev-parse HEAD)"
+bash "$tools/merge.sh" "$sync_dir" start "$base" "$upstream" sync/fixture
+test "$(tr '\0' '\n' < "$sync_dir/conflicts")" = "$catalogs/de.json"
+git show ":$catalogs/en.json" > "$sync_dir/staged"
+diff -u "$sync_dir/staged" - <<'JSON'
+{
+  "0000000000000001": "Shared",
+  "0000000000000005": "Tess",
+  "0000000000000004": ["Upstream ", ["label"]]
+}
+JSON
+echo "PASS: catalog keys merge independently, keeping removals and handing off competing edits"
+
 fixture conflict
 printf 'upstream edit\n' > shared.txt
 mkdir -p apps/web/src

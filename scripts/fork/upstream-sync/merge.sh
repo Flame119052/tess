@@ -80,6 +80,7 @@ if [[ "$operation" == start ]]; then
     fi
   done < "$sync_dir/kept"
 
+  node "$(dirname "${BASH_SOURCE[0]}")/merge-catalogs.mjs"
   prepare_lockfile
   git diff --name-only --diff-filter=U -z > "$sync_dir/conflicts"
   policy_paths > "$sync_dir/policy-paths"

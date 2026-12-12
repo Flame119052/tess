@@ -319,8 +319,9 @@ before conflict resolution can be retried automatically. If resolution already s
 reports the block and leaves the original run for inspection. Missing history stops the attempt.
 A fresh run fetches the full outstanding range, so missed days need no individual replay.
 
-The sync applies the [fork map](FORK-MAP.md) and uses OpenCode for outstanding conflicts and
-fork-policy changes. It refreshes the lockfile from the merged workspace with scripts disabled,
+The sync applies the [fork map](FORK-MAP.md) and reconciles translation catalogs by message key.
+Competing edits to one key go to OpenCode with the remaining conflicts and fork-policy changes.
+The sync refreshes the lockfile from the merged workspace with scripts disabled,
 starting from the fork lockfile when the two copies conflict. Verification installs the frozen
 lockfile and runs `vp run check:changed` on the exact candidate before a fast-forward. The fork
 must still be at the checked base. If a write loses its reply, the job checks whether the exact

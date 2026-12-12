@@ -29,6 +29,8 @@
         "mobile-behavior/fake-fx.ts",
         "mobile-behavior/run.ts",
         "mobile-native-client.ts",
+        // The daily sync calls this by path from merge.sh before installing dependencies.
+        "fork/upstream-sync/merge-catalogs.mjs",
         // release-smoke.ts spawns this by path to check the nightly release metadata it writes.
         "resolve-nightly-release.ts",
         // e2e loads its config and the scenarios by path, and starts the app script.
