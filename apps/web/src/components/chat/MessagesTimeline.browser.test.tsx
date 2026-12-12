@@ -738,7 +738,7 @@ describe("MessagesTimeline work rows", () => {
     },
   );
 
-  it("toggles an answered feedback report from the keyboard", async () => {
+  it("keeps legacy upstream feedback reports out of the timeline", async () => {
     setup();
     using consoleError = vi.spyOn(console, "error");
     await using screen = await renderTimeline(
@@ -760,12 +760,8 @@ describe("MessagesTimeline work rows", () => {
         optimisticMessages: [],
       }),
     );
-    const toggle = screen.getByRole("button", { name: /Feedback for the T3 team/ });
-    toggle.element().focus();
-    await userEvent.keyboard("{Enter}");
-    await expect.element(toggle).toHaveAttribute("aria-expanded", "true");
-    await userEvent.keyboard(" ");
-    await expect.element(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(screen.getByRole("button", { name: /Feedback for the T3 team/ }).query()).toBeNull();
+    expect(screen.getByText("Sample subject").query()).toBeNull();
     expect(consoleError).not.toHaveBeenCalled();
   });
 });

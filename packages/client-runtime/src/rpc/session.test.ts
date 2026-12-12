@@ -1031,12 +1031,14 @@ describe("RpcSessionFactory", () => {
         yield* TestClock.adjust(0);
         expect(closedFiber.pollUnsafe()).toBeUndefined();
 
-        yield* TestClock.adjust("15 seconds");
+        yield* TestClock.adjust("59 seconds");
+        expect(closedFiber.pollUnsafe()).toBeUndefined();
+        yield* TestClock.adjust("1 second");
         expect(yield* Fiber.join(closedFiber)).toMatchObject({
           _tag: "ConnectionTransientError",
           reason: "transport",
           detail:
-            "Test environment stopped responding for 15s. It may be overloaded, asleep, or off the network.",
+            "Test environment stopped responding for 60s. It may be overloaded, asleep, or off the network.",
         });
       }),
   );
@@ -1074,16 +1076,16 @@ describe("RpcSessionFactory", () => {
 
         const sentPings = () => socket.sent.filter((frame) => frame === '{"_tag":"Ping"}');
 
-        // Suppress the 10s tick with an inbound frame at 7s, then throttle the next wake by +16s.
+        // Suppress the 10s tick with an inbound frame at 7s, then throttle the next wake by +56s.
         yield* TestClock.adjust("7 seconds");
         socket.serverMessage(encodeJson({ _tag: "Pong" }));
         yield* TestClock.adjust(0);
-        extraSleepDelayMs = 16_000;
+        extraSleepDelayMs = 56_000;
         yield* TestClock.adjust("3 seconds");
         expect(sentPings()).toHaveLength(0);
 
-        // Waking 26s after the last frame with no ping sent yet must probe, not drop the socket.
-        yield* TestClock.adjust("23 seconds");
+        // Waking 66s after the last frame with no ping sent yet must probe, not drop the socket.
+        yield* TestClock.adjust("63 seconds");
         expect(sentPings()).toHaveLength(1);
         expect(closedFiber.pollUnsafe()).toBeUndefined();
 
@@ -1099,12 +1101,12 @@ describe("RpcSessionFactory", () => {
         expect(sentPings()).toHaveLength(2);
         expect(closedFiber.pollUnsafe()).toBeUndefined();
 
-        yield* TestClock.adjust("10 seconds");
+        yield* TestClock.adjust("50 seconds");
         expect(yield* Fiber.join(closedFiber)).toMatchObject({
           _tag: "ConnectionTransientError",
           reason: "transport",
           detail:
-            "Test environment stopped responding for 15s. It may be overloaded, asleep, or off the network.",
+            "Test environment stopped responding for 60s. It may be overloaded, asleep, or off the network.",
         });
       }),
   );

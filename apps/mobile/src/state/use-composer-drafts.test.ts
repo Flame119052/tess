@@ -470,9 +470,12 @@ describe("mobile composer drafts", () => {
         changeText("");
         const environmentId = EnvironmentId.make("environment");
         expect(
+          findLocalComposerClipboardAttachment([environmentId], environmentId, file.id)?.id,
+        ).toBe(file.id);
+        expect(
           findLocalComposerClipboardAttachment([environmentId], environmentId, "pending-upload")
             ?.id,
-        ).toBe(file.id);
+        ).toBe(uploaded ? file.id : undefined);
       } finally {
         history.dispose();
       }

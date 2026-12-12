@@ -459,15 +459,15 @@ describe("authenticated environment HTTP requests", () => {
   );
 
   it.effect.each([
-    { direct: true, failure: { credentialFailureReason: "session_revoked" }, retry: false },
-    { direct: true, failure: { dpopFailureReason: "key_mismatch" }, retry: false },
-    { direct: true, failure: { reason: "missing_credential" }, retry: false },
-    { direct: true, failure: { credentialFailureReason: "session_expired" }, retry: true },
-    { direct: false, failure: { credentialFailureReason: "session_revoked" }, retry: true },
-    { direct: false, failure: { dpopFailureReason: "key_mismatch" }, retry: true },
+    { dpop: true, failure: { credentialFailureReason: "session_revoked" }, retry: false },
+    { dpop: true, failure: { dpopFailureReason: "key_mismatch" }, retry: false },
+    { dpop: true, failure: { reason: "missing_credential" }, retry: false },
+    { dpop: true, failure: { credentialFailureReason: "session_expired" }, retry: true },
+    { dpop: false, failure: { credentialFailureReason: "session_revoked" }, retry: false },
+    { dpop: false, failure: { credentialFailureReason: "session_expired" }, retry: false },
   ] as const)(
-    "preserves HTTP auth diagnosis or renews once: direct=$direct, failure=$failure",
-    ({ direct, failure, retry }) =>
+    "preserves HTTP auth diagnosis or renews once: dpop=$dpop, failure=$failure",
+    ({ dpop, failure, retry }) =>
       Effect.gen(function* () {
         const rejection = {
           _tag: "EnvironmentAuthInvalidError",
@@ -505,7 +505,7 @@ describe("authenticated environment HTTP requests", () => {
           });
         const result = yield* fetchEnvironmentShellSnapshot({
           ...harness.input,
-          prepared: direct
+          prepared: dpop
             ? {
                 ...PREPARED,
                 httpAuthorization: {
@@ -515,7 +515,7 @@ describe("authenticated environment HTTP requests", () => {
                   directConnection: connection,
                 },
               }
-            : PREPARED,
+            : { ...PREPARED, httpAuthorization: { _tag: "Bearer", token: "bearer-token" } },
           remoteAuthorization: Option.some(remoteAuthorization),
         }).pipe(Effect.provide(harness.httpLayer), Effect.result);
 
@@ -524,7 +524,7 @@ describe("authenticated environment HTTP requests", () => {
         );
         expect(harness.calls).toHaveLength(retry ? 2 : 1);
         expect(directAuthorizations).toEqual(
-          direct ? (retry ? [undefined, "current-token"] : [undefined]) : [],
+          dpop ? (retry ? [undefined, "current-token"] : [undefined]) : [],
         );
         if (retry) {
           expect(new Headers(harness.calls[1]!.init.headers).get("authorization")).toBe(

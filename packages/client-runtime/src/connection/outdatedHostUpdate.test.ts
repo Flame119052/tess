@@ -243,6 +243,8 @@ describe("updateOutdatedHost", () => {
             Layer.succeed(
               EnvironmentRegistry.EnvironmentRegistry,
               EnvironmentRegistry.EnvironmentRegistry.of({
+                setCompatibility: () =>
+                  Effect.die("A manual update must keep the compatibility block."),
                 entries: yield* SubscriptionRef.make<
                   ReadonlyMap<EnvironmentId, ConnectionCatalogEntry>
                 >(

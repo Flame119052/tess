@@ -61,7 +61,9 @@ describe("UsageLimitsPooled ChatGPT usage card", () => {
       .element(screen.getByText("ChatGPT Work on Desk, ChatGPT Personal on Desk"))
       .toBeVisible();
     await expect
-      .element(screen.getByText("View usage in ChatGPT with your connected account."))
+      .element(
+        screen.getByText(/View your usage in ChatGPT, or use a Codex CLI subscription login/),
+      )
       .toBeVisible();
   });
 });
