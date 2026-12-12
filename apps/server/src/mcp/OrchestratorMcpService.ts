@@ -1870,11 +1870,10 @@ const make = Effect.gen(function* () {
       Effect.orElseSucceed(() => DEFAULT_LOAD_GUARD_SETTINGS),
     );
     if (Result.isSuccess(resolved) && guard.helpersHere === "always") {
-      const roomForHelpers =
-        !guard.enabled ||
-        guard.maxHelpers === 0 ||
-        (yield* loadGuard.runningHelpers) < guard.maxHelpers;
-      if (roomForHelpers && (yield* loadGuard.state).level === "calm") return undefined;
+      // Spare capacity here does not mean this is the least busy eligible machine.
+      if ((yield* loadGuard.runningHelpers) === 0 && (yield* loadGuard.state).level === "calm") {
+        return undefined;
+      }
     }
     if (input.isolation === "worktree") {
       if (guard.helpersHere === "always") return undefined;

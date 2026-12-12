@@ -63,6 +63,7 @@ import {
 } from "../orchestration-v2/Orchestrator.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ServerConfig from "../config.ts";
+import { LoadGuard } from "../loadGuard/LoadGuard.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
@@ -3492,6 +3493,7 @@ describe("OrchestratorMcpService provider resolution", () => {
     { name: "has no eligible peers", here: "whenAsked", quota: false, offline: true },
     { name: "needs an isolated checkout", here: "whenAsked", quota: false, isolated: true },
     { name: "takes helpers only when asked", here: "whenAsked", quota: false },
+    { name: "has a helper running and an idle peer", here: "always", quota: false, busy: true },
     { name: "is out of quota for the model", here: "always", quota: true },
   ] as const)("keeps a helper off this machine when it $name", (scenario) =>
     Effect.gen(function* () {
@@ -3550,6 +3552,10 @@ describe("OrchestratorMcpService provider resolution", () => {
           dispatch: () => Ref.update(dispatched, (count) => count + 1).pipe(Effect.as({} as never)),
         }),
         ServerSettings.layerTest({ loadGuard: { helpersHere: scenario.here } }),
+        Layer.succeed(LoadGuard, {
+          ...LoadGuard.defaultValue(),
+          runningHelpers: Effect.succeed("busy" in scenario ? 1 : 0),
+        }),
         Layer.mock(ProviderRegistry.ProviderRegistry)({
           getProviders: Effect.succeed([local]),
           refreshInstance: () => Effect.succeed([local]),
@@ -3567,7 +3573,7 @@ describe("OrchestratorMcpService provider resolution", () => {
                       environmentId: dell,
                       label: "Dell",
                       helpersHere: "always",
-                      runningHelpers: 1,
+                      runningHelpers: "busy" in scenario ? 0 : 1,
                       maxHelpers: 4,
                       load: "calm",
                       providers: [
