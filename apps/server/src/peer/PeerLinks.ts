@@ -46,7 +46,7 @@ import { isLocalLoopbackHost, isTailnetHost } from "@t3tools/shared/hostClassifi
 import * as HostProcess from "@t3tools/shared/HostProcess";
 
 import { makePeerAutoLink, type PeerAutoLink } from "./PeerAutoLink.ts";
-import { autoLinkMayReceive, peerTopologyKind } from "./PeerTopology.ts";
+import { autoLinkMayReceive, peerLinkMayCreate, peerTopologyKind } from "./PeerTopology.ts";
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
@@ -722,6 +722,17 @@ const make = Effect.gen(function* () {
         });
       }
     } else {
+      // A worker never creates an outgoing link, by hand or by answer card —
+      // refused before an address is probed or a code redeemed, and again
+      // below where the link row commits.
+      const selfDescriptor = yield* environment.getDescriptor;
+      if (!peerLinkMayCreate(selfDescriptor.environmentId, yield* homeEnvironments)) {
+        return yield* new PeerLinkError({
+          reason: "pairing_rejected",
+          message:
+            "This machine is a worker, not an enrolled home machine, so it does not link to other machines.",
+        });
+      }
       yield* enableForOnboarding();
     }
     const urls = [input.url, ...(input.alternateUrls ?? [])];
@@ -783,17 +794,15 @@ const make = Effect.gen(function* () {
         });
       }
       // The last word before an automatic link commits: this machine must be
-      // allowed to take this pair right now, whatever the offer claims.
+      // allowed to take this offer right now, whatever the offer claims.
       const homes = yield* homeEnvironments;
-      if (
-        !autoLinkMayReceive(self.environmentId, homes, autoVia.environmentId, peer.environmentId)
-      ) {
+      if (!autoLinkMayReceive(self.environmentId, homes, autoVia.environmentId)) {
         return yield* new PeerLinkError({
           reason: "pairing_rejected",
           message:
             peerTopologyKind(self.environmentId, homes) === "worker"
               ? "This machine is a worker, not an enrolled home machine, so it does not link automatically."
-              : `${peer.label} is not an enrolled home machine, so it is not linked automatically.`,
+              : `${autoVia.label || autoVia.environmentId} is not an enrolled home machine, so its introduction is not accepted.`,
         });
       }
     }
@@ -827,6 +836,19 @@ const make = Effect.gen(function* () {
     const previous = yield* Effect.gen(function* () {
       const urlsJson = yield* encodeUrls(origins).pipe(Effect.catch(failStorage));
       const previous = yield* readRow(peer.environmentId);
+      // The fleet can be reconfigured while the peer is probed and signed in,
+      // so the role checks run again where the link row commits.
+      const homesNow = yield* homeEnvironments;
+      if (
+        !peerLinkMayCreate(self.environmentId, homesNow) ||
+        (autoVia !== undefined &&
+          !autoLinkMayReceive(self.environmentId, homesNow, autoVia.environmentId))
+      ) {
+        return yield* new PeerLinkError({
+          reason: "pairing_rejected",
+          message: "This link no longer fits the enrolled home machines configured here.",
+        });
+      }
       yield* sql`
         INSERT INTO peer_environment_links (
           environment_id, secret_name, label, urls_json, access, linked_at, expires_at,
@@ -1219,6 +1241,18 @@ const make = Effect.gen(function* () {
   const setProviderLoginSync = Effect.fn("PeerLinks.setProviderLoginSync")(
     (environmentId: EnvironmentId, enabled: boolean) =>
       Effect.gen(function* () {
+        // A worker only receives provider sign-ins; sending them out would
+        // pass its credentials along a link it was not meant to hold.
+        if (enabled) {
+          const selfDescriptor = yield* environment.getDescriptor;
+          if (!peerLinkMayCreate(selfDescriptor.environmentId, yield* homeEnvironments)) {
+            return yield* new PeerLinkError({
+              reason: "pairing_rejected",
+              message:
+                "This machine is a worker, not an enrolled home machine, so it does not send provider sign-ins to linked machines.",
+            });
+          }
+        }
         yield* sql`
         UPDATE peer_environment_links
         SET provider_login_sync = ${enabled ? 1 : 0}

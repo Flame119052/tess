@@ -3,6 +3,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   CommandId,
+  EnvironmentId,
   EventId,
   MessageId,
   NodeId,
@@ -127,9 +128,17 @@ const scope: McpInvocationContext.McpInvocationScope = {
 /** A real orchestrator and links; the wrapper can hold a link in progress. */
 const makeLaptopWith = (
   wrapLinks?: (links: PeerLinks.PeerLinks["Service"]) => PeerLinks.PeerLinks["Service"],
+  linkingSettings: ReturnType<typeof ServerSettings.layerTest> = ServerSettings.layerTest({
+    linkedEnvironmentsEnabled: true,
+  }),
 ) =>
   Effect.gen(function* () {
-    const linking = yield* layerLinkingEnvironment(laptop).pipe(Layer.build);
+    const linking = yield* layerLinkingEnvironment(
+      laptop,
+      undefined,
+      undefined,
+      linkingSettings,
+    ).pipe(Layer.build);
     const answering =
       wrapLinks === undefined
         ? linking
@@ -1063,4 +1072,37 @@ it.live("a link ends older cards that asked for the same machine by hint, id or 
       expect(yield* storedText(a)).not.toContain(credential);
     }),
   ),
+);
+it.live("a worker's link answer fails the card, probes nothing, and links nothing", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const b = yield* serveBox;
+      // The laptop's fleet names some other machine: here it is a worker, so
+      // the link-back answer must not reach the box at all.
+      const a = yield* makeLaptopWith(
+        undefined,
+        ServerSettings.layerTest({
+          linkedEnvironmentsEnabled: true,
+          homeEnvironmentIds: [EnvironmentId.make("environment-fleet-home")],
+        }),
+      );
+      yield* seedThread(a);
+      yield* a.call({ url: b.url });
+      const card = yield* pendingCard(a);
+      const pairing = yield* b.auth.issuePairingCredential();
+      yield* a.requests.answer({
+        threadId,
+        turnItemId: card.id,
+        answer: { type: "link", urls: [b.url], access: "auto", pairingCode: pairing.credential },
+      });
+      const failed = yield* cardOf(a);
+      expect(failed).toMatchObject({ status: "failed", linkStatus: "failed" });
+      const reason = failed?.type === "link_request" ? failed.failure : undefined;
+      expect(reason).toContain("worker");
+      // The worker refused before probing, so the box saw no session.
+      expect(Option.isNone(yield* a.links.get(box.environmentId))).toBe(true);
+      expect((yield* b.linkedSessions).length).toBe(0);
+      expect(yield* storedText(a)).not.toContain(pairing.credential);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

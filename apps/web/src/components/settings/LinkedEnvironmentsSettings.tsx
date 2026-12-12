@@ -256,6 +256,11 @@ function LinkedEnvironmentRow({
                   ? gt`When off, this machine can still install providers. Sign-ins stay here.`
                   : gt`Only home machines send provider sign-ins. This machine can still install providers.`}
               </p>
+              {policy !== null && !policy.homes.has(environmentId) && sendsLogins ? (
+                <p className="text-xs text-muted-foreground/80">
+                  {gt`This machine is no longer a home machine. Turning sign-in sending off still works.`}
+                </p>
+              ) : null}
             </div>
           ) : null}
         </div>
