@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalRandom:off -- atomic state-file replacement is deliberately synchronous (lease and generation records must survive a crash); the temporary name only avoids same-process collisions.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-random -- atomic state-file replacement is deliberately synchronous (lease and generation records must survive a crash); the temporary name only avoids same-process collisions.
 import {
   TessEntityChange,
   TessEntityHost,

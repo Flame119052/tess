@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- node:sqlite runs inside the worker because it has no Effect API.
+// oxlint-disable effecttsgo/node-builtin-import -- node:sqlite runs inside the worker because it has no Effect API.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeWorkerThreads from "node:worker_threads";

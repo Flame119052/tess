@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - builds a real git fixture.
+// oxlint-disable effecttsgo/node-builtin-import -- builds a real git fixture.
 
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";

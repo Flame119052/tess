@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - node:crypto implements the stable AES-GCM file-key encryption Electron does not provide across signatures.
+// oxlint-disable effecttsgo/node-builtin-import -- node:crypto implements the stable AES-GCM file-key encryption Electron does not provide across signatures.
 import * as NodeCrypto from "node:crypto";
 
 import * as Context from "effect/Context";

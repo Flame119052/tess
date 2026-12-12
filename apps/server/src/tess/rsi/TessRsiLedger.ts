@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - ledger hashes are synchronous, deterministic local digests.
+// oxlint-disable effecttsgo/node-builtin-import -- ledger hashes are synchronous, deterministic local digests.
 import * as NodeCrypto from "node:crypto";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";

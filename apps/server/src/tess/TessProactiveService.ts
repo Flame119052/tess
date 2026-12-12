@@ -86,6 +86,7 @@ export const layer = Layer.effect(
       Effect.map((settings) => resolveTessEnvironmentSettings(settings).tessRuntime),
       Effect.mapError(
         () =>
+          // oxlint-disable-next-line t3code/require-error-cause -- Settings parse errors can include credentials.
           new TessProactiveError({
             code: "settings_failed",
             detail: "Could not read Tess proactive settings.",

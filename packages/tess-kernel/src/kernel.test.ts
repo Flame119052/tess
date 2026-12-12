@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - verify the SQLite and WAL bytes independently of the kernel.
+// oxlint-disable effecttsgo/node-builtin-import -- verify the SQLite and WAL bytes independently of the kernel.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

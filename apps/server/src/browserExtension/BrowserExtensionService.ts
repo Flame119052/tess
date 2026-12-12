@@ -1,4 +1,4 @@
-/** @effect-diagnostics nodeBuiltinImport:skip-file globalDate:skip-file globalDateInEffect:skip-file globalTimers:skip-file runEffectInsideEffect:skip-file tryCatchInEffectGen:skip-file globalJsonInEffect:skip-file */
+// oxlint-disable effecttsgo/global-date, effecttsgo/global-date-in-effect, effecttsgo/global-json-in-effect, effecttsgo/global-timers, effecttsgo/node-builtin-import, effecttsgo/run-effect-inside-effect, effecttsgo/try-catch-in-effect-gen -- Browser callbacks use the Node socket, wall clock and promise runtime outside Effect fibers.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";

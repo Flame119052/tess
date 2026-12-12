@@ -1,4 +1,4 @@
-/** @effect-diagnostics globalDate:skip-file */
+// oxlint-disable effecttsgo/global-date -- Use wall time to compare persisted project timestamps when a caller supplies no clock.
 import type { T3Project } from "./T3Contracts.ts";
 
 /** What is in front of Krishay when he speaks (Issue #15 fills this). */

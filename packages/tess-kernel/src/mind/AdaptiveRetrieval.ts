@@ -1,4 +1,3 @@
-// @effect-diagnostics extendsNativeError:off nodeBuiltinImport:off - this standalone kernel package has no Effect runtime.
 import * as NodeCrypto from "node:crypto";
 
 import { contentWords, containment, trigrams, type ContextMode } from "./ContextPolicy.ts";

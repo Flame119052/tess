@@ -6,7 +6,7 @@ import {
   type TessTraceMessage,
   type TessTurnTrace,
 } from "@t3tools/contracts";
-// @effect-diagnostics nodeBuiltinImport:off - archive encryption uses synchronous AES-GCM inside atomic file writes.
+// oxlint-disable effecttsgo/node-builtin-import -- archive encryption uses synchronous AES-GCM inside atomic file writes.
 import * as NodeCrypto from "node:crypto";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";

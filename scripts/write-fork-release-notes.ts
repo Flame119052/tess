@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// @effect-diagnostics nodeBuiltinImport:off globalConsole:off - runs in the publish job before dependencies install.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-console -- runs in the publish job before dependencies install.
 
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";

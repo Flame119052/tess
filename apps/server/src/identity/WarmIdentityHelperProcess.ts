@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalTimers:off globalDate:off - the persistent native helper needs cancellable stdio ownership, idle reaping, and process lifetime outside Effect's one-shot runner.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-timers, effecttsgo/global-date -- the persistent native helper needs cancellable stdio ownership, idle reaping, and process lifetime outside Effect's one-shot runner.
 import * as NodeChildProcess from "node:child_process";
 
 export type WarmHelperCommand = "status" | "enroll" | "verify" | "reset" | "cancel";

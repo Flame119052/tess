@@ -890,9 +890,13 @@ function scheduledTask(id: string, runtimeMode: "auto" | "full-access"): never {
   } as never;
 }
 
-it.effect.each(["t3_thread_interrupt", "t3_workflow_stop"])(
-  "a caller cannot use %s on a thread that runs above its own modes",
-  (toolName) =>
+it.effect.each([
+  { toolName: "t3_thread_interrupt", args: {} },
+  { toolName: "t3_thread_force_stop", args: { runId: "run:active" } },
+  { toolName: "t3_workflow_stop", args: { subagentId: "workflow-coordinator" } },
+])(
+  "a caller cannot use $toolName on a thread that runs above its own modes",
+  ({ toolName, args }) =>
     Effect.gen(function* () {
       const server = yield* McpServer.McpServer;
       const result = yield* server
@@ -900,7 +904,7 @@ it.effect.each(["t3_thread_interrupt", "t3_workflow_stop"])(
           name: toolName,
           arguments: {
             threadId: "full-access-thread",
-            ...(toolName === "t3_workflow_stop" ? { subagentId: "workflow-coordinator" } : {}),
+            ...args,
           },
         })
         .pipe(
@@ -935,6 +939,7 @@ it.effect.each(["t3_thread_interrupt", "t3_workflow_stop"])(
                 } as never),
               stopWorkflow: () => Effect.die("workflow stop must not dispatch above the ceiling"),
               interruptThread: () => Effect.die("interrupt must not dispatch above the ceiling"),
+              forceStopThread: () => Effect.die("force stop must not dispatch above the ceiling"),
             }),
           ),
           Layer.provide(ServerSettings.layerTest()),
@@ -977,6 +982,8 @@ it.effect(
       expect(result.structuredContent).toEqual({ matched: ["checks"], unmatched: [] });
       const missing = yield* callWait(["missing"]);
       expect(declaredFailure(missing)).toMatchObject({ code: "task_not_found" });
+      const finished = yield* callWait(["finished"]);
+      expect(declaredFailure(finished)).toEqual(declaredFailure(missing));
     }).pipe(
       Effect.provide(
         layerOrchestratorToolkit.pipe(
@@ -993,6 +1000,9 @@ it.effect(
                       new ThreadManagement.ThreadManagementBackgroundWaitError({
                         threadId,
                         reason: "unmatched",
+                        ...(taskIds.includes("finished")
+                          ? { unmatchedKind: "finished" as const }
+                          : {}),
                       }),
                     ),
             }),

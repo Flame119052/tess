@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- audit registration and authorization wiring without serving requests.
+// oxlint-disable effecttsgo/node-builtin-import -- audit registration and authorization wiring without serving requests.
 import * as NodeFS from "node:fs";
 import { expect, it } from "vite-plus/test";
 

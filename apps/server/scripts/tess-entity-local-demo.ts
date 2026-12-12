@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off globalFetch:off effectFnOpportunity:off globalConsole:off globalTimers:off -- local process orchestration is intentionally a plain Node demo harness.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date, effecttsgo/global-fetch, effecttsgo/effect-fn-opportunity, effecttsgo/global-console, effecttsgo/global-timers -- local process orchestration is intentionally a plain Node demo harness.
 import {
   emptyTessEntityPortableState,
   TESS_ENTITY_PEER_ACTIVATE_PATH,

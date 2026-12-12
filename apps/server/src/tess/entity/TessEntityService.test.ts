@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- reads the store file's identity to count writes.
+// oxlint-disable effecttsgo/node-builtin-import -- reads the store file's identity to count writes.
 import * as NodeFS from "node:fs";
 
 import { describe, expect, it } from "@effect/vitest";
@@ -190,10 +190,8 @@ const makeMemoryProvider = (options?: {
                 )
               : Ref.updateAndGet(captureCalls, (count) => count + 1).pipe(
                   Effect.flatMap((call) =>
-                    Effect.flatMap(Ref.get(state), (captured) =>
-                      Effect.map(Ref.get(captureHook), (hook) =>
-                        hook === null ? captured : hook(call, captured),
-                      ),
+                    Effect.zipWith(Ref.get(state), Ref.get(captureHook), (captured, hook) =>
+                      hook === null ? captured : hook(call, captured),
                     ),
                   ),
                 ),
@@ -312,7 +310,7 @@ const networkTransport = (network: Network): TessEntityTransportShape => {
     >,
   ): Effect.Effect<A, TessEntityTransportError> =>
     Effect.gen(function* () {
-      const key = `${target.hostId}`;
+      const key = target.hostId;
       if (network.answeredRefusals?.has(key)) {
         return yield* new TessEntityTransportError({
           hostId: target.hostId,

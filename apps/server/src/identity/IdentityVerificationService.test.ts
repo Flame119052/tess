@@ -8,7 +8,7 @@ import type * as PlatformError from "effect/PlatformError";
 import * as Option from "effect/Option";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as Stream from "effect/Stream";
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- substitution tests need an attacker-controlled P-256 key.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- substitution tests need an attacker-controlled P-256 key.
 import * as NodeCrypto from "node:crypto";
 
 import * as HostProcess from "@t3tools/shared/HostProcess";

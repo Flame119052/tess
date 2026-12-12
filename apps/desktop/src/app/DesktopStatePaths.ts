@@ -1,4 +1,4 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Electron reads desktop settings before an Effect runtime exists.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Electron reads desktop settings before an Effect runtime exists.
 import * as NodeFS from "node:fs";
 import * as Option from "effect/Option";
 

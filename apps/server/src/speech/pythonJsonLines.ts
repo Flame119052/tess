@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalTimers:off - This is the promise-based native process boundary wrapped by Effect services.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-timers -- This is the promise-based native process boundary wrapped by Effect services.
 import * as NodeChildProcess from "node:child_process";
 
 interface PendingResponse {

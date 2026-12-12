@@ -2,9 +2,9 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as Option from "effect/Option";
-// @effect-diagnostics nodeBuiltinImport:off -- The migration needs non-following path checks and a same-volume rename.
+// oxlint-disable effecttsgo/node-builtin-import -- The migration needs non-following path checks and a same-volume rename.
 import * as NodeFS from "node:fs";
-// @effect-diagnostics nodeBuiltinImport:off -- The migration needs non-following path checks and a same-volume rename.
+// oxlint-disable effecttsgo/node-builtin-import -- The migration needs non-following path checks and a same-volume rename.
 import * as NodePath from "node:path";
 
 import { holdServerOwnershipLock } from "./serverOwnership.ts";

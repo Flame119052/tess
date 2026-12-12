@@ -12,6 +12,7 @@ function environment(
   return {
     environmentId: environmentId as EnvironmentId,
     environmentLabel,
+    isPinned: false,
     displayUrl: "",
     isEnabled,
     connectionState: isEnabled ? "connected" : "available",

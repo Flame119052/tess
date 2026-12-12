@@ -1,9 +1,8 @@
-// @effect-diagnostics nodeBuiltinImport:off - Effect has no incremental digest.
+// oxlint-disable effecttsgo/node-builtin-import -- Effect has no incremental digest.
 import * as NodeCrypto from "node:crypto";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
-import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import type { HttpClientError } from "effect/http";
 import { HttpClient, HttpClientRequest } from "effect/http";
@@ -283,13 +282,7 @@ const make = Effect.gen(function* () {
           .writeFileString(`${finalPath}.verified`, identity(file, info), { mode: 0o600 })
           .pipe(Effect.ignore);
         return finalPath;
-      }).pipe(
-        Effect.onExit((exit) =>
-          Exit.isSuccess(exit)
-            ? Effect.void
-            : fs.remove(partialPath, { force: true }).pipe(Effect.ignore),
-        ),
-      );
+      }).pipe(Effect.onError(() => fs.remove(partialPath, { force: true }).pipe(Effect.ignore)));
     },
   );
 

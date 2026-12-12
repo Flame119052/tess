@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// @effect-diagnostics nodeBuiltinImport:off -- The packaged speech worker uses Node child IPC.
+// oxlint-disable effecttsgo/node-builtin-import -- The packaged speech worker uses Node child IPC.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as NodeServices from "@effect/platform-node/NodeServices";

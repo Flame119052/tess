@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- The test checks the RS256 JWT with a generated key.
+// oxlint-disable effecttsgo/node-builtin-import -- The test checks the RS256 JWT with a generated key.
 import * as NodeCrypto from "node:crypto";
 import * as NodeCryptoServices from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";

@@ -1,4 +1,4 @@
-// @effect-diagnostics effectFnOpportunity:off -- the transport methods share one small schema-checked post helper.
+// oxlint-disable effecttsgo/effect-fn-opportunity -- the transport methods share one small schema-checked post helper.
 import {
   TESS_ENTITY_PEER_ACTIVATE_PATH,
   TESS_ENTITY_PEER_CHANGES_PATH,

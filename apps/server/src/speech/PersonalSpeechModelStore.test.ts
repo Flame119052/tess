@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Exercises exact host file hashing behavior.
+// oxlint-disable effecttsgo/node-builtin-import -- Exercises exact host file hashing behavior.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off -- host resource heartbeats intentionally sample the local operating system.
+// oxlint-disable effecttsgo/global-date -- host resource heartbeats intentionally sample the local operating system.
 import * as NodeOS from "node:os";
 
 import type { TessEntityResourceUsage } from "@t3tools/contracts";

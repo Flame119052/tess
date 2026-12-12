@@ -1,4 +1,3 @@
-// @effect-diagnostics effectFnOpportunity:off -- shutdown orchestration intentionally uses small closures over one backend/auth/dialog triple.
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";

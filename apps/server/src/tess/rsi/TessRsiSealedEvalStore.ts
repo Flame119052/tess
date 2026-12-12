@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - sealed-eval hashes are synchronous, deterministic local digests.
+// oxlint-disable effecttsgo/node-builtin-import -- sealed-eval hashes are synchronous, deterministic local digests.
 import * as NodeCrypto from "node:crypto";
 import { TessRsiReplayCase } from "@t3tools/contracts";
 import * as Context from "effect/Context";

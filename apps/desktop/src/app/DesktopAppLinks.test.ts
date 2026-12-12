@@ -36,6 +36,7 @@ const layerDesktopAppLinks = (
   shell: ElectronShell.ElectronShell["Service"] = {
     openExternal: () => Effect.succeed(true),
     openSystemSettings: () => Effect.succeed(false),
+    showItemInFolder: () => Effect.void,
     copyText: () => Effect.void,
   },
   listeners = new Map<string, (...args: unknown[]) => void>(),

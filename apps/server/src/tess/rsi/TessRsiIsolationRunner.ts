@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - sandbox profile names use a synchronous, deterministic local digest.
+// oxlint-disable effecttsgo/node-builtin-import -- sandbox profile names use a synchronous, deterministic local digest.
 import * as NodeCrypto from "node:crypto";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";

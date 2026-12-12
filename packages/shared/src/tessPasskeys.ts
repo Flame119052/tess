@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- WebAuthn verification is exact byte-for-byte cryptographic work.
+// oxlint-disable effecttsgo/node-builtin-import -- WebAuthn verification is exact byte-for-byte cryptographic work.
 import * as NodeCrypto from "node:crypto";
 
 import {

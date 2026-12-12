@@ -1,4 +1,4 @@
-/** @effect-diagnostics globalTimers:skip-file nodeBuiltinImport:skip-file */
+// oxlint-disable effecttsgo/node-builtin-import -- The fixture signs the browser challenge with a synchronous Node HMAC.
 import * as NodeCrypto from "node:crypto";
 import { WebSocket } from "@effect/platform-node/NodeWS";
 import * as NodeServices from "@effect/platform-node/NodeServices";

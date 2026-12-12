@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Fixture SQLite files need synchronous host paths and WAL mtimes.
+// oxlint-disable effecttsgo/node-builtin-import -- Fixture SQLite files need synchronous host paths and WAL mtimes.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

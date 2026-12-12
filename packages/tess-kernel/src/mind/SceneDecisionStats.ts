@@ -1,4 +1,3 @@
-// @effect-diagnostics globalDate:off nodeBuiltinImport:off -- standalone kernel package derives time buckets from persisted epoch timestamps.
 import * as NodeCrypto from "node:crypto";
 
 import type { TessDatabase } from "../storage/TessDatabase.ts";

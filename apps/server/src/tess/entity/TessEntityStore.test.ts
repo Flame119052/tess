@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- the store under test is a synchronous file store.
+// oxlint-disable effecttsgo/node-builtin-import -- the store under test is a synchronous file store.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

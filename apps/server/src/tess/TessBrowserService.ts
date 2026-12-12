@@ -1,4 +1,4 @@
-/** @effect-diagnostics globalDate:skip-file effectFnOpportunity:skip-file nodeBuiltinImport:skip-file -- playwright bridges are promise-based; artifact writes and browser process glue stay in plain async helpers. */
+// oxlint-disable effecttsgo/global-date, effecttsgo/node-builtin-import -- playwright bridges are promise-based; artifact writes and browser process glue stay in plain async helpers.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";

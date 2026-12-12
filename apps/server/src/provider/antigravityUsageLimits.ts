@@ -1,4 +1,4 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off - Effect's symlink has no type argument, and Windows needs a junction to link without elevation.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Effect's symlink has no type argument, and Windows needs a junction to link without elevation.
 import * as NodeFSP from "node:fs/promises";
 
 import type {
@@ -12,6 +12,9 @@ import {
   makeUsageLimits,
 } from "@t3tools/provider-core/server/usageLimits";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { compareSemverVersions } from "@t3tools/shared/semver";
+import { resolveSpawnCommand } from "@t3tools/shared/shell";
+import { resolveAntigravityCaBundle } from "./antigravityAuthSupport.ts";
 import * as Clock from "effect/Clock";
 import * as Digest from "effect/crypto/Digest";
 import * as DateTime from "effect/DateTime";
@@ -25,6 +28,10 @@ import type * as Scope from "effect/Scope";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
+const decodeTokenEmail = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Struct({ id_token_email: Schema.optional(Schema.String) })),
+);
+const MIN_USAGE_VERSION = "1.5.22";
 const QUOTA_COMMAND_TIMEOUT = "20 seconds";
 const MAX_STDOUT_BYTES = 1_048_576;
 const MAX_STDERR_BYTES = 65_536;
@@ -309,7 +316,7 @@ export interface AntigravityUsageProbeInput {
   readonly profileDirectory: string;
   readonly authMethod: AntigravitySettings["authMethod"];
   readonly resolveExecutable: Effect.Effect<
-    { readonly executablePath: string },
+    { readonly executablePath: string; readonly version?: string | null },
     unknown,
     Scope.Scope
   >;
@@ -328,6 +335,7 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
   const crypto = yield* Digest.Digest;
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const platform = yield* HostProcess.Platform;
+  const caBundle = yield* resolveAntigravityCaBundle(platform, input.baseEnv ?? process.env);
   const resolvedProfileDir = path.resolve(input.profileDirectory);
   const acpDirectory = path.join(resolvedProfileDir, "antigravity-acp");
   const cliTokenPath = path.join(acpDirectory, "antigravity-oauth-token");
@@ -402,6 +410,16 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
               }),
           ),
         );
+        if (
+          executable.version &&
+          compareSemverVersions(executable.version, MIN_USAGE_VERSION) < 0
+        ) {
+          return makeUnavailableUsageLimits({
+            checkedAt,
+            reason: "unsupported",
+            message: `Update Antigravity to ${MIN_USAGE_VERSION} or newer to see limits.`,
+          });
+        }
         if (input.tempDirectory) {
           yield* fs
             .makeDirectory(input.tempDirectory, { recursive: true, mode: 0o700 })
@@ -456,10 +474,12 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
           userHome: input.userHome,
           runTemp,
         });
+        if (caBundle && !env.SSL_CERT_FILE && !env.SSL_CERT_DIR) env.SSL_CERT_FILE = caBundle;
         const requestedAt = yield* Clock.currentTimeMillis;
         const runQuota = Effect.fn("Antigravity.runQuota")(function* (args: ReadonlyArray<string>) {
+          const resolved = yield* resolveSpawnCommand(executable.executablePath, args, { env });
           const child = yield* spawner.spawn(
-            ChildProcess.make(executable.executablePath, args, {
+            ChildProcess.make(resolved.command, resolved.args, {
               cwd: runTemp,
               env,
               extendEnv: false,
@@ -482,7 +502,7 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
         // The subcommand reads the quota directly; a prompt turn would spend it.
         const usage = Option.getOrUndefined(yield* Effect.option(runQuota(["usage", "--json"])));
         const quota =
-          usage?.windows !== undefined
+          usage?.windows !== undefined || usage?.signedOut === true || executable.version != null
             ? undefined
             : // A CLI too old to know the subcommand answers only the slash command.
               Option.getOrUndefined(
@@ -522,6 +542,16 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
 
   return {
     probe: read,
+    accountEmail:
+      input.authMethod === "oauth-personal" || input.authMethod === "oauth-business"
+        ? readOptionalFile(cliTokenPath).pipe(
+            Effect.map((text) =>
+              text
+                ? Option.getOrUndefined(decodeTokenEmail(text))?.id_token_email?.trim() || undefined
+                : undefined,
+            ),
+          )
+        : Effect.undefined,
     clear: Effect.void,
   };
 });

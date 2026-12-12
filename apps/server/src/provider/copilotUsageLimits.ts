@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- the Copilot CLI login lives in the OS keychain, which has no Effect API.
+// oxlint-disable effecttsgo/node-builtin-import -- the Copilot CLI login lives in the OS keychain, which has no Effect API.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeUtil from "node:util";

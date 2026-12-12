@@ -82,11 +82,13 @@ When rules overlap, the final matching entry in `keybindings.json` takes precede
 
 ## Commands with special behavior
 
-- Bind `thread.stop` to interrupt the active turn. It starts unassigned.
-- Assign `thread.regenerateTitle` to regenerate the focused thread's title. It starts unassigned.
-- Use `thread.undo` (`mod+z`) within five seconds to undo an unpin, settle, snooze, archive, or draft discard. It can undo consecutive actions of the same kind.
-- Go back through visited pages with `navigation.back` (`mod+[`) or forward with `navigation.forward` (`mod+]`).
-- Use `chat.new`, `chat.newLocal`, or `chat.newWithoutProject` (`mod+alt+n`) to start a thread with your [new-thread defaults](./thread-sidebar.md#start-a-thread) or [without a project](./thread-sidebar.md#start-without-a-project).
+- `thread.stop`: Interrupts the running turn (unbound by default).
+- `thread.popout` (desktop only) opens the thread in its own window or returns it to the main window. Enable **Settings → Labs → Thread pop-out windows** and assign a shortcut to use it.
+- `thread.regenerateTitle`: Regenerates the focused thread's title (unbound by default).
+- `chat.citeSelection`: Cites the text selected in an assistant message, like clicking **Cite** (unbound by default).
+- `thread.undo` (`mod+z`): Undoes recent sidebar actions (unpin, settle, snooze, archive, discard draft) within 5 seconds, including consecutive actions of the same kind.
+- `navigation.back` (`mod+[`) / `navigation.forward` (`mod+]`): Moves through visited pages.
+- `chat.new` / `chat.newLocal` / `chat.newWithoutProject` (`mod+alt+n`): Start new threads using your [new-thread defaults](./thread-sidebar.md#start-a-thread) or [without a project](./thread-sidebar.md#start-without-a-project).
 
 ## Reserved and platform shortcuts
 

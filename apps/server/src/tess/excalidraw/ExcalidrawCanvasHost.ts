@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:skip-file -- promise-based CDP host process glue; no Effect runtime is available in this plain async class.
+// oxlint-disable effecttsgo/node-builtin-import -- promise-based CDP host process glue; no Effect runtime is available in this plain async class.
 import * as NodeCrypto from "node:crypto";
 import * as NodeEvents from "node:events";
 import * as NodeFSP from "node:fs/promises";

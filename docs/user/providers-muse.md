@@ -15,8 +15,8 @@ The provider status does not check login. Run `muse login` if a turn fails becau
 
 ## Models, permissions, and limitations
 
-- Models come from the Muse host. Refresh after a config change. If you lack access to a listed model, choose another one or enter an allowed ID in **Custom models**.
-- Pick **Supervised** or **Full access**. Muse does not provide **Auto** or **Auto-accept edits**.
-- Run `muse skills` on the host to see its skills. They are outside the composer's `$` menu.
-- Forking starts a fresh session with copied context. Muse cannot rewind its conversation.
-- Muse can use Tess MCP tools when reachable and continues turns if they are unavailable.
+- **Models**: Reported by Muse on the host (refresh provider status after config changes). If a listed model fails with an access error, pick another or add an allowed ID under **Custom models**.
+- **Permission modes**: **Supervised** asks before commands and edits; **Auto** uses Muse's own reviewer; **Full access** runs without approval prompts. **Auto-accept edits** is unavailable.
+- **Skills**: Muse loads its own skills (`muse skills` on the host); they do not appear in the composer's `$` menu.
+- **Forks & rewind**: Forking starts a new session with copied conversation context; conversation rewind is not supported.
+- **T3 tools**: Muse can use Tess's MCP tools when reachable (turns continue without them if unavailable).

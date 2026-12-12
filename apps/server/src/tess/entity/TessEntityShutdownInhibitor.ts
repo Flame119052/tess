@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalConsole:off -- Linux shutdown inhibition owns exactly the child process it spawned.
+// oxlint-disable effecttsgo/node-builtin-import -- Linux shutdown inhibition owns exactly the child process it spawned.
 import * as NodeChildProcess from "node:child_process";
 
 /**

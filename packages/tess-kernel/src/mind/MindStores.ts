@@ -1,4 +1,4 @@
-// @effect-diagnostics extendsNativeError:off - this standalone kernel package has no Effect runtime.
+// oxlint-disable effecttsgo/extends-native-error -- this standalone kernel package has no Effect runtime.
 import type { PersonalMemoryStore } from "../memory/PersonalMemoryStore.ts";
 import type { TessDatabase } from "../storage/TessDatabase.ts";
 import { InjectionJournal } from "./AdaptiveRetrieval.ts";

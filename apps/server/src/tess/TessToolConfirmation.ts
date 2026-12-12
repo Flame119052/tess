@@ -1,5 +1,5 @@
 import { TESS_TOOL_RISK_POLICY, type TessToolRiskLevel } from "@t3tools/contracts";
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- fingerprints must be identical on both hosts.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- fingerprints must be identical on both hosts.
 import * as NodeCrypto from "node:crypto";
 
 const stableJson = (value: unknown): string => {

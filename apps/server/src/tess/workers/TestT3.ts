@@ -1,4 +1,4 @@
-/** @effect-diagnostics cryptoRandomUUID:skip-file */
+// oxlint-disable effecttsgo/crypto-random-uuid -- The standalone test client issues command IDs without an Effect runtime.
 const randomUUID = () => globalThis.crypto.randomUUID();
 
 import type {

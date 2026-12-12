@@ -1,4 +1,4 @@
-// @effect-diagnostics globalDate:off - Formats persisted evidence timestamps without reading the clock.
+// oxlint-disable effecttsgo/global-date -- Formats persisted evidence timestamps without reading the clock.
 import type { DreamProposal } from "./DreamJournal.ts";
 import type { MemoryLayer, MemorySubject } from "../memory/MemoryStore.ts";
 

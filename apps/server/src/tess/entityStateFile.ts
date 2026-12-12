@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- a stat decides whether the small ownership document needs reading again.
+// oxlint-disable effecttsgo/node-builtin-import -- a stat decides whether the small ownership document needs reading again.
 import * as NodeFS from "node:fs";
 
 import { TessEntityHost } from "@t3tools/contracts";

@@ -13,7 +13,7 @@ import {
 } from "./tessEnvironment.ts";
 
 it.effect("reads aliased variables new-then-old", () =>
-  Effect.gen(function* () {
+  Effect.sync(() => {
     const cases = [
       "T3CODE_HOME",
       "T3CODE_INSTALL_BIN_DIR",
@@ -53,7 +53,7 @@ it.effect("uses the new Config name first and validates it when present", () =>
 );
 
 it.effect("marshals child environments in both directions", () =>
-  Effect.gen(function* () {
+  Effect.sync(() => {
     assert.deepEqual(withTessEnvAliases({ TESS_HOME: "/new" }), {
       TESS_HOME: "/new",
       T3CODE_HOME: "/new",

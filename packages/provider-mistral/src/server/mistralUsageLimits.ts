@@ -1,4 +1,4 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off - customer ids are hashed before they leave the machine.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- customer ids are hashed before they leave the machine.
 import * as NodeCrypto from "node:crypto";
 
 import type { ServerProviderUsageLimits, ServerProviderUsageWindow } from "@t3tools/contracts";

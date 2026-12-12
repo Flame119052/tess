@@ -96,6 +96,7 @@ const postActiveHostProxyIfInactive = Effect.fn(
   ).pipe(
     Effect.mapError(
       () =>
+        // oxlint-disable-next-line t3code/require-error-cause -- Signing failures may include private identity data.
         new TessActiveHostUnavailableError({
           message: "Could not sign the Tess active-host request.",
         }),

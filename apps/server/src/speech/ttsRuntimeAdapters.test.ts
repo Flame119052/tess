@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- adapter tests create real temporary runtime shim files.
+// oxlint-disable effecttsgo/node-builtin-import -- adapter tests create real temporary runtime shim files.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -15,6 +15,7 @@ const settings = {
     openai: "",
     xai: "",
     openrouter: "",
+    elevenlabs: "",
     eleven: "eleven-key",
     cartesia: "cartesia-key",
     inworld: "",
@@ -112,6 +113,7 @@ describe("ttsRuntimeAdapters", () => {
             openai: "",
             xai: "",
             openrouter: "",
+            elevenlabs: "",
             eleven: "",
             cartesia: "",
             inworld: "",
