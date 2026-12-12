@@ -1,4 +1,4 @@
-// @effect-diagnostics globalTimers:off - CDP promise callbacks own and clear their response deadlines outside the Effect runtime.
+// oxlint-disable effecttsgo/global-timers -- CDP promise callbacks own and clear their response deadlines outside the Effect runtime.
 type Params = Record<string, unknown>;
 type Message = {
   id?: number;

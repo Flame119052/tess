@@ -137,10 +137,11 @@ export const redirectMatches = (registered: string, presented: string): boolean 
 
 const sameResource = (urls: McpOAuthUrls, presented: string | undefined): boolean => {
   if (presented === undefined) return true;
-  // URL.hash misses empty fragments, which RFC 8707 §2 also forbids.
-  if (presented.includes("#")) return false;
+  // URL.hash and URL.search miss empty fragments/queries; RFC 8707 §2 forbids fragments and our resource URI has no query or userinfo.
+  if (presented.includes("#") || presented.includes("?")) return false;
   try {
     const url = new URL(presented);
+    if (url.search !== "" || url.username !== "" || url.password !== "") return false;
     return `${url.origin}${url.pathname.replace(/\/+$/u, "")}` === urls.resource;
   } catch {
     return false;
@@ -620,7 +621,8 @@ const make = Effect.gen(function* () {
         pending.redirectUri !== redirectUri ||
         pending.resource !== urls.resource ||
         !sameResource(urls, token.resource) ||
-        !(yield* pkceVerifies(verifier, pending.codeChallenge))
+        !(yield* pkceVerifies(verifier, pending.codeChallenge)) ||
+        (pending.peerLink && !(yield* linksEnabled))
       ) {
         return yield* fail("invalid_grant", "The authorization code is invalid or expired.");
       }
@@ -684,28 +686,27 @@ export const layerMcpClientAuthenticator = Layer.effect(
       authenticate: Effect.fn("McpHttpServer.McpClientAuthenticator.authenticate")(
         function (request) {
           return environmentAuth.authenticateMcpClient(request).pipe(
-            Effect.flatMap((client) =>
-              Clock.currentTimeMillis.pipe(
-                Effect.map((issuedAt): McpInvocationContext.McpInvocationScope => ({
-                  environmentId,
-                  requestNamespace: `client:${client.sessionId}`,
-                  thread: undefined,
-                  client: {
-                    sessionId: client.sessionId,
-                    label: client.label,
-                    access: client.access,
-                    linked: client.peerLink,
-                    linkExpiresAt: client.linkExpiresAt,
-                    ...(client.peerLink ? {} : { hostedAppUrl }),
-                  },
-                  capabilities: new Set<McpInvocationContext.McpCapability>([
-                    "orchestration",
-                    "worktree",
-                    "pull-requests",
-                  ]),
-                  issuedAt,
-                })),
-              ),
+            Effect.zipWith(
+              Clock.currentTimeMillis,
+              (client, issuedAt): McpInvocationContext.McpInvocationScope => ({
+                environmentId,
+                requestNamespace: `client:${client.sessionId}`,
+                thread: undefined,
+                client: {
+                  sessionId: client.sessionId,
+                  label: client.label,
+                  access: client.access,
+                  linked: client.peerLink,
+                  linkExpiresAt: client.linkExpiresAt,
+                  ...(client.peerLink ? {} : { hostedAppUrl }),
+                },
+                capabilities: new Set<McpInvocationContext.McpCapability>([
+                  "orchestration",
+                  "worktree",
+                  "pull-requests",
+                ]),
+                issuedAt,
+              }),
             ),
             Effect.catch((error) =>
               (EnvironmentAuth.isServerAuthCredentialError(error)

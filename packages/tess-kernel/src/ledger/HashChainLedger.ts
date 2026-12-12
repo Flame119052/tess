@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off - standalone kernel storage runs outside Effect services.
 import * as NodeCrypto from "node:crypto";
 import type { TessDatabase } from "../storage/TessDatabase.ts";
 

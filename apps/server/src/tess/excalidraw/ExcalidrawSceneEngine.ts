@@ -1,4 +1,4 @@
-// @effect-diagnostics globalDate:skip-file -- pure synchronous scene-layout engine; element version stamps are not Effect time.
+// oxlint-disable effecttsgo/global-date -- pure synchronous scene-layout engine; element version stamps are not Effect time.
 export type Kind = "concept" | "system" | "decision" | "action" | "note";
 export type Board = { title: string; theme?: "light" | "dark" };
 export type DiagramNode = {

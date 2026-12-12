@@ -24,18 +24,17 @@ import {
   codexMcpListLaunchArgs,
   resolveCodexLaunchArgs,
 } from "../provider/codexLaunchArgs.ts";
-import { codexAppServerEnvironment } from "../provider/CodexProvider.ts";
+import { codexAppServerEnvironment, probeCodexCliVersion } from "../provider/CodexProvider.ts";
 import * as TextGenerationOperations from "@t3tools/provider-core/server/textGenerationOperations";
 import {
   normalizeCliError,
   toJsonSchemaObject,
 } from "@t3tools/provider-core/server/textGenerationUtils";
+import { codexModelFamily, readCustomModelEntries } from "@t3tools/shared/model";
 import {
-  codexModelFamily,
-  getModelSelectionStringOptionValue,
-  readCustomModelEntries,
-} from "@t3tools/shared/model";
-import { getCodexServiceTierOptionValue } from "../codexModelOptions.ts";
+  getCodexReasoningOptionValue,
+  getCodexServiceTierOptionValue,
+} from "../codexModelOptions.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 
 const CODEX_TIMEOUT_MS = 180_000;
@@ -62,9 +61,11 @@ const codexMcpServersOff = (names: ReadonlyArray<string>): string | null =>
     : `mcp_servers={${names.map((name) => `${JSON.stringify(name)}={enabled=false}`).join(",")}}`;
 // Codex splits -c keys at the first "=" and on every dot, so only those names take a dotted flag.
 const codexMcpServerOffFlags = (names: ReadonlyArray<string>) =>
-  names
-    .filter((name) => !name.includes(".") && !name.includes("="))
-    .flatMap((name) => ["--config", `mcp_servers.${name}.enabled=false`]);
+  names.flatMap((name) =>
+    name.includes(".") || name.includes("=")
+      ? []
+      : ["--config", `mcp_servers.${name}.enabled=false`],
+  );
 const encodeJsonString = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 type CodexTextGenerationSnapshot = Pick<ServerProvider, "models" | "version" | "installedVersion">;
 // Codex's own snake_case feature names; Codex special-cases an ephemeral "thread_title".
@@ -137,6 +138,11 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
         prefix: `t3code-${prefix}-${process.pid}-`,
       })
       .pipe(
+        // Codex cannot open a path that runs through a symlinked temp directory (Arch's /tmp),
+        // so hand it the resolved path.
+        Effect.flatMap((filePath) =>
+          fileSystem.realPath(filePath).pipe(Effect.orElseSucceed(() => filePath)),
+        ),
         Effect.tap((filePath) =>
           fileSystem
             .writeFileString(filePath, content)
@@ -308,13 +314,17 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
       // The selection's options were chosen for the requested model and may not fit a fallback.
       const fellBack = matchedModel === undefined && model !== requestedModel;
       const launchArgs = resolveCodexLaunchArgs(effectiveConfig.launchArgs, effectiveEnvironment);
-      const reasoningEffort =
-        (fellBack
-          ? undefined
-          : getModelSelectionStringOptionValue(modelSelection, "reasoningEffort")) ??
-        DEFAULT_TEXT_GENERATION_REASONING_EFFORT;
-      const serviceTier =
-        resolved || fellBack ? undefined : getCodexServiceTierOptionValue(modelSelection);
+      const effectiveSelection = fellBack
+        ? { instanceId: modelSelection.instanceId, model }
+        : { ...modelSelection, model };
+      const reasoningEffort = getCodexReasoningOptionValue(
+        effectiveSelection,
+        models,
+        DEFAULT_TEXT_GENERATION_REASONING_EFFORT,
+      );
+      const serviceTier = resolved
+        ? undefined
+        : getCodexServiceTierOptionValue(effectiveSelection, models);
       const binary = effectiveConfig.binaryPath || "codex";
       const env = {
         ...codexAppServerEnvironment(effectiveEnvironment),
@@ -336,6 +346,18 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
       });
       const mcpServersOff = codexMcpServersOff(enabledMcpServers);
       const execLaunchArgs = codexExecLaunchArgs(launchArgs);
+      // A user's daybreak=true fails models without Daybreak. Strict config rejects the key
+      // before Codex 0.161. Probe the executable because discovery may predate a CLI replacement.
+      // Unknown versions leave the key unset.
+      const strictConfig = execLaunchArgs.includes("--strict-config");
+      const strictConfigVersion = strictConfig
+        ? yield* probeCodexCliVersion({ binaryPath: binary, cwd, environment: env })
+        : null;
+      const disableDaybreak =
+        !strictConfig ||
+        (strictConfigVersion != null &&
+          parseSemver(strictConfigVersion) !== null &&
+          compareSemverVersions(strictConfigVersion, "0.161.0") >= 0);
       // A launch-arg mcp_servers={...} table replaces ours and can re-enable dotted names.
       const launchArgsSetMcpTable = execLaunchArgs.some((arg) => /\bmcp_servers\s*=/.test(arg));
       const spawnCommand = yield* resolveSpawnCommand(
@@ -357,13 +379,13 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
           "read-only",
           "--model",
           model,
-          "--config",
-          `model_reasoning_effort="${reasoningEffort}"`,
+          ...(reasoningEffort ? ["--config", `model_reasoning_effort="${reasoningEffort}"`] : []),
           // Current Codex gives hooks precedence over the historical codex_hooks alias.
           "--config",
           "features.codex_hooks=false",
           "--config",
           "features.hooks=false",
+          ...(disableDaybreak ? ["--config", "daybreak=false"] : []),
           ...(serviceTier ? ["--config", `service_tier="${serviceTier}"`] : []),
           "--output-schema",
           schemaPath,
@@ -464,5 +486,7 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
     }).pipe(Effect.ensuring(cleanup));
   });
 
-  return TextGenerationOperations.fromRunner("CodexTextGeneration", runCodexJson);
+  return TextGenerationOperations.fromRunner("CodexTextGeneration", runCodexJson, {
+    enforcesOutputSchema: true,
+  });
 });

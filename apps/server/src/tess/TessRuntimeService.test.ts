@@ -1,5 +1,5 @@
 import { describe, expect, it } from "@effect/vitest";
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- caller-attestation tests need real P-256 keys.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- caller-attestation tests need real P-256 keys.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";

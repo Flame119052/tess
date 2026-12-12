@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Exercises the worker executable and native package.
+// oxlint-disable effecttsgo/node-builtin-import -- Exercises the worker executable and native package.
 import * as NodeChildProcess from "node:child_process";
 import * as NodePath from "node:path";
 import { it as effectIt } from "@effect/vitest";

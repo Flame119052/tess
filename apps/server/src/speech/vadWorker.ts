@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalTimers:off - isolated Silero VAD worker outside the Effect runtime.
+// oxlint-disable effecttsgo/node-builtin-import -- isolated Silero VAD worker outside the Effect runtime.
 import * as NodeChildProcess from "node:child_process";
 
 const vadLoaderEntry = `

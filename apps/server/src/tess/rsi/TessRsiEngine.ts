@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - RSI variant hashes are synchronous, deterministic local digests.
+// oxlint-disable effecttsgo/node-builtin-import -- RSI variant hashes are synchronous, deterministic local digests.
 import * as NodeCrypto from "node:crypto";
 import type { TessRsiCycleState, TessRsiProposal, TessRsiVariant } from "@t3tools/contracts";
 import * as Clock from "effect/Clock";

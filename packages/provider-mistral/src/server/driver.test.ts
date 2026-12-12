@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Reproduce native Vibe directory permissions and cache identities.
+// oxlint-disable effecttsgo/node-builtin-import -- Reproduce native Vibe directory permissions and cache identities.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
@@ -46,9 +46,9 @@ import { mistralUsageReader } from "./mistralUsageScan.ts";
 import type { LiveCatalog } from "./status.ts";
 
 const layer = TestProviderHost.layer({ runBackgroundWork: false }).pipe(
-  Layer.provideMerge(Layer.mergeAll(NodeServices.layer, PlatformCrypto.layer)),
   Layer.provideMerge(IdAllocator.layer),
   Layer.provideMerge(McpProviderSessions.layer),
+  Layer.provideMerge(Layer.mergeAll(NodeServices.layer, PlatformCrypto.layer)),
   Layer.provideMerge(
     Layer.succeed(
       ProviderEventLoggers.ProviderEventLoggers,

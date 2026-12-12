@@ -1,4 +1,4 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Subscribe before reading the first stage so a publication cannot fall between them.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Subscribe before reading the first stage so a publication cannot fall between them.
 import * as NodeFS from "node:fs";
 
 import { parseSemver } from "@t3tools/shared/semver";
@@ -220,6 +220,7 @@ const make = Effect.gen(function* () {
       }),
     ).pipe(
       Effect.mapError(
+        // oxlint-disable-next-line t3code/require-error-cause -- Process errors can include the full installer arguments and local paths.
         () => new DesktopShipHandoffError({ step: "install", detail: `could not run ${tool}.` }),
       ),
       Effect.flatMap(({ exitCode, detail }) =>

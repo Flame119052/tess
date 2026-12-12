@@ -1,4 +1,4 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Effect's Crypto has no createHmac.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Effect's Crypto has no createHmac.
 import * as NodeCrypto from "node:crypto";
 
 import * as NodePlatformCrypto from "@effect/platform-node/NodeCrypto";
@@ -26,7 +26,8 @@ import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as Scheduler from "../scheduling/Scheduler.ts";
 import * as ScheduledTaskService from "./ScheduledTaskService.ts";
-import { renderWebhookPrompt } from "./webhookTemplate.ts";
+import * as WebhookTemplate from "./webhookTemplate.ts";
+import { vi } from "vite-plus/test";
 import * as Fiber from "effect/Fiber";
 
 const drainPendingDispatch = (workers: Map<string, Effect.Effect<void>>) =>
@@ -1129,14 +1130,16 @@ it.effect("removes a window with a render defect and dispatches the task's next 
             body: new TextEncoder().encode(bodyText),
             headers: { "delivery-id": id, group: id },
           });
-        const bad = request(
-          "bad-render",
-          '{"deep":' + "[".repeat(20000) + "0" + "]".repeat(20000) + "}",
+        const accepted = yield* service.triggerWebhook(
+          request("bad-render", '{"deep":"first window"}'),
         );
-        assert.throws(() => renderWebhookPrompt(task.prompt, bad, "frame"), RangeError);
-        const accepted = yield* service.triggerWebhook(bad);
         assert.equal(accepted._tag, "accepted");
         yield* service.triggerWebhook(request("good-render", '{"deep":"next window"}'));
+        using _render = vi
+          .spyOn(WebhookTemplate, "renderWebhookPrompt")
+          .mockImplementationOnce(() => {
+            throw new RangeError("Cannot render this payload");
+          });
         yield* TestClock.adjust("10 seconds");
         yield* drainPendingDispatch(workers);
         assert.include((yield* Queue.take(launches)).initialMessage!.text, "next window");

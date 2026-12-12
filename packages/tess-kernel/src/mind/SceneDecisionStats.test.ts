@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off -- standalone kernel unit test uses a temp directory and deterministic timestamps.
+// oxlint-disable effecttsgo/node-builtin-import -- standalone kernel unit test uses a temp directory and deterministic timestamps.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

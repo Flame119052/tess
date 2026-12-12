@@ -61,6 +61,7 @@ export const layer = Layer.mergeAll(
       const body = yield* request.json.pipe(
         Effect.flatMap(decodeRestore),
         Effect.mapError(
+          // oxlint-disable-next-line t3code/require-error-cause -- A decode error can echo the untrusted request body.
           () => new TessHomeError({ code: "refused", detail: "Expected { actionId }." }),
         ),
       );

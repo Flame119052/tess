@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Exercises exact host model files and checksums.
+// oxlint-disable effecttsgo/node-builtin-import -- Exercises exact host model files and checksums.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
@@ -20,6 +20,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import { DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS } from "@t3tools/contracts";
 import * as ServerSettings from "../serverSettings.ts";
 import { listNativeSpeechGpuDevices } from "./native.ts";
+import * as SpeechCleanupTagger from "./cleanup/CleanupTagger.ts";
 import * as SpeechModelStore from "./SpeechModelStore.ts";
 import * as SpeechService from "./SpeechService.ts";
 import { SILERO_VAD } from "./silero.ts";
@@ -116,8 +117,17 @@ const store = Layer.succeed(
       }),
   }),
 );
+// The cleanup tagger downloads a model; these tests cover the word-list fallback.
+const cleanupTagger = Layer.succeed(
+  SpeechCleanupTagger.SpeechCleanupTagger,
+  SpeechCleanupTagger.SpeechCleanupTagger.of({
+    clean: () => Effect.undefined,
+    release: Effect.void,
+  }),
+);
 const layer = SpeechService.layer.pipe(
   Layer.provide(store),
+  Layer.provide(cleanupTagger),
   Layer.provideMerge(ServerSettings.layerTest({ speechModelId: "test-model" })),
   Layer.provide(NodeServices.layer),
 );
@@ -143,17 +153,23 @@ it("decodes a pooled Node Buffer without reading adjacent bytes", () => {
   expect([...SpeechService.decodeSpeechPcm(pool.subarray(20, 24))]).toEqual([0.25]);
 });
 
-it("rejects empty, misaligned, non-finite, and oversized PCM as invalid audio", () => {
+it("rejects empty, misaligned, and non-finite PCM as invalid audio", () => {
   for (const input of [
     new Uint8Array(),
     new Uint8Array(3),
     new Uint8Array(new Float32Array([Number.NaN]).buffer),
-    new Uint8Array(SpeechService.MAX_SPEECH_BYTES + 4),
   ]) {
     expect(() => SpeechService.decodeSpeechPcm(input)).toThrow(
       expect.objectContaining({ _tag: "SpeechInvalidAudioError" }),
     );
   }
+});
+
+it("accepts a recording longer than five minutes", () => {
+  const sixMinutes = new Float32Array(16_000 * 6 * 60);
+  expect(SpeechService.decodeSpeechPcm(new Uint8Array(sixMinutes.buffer))).toHaveLength(
+    sixMinutes.length,
+  );
 });
 
 it.effect.each(["CPU", "Vulkan0"])(
@@ -246,8 +262,8 @@ it.effect("sends the chosen language in the spelling the loaded model advertises
   }).pipe(Effect.provide(layer)),
 );
 
-it.effect.each(["cancellation", "timeout"] as const)(
-  "releases a stalled model preparation on %s",
+it.effect.each(["timeout", "abandoned request timeout", "manual unload"])(
+  "discards a late model preparation after %s",
   (reason) =>
     Effect.gen(function* () {
       const speech = yield* SpeechService.SpeechService;
@@ -262,14 +278,12 @@ it.effect.each(["cancellation", "timeout"] as const)(
       const request = yield* speech.prepareModel.pipe(Effect.forkChild);
       const signal = yield* Effect.promise(() => started.promise);
       try {
-        if (reason === "cancellation") {
-          yield* Fiber.interrupt(request).pipe(Effect.forkChild({ startImmediately: true }));
-        }
-        yield* TestClock.adjust(reason === "timeout" ? "2 minutes" : 0);
+        if (reason === "abandoned request timeout") yield* Fiber.interrupt(request);
+        if (reason === "manual unload") yield* speech.unloadModel();
+        else yield* TestClock.adjust("2 minutes");
         expect(signal.aborted).toBe(true);
-        const exit = yield* Fiber.await(request);
-        expect(Exit.isFailure(exit)).toBe(true);
         if (reason === "timeout") {
+          const exit = yield* Fiber.await(request);
           expect(Exit.findErrorOption(exit)).toMatchObject({
             value: { _tag: "SpeechOperationError", operation: "model preparation" },
           });
@@ -279,6 +293,7 @@ it.effect.each(["cancellation", "timeout"] as const)(
         expect(yield* transcribe).toBe("hello");
         stalled.resolve(abandoned);
         yield* Effect.promise(() => disposed.promise);
+        if (reason === "manual unload") yield* Fiber.join(request);
         expect(yield* transcribe).toBe("hello");
         expect(loadNative).toHaveBeenCalledTimes(2);
       } finally {
@@ -310,6 +325,36 @@ it.effect("rejects model mutations outside the offered registry", () =>
     expect(
       (yield* speech.models(true)).models.find((model) => model.active)?.benchmark?.secondsPer30s,
     ).toEqual({ cpu: 3, accelerated: 1.2 });
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect("a recording joins a prewarm in flight, even after its request is abandoned", () =>
+  Effect.gen(function* () {
+    const speech = yield* SpeechService.SpeechService;
+    const started = Promise.withResolvers<AbortSignal>();
+    const loaded = Promise.withResolvers<typeof native>();
+    loadNative.mockImplementationOnce((_path, signal) => {
+      started.resolve(signal);
+      return loaded.promise;
+    });
+    const request = yield* speech.prepareModel.pipe(Effect.forkChild);
+    const signal = yield* Effect.promise(() => started.promise);
+    yield* Fiber.interrupt(request);
+    expect(signal.aborted).toBe(false);
+    const cancelled = yield* speech
+      .startStream(DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS)
+      .pipe(Effect.scoped, Effect.forkChild({ startImmediately: true }));
+    expect(yield* speech.status).toMatchObject({ modelLoadState: "busy" });
+    yield* Fiber.interrupt(cancelled);
+    yield* Effect.gen(function* () {
+      const stream = yield* speech
+        .startStream(DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS)
+        .pipe(Effect.forkChild({ startImmediately: true }));
+      loaded.resolve(native);
+      yield* (yield* Fiber.join(stream)).feed(pcm());
+    }).pipe(Effect.scoped);
+    yield* speech.prepareModel;
+    expect(loadNative).toHaveBeenCalledTimes(1);
   }).pipe(Effect.provide(layer)),
 );
 
@@ -579,6 +624,41 @@ it.effect("uses vocabulary only for supported transcription and always applies a
   }),
 );
 
+it.effect("decodes negotiated PCM16 and leaves out partial text the client declined", () =>
+  Effect.gen(function* () {
+    const speech = yield* SpeechService.SpeechService;
+    expect(yield* speech.status).toMatchObject({ supportsStreamPcm16: true });
+    const stream = yield* speech.startStream(DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS, {
+      audioEncoding: "pcm16",
+      partialText: false,
+    });
+    const update = yield* stream.feed(new Uint8Array(new Int16Array([16384, -32768]).buffer));
+    expect(update).toEqual({ revision: 1, text: null });
+    expect([...native.feed.mock.lastCall![0]]).toEqual([0.5, -1]);
+    expect(yield* stream.finish).toBe("hello");
+  }).pipe(Effect.scoped, Effect.provide(layer)),
+);
+
+it.effect("matches straight and curly apostrophes in exact dictionary entries", () =>
+  Effect.gen(function* () {
+    const speech = yield* SpeechService.SpeechService;
+    native.supportsVocabulary = true;
+    native.transcribe.mockResolvedValueOnce({
+      text: "Read o’reilly at mac donald's near king's cross.",
+    });
+    expect(
+      yield* speech.transcribe(pcm(), {
+        ...DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
+        speechCustomWords: [
+          { term: "O'Reilly", aliases: [] },
+          { term: "McDonald’s", aliases: ["mac donald’s"] },
+          { term: "King’s Cross", aliases: [] },
+        ],
+      }),
+    ).toBe("Read O'Reilly at McDonald’s near King’s Cross.");
+  }).pipe(Effect.scoped, Effect.provide(layer)),
+);
+
 it.effect("unloads after the chosen idle period and reloads on the next recording", () =>
   Effect.gen(function* () {
     const speech = yield* SpeechService.SpeechService;
@@ -670,6 +750,14 @@ it.effect("holds model ownership until the stream scope closes and preserves sil
       const stream = yield* speech.startStream(DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS);
       const busy = yield* Effect.result(speech.selectModel("fallback-model"));
       expect(Result.isFailure(busy) && busy.failure).toMatchObject({ _tag: "SpeechBusyError" });
+      expect(yield* speech.status).toMatchObject({ modelLoadState: "busy" });
+      const unload = yield* Effect.result(speech.unloadModel());
+      expect(Result.isFailure(unload) && unload.failure).toMatchObject({ _tag: "SpeechBusyError" });
+      yield* speech.updateAcceleration("cpu");
+      const prewarm = yield* Effect.result(speech.prepareModel);
+      expect(Result.isFailure(prewarm) && prewarm.failure).toMatchObject({
+        _tag: "SpeechBusyError",
+      });
       yield* stream.feed(new Uint8Array(new Float32Array(160).buffer));
       expect(native.feed.mock.calls[0]?.[0]).toHaveLength(160);
       expect(yield* stream.finish).toBe("hello");

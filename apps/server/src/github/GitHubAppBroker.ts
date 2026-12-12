@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- GitHub requires an RS256 JWT signed with the app key.
+// oxlint-disable effecttsgo/node-builtin-import -- GitHub requires an RS256 JWT signed with the app key.
 import * as NodeCrypto from "node:crypto";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -159,6 +159,7 @@ export const make = Effect.gen(function* () {
     yield* fs.writeFile(temp, new TextEncoder().encode(body)).pipe(
       Effect.mapError(
         () =>
+          // oxlint-disable-next-line t3code/require-error-cause -- Storage and keychain failures can contain private app records and credential paths.
           new GitHubAppOnboardingError({
             reason: "storage",
             detail: "Could not store the app record.",
@@ -168,6 +169,7 @@ export const make = Effect.gen(function* () {
     yield* fs.rename(temp, destination).pipe(
       Effect.mapError(
         () =>
+          // oxlint-disable-next-line t3code/require-error-cause -- Storage and keychain failures can contain private app records and credential paths.
           new GitHubAppOnboardingError({
             reason: "storage",
             detail: "Could not store the app record.",
@@ -191,6 +193,7 @@ export const make = Effect.gen(function* () {
     ),
     Effect.mapError(
       () =>
+        // oxlint-disable-next-line t3code/require-error-cause -- Storage and keychain failures can contain private app records and credential paths.
         new GitHubAppOnboardingError({
           reason: "storage",
           detail: "The app record could not be read.",
@@ -218,6 +221,7 @@ export const make = Effect.gen(function* () {
     secrets.set(name, bytes(value)).pipe(
       Effect.mapError(
         () =>
+          // oxlint-disable-next-line t3code/require-error-cause -- Storage and keychain failures can contain private app records and credential paths.
           new GitHubAppOnboardingError({
             reason: "storage",
             detail: "The app secret could not be stored.",
@@ -388,6 +392,7 @@ export const make = Effect.gen(function* () {
   const privateKey = secrets.get(KEY_SECRET).pipe(
     Effect.mapError(
       () =>
+        // oxlint-disable-next-line t3code/require-error-cause -- Storage and keychain failures can contain private app records and credential paths.
         new GitHubAppOnboardingError({
           reason: "storage",
           detail: "The app key could not be read.",

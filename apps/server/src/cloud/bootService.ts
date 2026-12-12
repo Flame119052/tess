@@ -189,7 +189,7 @@ export function renderBootServicePlist(
           `    <string>${escapeXmlText(plan.installBinDir)}</string>`,
         ]),
     `    <key>${SERVICE_UNIT_ENV}</key>`,
-    `    <string>${BOOT_SERVICE_PLIST_FILE}</string>`,
+    `    <string>${options.label ?? BOOT_SERVICE_LAUNCHD_LABEL}.plist</string>`,
     `  </dict>`,
     `  <key>WorkingDirectory</key>`,
     `  <string>${escapeXmlText(options.homeDir)}</string>`,
@@ -320,8 +320,22 @@ const defaultSystemdUnitDir = (path: Path.Path, homeDir: string, xdgConfigHome: 
 const scheduledTaskPath = (path: Path.Path, localAppData: string) =>
   path.join(localAppData, "t3code", BOOT_SERVICE_TASK_FILE);
 
-const launchdPlistPath = (path: Path.Path, homeDir: string, label = BOOT_SERVICE_LAUNCHD_LABEL) =>
-  path.join(homeDir, "Library", "LaunchAgents", `${label}.plist`);
+const launchdPlistPath = (
+  path: Pick<Path.Path, "join">,
+  homeDir: string,
+  label = BOOT_SERVICE_LAUNCHD_LABEL,
+) => path.join(homeDir, "Library", "LaunchAgents", `${label}.plist`);
+
+// Setup and ownership checks must agree on an existing legacy job to prevent a second writer.
+export const installedLaunchdLabel = (
+  fs: FileSystem.FileSystem,
+  path: Pick<Path.Path, "join">,
+  homeDir: string,
+) =>
+  fs.exists(launchdPlistPath(path, homeDir, LEGACY_LAUNCHD_LABEL)).pipe(
+    Effect.orElseSucceed(() => false),
+    Effect.map((legacy) => (legacy ? LEGACY_LAUNCHD_LABEL : BOOT_SERVICE_LAUNCHD_LABEL)),
+  );
 
 function systemdManager(input: {
   readonly path: Path.Path;
@@ -887,6 +901,8 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
       (relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative))
     );
   };
+  const canonicalPath = (dir: string) =>
+    fs.realPath(dir).pipe(Effect.orElseSucceed(() => path.resolve(dir)));
   const isHomeOrAbove = (directory: string) => homeDir !== "" && isInside(directory, homeDir);
   // The nearest enclosing repository below home, else the directory itself.
   const projectRoot = Effect.fn("cloud.boot_service.projectRoot")(function* (directory: string) {
@@ -916,23 +932,35 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
       }),
   );
   // During an update, the running CLI and a PATH inherited from the service name the runtime
-  // being replaced. The service and its agent shells should find the runtime it starts.
-  const environmentPath = Array.from(
-    new Set(
-      [
-        ...xmlSafeInstallerDirectories,
-        path.dirname(host.execPath),
-        "/opt/homebrew/bin",
-        "/usr/local/bin",
-        "/usr/bin",
-        "/bin",
-        "/usr/sbin",
-        "/sbin",
-      ].map((directory) =>
-        launcherOwnsVersionsDir(path, versionsDir, directory) ? runtimePaths.versionDir : directory,
+  // being replaced, possibly through another spelling of a symlinked T3 home. The service and
+  // its agent shells should find the runtime it starts.
+  const realVersionsDir = yield* canonicalPath(versionsDir);
+  // The npm launcher runs its default home's runtime even when installing for another home.
+  const hostDirectory = path.dirname(host.execPath);
+  const hostHome = path.dirname(path.dirname(path.dirname(hostDirectory)));
+  const hostIsPinnedRuntime =
+    pinnedRuntimePaths(path, hostHome, path.basename(hostDirectory), platform).entryPath ===
+    path.resolve(host.execPath);
+  const pathDirectories = yield* Effect.forEach(
+    [
+      ...xmlSafeInstallerDirectories,
+      hostIsPinnedRuntime ? runtimePaths.versionDir : hostDirectory,
+      "/opt/homebrew/bin",
+      "/usr/local/bin",
+      "/usr/bin",
+      "/bin",
+      "/usr/sbin",
+      "/sbin",
+    ],
+    (directory) =>
+      Effect.map(canonicalPath(directory), (realDirectory) =>
+        launcherOwnsVersionsDir(path, versionsDir, directory) ||
+        launcherOwnsVersionsDir(path, realVersionsDir, realDirectory)
+          ? runtimePaths.versionDir
+          : directory,
       ),
-    ),
-  ).join(":");
+  );
+  const environmentPath = Array.from(new Set(pathDirectories)).join(":");
 
   const windowsVariable = (name: string) =>
     platform === "win32" ? Config.String(name).pipe(Config.withDefault("")) : Config.succeed("");
@@ -1039,13 +1067,9 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
     });
   });
   const logPath = path.join(input.logsDir, BOOT_SERVICE_LOG_FILE);
-  // Keep managing an installed legacy job in place so an upgrade cannot start a second writer.
   const launchdLabel =
-    platform === "darwin" &&
-    (yield* fs
-      .exists(launchdPlistPath(path, homeDir, LEGACY_LAUNCHD_LABEL))
-      .pipe(Effect.orElseSucceed(() => false)))
-      ? LEGACY_LAUNCHD_LABEL
+    platform === "darwin"
+      ? yield* installedLaunchdLabel(fs, path, homeDir)
       : BOOT_SERVICE_LAUNCHD_LABEL;
   const resolveTarget = (systemdUnitDir: string | undefined) => {
     const manager = selectBootServiceManager({
@@ -1086,8 +1110,6 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
   let { manager: detectedManager, unitPath, plan } = resolveTarget(systemdUnitDir);
   const statePath = path.join(input.baseDir, "runtime", SERVICE_STATE_FILE);
   const restartPendingPath = path.join(input.baseDir, "runtime", SERVICE_RESTART_PENDING_FILE);
-  const canonicalPath = (dir: string) =>
-    fs.realPath(dir).pipe(Effect.orElseSucceed(() => path.resolve(dir)));
   const isThisHome = (dir: string) =>
     Effect.zipWith(canonicalPath(dir), canonicalPath(input.baseDir), (a, b) => a === b);
   const otherBaseDirOf = (unit: string) => {
@@ -1553,7 +1575,7 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
           }
           yield* writeDurably(
             statePath,
-            // @effect-diagnostics-next-line globalJsonInEffect:off - fixed launcher-owned document.
+            // oxlint-disable-next-line effecttsgo/global-json-in-effect -- fixed launcher-owned document.
             `${JSON.stringify(
               {
                 protocol: SERVICE_LAUNCHER_PROTOCOL,

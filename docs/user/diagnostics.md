@@ -6,11 +6,11 @@ Use the maintenance settings to manage background checks and sleep, or open diag
 
 Choose an environment under **Settings → Maintenance**.
 
-- Under **Background activity**, choose **Balanced**, **Performance**, or **Battery saver**. In **Advanced**, set whether checks pause on host lock, low-power mode, or battery, and change the Git fetch and provider health check intervals.
-- Enable **Keep awake while agents work** to prevent sleep during a turn.
-- Enable **Continue threads after restarts** to resume supported active threads after an update, crash, or reboot. [Restart behavior](./updating.md#continue-threads-after-restarts)
-- Turn on **Provider update checks** to look for newer CLIs and model catalogs.
-- Use **Artifacts and logs** or **Delete now** to manage [disk cleanup](./project-settings.md#storage-cleanup) and [database compaction](./background-service.md#reclaim-database-space).
+- **Background activity**: Choose **Balanced**, **Performance**, or **Battery saver**—or expand **Advanced** to customize pausing on host lock / low-power / battery, **Git fetch interval**, and provider health check intervals.
+- **Keep awake while agents work**: Prevents the host OS from sleeping while an agent turn is running, or while a pull request watch waits on running checks to resume its thread.
+- **Continue threads after restarts**: Automatically resumes supported active threads after an update, crash, or reboot ([details](./updating.md#continue-threads-after-restarts)).
+- **Provider update checks**: Enables checking for newer provider CLIs and updated model catalogs.
+- **Artifacts and logs / Delete now**: Manage disk cleanup ([Storage cleanup](./project-settings.md#storage-cleanup)) and database compaction ([Reclaim database space](./background-service.md#reclaim-database-space)).
 
 ## Diagnostics view
 

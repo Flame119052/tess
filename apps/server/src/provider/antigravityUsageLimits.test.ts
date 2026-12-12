@@ -386,7 +386,7 @@ it.layer(layerTest)("makeAntigravityUsageProbe", (it) => {
             '  echo "Please sign in to view account usage." >&2',
             "  exit 1",
             "fi",
-            `printf '%s\n' ${shellQuote(JSON.stringify(LIVE_QUOTA_PAYLOAD))}`,
+            `printf '%s\n' ${shellQuote(REAL_AGY_USAGE_JSON)}`,
             "",
           ].join("\n"),
           { mode: 0o755 },
@@ -403,7 +403,12 @@ it.layer(layerTest)("makeAntigravityUsageProbe", (it) => {
         }).pipe(Effect.provideService(HostProcess.Platform, "darwin"));
 
         expect(result.unavailable).toBeUndefined();
-        expect(result.windows.map((window) => window.id)).toEqual(["3p-weekly", "gemini-weekly"]);
+        expect(result.windows.map((window) => window.id)).toEqual([
+          "gemini-5h",
+          "gemini-weekly",
+          "3p-5h",
+          "3p-weekly",
+        ]);
         expect(JSON.stringify(result)).not.toContain("secret-keychain-token");
       }),
   );
@@ -519,19 +524,19 @@ it.layer(layerTest)("makeAntigravityUsageProbe", (it) => {
         expect(first.unavailable).toBeUndefined();
         expect(first.windows).toEqual([
           {
-            id: "3p-weekly",
-            kind: "weekly",
-            label: "Claude & GPT · Weekly",
-            usedPercent: 100,
-            resetsAt: "2026-12-01T12:49:09.000Z",
-            windowDurationMins: 7 * 24 * 60,
-          },
-          {
             id: "gemini-weekly",
             kind: "weekly",
             label: "Gemini · Weekly",
             usedPercent: 100,
             resetsAt: "2026-12-03T10:00:11.000Z",
+            windowDurationMins: 7 * 24 * 60,
+          },
+          {
+            id: "3p-weekly",
+            kind: "weekly",
+            label: "Claude & GPT · Weekly",
+            usedPercent: 100,
+            resetsAt: "2026-12-01T12:49:09.000Z",
             windowDurationMins: 7 * 24 * 60,
           },
         ]);
@@ -698,7 +703,7 @@ it.layer(layerTest)("makeAntigravityUsageProbe", (it) => {
 
         const result = yield* usage.probe;
         expect(result.unavailable).toBeUndefined();
-        expect(result.windows.map((window) => window.id)).toEqual(["3p-weekly", "gemini-weekly"]);
+        expect(result.windows.map((window) => window.id)).toEqual(["gemini-weekly", "3p-weekly"]);
         expect(launches).toEqual([
           ["usage", "--json"],
           ["-p", "/quota", "--output-format", "json"],

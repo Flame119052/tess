@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { normalizeDesktopUpdateReleaseNotes } from "./releaseNotes.ts";
+import {
+  normalizeDesktopUpdateReleaseNotes,
+  stagedDesktopUpdateReleaseNotes,
+} from "./releaseNotes.ts";
 
 describe("normalizeDesktopUpdateReleaseNotes", () => {
   it("shows the newest changes and counts all real changes", () => {
@@ -373,5 +376,73 @@ describe("normalizeDesktopUpdateReleaseNotes", () => {
     const item = result.releaseNotes[0]?.items[0];
     expect(item).toBe(`${"a".repeat(215)}...`);
     expect(item?.isWellFormed()).toBe(true);
+  });
+});
+
+describe("Nightly highlights", () => {
+  it("keeps the same instructions and order from the feed and the staged Mac update", () => {
+    const version = "0.1.14-nightly.20261212.1300";
+    const items = [
+      "**Thread groups** Turn on Settings → Labs → Thread groups for each machine.",
+      "**Reasoning effort** Choose Persistent next to the model.",
+    ] as const;
+    const body = [
+      "## What's new in Tess",
+      "",
+      "### T3 upstream updates",
+      `- ${items[0]}`,
+      "### Tess updates",
+      `- ${items[1]}`,
+      "",
+      "<details><summary>Full changelog</summary>",
+      "- internal change",
+      "</details>",
+      "[How to use these features](https://example.invalid)",
+    ].join("\n");
+    const feed = normalizeDesktopUpdateReleaseNotes(body, version, "nightly");
+    const staged = stagedDesktopUpdateReleaseNotes([
+      { version, subjects: ["T3 upstream updates", items[0], "Tess updates", items[1]] },
+    ]);
+    expect(staged.releaseNotes[0]?.upstreamItemCount).toBe(1);
+    expect(feed.releaseNotes[0]?.upstreamItemCount).toBe(1);
+    expect(feed.releaseNotes[0]?.totalItems).toBe(2);
+    expect(staged.releaseNotes[0]?.items).toEqual(items);
+    expect(feed.releaseNotes[0]?.items).toEqual(items);
+  });
+
+  it("keeps a single-source release in its own section after deduplication", () => {
+    const groups = stagedDesktopUpdateReleaseNotes([
+      { version: "1.0.3", subjects: ["T3 upstream updates", "New chat menu"] },
+      {
+        version: "1.0.2",
+        subjects: ["T3 upstream updates", "New chat menu", "Tess updates", "New voice setting"],
+      },
+      { version: "1.0.1", subjects: ["Original build"] },
+    ]);
+    expect(groups.releaseNotes.map((note) => note.upstreamItemCount)).toEqual([1, 0, undefined]);
+  });
+
+  it("hides commit titles from old stages and bounds repeated history", () => {
+    const subjects = Array.from({ length: 20 }, (_, index) => `**Feature ${index}** Try this.`);
+    const staged = stagedDesktopUpdateReleaseNotes([
+      {
+        version: "1.0.9",
+        subjects: [
+          "fix(server): sync provider state",
+          "chore: bump version",
+          ...subjects,
+          ...subjects,
+        ],
+      },
+      { version: "1.0.8", subjects: ["Merge branch 'fix'", ...subjects] },
+      ...Array.from({ length: 7 }, (_, index) => ({
+        version: `1.0.${7 - index}`,
+        subjects: [`Change ${index}`],
+      })),
+    ]);
+    expect(staged.releaseNotes).toHaveLength(6);
+    expect(staged.releaseNotes[0]?.items).toEqual(subjects.slice(0, 8));
+    expect(staged.releaseNotes[0]?.totalItems).toBe(20);
+    expect(staged.omittedReleaseCount).toBe(2);
   });
 });

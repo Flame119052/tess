@@ -4,14 +4,18 @@ import { vi } from "vite-plus/test";
 import { ProviderInstanceId, type ProviderOptionSelection } from "@t3tools/contracts";
 import { getProviderOptionDescriptors } from "@t3tools/shared/model";
 
-import type { ModelOption } from "../../lib/modelOptions";
+import { withStoredThreadModelOptions, type ModelOption } from "../../lib/modelOptions";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { modelOptionMemoryAtom } from "../../state/use-composer-drafts";
 import {
   rememberModelOptions,
   withRememberedModelOptions,
 } from "../../state/use-model-option-memory";
-import { canCommitPendingModel, pendingModelAfterPress } from "./thread-settings-sheet-state";
+import {
+  canCommitPendingModel,
+  modelMatchesCatalogQuery,
+  pendingModelAfterPress,
+} from "./thread-settings-sheet-state";
 
 function modelOption(
   model: string,
@@ -19,6 +23,7 @@ function modelOption(
 ): ModelOption {
   return {
     key: `codex:${model}`,
+    slug: model,
     label: model,
     subtitle: "",
     providerKey: "codex",
@@ -69,6 +74,13 @@ afterEach(() => {
 });
 
 describe("thread settings sheet state", () => {
+  it("finds a model whose name and query encode the same accent differently", () => {
+    const model = { ...modelOption("cafe-pro"), label: "Caf\u00e9 Pro" };
+    expect(modelMatchesCatalogQuery({ model, providerLabel: "Pi", query: "Cafe\u0301 Pro" })).toBe(
+      true,
+    );
+  });
+
   it("previews remembered options before Save when switching models", () => {
     const remembered = [
       { id: "effort", value: "high" },
@@ -93,6 +105,38 @@ describe("thread settings sheet state", () => {
       remembered,
     );
     expect(pending?.selection).toEqual(withRememberedModelOptions(pressed.selection));
+  });
+
+  it("discards retired effort choices while restoring the other supported settings", () => {
+    const speed = { id: "serviceTier", value: "priority" };
+    rememberModelOptions("codex", "astra", [{ id: "effort", value: "persistent" }, speed]);
+    const pending = pendingModelAfterPress({
+      current: null,
+      pressed: modelOption("astra"),
+      pressedIsApplied: false,
+      restoreSelection: withRememberedModelOptions,
+    });
+    expect(pending?.selection.options).toEqual([speed]);
+  });
+
+  it("resets only this model on this instance, even after returning to a saved thread", () => {
+    const effort = [{ id: "reasoningEffort", value: "persistent" }];
+    const current = modelOption("astra").selection;
+    const stored = { ...current, options: effort };
+    rememberModelOptions("codex", "astra", effort);
+    rememberModelOptions("other", "astra", effort);
+    rememberModelOptions("codex", "second", effort);
+    expect(withRememberedModelOptions(current).options).toEqual(effort);
+    const explicit = { ...current, options: [{ id: "reasoningEffort", value: "low" }] };
+    expect(withRememberedModelOptions(explicit)).toEqual(explicit);
+    rememberModelOptions("codex", "astra", []);
+    const reset = withRememberedModelOptions({
+      instanceId: current.instanceId,
+      model: current.model,
+    });
+    expect(withStoredThreadModelOptions(reset, stored).options).toEqual([]);
+    expect(withRememberedModelOptions({ ...current, instanceId: "other" }).options).toEqual(effort);
+    expect(withRememberedModelOptions({ ...current, model: "second" }).options).toEqual(effort);
   });
 
   it("cannot save a staged model after sign-out removes it from the catalog", () => {

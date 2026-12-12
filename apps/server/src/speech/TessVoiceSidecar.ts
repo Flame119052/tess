@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - dedicated child handle signals only the spawned PID.
+// oxlint-disable effecttsgo/node-builtin-import -- dedicated child handle signals only the spawned PID.
 import * as NodeChildProcess from "node:child_process";
 import * as NodePath from "node:path";
 import {

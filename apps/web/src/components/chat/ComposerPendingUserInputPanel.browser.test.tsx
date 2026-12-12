@@ -20,8 +20,10 @@ import { formatInlineContextReference } from "../../lib/composerContextReference
 import { questionAttachmentDraftId } from "../../questionAttachments";
 import type { PendingUserInput } from "../../session-logic";
 import { makeThreadProjectionFixture } from "../../test-fixtures";
+import type { ChatComposerHandle } from "./ChatComposer";
 import { ComposerPendingUserInputPanel } from "./ComposerPendingUserInputPanel";
 import { usePendingThreadRequests, usePendingUserInputDraft } from "./usePendingThreadRequests";
+import { useChatShortcuts } from "./useChatShortcuts";
 
 const threadRef = { environmentId: EnvironmentId.make("env"), threadId: ThreadId.make("thread") };
 
@@ -86,6 +88,33 @@ it.each<{ focus: string; control: ReactNode; toggles: boolean }>([
     expect(onToggleOption.mock.calls).toEqual(toggles ? [["question", "Incremental"]] : []);
   },
 );
+
+it("picks an option with Alt+1 from the answer box while keeping bare digits typing", async () => {
+  const onToggleOption = vi.fn(() => true);
+  await using screen = await render(
+    <>
+      <button type="button" aria-label="Outside" />
+      <div contentEditable data-testid="composer-editor" role="textbox" aria-label="Answer" />
+      {panel(onToggleOption)}
+    </>,
+  );
+  const optionButton = screen.getByRole("button", { name: /Incremental/ });
+  await expect.element(optionButton.getByText(/^1$/)).toBeVisible();
+
+  screen.getByLabelText("Answer").element().focus();
+  await expect.element(optionButton.getByText(/^(?:⌥|Alt\+)1$/)).toBeVisible();
+
+  await userEvent.keyboard("{Alt>}1{/Alt}");
+  expect(onToggleOption.mock.calls).toEqual([["question", "Incremental"]]);
+  expect(screen.getByLabelText("Answer").element().textContent).toBe("");
+
+  await userEvent.keyboard("{Meta>}1{/Meta}{Alt>}{Shift>}1{/Shift}{/Alt}1");
+  expect(onToggleOption.mock.calls).toEqual([["question", "Incremental"]]);
+  expect(screen.getByLabelText("Answer").element().textContent).toBe("1");
+
+  screen.getByLabelText("Outside").element().focus();
+  await expect.element(optionButton.getByText(/^1$/)).toBeVisible();
+});
 
 it.each<{ focus: string; html: string; nested?: boolean; typed: string; toggles: boolean }>([
   {
@@ -444,4 +473,70 @@ it("gives the image back to a custom answer restored with undo, which keeps its 
     images: [expect.objectContaining({ id: "shade", previewUrl: "blob:shade" })],
     threadContexts: [reference],
   });
+});
+
+function PanelWithChatShortcuts({
+  composerKeys,
+  onToggleOption,
+}: {
+  composerKeys: string[];
+  onToggleOption: (questionId: string, optionValue: string) => boolean;
+}) {
+  useChatShortcuts({
+    enabled: true,
+    keybindings: [],
+    scriptKeybindings: [],
+    getShortcutContext: () => ({
+      terminalFocus: false,
+      terminalOpen: false,
+      previewFocus: false,
+      previewOpen: false,
+      isWeb: true,
+      isDesktop: false,
+      modelPickerOpen: false,
+    }),
+    threadFindActive: false,
+    composerRef: {
+      current: {
+        insertTextAtEnd: (key: string) => {
+          composerKeys.push(key);
+          return true;
+        },
+      } as Partial<ChatComposerHandle> as ChatComposerHandle,
+    },
+    branchToolbarRef: { current: null },
+    closeThreadFind: () => {},
+    commands: {},
+    fallback: () => undefined,
+  });
+  return (
+    <>
+      <div tabIndex={0} aria-label="Timeline">
+        Timeline
+      </div>
+      {panel(onToggleOption)}
+    </>
+  );
+}
+
+it("lets active option digits answer the question before type-to-focus types into the composer", async () => {
+  const composerKeys: string[] = [];
+  const onToggleOption = vi.fn(() => true);
+  await using screen = await render(
+    <PanelWithChatShortcuts composerKeys={composerKeys} onToggleOption={onToggleOption} />,
+  );
+  await expect.element(screen.getByText("Incremental")).toBeVisible();
+
+  await userEvent.click(screen.getByLabelText("Timeline"));
+  await userEvent.keyboard("12a");
+
+  expect(onToggleOption.mock.calls).toEqual([["question", "Incremental"]]);
+  expect(composerKeys).toEqual(["2", "a"]);
+
+  await userEvent.click(screen.getByTitle("Hide the question and its options"));
+  await userEvent.click(screen.getByLabelText("Timeline"));
+  await userEvent.keyboard("1");
+
+  expect(onToggleOption.mock.calls).toEqual([["question", "Incremental"]]);
+  expect(composerKeys).toEqual(["2", "a", "1"]);
 });

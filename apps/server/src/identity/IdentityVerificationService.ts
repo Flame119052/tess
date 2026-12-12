@@ -1,4 +1,4 @@
-// @effect-diagnostics globalJsonInEffect:off tryCatchInEffectGen:off -- device keys are parsed and written as one small durable JSON object.
+// oxlint-disable effecttsgo/global-json-in-effect, effecttsgo/try-catch-in-effect-gen -- device keys are parsed and written as one small durable JSON object.
 import {
   IdentityVerificationError,
   IdentityVerificationFailureReason,
@@ -35,7 +35,7 @@ import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import type * as Scope from "effect/Scope";
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- attestations need synchronous ECDSA signing, timing-safe compare, and nonces.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- attestations need synchronous ECDSA signing, timing-safe compare, and nonces.
 import * as NodeCrypto from "node:crypto";
 
 import * as HostProcess from "@t3tools/shared/HostProcess";

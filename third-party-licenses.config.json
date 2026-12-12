@@ -812,22 +812,17 @@
       "sourceUrl": "https://github.com/image-js/iobuffer"
     },
     {
-      "license": "MIT",
       "name": "onnxruntime-node",
-      "sourceUrl": "https://github.com/microsoft/onnxruntime",
-      "generatedNotice": {
-        "licenseId": "MIT",
-        "copyrights": ["Copyright (c) Microsoft Corporation"]
-      }
+      "noticeFile": "third-party-licenses/onnxruntime-node-1.31.1.txt"
     },
     {
-      "license": "MIT",
       "name": "onnxruntime-common",
-      "sourceUrl": "https://github.com/microsoft/onnxruntime",
-      "generatedNotice": {
-        "licenseId": "MIT",
-        "copyrights": ["Copyright (c) Microsoft Corporation"]
-      }
+      "generatedNotices": [
+        {
+          "licenseId": "MIT",
+          "copyrights": ["Copyright (c) Microsoft Corporation"]
+        }
+      ]
     }
   ]
 }

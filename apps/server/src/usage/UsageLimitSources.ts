@@ -18,7 +18,6 @@ import * as Digest from "effect/crypto/Digest";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
-import * as Equal from "effect/Equal";
 import * as Hex from "effect/encoding/Hex";
 import * as Layer from "effect/Layer";
 import * as PubSub from "effect/PubSub";
@@ -112,6 +111,47 @@ function keepLastGoodReadings(
       // Only the reading is lent; an unread model list stays unknown.
       return { ...account, usageLimits: last.usageLimits };
     }),
+  };
+}
+
+function samePlainValue(left: unknown, right: unknown): boolean {
+  if (Object.is(left, right)) return true;
+  if (typeof left !== "object" || typeof right !== "object" || left === null || right === null) {
+    return false;
+  }
+  if (Array.isArray(left) || Array.isArray(right)) {
+    if (!Array.isArray(left) || !Array.isArray(right) || left.length !== right.length) {
+      return false;
+    }
+    for (let index = 0; index < left.length; index += 1) {
+      if (!samePlainValue(left[index], right[index])) return false;
+    }
+    return true;
+  }
+  const before = left as Record<string, unknown>;
+  const after = right as Record<string, unknown>;
+  for (const key of Object.keys(before)) {
+    if (!samePlainValue(before[key], Object.hasOwn(after, key) ? after[key] : undefined)) {
+      return false;
+    }
+  }
+  for (const key of Object.keys(after)) {
+    if (!Object.hasOwn(before, key) && after[key] !== undefined) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function watchedUsageLimitSettings(
+  settings: Pick<ServerSettings, "usageLimitSources" | "secretProviders">,
+) {
+  const hasEnabledSecretSource = Object.values(settings.usageLimitSources).some(
+    (config) => config.enabled && typeof config.managementKey !== "string",
+  );
+  return {
+    usageLimitSources: settings.usageLimitSources,
+    ...(hasEnabledSecretSource ? { secretProviders: settings.secretProviders } : {}),
   };
 }
 
@@ -235,7 +275,7 @@ export const make = Effect.gen(function* () {
     next: ReadonlyArray<UsageLimitSourceSnapshot>,
   ) {
     const changed = yield* Ref.modify(stateRef, (previous) =>
-      Equal.equals(previous, next) ? [false, previous] : [true, next],
+      samePlainValue(previous, next) ? [false, previous] : [true, next],
     );
     if (changed) yield* PubSub.publish(changes, next);
   });
@@ -267,6 +307,7 @@ export const make = Effect.gen(function* () {
     input: UsageLimitSourceConsumeResetCreditInput,
   ) {
     const settings = yield* settingsService.getSettings.pipe(
+      // oxlint-disable-next-line t3code/require-error-cause -- RPC wire error with no cause field; clients show only this detail
       Effect.mapError(() => new UsageLimitSourceError({ detail: "Could not read hub settings." })),
     );
     const config = settings.usageLimitSources[input.sourceId];
@@ -291,9 +332,21 @@ export const make = Effect.gen(function* () {
     return result;
   }, refreshLock.withPermits(1));
 
-  yield* settingsService.streamChanges.pipe(
-    Stream.map((settings) => settings.usageLimitSources),
-    Stream.changes,
+  const emptyWatchedSettings = {
+    usageLimitSources: {} as ServerSettings["usageLimitSources"],
+  };
+  const settingsChanges = yield* settingsService.subscribeChanges;
+  yield* Stream.concat(
+    Stream.fromEffect(
+      settingsService.getSettings.pipe(
+        Effect.map(watchedUsageLimitSettings),
+        Effect.orElseSucceed(() => emptyWatchedSettings),
+      ),
+    ),
+    settingsChanges.pipe(Stream.map(watchedUsageLimitSettings)),
+  ).pipe(
+    Stream.changesWith((previous, next) => samePlainValue(previous, next)),
+    Stream.drop(1),
     Stream.runForEach(() => refresh),
     Effect.forkScoped,
   );
@@ -330,7 +383,7 @@ export const make = Effect.gen(function* () {
           const subscription = yield* PubSub.subscribe(changes);
           const snapshot = yield* Ref.get(stateRef);
           return Stream.concat(Stream.make(snapshot), Stream.fromSubscription(subscription)).pipe(
-            Stream.changes,
+            Stream.changesWith((previous, next) => samePlainValue(previous, next)),
           );
         }),
       );

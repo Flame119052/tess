@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- The standalone scan streams native JSONL files without requiring a platform layer.
+// oxlint-disable effecttsgo/node-builtin-import -- The standalone scan streams native JSONL files without requiring a platform layer.
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
@@ -282,10 +282,17 @@ export function makeMistralUsageReader() {
           const dir = NodePath.join(vibeHome(environment), "logs", "session", "unified");
           roots.add(await NodeFSP.realpath(dir).catch(() => dir));
         }
-        return Promise.all(
-          [...roots].map((dir) => scanDirectory(dir, Math.max(windowStartMs, retentionCutoffMs))),
-        );
-      }),
+        return roots;
+      }).pipe(
+        Effect.flatMap((roots) =>
+          Effect.forEach(
+            roots,
+            (dir) =>
+              Effect.promise(() => scanDirectory(dir, Math.max(windowStartMs, retentionCutoffMs))),
+            { concurrency: 2 },
+          ),
+        ),
+      ),
   } satisfies ProviderUsageReader<MistralSettings, never>;
 }
 

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Sync file hashing keeps model resolution cacheable inside the speech service.
+// oxlint-disable effecttsgo/node-builtin-import -- Sync file hashing keeps model resolution cacheable inside the speech service.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";

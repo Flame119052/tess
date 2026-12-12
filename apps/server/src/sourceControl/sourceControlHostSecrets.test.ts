@@ -162,6 +162,7 @@ it.effect("reads a collected reference again once it is invalidated", () =>
           xai: "",
           openrouter: "",
           eleven: "",
+          elevenlabs: "",
           cartesia: "",
           inworld: "",
         },

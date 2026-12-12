@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- tests synchronous filesystem helper behavior directly.
+// oxlint-disable effecttsgo/node-builtin-import -- tests synchronous filesystem helper behavior directly.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";

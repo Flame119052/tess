@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:skip-file globalTimers:skip-file effectFnOpportunity:skip-file
+// oxlint-disable effecttsgo/effect-fn-opportunity, effecttsgo/global-timers, effecttsgo/node-builtin-import -- The line-oriented Node child needs per-request timers outside an Effect scope.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";

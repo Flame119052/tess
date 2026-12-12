@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalConsole:off globalConsoleInEffect:off globalJsonInEffect:off schemaSyncInEffect:off globalErrorInEffectCatch:off globalErrorInEffectFailure:off - Standalone opt-in smoke runner prints machine-readable timings and owns temporary directories.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-console, effecttsgo/global-console-in-effect, effecttsgo/global-json-in-effect, effecttsgo/global-error-in-effect-catch, effecttsgo/global-error-in-effect-failure -- Standalone opt-in smoke runner prints machine-readable timings and owns temporary directories.
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -155,10 +155,11 @@ const runSample = Effect.fn("TessClaudeSmoke.runSample")(function* (
 });
 
 const main = Effect.gen(function* () {
-  const samples: SmokeSample[] = [];
-  for (const [index, [profile, iteration]] of runs.entries()) {
-    samples.push(yield* runSample(profile, iteration, index + 1));
-  }
+  const samples = yield* Effect.forEach(
+    runs,
+    ([profile, iteration], index) => runSample(profile, iteration, index + 1),
+    { concurrency: 1 },
+  );
 
   const leanSamples = samples.filter((sample) => sample.profile === "lean");
   const defaultSamples = samples.filter((sample) => sample.profile === "default");

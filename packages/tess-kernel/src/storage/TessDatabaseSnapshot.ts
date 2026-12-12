@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - this standalone node:sqlite package has no Effect runtime.
+// oxlint-disable effecttsgo/node-builtin-import -- this standalone node:sqlite package has no Effect runtime.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";

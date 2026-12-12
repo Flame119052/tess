@@ -1,5 +1,5 @@
 import { EnvironmentId, type TessEntityHost } from "@t3tools/contracts";
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Build a real fixture P-256 device key.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Build a real fixture P-256 device key.
 import * as NodeCrypto from "node:crypto";
 import { expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";

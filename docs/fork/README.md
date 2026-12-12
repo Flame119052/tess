@@ -46,8 +46,8 @@ merge, open a PR or ship. Ask first only for:
    - for anything a user sees, one pass in a real client with the `test-t3-app` skill
 6. **Get a review.** Ask an agent from a different provider than yours (`delegate_task`) to review the diff, and fix
    what is real.
-7. **Commit on your branch.** Every commit title becomes one line of the changelog Krish reads when he hovers the
-   Update button, so write it for him (see "Shipping rules" below), e.g. `fix(web): new threads no longer spike CPU`.
+7. **Commit on your branch.** For a visible feature, include a short instruction in the
+   [Nightly highlights](#nightly-highlights). Keep the commit title specific to the change.
 8. **Ship it.** `tess-ship merge fix/<slug>`. It lands the branch on `main` as one merge commit, installs the tooling,
    pushes `main`, and asks GitHub to build it.
    - If it refuses, it says why. A branch that does not contain `main` needs `git rebase main` first; a conflicting
@@ -74,14 +74,57 @@ You run inside that app, so never quit or kill it yourself.
 
 Every agent that ships follows these. `tess-ship` enforces the ones it can; the rest are on you.
 
-**Changelog (commit titles)**
+Use one commit per change. Write a conventional title in plain language, such as
+`fix(web): the chat keeps your draft when a connection drops`. Use `(fork)` for fork-only
+tooling and the product area for user-facing work. Keep build details in the commit body.
 
-- Conventional prefix, then plain words about what changes for Krish: `fix(desktop): Nightly says "still starting"
-  instead of "could not start" on a slow boot`. Not how you did it, not file names, no jargon.
-- One commit per real change. Squash "wip", "fix typo", "address review" commits before shipping: every non-merge
-  commit since the last release is listed. `git rebase -i` is unavailable to agents, so use
-  `git reset --soft main && git commit` to rewrite your branch into clean commits.
-- Fork-only tooling uses `(fork)` as the scope; product changes use the area (`web`, `desktop`, `server`, `mobile`).
+### Nightly highlights
+
+Hover over **Update** in Nightly or focus it with Tab. The release page and the update card
+share two sections. **T3 upstream updates** covers work from the public T3 Code project,
+including changes adapted to work in Tess. **Tess updates** covers features and fixes built
+for this fork. Only sections with notes appear. **View release on GitHub** opens the full
+release, including the feature guide when present and a link to the complete comparison.
+
+For new features, add a uniquely named `docs/fork/releases/YYYY-MM-DD-topic.md` file to the
+commit. Use lowercase letters, numbers and hyphens. See the [example](releases/2026-12-12.md).
+Write just the relevant section or both. Put the most important changes first.
+
+```md
+## T3 upstream updates
+
+- **Thread groups** Open Settings → Labs and turn on Thread groups for each machine.
+
+## Tess updates
+
+- **Reasoning effort** Click the bars next to the model. Choose Persistent when available.
+
+## How to use the new controls
+
+Describe any setup, supported clients, provider requirements and how to undo the change here.
+```
+
+Give each highlight one line with a short bold name and a complete sentence. Keep it under
+200 characters. Say what changed, where to find it and whether it needs switching on. Leave out
+technical names, build steps, issue numbers, links and private details. Put longer instructions
+after the highlights under another level-two heading. Keep past files as guides. Only newly
+added guides are announced, so editing an old guide does not repeat its notes.
+
+The generator reads the exact release commit and compares it with the previous reachable
+Nightly tag. Written highlights take priority within their section. For an unwritten section
+it uses short, user-visible changes from files present in the final difference, grouped by
+topic, with new features ahead of fixes. It skips internal work, tests, duplicates and features
+excluded from Tess. It shows at most eight highlights.
+
+The daily run marks its merge with `T3-Upstream: <full upstream commit>`. When recovering
+manually, keep that line in the merge message with a blank line before it. It must match the
+second parent. For changes adapted outside a merge, write a **T3 upstream updates** section.
+Check both sections locally after committing with the command below. Use the version being
+prepared in place of the example.
+
+```sh
+node scripts/write-fork-release-notes.ts --version 0.1.14-nightly.20261212.1600 --commit HEAD --output /tmp/tess-nightly-notes.md
+```
 
 **Before `tess-ship merge`**
 
@@ -136,17 +179,19 @@ deleted: the run uses `~/.tess-ship` and logs a warning.
 
 ## Mac updates from GitHub
 
-`fork-release.yml` builds Nightly from the `main` commit `tess-ship` records. Everything runs on GitHub's free
+`fork-release.yml` builds Nightly from the `main` commit selected by `tess-ship` or verified by Daily Upstream Sync. Everything runs on GitHub's free
 runners, so the iMac builds nothing and needs no Apple Developer ID.
 
-- `typecheck` runs `vp run typecheck` on that commit.
+- `typecheck` checks one package at a time. The bundle job validates the version, release guard and source commit.
 - `desktop_linux_x64` builds the AppImage and the `tess` server archive for omarchy and paperclip-vps.
 - `desktop_mac_arm64` builds the Mac app on `macos-26` with no Apple credentials. It is ad-hoc signed, so Electron's
   own installer rejects it by design: the release carries `app-update.yml` naming this repository so the app's
   **Update** button works, but `tess-ship` installs what the feed offers instead of Electron.
-- `publish` writes `T3-Code-<version>-arm64.zip.sha256` beside the zip, writes the release notes from the commits
-  since the previous Nightly tag, checks that `nightly-mac.yml` (the feed the app reads) came out of the Mac build,
-  then creates the prerelease. It runs only if all three jobs pass.
+- `cli_linux_arm64` builds and smoke-tests the Linux arm64 server archive.
+- `publish` waits for type checks and all platform builds, writes the Mac checksums and
+  [highlights](#nightly-highlights), verifies `nightly-mac.yml` and publishes the prerelease.
+  The Mac updater takes the highlights from that version’s release. Replacing a staged update
+  keeps the earlier highlights only when they belong to the same installed base.
 
 `tess-ship check` takes the newest non-draft release that has both `T3-Code-<version>-arm64.zip` and its `.sha256`,
 compares it with the installed `CFBundleShortVersionString`, and stages it only when it is newer, the internal disk has
@@ -177,7 +222,8 @@ then its bundle id plus that certificate, which stays the same from build to bui
 ## The Update button in Nightly
 
 Nightly shows the existing Update button and release notes as soon as Tess Ship publishes a verified stage.
-The notes list commit subjects since the installed build, grouped by staged version with the newest build first.
+Each version shows [Nightly highlights](#nightly-highlights) under **T3 upstream updates**
+and **Tess updates** when applicable, with the newest version first.
 If Tess Ship stages a newer build before you update, the button offers it and keeps the intervening builds’ notes.
 Closing the notes or quitting Nightly leaves the stage available.
 
@@ -312,9 +358,71 @@ floor. Rollback from a local stage was proven under a simulated DellSSD wedge in
 
 ## Daily upstream sync
 
-GitHub Actions merges upstream at 04:00 UTC every day. Each run applies the
-[fork map](FORK-MAP.md), resolves remaining conflicts and fork-policy changes with OpenCode, and runs
-`vp run check:changed` before fast-forwarding the fork's `main`. It reserves each request's
+The [daily run](https://github.com/Flame119052/tess/actions/workflows/upstream-sync.yml)
+takes every outstanding commit from `pingdotgg/t3code` on `main`, verifies the result on Tess
+and requests a [Nightly build](https://github.com/Flame119052/tess/actions/workflows/fork-release.yml)
+for that exact merge. No Mac needs to be awake. When you are ready, choose **Update** in
+Nightly and confirm the restart. The sync never restarts the running app.
+
+GitHub Actions requests a sync at 04:17 UTC (09:47 in India) and a recovery run at
+16:43 UTC (22:13 in India). Delivery can be late
+or missing. Both schedules share a window that starts at 04:00 UTC. Each checks the public run
+history before starting. A successful or active run suppresses a duplicate. An earlier failure
+before conflict resolution can be retried automatically. If resolution already started, recovery
+reports the block and leaves the original run for inspection. Missing history stops the attempt.
+A fresh run fetches the full outstanding range, so missed days need no individual replay.
+
+### What the run must include
+
+Read the [fork map](FORK-MAP.md) before resolving conflicts. Bring over every applicable
+feature, fix, security patch, migration, performance improvement, accessibility change,
+translation, test and supporting document. Check web, desktop, the supported mobile app,
+server, providers and shared code. Preserve Tess data compatibility and existing behavior.
+In a mixed file, keep the useful parts from both sides. A whole-file choice that discards a
+portable fix must stop the run. Do not drop a change just to get green checks.
+
+Keep hosted Connect, Clerk, the relay, guest-link creation, upstream feedback, the separate
+Nitro app, upstream deployments and package publishing out of Tess. The map lists the exact
+paths. It also protects Tess branding, release tooling and update instructions. The resolver
+can edit only conflicting files and files flagged for removed integrations. It must report
+uncertain files as blocked. An omitted integration outside the map needs a matching policy
+flag and one of the reasons in the map.
+
+Open the run’s **upstream-report** artifact to trace every incoming commit to its paths.
+It distinguishes included, adapted, already present, excluded, regenerated and superseded
+changes. A later upstream commit can undo an earlier one. Both remain in the report. An
+unexplained missing file or unrelated edit stops the merge. A conflict resolution cannot
+delete a file that upstream kept. Changes to workflow permissions, renumbered Tess database
+migrations and missing or reordered new migrations also stop the run. The report checks file coverage.
+Review the diff and focused tests when a behavior spans several files.
+
+### How the run publishes
+
+The sync reconciles translation catalogs by message key.
+Competing edits to one key go to OpenCode with the remaining conflicts and fork-policy changes.
+The sync refreshes the lockfile from the merged workspace with scripts disabled,
+starting from the fork lockfile when the two copies conflict. If catalogs changed, regenerate
+them from the merged sources. Keep the merged wording and remove stale messages.
+A new feature can reuse text from an old screen that Tess left out. In that case, restore
+translations from the exact upstream commit only when the English text matches and each
+language has a translation. A missing translation, different source text or change to a
+retained translation stops the run. Verification installs the frozen
+lockfile and runs `vp run check:changed` on the exact candidate before a fast-forward.
+The sync and release tests run from the trusted fork base. Before moving `main`, the job
+requires that same base and confirms GitHub can run **Fork Release** for an update. If GitHub
+cannot confirm that the workflow is active, the run stops and reports the problem. It never
+changes workflow settings. If a write loses its reply, the job checks whether the exact
+candidate is already on `main` before reporting failure.
+
+A verified merge with a changed tree triggers the existing **Fork Release** workflow.
+The release must match the bot request, current `main` and both checked parents. The version
+uses the merge time in India. If a Nightly on the checked base already used that number,\nit takes the next number for that day. A retry keeps the same number. The sync confirms the tag, published prerelease, Mac zip,
+checksum and update feed. A lost dispatch reply is checked without sending another request.
+Dry runs, failed checks, a moved branch and batches with no net change do not start builds.
+Only the verified upstream merge ships through this path. Independent Tess changes still use
+`tess-ship merge`. No app bundle is built on the Mac.
+
+The resolver reserves each request's
 worst-case cost under an $80 inference budget using the configured prices and model limits.
 Conflict resolution has 24 minutes. Blocked runs open an issue with the reason and, when available,
 the upstream commits that touched the unresolved paths in
@@ -354,12 +462,29 @@ For an OpenAI-compatible endpoint, use `--body openai-compatible` on the provide
 GPT-6.2 Sol on the `openai` route and Gemini 4 Neon, Carbon, and Hydrogen have built-in pricing.
 Set either price variable to override its default. Other models require both prices and a context limit.
 
+### Recover a missed or blocked sync
+
+Check the scheduled runs, their summaries, the report artifact and both branch tips.
+If the merge landed but publication failed, check **Fork Release** and the version tag first.
+If the build is running, let it finish. If the complete release exists and its tag points
+at the candidate, stop. If it failed, repair the build or retry the failed release for that
+same commit. A tag pointing to another commit must never be moved. Keep a newer `main` intact.
+Do not rerun the sync to fix a release failure.
+
+For a missing merge, check both branch tips. A delayed run can still
+arrive. If the candidate already landed, no replay is needed. Otherwise resolve the blocker and
+start a new dispatch from current `main`. Rerunning an old job would reuse its old base.
+A dry run and a publishing dispatch each have their own inference budget. Review the dry run
+and any intervening commits before requesting publication. Never force an old bundle onto a
+newer branch or reuse an incomplete draft merge.
+
 ```sh
+gh run list --repo Flame119052/tess --workflow upstream-sync.yml --limit 10
 gh workflow run upstream-sync.yml --repo Flame119052/tess --ref main -f dry_run=true
 gh workflow run upstream-sync.yml --repo Flame119052/tess --ref main -f dry_run=false
 ```
 
-Dry runs show the result in the Actions summary and leave GitHub branches and issues alone.
+Dry runs show the result in the Actions summary and leave branches, issues and releases alone.
 GitHub may require the existing `SYNC_PUSH_TOKEN` secret for commits that touch workflow files.
 That token needs Contents and Workflows write access on this fork. The inference key and the
 publish token are used in different jobs.

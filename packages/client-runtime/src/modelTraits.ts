@@ -1,6 +1,13 @@
-import type { ModelSelection, ProviderOptionDescriptor } from "@t3tools/contracts";
+import type {
+  ModelCapabilities,
+  ModelSelection,
+  ProviderOptionDescriptor,
+  ProviderOptionSelection,
+} from "@t3tools/contracts";
 import {
-  buildProviderOptionSelectionsFromDescriptors,
+  changeProviderOption,
+  getProviderOptionDescriptors,
+  withImplicitFastModeDefault,
   getProviderOptionCurrentLabel,
   getProviderOptionCurrentValue,
   isClaudeUltrathinkPrompt,
@@ -28,24 +35,34 @@ export function isReasoningSelect(
   return descriptor.type === "select" && isReasoningControl(descriptor);
 }
 
-export function replaceDescriptorCurrentValue(
-  descriptors: ReadonlyArray<ProviderOptionDescriptor>,
-  descriptorId: string,
-  currentValue: string | boolean | undefined,
-): ReadonlyArray<ProviderOptionDescriptor> {
-  return descriptors.map((descriptor) =>
-    descriptor.id !== descriptorId
-      ? descriptor
-      : descriptor.type === "boolean"
-        ? {
-            ...descriptor,
-            ...(typeof currentValue === "boolean" ? { currentValue } : {}),
-          }
-        : {
-            ...descriptor,
-            ...(typeof currentValue === "string" ? { currentValue } : {}),
-          },
-  );
+/** A previous turn can still report a non-default value until the next turn runs. */
+export function resetProviderOptions(
+  caps: ModelCapabilities | null | undefined,
+  selection?: ModelSelection | null,
+  reported?: ModelSelection | null,
+): ReadonlyArray<ProviderOptionSelection> | undefined {
+  if (
+    !caps ||
+    !selection ||
+    !reported ||
+    selection.instanceId !== reported.instanceId ||
+    selection.model !== reported.model
+  ) {
+    return undefined;
+  }
+  const defaults = getProviderOptionDescriptors({
+    caps,
+    selections: withImplicitFastModeDefault(caps, undefined),
+  });
+  const reset: ProviderOptionSelection[] = [];
+  for (const descriptor of defaults) {
+    const value = getProviderOptionCurrentValue(descriptor);
+    const prior = reported.options?.find(({ id }) => id === descriptor.id);
+    if (prior && value !== undefined && prior.value !== value) {
+      reset.push({ id: descriptor.id, value });
+    }
+  }
+  return reset.length > 0 ? reset : undefined;
 }
 
 export function getDescriptorStringValue(
@@ -88,12 +105,17 @@ export function getPromptControlledTraits(
 export function getTraitSelectChange(
   selected: ReturnType<typeof getPromptControlledTraits> & {
     descriptors: ReadonlyArray<ProviderOptionDescriptor>;
+    modelOptions?: ReadonlyArray<ProviderOptionSelection> | null | undefined;
   },
   descriptor: Extract<ProviderOptionDescriptor, { type: "select" }>,
   prompt: string,
   value: string,
 ) {
-  if (!value || descriptor.promptInjectedValues?.includes(value)) return null;
+  const modelOptions = changeProviderOption(selected.descriptors, selected.modelOptions, {
+    id: descriptor.id,
+    value,
+  });
+  if (!modelOptions) return null;
   const isPrimary = descriptor.id === selected.primarySelectDescriptor?.id;
   if (isPrimary && selected.ultrathinkInBodyText) return null;
   return {
@@ -101,9 +123,7 @@ export function getTraitSelectChange(
       isPrimary && selected.ultrathinkPromptControlled
         ? prompt.replace(/^Ultrathink:\s*/i, "")
         : prompt,
-    modelOptions: buildProviderOptionSelectionsFromDescriptors(
-      replaceDescriptorCurrentValue(selected.descriptors, descriptor.id, value),
-    ),
+    modelOptions,
   };
 }
 
@@ -128,20 +148,24 @@ export function buildTraitsTriggerDisplay(
   let ultracodeLabelIndex = -1;
   const labels: Array<string> = [];
   for (const descriptor of input.descriptors) {
+    const currentValue = getProviderOptionCurrentValue(
+      descriptor,
+      input.modelSelection,
+      input.reportedModelSelection,
+    );
     if (descriptor.id === "fastMode" && descriptor.type === "boolean") {
-      speedLabel = descriptor.currentValue === true ? "Fast" : null;
+      speedLabel = currentValue === true ? "Fast" : null;
       fastModeFallbackLabel = speedLabel ?? resolve(msg({ context: "model speed tier" })`Normal`);
       continue;
     }
     if (descriptor.id === "ultracode" && descriptor.type === "boolean") {
-      if (descriptor.currentValue === true) {
+      if (currentValue === true) {
         ultracodeLabelIndex = labels.length;
         labels.push(descriptor.label);
       }
       continue;
     }
     if (descriptor.id === "serviceTier" && descriptor.type === "select") {
-      const currentValue = getProviderOptionCurrentValue(descriptor);
       const fastTier = descriptor.options.find(({ label }) => label === "Fast");
       const ultrafastTier = descriptor.options.find(({ label }) => label === "Ultrafast");
       if (
@@ -165,7 +189,7 @@ export function buildTraitsTriggerDisplay(
       input.ultrathinkPromptControlled && descriptor.id === input.primarySelectDescriptorId
         ? "Ultrathink"
         : descriptor.type === "boolean"
-          ? descriptor.currentValue === true
+          ? currentValue === true
             ? resolve(msg`${{ label: descriptor.label }} On`)
             : resolve(msg`${{ label: descriptor.label }} Off`)
           : (getProviderOptionCurrentLabel(

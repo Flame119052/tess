@@ -1,4 +1,4 @@
-/** @effect-diagnostics globalDate:skip-file effectFnOpportunity:skip-file globalErrorInEffectFailure:skip-file runEffectInsideEffect:skip-file */
+// oxlint-disable effecttsgo/effect-fn-opportunity, effecttsgo/global-date, effecttsgo/global-error-in-effect-failure, effecttsgo/run-effect-inside-effect -- Worker callbacks run outside Effect and share wall-clock deadlines and errors with the coordinator.
 import * as NodeOS from "node:os";
 
 import {

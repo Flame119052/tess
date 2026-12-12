@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - this standalone node:sqlite package has no Effect runtime.
+// oxlint-disable effecttsgo/node-builtin-import -- this standalone node:sqlite package has no Effect runtime.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeSqlite from "node:sqlite";

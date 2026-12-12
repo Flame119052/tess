@@ -253,6 +253,7 @@ export const layer = Layer.effect(
         ).pipe(
           Effect.mapError(
             () =>
+              // oxlint-disable-next-line t3code/require-error-cause -- The kernel error can include the memory being edited.
               new TessMemoryError({
                 code: "operation_failed",
                 detail: "The memory changed. Reload it before correcting.",

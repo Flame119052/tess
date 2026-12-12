@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalTimers:off - Chromium process and CDP callbacks are the promise-based browser boundary outside the Effect runtime.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-timers -- Chromium process and CDP callbacks are the promise-based browser boundary outside the Effect runtime.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
@@ -164,7 +164,7 @@ async function localPlaywrightCandidates(): Promise<string[]> {
   return candidates;
 }
 
-// @effect-diagnostics-next-line extendsNativeError:off - promise-based CDP boundary; the service converts this throw into TessBrowserError at its edge.
+// oxlint-disable-next-line effecttsgo/extends-native-error -- promise-based CDP boundary; the service converts this throw into TessBrowserError at its edge.
 export class TessBrowserStaleRefError extends Error {
   readonly code = "STALE_REF";
   constructor(ref: string, cause?: unknown) {

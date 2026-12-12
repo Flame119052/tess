@@ -1,4 +1,4 @@
-/** @effect-diagnostics globalDate:skip-file tryCatchInEffectGen:skip-file */
+// oxlint-disable effecttsgo/global-date, effecttsgo/try-catch-in-effect-gen -- Native input timestamps and failures cross the computer control bridge.
 import {
   ComputerUseError,
   type ComputerUseEvent,

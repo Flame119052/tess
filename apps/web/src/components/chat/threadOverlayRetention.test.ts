@@ -13,7 +13,11 @@ it("closes the move dialog when navigation leaves its thread", () => {
   };
   openThreadWorkspaceDialog(thread, "project");
   retainThreadOverlaysForThread(scopedThreadKey(thread));
-  expect(appAtomRegistry.get(threadWorkspaceDialogAtom)).toEqual({ thread, mode: "project" });
+  expect(appAtomRegistry.get(threadWorkspaceDialogAtom)).toEqual({
+    id: expect.any(Number),
+    thread,
+    mode: "project",
+  });
 
   retainThreadOverlaysForThread(scopedThreadKey({ ...thread, threadId: ThreadId.make("next") }));
   expect(appAtomRegistry.get(threadWorkspaceDialogAtom)).toBeNull();

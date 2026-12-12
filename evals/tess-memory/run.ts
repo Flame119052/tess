@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - standalone eval harness runs outside Effect services.
+// oxlint-disable effecttsgo/node-builtin-import -- standalone eval harness runs outside Effect services.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

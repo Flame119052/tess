@@ -25,20 +25,20 @@ Get the launcher with the desktop app or follow [command-line setup](./install.m
 
 ## Threads, projects, and workflows
 
-| Command         | Description                                                                                                                                                                                                     |
-| --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `tess thread`   | Script threads on the host (`start`, `send`, `show`, `list`; supports `--wait`, `--json`, `--worktree`, `--provider`, `--model`, `--option`). See [Host scripts](./outside-agents.md#host-scripts-tess-thread). |
-| `tess project`  | Manage projects on the host (e.g. `tess project add <path> --track <folder>`).                                                                                                                                  |
-| `tess workflow` | Start and steer durable workflows (`start`, `list`, `show`, `resume`, `cancel`, `questions`, `signal`, `withdraw`, `hooks`, `store`). See [Workflows](./workflows.md).                                          |
+| Command         | Description                                                                                                                                                                                                                  |
+| --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `tess thread`   | Script threads on the host (`start`, `send`, `show`, `configure`, `list`; supports `--wait`, `--json`, `--worktree`, `--provider`, `--model`, `--option`). See [Host scripts](./outside-agents.md#host-scripts-tess-thread). |
+| `tess project`  | Manage projects on the host (e.g. `tess project add <path> --track <folder>`).                                                                                                                                               |
+| `tess workflow` | Start and steer durable workflows (`start`, `list`, `show`, `resume`, `cancel`, `questions`, `signal`, `withdraw`, `hooks`, `store`). See [Workflows](./workflows.md).                                                       |
 
 ## Environments, auth, themes, and policy
 
-| Command            | Description                                                                                                                               |
-| ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| `tess environment` | Link or manage peer environments (`tess environment link <addr> --pairing-code <code> --access <mode>`, `--from <file>`).                 |
-| `tess auth`        | Manage pairing codes and sessions (`pairing create`, `session list/revoke/issue`).                                                        |
-| `tess theme`       | Manage server-published themes (`set <id>`, `clear`, `show`). See [Appearance](./appearance.md#environment-themes).                       |
-| `tess policy`      | Validate, inspect, and generate MDM/GPO templates for [managed policies](./managed-policy.md) (`check`, `show`, `settings`, `templates`). |
+| Command            | Description                                                                                                                                                                             |
+| ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `tess environment` | Name this environment on every device (`tess environment name "Big Box"`, `--reset`), or link peer environments (`link <addr> --pairing-code <code> --access <mode>`, `--from <file>`). |
+| `tess auth`        | Manage pairing codes and sessions (`pairing create`, `session list/revoke/issue`).                                                                                                      |
+| `tess theme`       | Manage server-published themes (`set <id>`, `clear`, `show`). See [Appearance](./appearance.md#environment-themes).                                                                     |
+| `tess policy`      | Validate, inspect, and generate MDM/GPO templates for [managed policies](./managed-policy.md) (`check`, `show`, `settings`, `templates`).                                               |
 
 ## Diagnostics and maintenance
 

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off processEnvInEffect:off globalDateInEffect:off globalFetchInEffect:off globalDate:off -- machine setup performs local installer/model-file work directly.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/process-env-in-effect, effecttsgo/global-date-in-effect, effecttsgo/global-fetch-in-effect, effecttsgo/global-date -- machine setup performs local installer/model-file work directly.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

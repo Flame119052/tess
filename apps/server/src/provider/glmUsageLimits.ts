@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- GLM's credential file and account fingerprint have no Effect API.
+// oxlint-disable effecttsgo/node-builtin-import -- GLM's credential file and account fingerprint have no Effect API.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";

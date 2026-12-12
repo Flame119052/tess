@@ -113,6 +113,7 @@ const readConfig = Effect.fn("TessIntentDecisionService.readConfig")(function* (
   const settings = yield* settingsService.getSettings.pipe(
     Effect.mapError(
       () =>
+        // oxlint-disable-next-line t3code/require-error-cause -- Settings and model failures can contain credentials or private input.
         new TessIntentDecisionError({
           code: "settings_failed",
           detail: "Could not read Tess runtime settings.",
@@ -155,6 +156,7 @@ export const layerTessIntentModel = Layer.effect(
           ).pipe(
             Effect.mapError(
               () =>
+                // oxlint-disable-next-line t3code/require-error-cause -- Settings and model failures can contain credentials or private input.
                 new TessIntentDecisionError({
                   code: "model_failed",
                   detail: "The Tess intent model could not answer.",
@@ -168,6 +170,7 @@ export const layerTessIntentModel = Layer.effect(
           ? yield* requireSettingsSecret(secretResolver, config.apiKey).pipe(
               Effect.mapError(
                 () =>
+                  // oxlint-disable-next-line t3code/require-error-cause -- Settings and model failures can contain credentials or private input.
                   new TessIntentDecisionError({
                     code: "settings_failed",
                     detail: "Could not resolve Tess runtime API key.",
@@ -190,6 +193,7 @@ export const layerTessIntentModel = Layer.effect(
         ).pipe(
           Effect.mapError(
             () =>
+              // oxlint-disable-next-line t3code/require-error-cause -- Settings and model failures can contain credentials or private input.
               new TessIntentDecisionError({
                 code: "model_failed",
                 detail: "The Tess intent model could not answer.",

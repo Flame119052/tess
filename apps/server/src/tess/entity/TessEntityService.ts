@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off effectFnOpportunity:off -- the migration state machine closes over one scoped store/transport pair.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/effect-fn-opportunity -- the migration state machine closes over one scoped store/transport pair.
 import {
   TESS_ENTITY_HOME_TOTAL_LIMIT_BYTES,
   TESS_ENTITY_VOICE_STORE_ARTIFACT_PREFIX,

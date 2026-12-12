@@ -1,8 +1,9 @@
-// @effect-diagnostics nodeBuiltinImport:off -- The test checks the RS256 JWT with a generated key.
+// oxlint-disable effecttsgo/node-builtin-import -- The test checks the RS256 JWT with a generated key.
 import * as NodeCrypto from "node:crypto";
 import * as NodeCryptoServices from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
+import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -228,13 +229,15 @@ it.effect("one setup state completes only once, even concurrently", () =>
   }).pipe(Effect.provide(brokerLayer([]))),
 );
 
-it.effect("the request timeout also covers reading the response body", () =>
-  Effect.gen(function* () {
+it.effect("the request timeout also covers reading the response body", () => {
+  const reading = Deferred.makeUnsafe<void>();
+  return Effect.gen(function* () {
     const broker = yield* GitHubAppBroker.GitHubAppBroker;
     const state = yield* broker.begin();
     const fiber = yield* Effect.forkChild(
       broker.complete("code-from-github", state).pipe(Effect.result),
     );
+    yield* Deferred.await(reading);
     yield* TestClock.adjust(Duration.seconds(21));
     const result = yield* Fiber.join(fiber);
     expect(Result.isFailure(result)).toBe(true);
@@ -250,11 +253,14 @@ it.effect("the request timeout also covers reading the response body", () =>
                 HttpClientResponse.fromWeb(
                   request,
                   new Response(
-                    new ReadableStream<Uint8Array>({
-                      pull() {
-                        // Never enqueues: only the timeout can end this read.
+                    new ReadableStream<Uint8Array>(
+                      {
+                        pull() {
+                          Deferred.doneUnsafe(reading, Effect.void);
+                        },
                       },
-                    }),
+                      { highWaterMark: 0 },
+                    ),
                   ),
                 ),
               ),
@@ -267,5 +273,5 @@ it.effect("the request timeout also covers reading the response body", () =>
         Layer.provideMerge(NodeCryptoServices.layer),
       ),
     ),
-  ),
-);
+  );
+});

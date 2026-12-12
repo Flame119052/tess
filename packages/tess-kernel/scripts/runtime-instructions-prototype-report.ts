@@ -1,4 +1,5 @@
-// @effect-diagnostics nodeBuiltinImport:off - prototype report generator writes the requested research artifact.
+/// <reference types="node" />
+// oxlint-disable effecttsgo/node-builtin-import -- prototype report generator writes the requested research artifact.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import { getEncoding } from "js-tiktoken";
@@ -169,4 +170,4 @@ ${examples}
 `;
 NodeFS.mkdirSync(NodePath.dirname(outPath), { recursive: true });
 NodeFS.writeFileSync(outPath, markdown);
-console.log(outPath);
+process.stdout.write(`${outPath}\n`);

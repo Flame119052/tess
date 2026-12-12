@@ -115,7 +115,7 @@ jobs:
         run: vp run i18n:check
 
       - name: Check
-        run: vp check
+        run: vp run check
 
   build:
     permissions:

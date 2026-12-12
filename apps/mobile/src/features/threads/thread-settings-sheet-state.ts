@@ -1,4 +1,8 @@
-import type { ModelOption, ProviderGroup } from "../../lib/modelOptions";
+import {
+  normalizeSelectionOptions,
+  type ModelOption,
+  type ProviderGroup,
+} from "../../lib/modelOptions";
 import type { ModelSelection, ProviderInstanceId } from "@t3tools/contracts";
 
 export function modelFavoriteKey(provider: ProviderInstanceId, model: string): string {
@@ -22,7 +26,7 @@ export function modelMatchesCatalogQuery(input: {
   readonly providerLabel: string;
   readonly query: string;
 }): boolean {
-  const query = input.query.trim().toLocaleLowerCase();
+  const query = input.query.trim().toLocaleLowerCase().normalize("NFC");
   if (query.length === 0) {
     return true;
   }
@@ -32,7 +36,7 @@ export function modelMatchesCatalogQuery(input: {
     input.model.subtitle,
     input.model.selection.model,
     input.providerLabel,
-  ].some((value) => value.toLocaleLowerCase().includes(query));
+  ].some((value) => value.toLocaleLowerCase().normalize("NFC").includes(query));
 }
 
 export function favoriteCatalogModels(
@@ -96,9 +100,14 @@ export function pendingModelAfterPress(input: {
   if (input.current?.key === input.pressed.key) {
     return input.current;
   }
-  return input.restoreSelection
-    ? { ...input.pressed, selection: input.restoreSelection(input.pressed.selection) }
-    : input.pressed;
+  if (!input.restoreSelection) return input.pressed;
+  return {
+    ...input.pressed,
+    selection: normalizeSelectionOptions(
+      input.restoreSelection(input.pressed.selection),
+      input.pressed.capabilities,
+    ),
+  };
 }
 
 export function canCommitPendingModel(

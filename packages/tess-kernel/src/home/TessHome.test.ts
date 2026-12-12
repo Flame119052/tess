@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - builds scratch fixtures on disk.
+// oxlint-disable effecttsgo/node-builtin-import -- builds scratch fixtures on disk.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

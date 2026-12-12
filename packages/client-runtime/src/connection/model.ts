@@ -90,6 +90,10 @@ export const ConnectionFailureCause = Schema.Literals([
   "refused",
   "dns",
   "tls",
+  "session_expired",
+  "session_revoked",
+  "missing_credential",
+  "dpop_proof_rejected",
 ]);
 export type ConnectionFailureCause = typeof ConnectionFailureCause.Type;
 

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off processEnvInEffect:off globalFetchInEffect:off -- provider adapters intentionally isolate process and network runtime details here.
+// oxlint-disable effecttsgo/node-builtin-import -- provider adapters intentionally isolate process and network runtime details here.
 import * as NodeChildProcess from "node:child_process";
 
 import {

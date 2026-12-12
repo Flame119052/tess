@@ -1,4 +1,4 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- password verification needs exact constant-time byte handling.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- password verification needs exact constant-time byte handling.
 import * as NodeCrypto from "node:crypto";
 
 import { argon2id } from "@noble/hashes/argon2.js";

@@ -124,7 +124,7 @@ export const servePeer = <E, R, E2 = never, R2 = never>(
    * The peer's own outgoing links, when it also receives automatic-link
    * offers: the offer route then creates links through them.
    */
-  links: PeerLinks.PeerLinks["Service"] | undefined = undefined,
+  links?: PeerLinks.PeerLinks["Service"] | undefined,
   /**
    * The peer's already-built auth context, when its outgoing links are to
    * share its sessions and database as a real machine's do.
