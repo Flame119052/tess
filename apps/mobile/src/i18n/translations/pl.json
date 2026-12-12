@@ -26596,25 +26596,13 @@
   ],
   "d1c32e217a2344a5": "Skanowanie transkrypcji dostawców…",
   "49c4cd88ca4d260a": "Brak aktywności w tym oknie.",
-  "a3edb5a4f8bb2dce": "Odrzuć błąd wejścia głosowego",
   "e530f384a0d19632": "Anuluj dyktowanie",
-  "f03e8cc5b9869a42": "Zakończ dyktowanie",
+  "a3edb5a4f8bb2dce": "Odrzuć błąd wejścia głosowego",
   "27462e1470f4846e": "Przygotowywanie wejścia głosowego",
   "af3f008d527296eb": "Zatrzymaj wejście głosowe",
   "90a904efa41ed1d8": "Otwórz ustawienia mikrofonu",
   "7b24d6356be51736": "Rozpocznij dyktowanie",
   "acceb71163899fef": "Szkic",
-  "28e0e9951a3121ab": [
-    [
-      "status"
-    ],
-    ", dyktowanie do ",
-    [
-      "destination"
-    ]
-  ],
-  "26fd3bee79115f93": "Pokazuje kontrolki dyktowania",
-  "c43ff42b3f7fabea": "Ukrywa kontrolki dyktowania",
   "6cd19936ba9f9f89": "Ponów dyktowanie",
   "048e5d07e2ae001e": "Twój wybór transkrypcji się zmienił.",
   "3c3a60f7ed588826": "Nie udało się odczytać tego nagrania. Spróbuj nagrać ponownie.",
@@ -26622,12 +26610,7 @@
   "a10ccb794f8ad2a5": "Zainstaluj model transkrypcji dla tego środowiska w Ustawienia → Głos, a następnie spróbuj ponownie.",
   "419bf2e141f18f04": "Update Tess to transcribe on an environment.",
   "392ddd7038b5cc2b": "Przygotowywanie",
-  "357e12a1c75e47a0": [
-    "Nagrywanie ",
-    [
-      "time"
-    ]
-  ],
+  "b40f317a248dc666": "Nagrywanie",
   "ab3942bf93ba68fc": "Transkrybowanie",
   "d5c3087874b4aaba": "Nie udało się wysłać odpowiedzi",
   "60fbd9ca94b40a70": [

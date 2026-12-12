@@ -21368,25 +21368,13 @@
   ],
   "d1c32e217a2344a5": "Genomsöker leverantörstranskript…",
   "49c4cd88ca4d260a": "Ingen aktivitet i det här fönstret.",
-  "a3edb5a4f8bb2dce": "Stäng felet för röstinmatning",
   "e530f384a0d19632": "Avbryt diktering",
-  "f03e8cc5b9869a42": "Avsluta diktering",
+  "a3edb5a4f8bb2dce": "Stäng felet för röstinmatning",
   "27462e1470f4846e": "Förbereder röstinmatning",
   "af3f008d527296eb": "Stoppa röstinmatning",
   "90a904efa41ed1d8": "Öppna mikrofoninställningar",
   "7b24d6356be51736": "Starta diktering",
   "acceb71163899fef": "Utkast",
-  "28e0e9951a3121ab": [
-    [
-      "status"
-    ],
-    ", dikterar till ",
-    [
-      "destination"
-    ]
-  ],
-  "26fd3bee79115f93": "Visar dikteringskontroller",
-  "c43ff42b3f7fabea": "Döljer dikteringskontroller",
   "6cd19936ba9f9f89": "Försök diktera igen",
   "048e5d07e2ae001e": "Ditt transkriberingsval har ändrats.",
   "3c3a60f7ed588826": "Inspelningen kunde inte läsas. Försök spela in igen.",
@@ -21394,12 +21382,7 @@
   "a10ccb794f8ad2a5": "Installera en transkriberingsmodell för den här miljön under Inställningar → Röst och försök sedan igen.",
   "419bf2e141f18f04": "Uppdatera Tess för att transkribera i en miljö.",
   "392ddd7038b5cc2b": "Förbereder",
-  "357e12a1c75e47a0": [
-    "Spelar in ",
-    [
-      "time"
-    ]
-  ],
+  "b40f317a248dc666": "Spelar in",
   "ab3942bf93ba68fc": "Transkriberar",
   "d5c3087874b4aaba": "Kunde inte skicka svaret",
   "60fbd9ca94b40a70": [
