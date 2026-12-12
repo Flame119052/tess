@@ -22,7 +22,7 @@ import {
   ResponseStreamingMode,
   ServerSettings,
   ServerSettingsError,
-  type ServerSettingsPatch,
+  ServerSettingsPatch,
   type EnvironmentId,
   type TessSettingsReplayReceipts,
   type ManagedPolicySummary,
@@ -96,7 +96,14 @@ export {
 } from "@t3tools/shared/serverSettings";
 
 const encodeServerSettings = Schema.encodeEffect(ServerSettings);
-const encodeServerSettingsJson = Schema.encodeUnknownEffect(fromJsonStringPretty(ServerSettings));
+// The in-memory load guard is complete, but the file must omit unchosen policy defaults.
+const storedSettingsSchema = ServerSettings.mapFields((fields) => ({
+  ...fields,
+  loadGuard: ServerSettingsPatch.fields.loadGuard,
+}));
+const encodeServerSettingsJson = Schema.encodeUnknownEffect(
+  fromJsonStringPretty(storedSettingsSchema),
+);
 const decodeServerSettings = Schema.decodeUnknownEffect(ServerSettings);
 
 const textEncoder = new TextEncoder();
@@ -957,7 +964,6 @@ function fallbackTextGenerationProvider(
 }
 
 const ATOMIC_SETTINGS_KEYS: ReadonlySet<string> = new Set([
-  "loadGuard",
   "backgroundActivity",
   "automaticGitFetchInterval",
   "providerHealthRefreshInterval",

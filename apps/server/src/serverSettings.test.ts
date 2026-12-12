@@ -183,7 +183,12 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
       const fs = yield* FileSystem.FileSystem;
       yield* service.updateSettings({ loadGuard: { helpersHere: "whenAsked" } });
       yield* service.updateSettings({ loadGuard: { maxHelpers: 3 } });
-      const stored = yield* decodeServerSettingsJson(yield* fs.readFileString(config.settingsPath));
+      const raw = yield* fs.readFileString(config.settingsPath);
+      assert.deepStrictEqual(JSON.parse(raw).loadGuard, {
+        helpersHere: "whenAsked",
+        maxHelpers: 3,
+      });
+      const stored = yield* decodeServerSettingsJson(raw);
       assert.equal(stored.loadGuard.helpersHere, "whenAsked");
       assert.equal(stored.loadGuard.maxHelpers, 3);
       assert.isTrue(stored.loadGuard.enabled);
