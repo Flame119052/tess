@@ -8,48 +8,24 @@
   "0d4569fb5cff90e0": "새 버전을 확인하는 중…",
   "be924a534cb8ecc5": [
     "버전 ",
-    [
-      "version"
-    ],
+    ["version"],
     "을(를) 사용할 수 있습니다. 문제가 수정되었을 수 있습니다."
   ],
-  "72dea87608e4858d": [
-    [
-      "version"
-    ],
-    "(으)로 업데이트"
-  ],
-  "9e3f1f9fe4a88961": [
-    "Downloading ",
-    [
-      "version"
-    ],
-    ". Tess restarts when the download is done."
-  ],
+  "72dea87608e4858d": [["version"], "(으)로 업데이트"],
+  "9e3f1f9fe4a88961": ["Downloading ", ["version"], ". Tess restarts when the download is done."],
   "bf5f601635cd70a0": [
     "Downloading ",
-    [
-      "version"
-    ],
+    ["version"],
     " (",
-    [
-      "percent"
-    ],
+    ["percent"],
     "%). Tess restarts when the download is done."
   ],
   "bf2b26aeee1552f1": [
     "버전 ",
-    [
-      "version"
-    ],
+    ["version"],
     "은(는) 이 컴퓨터에서 정상적으로 시작되었습니다. 되돌아가려면 다운로드하여 설치하세요."
   ],
-  "518893f91e445430": [
-    [
-      "version"
-    ],
-    " 다운로드"
-  ],
+  "518893f91e445430": [["version"], " 다운로드"],
   "60372d4553a730fd": "릴리스 페이지에서 다른 버전을 받으세요.",
   "c53bda742e62e95f": "릴리스 열기",
   "bd7e0a982dd90b10": "Your organization's managed policy stopped Tess from starting. Send the details below to your IT administrator.",
@@ -59,13 +35,9 @@
   "8ac85f6f6b935f15": "서버가 출력을 남기지 않았습니다.",
   "79083260011830d8": [
     "Version ",
-    [
-      "version"
-    ],
+    ["version"],
     ". Tess tries again in the background. Logs: ",
-    [
-      "logDir"
-    ]
+    ["logDir"]
   ],
   "4f12f349194f1c68": "WSL 백엔드를 여전히 사용할 수 없습니다",
   "8274b854d133baab": "Tess will use the Windows backend for this launch and retry WSL the next time the app starts.",
@@ -85,208 +57,80 @@
   "8930286b4c6e67d8": "신뢰할 수 있는 기관에서 발급한 인증서가 아닙니다.",
   "fafa28a9a0c86ad8": "이 주소용 인증서가 아닙니다.",
   "534feb3050ddeb82": "이 인증서는 만료되었거나 아직 유효하지 않습니다.",
-  "b5c3a0e2519a5be0": [
-    [
-      "origin"
-    ],
-    "에서 카메라와 마이크를 사용하려고 합니다"
-  ],
-  "b1ae3d5ae4066f18": [
-    [
-      "origin"
-    ],
-    "에서 마이크를 사용하려고 합니다"
-  ],
-  "fae6dfa023d0a4a4": [
-    [
-      "origin"
-    ],
-    "에서 카메라를 사용하려고 합니다"
-  ],
+  "b5c3a0e2519a5be0": [["origin"], "에서 카메라와 마이크를 사용하려고 합니다"],
+  "b1ae3d5ae4066f18": [["origin"], "에서 마이크를 사용하려고 합니다"],
+  "fae6dfa023d0a4a4": [["origin"], "에서 카메라를 사용하려고 합니다"],
   "f4533e4332c95044": "macOS blocked Tess from using your camera and microphone",
   "d5716a4459ed176a": "macOS blocked Tess from using your microphone",
   "833bd97fded36e32": "macOS blocked Tess from using your camera",
   "c345d00924a92be1": "열기",
   "744985ab3a0d1e4e": "취소",
-  "7fbe6d61df6b59b8": [
-    "이 ",
-    [
-      "protocol"
-    ],
-    " 링크를 열까요?"
-  ],
-  "e2bde7802b0fb8b2": [
-    "브라우저의 페이지에서 다른 애플리케이션을 열려고 합니다:\n\n",
-    [
-      "url"
-    ]
-  ],
+  "7fbe6d61df6b59b8": ["이 ", ["protocol"], " 링크를 열까요?"],
+  "e2bde7802b0fb8b2": ["브라우저의 페이지에서 다른 애플리케이션을 열려고 합니다:\n\n", ["url"]],
   "c4e4ae0b8fe1b147": "신뢰하고 기억",
-  "1c99bdb4ea717497": [
-    [
-      "host"
-    ],
-    "의 인증서를 신뢰할 수 없습니다"
-  ],
-  "cf80c5ce72c27154": [
-    "발급 대상: ",
-    [
-      "name"
-    ]
-  ],
-  "b6276c40af82225c": [
-    "발급자: ",
-    [
-      "name"
-    ]
-  ],
-  "d6aea91e5a2a33c0": [
-    "유효 기간: ",
-    [
-      "start"
-    ],
-    " – ",
-    [
-      "end"
-    ]
-  ],
-  "b6885e2f5a4dda1a": [
-    "지문: ",
-    [
-      "fingerprint"
-    ]
-  ],
+  "1c99bdb4ea717497": [["host"], "의 인증서를 신뢰할 수 없습니다"],
+  "cf80c5ce72c27154": ["발급 대상: ", ["name"]],
+  "b6276c40af82225c": ["발급자: ", ["name"]],
+  "d6aea91e5a2a33c0": ["유효 기간: ", ["start"], " – ", ["end"]],
+  "b6885e2f5a4dda1a": ["지문: ", ["fingerprint"]],
   "adb80c5e0028772a": "이 인증서가 해당 사이트의 것임을 알 때만 신뢰하세요. 이 브라우저 프로필의 쿠키를 지우면 신뢰 정보도 삭제됩니다.",
-  "08b5d738539b7463": [
-    [
-      "host"
-    ],
-    "의 인증서를 신뢰할 수 없습니다"
-  ],
+  "08b5d738539b7463": [["host"], "의 인증서를 신뢰할 수 없습니다"],
   "e108268a399ded4f": "Tess could not save this approval, so the page stays blocked. Check that the disk is not full and its data folder is writable, then try again.",
   "68efd8afc5acda41": "허용",
   "b99b41c2bbd45a69": "차단",
-  "50f30c68d9047924": [
-    [
-      "origin"
-    ],
-    "에서 위치 정보에 접근하려고 합니다"
-  ],
-  "d2531b5fc19c58b3": [
-    [
-      "origin"
-    ],
-    "에서 클립보드에 복사된 텍스트와 이미지를 보려고 합니다"
-  ],
+  "50f30c68d9047924": [["origin"], "에서 위치 정보에 접근하려고 합니다"],
+  "d2531b5fc19c58b3": [["origin"], "에서 클립보드에 복사된 텍스트와 이미지를 보려고 합니다"],
   "50bef036365e5728": "Allow Tess in System Settings › Privacy & Security, then restart Tess.",
   "3dc72d36f773ee32": "나가기",
   "21da1557b49dac2b": "머무르기",
   "91e43e48467582a4": "이 페이지에서 나가시겠습니까?",
   "024cc23f99870bbd": "변경사항이 저장되지 않을 수 있습니다.",
-  "2605288cfd106cc8": [
-    "미리 보기 · ",
-    [
-      "title"
-    ]
-  ],
+  "2605288cfd106cc8": ["미리 보기 · ", ["title"]],
   "5fc83e63e028cfed": "브라우저 미리 보기",
   "9a977b37cce7d9ea": "이름 없는 패스키",
   "8cfcc2b2943aae3e": "패스키 선택",
   "936b24e87270b744": "Nightly",
   "e0b83984bb26f730": "Stable",
   "401d077e95c45668": "최신 버전입니다!",
-  "f0fef66baed1febf": [
-    "Tess ",
-    [
-      "version"
-    ],
-    " is currently the newest version available."
-  ],
+  "f0fef66baed1febf": ["Tess ", ["version"], " is currently the newest version available."],
   "bc180ba81f137d59": "업데이트 사용 가능",
   "d5c04362d93976e8": "A new version of Tess is available.",
-  "168e99b9cf65f420": [
-    "Tess ",
-    [
-      "version"
-    ],
-    " is available."
-  ],
-  "c3f0aeda3f73ef64": [
-    "You're running Tess ",
-    [
-      "version"
-    ],
-    "."
-  ],
+  "168e99b9cf65f420": ["Tess ", ["version"], " is available."],
+  "c3f0aeda3f73ef64": ["You're running Tess ", ["version"], "."],
   "716c7a6c7bba40ad": "다운로드",
   "e821adbeb7085e2f": "나중에",
   "6b1b0f96f8c91702": "업데이트 다운로드 중",
   "404dd504c7f89d9b": "A new version of Tess is already downloading.",
-  "85340f2443acb2cc": [
-    "Tess ",
-    [
-      "version"
-    ],
-    " is already downloading."
-  ],
+  "85340f2443acb2cc": ["Tess ", ["version"], " is already downloading."],
   "e53efea34895f488": "업데이트 준비됨",
   "cafd2f97a13c12d1": "A new version of Tess is ready to install.",
-  "32e2797c9bd1c314": [
-    "Tess ",
-    [
-      "version"
-    ],
-    " is ready to install."
-  ],
+  "32e2797c9bd1c314": ["Tess ", ["version"], " is ready to install."],
   "441e1bc0334e2c8e": "Tess will restart to install it. Any running tasks will be interrupted.",
   "2a756fa33474e953": "다시 시작",
   "ff98238d55935e08": "업데이트 확인 실패",
   "fd5639b545281ae6": "업데이트를 확인할 수 없습니다.",
   "e370358afa225f8f": [
     "이 ",
-    [
-      "build"
-    ],
+    ["build"],
     " 빌드는 ",
-    [
-      "saved"
-    ],
+    ["saved"],
     " 트랙에서 스스로 업데이트할 수 없습니다. 업데이트 트랙을 다시 ",
-    [
-      "build"
-    ],
+    ["build"],
     "(으)로 바꾸거나, 업데이트 트랙 옆의 검토를 사용해 ",
-    [
-      "saved"
-    ],
+    ["saved"],
     "(으)로 전환을 다시 시도하세요."
   ],
   "1f5f812f6dfbddce": "알 수 없는 오류가 발생했습니다. 나중에 다시 시도하세요.",
   "21f3082feec7a4a3": "업데이트를 사용할 수 없음",
   "f50c240922fc42a6": "지금은 자동 업데이트를 사용할 수 없습니다.",
-  "461d2709ee66419a": [
-    [
-      "appName"
-    ],
-    " 정보"
-  ],
+  "461d2709ee66419a": [["appName"], " 정보"],
   "7899be6b2ab267c9": "업데이트 확인...",
   "87111169e6f002e4": "설정...",
   "4a68edd86ac8138e": "서비스",
-  "ea5807311cde5ccb": [
-    [
-      "appName"
-    ],
-    " 가리기"
-  ],
+  "ea5807311cde5ccb": [["appName"], " 가리기"],
   "ed6261c81e85b1be": "기타 가리기",
   "683ee862a8f20cb3": "모두 보기",
-  "3b81d07d6c446645": [
-    [
-      "appName"
-    ],
-    " 종료"
-  ],
+  "3b81d07d6c446645": [["appName"], " 종료"],
   "0d91c5bf1f88e860": "파일",
   "3d4f5cfdfbc1ee83": "개발자 도구 닫기",
   "2fc9e196cf9b50a6": "창 닫기",

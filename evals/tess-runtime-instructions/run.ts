@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalConsole:off -- standalone eval runner script.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-console -- standalone eval runner script.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeUtil from "node:util";

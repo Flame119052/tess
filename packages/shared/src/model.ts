@@ -349,25 +349,6 @@ export function getProviderOptionCurrentLabel(
   );
 }
 
-export function buildProviderOptionSelectionsFromDescriptors(
-  descriptors: ReadonlyArray<ProviderOptionDescriptor> | null | undefined,
-): Array<ProviderOptionSelection> | undefined {
-  if (!descriptors || descriptors.length === 0) {
-    return undefined;
-  }
-
-  const nextSelections: Array<ProviderOptionSelection> = [];
-
-  for (const descriptor of descriptors) {
-    const value = getProviderOptionCurrentValue(descriptor);
-    if (typeof value === "string" || typeof value === "boolean") {
-      nextSelections.push({ id: descriptor.id, value });
-    }
-  }
-
-  return nextSelections.length > 0 ? nextSelections : undefined;
-}
-
 export function buildExplicitProviderOptionSelectionsFromDescriptors(
   descriptors: ReadonlyArray<ProviderOptionDescriptor> | null | undefined,
   selections: ReadonlyArray<ProviderOptionSelection> | null | undefined,

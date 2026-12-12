@@ -6,50 +6,22 @@
   "2fcf62b16083c240": "Не удалось сохранить выбор интерфейса",
   "e65bbe9fcd576a10": "OK",
   "0d4569fb5cff90e0": "Поиск новой версии…",
-  "be924a534cb8ecc5": [
-    "Доступна версия ",
-    [
-      "version"
-    ],
-    ". В ней может быть исправление."
-  ],
-  "72dea87608e4858d": [
-    "Обновить до ",
-    [
-      "version"
-    ]
-  ],
-  "9e3f1f9fe4a88961": [
-    "Downloading ",
-    [
-      "version"
-    ],
-    ". Tess restarts when the download is done."
-  ],
+  "be924a534cb8ecc5": ["Доступна версия ", ["version"], ". В ней может быть исправление."],
+  "72dea87608e4858d": ["Обновить до ", ["version"]],
+  "9e3f1f9fe4a88961": ["Downloading ", ["version"], ". Tess restarts when the download is done."],
   "bf5f601635cd70a0": [
     "Downloading ",
-    [
-      "version"
-    ],
+    ["version"],
     " (",
-    [
-      "percent"
-    ],
+    ["percent"],
     "%). Tess restarts when the download is done."
   ],
   "bf2b26aeee1552f1": [
     "Версия ",
-    [
-      "version"
-    ],
+    ["version"],
     " корректно запускалась на этом компьютере. Скачайте и установите её, чтобы вернуться."
   ],
-  "518893f91e445430": [
-    "Скачать ",
-    [
-      "version"
-    ]
-  ],
+  "518893f91e445430": ["Скачать ", ["version"]],
   "60372d4553a730fd": "Скачайте другую версию со страницы релизов.",
   "c53bda742e62e95f": "Открыть релизы",
   "bd7e0a982dd90b10": "Your organization's managed policy stopped Tess from starting. Send the details below to your IT administrator.",
@@ -59,13 +31,9 @@
   "8ac85f6f6b935f15": "Сервер ничего не вывел.",
   "79083260011830d8": [
     "Version ",
-    [
-      "version"
-    ],
+    ["version"],
     ". Tess tries again in the background. Logs: ",
-    [
-      "logDir"
-    ]
+    ["logDir"]
   ],
   "4f12f349194f1c68": "Бэкенд WSL по-прежнему недоступен",
   "8274b854d133baab": "Tess will use the Windows backend for this launch and retry WSL the next time the app starts.",
@@ -85,98 +53,30 @@
   "8930286b4c6e67d8": "Этот сертификат выдан недоверенным центром.",
   "fafa28a9a0c86ad8": "Этот сертификат выдан не для этого адреса.",
   "534feb3050ddeb82": "Срок действия этого сертификата истёк или ещё не начался.",
-  "b5c3a0e2519a5be0": [
-    [
-      "origin"
-    ],
-    " хочет использовать камеру и микрофон"
-  ],
-  "b1ae3d5ae4066f18": [
-    [
-      "origin"
-    ],
-    " хочет использовать микрофон"
-  ],
-  "fae6dfa023d0a4a4": [
-    [
-      "origin"
-    ],
-    " хочет использовать камеру"
-  ],
+  "b5c3a0e2519a5be0": [["origin"], " хочет использовать камеру и микрофон"],
+  "b1ae3d5ae4066f18": [["origin"], " хочет использовать микрофон"],
+  "fae6dfa023d0a4a4": [["origin"], " хочет использовать камеру"],
   "f4533e4332c95044": "macOS blocked Tess from using your camera and microphone",
   "d5716a4459ed176a": "macOS blocked Tess from using your microphone",
   "833bd97fded36e32": "macOS blocked Tess from using your camera",
   "c345d00924a92be1": "Открыть",
   "744985ab3a0d1e4e": "Отмена",
-  "7fbe6d61df6b59b8": [
-    "Открыть эту ссылку ",
-    [
-      "protocol"
-    ],
-    "?"
-  ],
-  "e2bde7802b0fb8b2": [
-    "Страница в браузере хочет открыть другое приложение:\n\n",
-    [
-      "url"
-    ]
-  ],
+  "7fbe6d61df6b59b8": ["Открыть эту ссылку ", ["protocol"], "?"],
+  "e2bde7802b0fb8b2": ["Страница в браузере хочет открыть другое приложение:\n\n", ["url"]],
   "c4e4ae0b8fe1b147": "Доверять и запомнить",
-  "1c99bdb4ea717497": [
-    "У ",
-    [
-      "host"
-    ],
-    " недоверенный сертификат"
-  ],
-  "cf80c5ce72c27154": [
-    "Кому выдан: ",
-    [
-      "name"
-    ]
-  ],
-  "b6276c40af82225c": [
-    "Кем выдан: ",
-    [
-      "name"
-    ]
-  ],
-  "d6aea91e5a2a33c0": [
-    "Действителен: ",
-    [
-      "start"
-    ],
-    " – ",
-    [
-      "end"
-    ]
-  ],
-  "b6885e2f5a4dda1a": [
-    "Отпечаток: ",
-    [
-      "fingerprint"
-    ]
-  ],
+  "1c99bdb4ea717497": ["У ", ["host"], " недоверенный сертификат"],
+  "cf80c5ce72c27154": ["Кому выдан: ", ["name"]],
+  "b6276c40af82225c": ["Кем выдан: ", ["name"]],
+  "d6aea91e5a2a33c0": ["Действителен: ", ["start"], " – ", ["end"]],
+  "b6885e2f5a4dda1a": ["Отпечаток: ", ["fingerprint"]],
   "adb80c5e0028772a": "Доверяйте, только если знаете, что этот сертификат принадлежит сайту. Очистка cookie этого профиля браузера сбросит доверие.",
-  "08b5d738539b7463": [
-    "Не удалось доверять сертификату для ",
-    [
-      "host"
-    ]
-  ],
+  "08b5d738539b7463": ["Не удалось доверять сертификату для ", ["host"]],
   "e108268a399ded4f": "Tess could not save this approval, so the page stays blocked. Check that the disk is not full and its data folder is writable, then try again.",
   "68efd8afc5acda41": "Разрешить",
   "b99b41c2bbd45a69": "Блокировать",
-  "50f30c68d9047924": [
-    [
-      "origin"
-    ],
-    " запрашивает ваше местоположение"
-  ],
+  "50f30c68d9047924": [["origin"], " запрашивает ваше местоположение"],
   "d2531b5fc19c58b3": [
-    [
-      "origin"
-    ],
+    ["origin"],
     " хочет видеть текст и изображения, скопированные в буфер обмена"
   ],
   "50bef036365e5728": "Allow Tess in System Settings › Privacy & Security, then restart Tess.",
@@ -184,110 +84,52 @@
   "21da1557b49dac2b": "Остаться",
   "91e43e48467582a4": "Покинуть эту страницу?",
   "024cc23f99870bbd": "Внесённые изменения могут не сохраниться.",
-  "2605288cfd106cc8": [
-    "Предпросмотр · ",
-    [
-      "title"
-    ]
-  ],
+  "2605288cfd106cc8": ["Предпросмотр · ", ["title"]],
   "5fc83e63e028cfed": "Предпросмотр в браузере",
   "9a977b37cce7d9ea": "Безымянный ключ доступа",
   "8cfcc2b2943aae3e": "Выберите ключ доступа",
   "936b24e87270b744": "Nightly",
   "e0b83984bb26f730": "Стабильный",
   "401d077e95c45668": "У вас последняя версия!",
-  "f0fef66baed1febf": [
-    "Tess ",
-    [
-      "version"
-    ],
-    " is currently the newest version available."
-  ],
+  "f0fef66baed1febf": ["Tess ", ["version"], " is currently the newest version available."],
   "bc180ba81f137d59": "Доступно обновление",
   "d5c04362d93976e8": "A new version of Tess is available.",
-  "168e99b9cf65f420": [
-    "Tess ",
-    [
-      "version"
-    ],
-    " is available."
-  ],
-  "c3f0aeda3f73ef64": [
-    "You're running Tess ",
-    [
-      "version"
-    ],
-    "."
-  ],
+  "168e99b9cf65f420": ["Tess ", ["version"], " is available."],
+  "c3f0aeda3f73ef64": ["You're running Tess ", ["version"], "."],
   "716c7a6c7bba40ad": "Скачать",
   "e821adbeb7085e2f": "Позже",
   "6b1b0f96f8c91702": "Загрузка обновления",
   "404dd504c7f89d9b": "A new version of Tess is already downloading.",
-  "85340f2443acb2cc": [
-    "Tess ",
-    [
-      "version"
-    ],
-    " is already downloading."
-  ],
+  "85340f2443acb2cc": ["Tess ", ["version"], " is already downloading."],
   "e53efea34895f488": "Обновление готово",
   "cafd2f97a13c12d1": "A new version of Tess is ready to install.",
-  "32e2797c9bd1c314": [
-    "Tess ",
-    [
-      "version"
-    ],
-    " is ready to install."
-  ],
+  "32e2797c9bd1c314": ["Tess ", ["version"], " is ready to install."],
   "441e1bc0334e2c8e": "Tess will restart to install it. Any running tasks will be interrupted.",
   "2a756fa33474e953": "Перезапустить",
   "ff98238d55935e08": "Ошибка проверки обновлений",
   "fd5639b545281ae6": "Не удалось проверить обновления.",
   "e370358afa225f8f": [
     "Эта сборка ",
-    [
-      "build"
-    ],
+    ["build"],
     " не может сама обновиться с канала «",
-    [
-      "saved"
-    ],
+    ["saved"],
     "». Верните канал обновлений на «",
-    [
-      "build"
-    ],
+    ["build"],
     "» или нажмите «Ревью» рядом с «Канал обновлений», чтобы повторить переход на «",
-    [
-      "saved"
-    ],
+    ["saved"],
     "»."
   ],
   "1f5f812f6dfbddce": "Произошла неизвестная ошибка. Повторите попытку позже.",
   "21f3082feec7a4a3": "Обновления недоступны",
   "f50c240922fc42a6": "Автоматические обновления сейчас недоступны.",
-  "461d2709ee66419a": [
-    "О приложении ",
-    [
-      "appName"
-    ]
-  ],
+  "461d2709ee66419a": ["О приложении ", ["appName"]],
   "7899be6b2ab267c9": "Проверить обновления...",
   "87111169e6f002e4": "Настройки...",
   "4a68edd86ac8138e": "Службы",
-  "ea5807311cde5ccb": [
-    "Скрыть ",
-    [
-      "appName"
-    ]
-  ],
+  "ea5807311cde5ccb": ["Скрыть ", ["appName"]],
   "ed6261c81e85b1be": "Скрыть остальные",
   "683ee862a8f20cb3": "Показать все",
-  "3b81d07d6c446645": [
-    "Выйти из ",
-    [
-      "appName"
-    ]
-  ],
+  "3b81d07d6c446645": ["Выйти из ", ["appName"]],
   "0d91c5bf1f88e860": "Файл",
   "3d4f5cfdfbc1ee83": "Закрыть инструменты разработчика",
   "2fc9e196cf9b50a6": "Закрыть окно",

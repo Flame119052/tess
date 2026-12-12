@@ -1722,6 +1722,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
         return;
       }
       const snoozeSelection = resolveThreadListV2SnoozeMenuSelection({
+        resolve: m,
         event: nativeEvent.event,
         displayedPresets: snoozePresets,
         now: new Date(),

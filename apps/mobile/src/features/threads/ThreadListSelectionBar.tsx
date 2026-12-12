@@ -324,6 +324,7 @@ function ThreadListSelectionBar(props: {
   readonly onDelete: () => void;
 }) {
   const gt = useGT();
+  const m = useMessages();
   const { colorScheme } = useControlTheme();
   const [customSnoozeOpen, setCustomSnoozeOpen] = useState(false);
   const { plan, selectedCount, busy } = props;
@@ -347,6 +348,7 @@ function ThreadListSelectionBar(props: {
       return;
     }
     const selection = resolveThreadListV2SnoozeMenuSelection({
+      resolve: m,
       event,
       displayedPresets: props.snoozePresets,
       now: new Date(),

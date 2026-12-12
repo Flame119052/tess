@@ -109,7 +109,7 @@ export function relativeTime(
 
 export const threadListInboxReturns = createInboxReturnTracker();
 
-function resolveThreadListV2ProviderStack(
+export function resolveThreadListV2ProviderStack(
   thread: Pick<EnvironmentThreadShell, "providerInstanceHistory" | "modelSelection" | "runtime">,
   providers: ReadonlyArray<ThreadListProvider> | undefined,
 ): ReadonlyArray<ThreadListProvider> {
@@ -120,13 +120,6 @@ function resolveThreadListV2ProviderStack(
   });
   const currentInstanceId = thread.runtime?.providerInstanceId ?? thread.modelSelection.instanceId;
   return stack.at(-1)?.instanceId === currentInstanceId ? stack : [];
-}
-
-export function resolveThreadListV2ProviderDrivers(
-  thread: Pick<EnvironmentThreadShell, "providerInstanceHistory" | "modelSelection" | "runtime">,
-  providers: ReadonlyArray<ThreadListProvider> | undefined,
-): ReadonlyArray<string> {
-  return resolveThreadListV2ProviderStack(thread, providers).map((provider) => provider.driver);
 }
 
 export type ThreadListV2Status = ThreadListStatus;
@@ -607,7 +600,7 @@ export function spliceProjectFolderListItems<Item>(
   return out;
 }
 
-export function projectFolderListItemsAreEqual(
+function projectFolderListItemsAreEqual(
   previous: { readonly type: string },
   item: ThreadListV2ProjectFolderListItem | ThreadListV2ProjectFolderMoreListItem,
 ): boolean {
