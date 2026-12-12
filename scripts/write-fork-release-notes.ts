@@ -61,7 +61,15 @@ function automaticHighlight(subject: string, mobile: boolean) {
     return;
   let text = releaseNoteItemText(subject)
     .replace(/\s*\(#\d+\)\.?$/, "")
-    .trim();
+    .trim()
+    .replace(
+      /^A partial \.git folder no longer turns a multi-repo project into one repository\.?$/,
+      "Projects with several repositories now keep them separate even if Git setup is incomplete.",
+    )
+    .replace(
+      /^Keep Edit from here when only parent history is paged out\.?$/,
+      "In a forked chat, you can use Edit from here without loading the original thread’s history.",
+    );
   const rtl =
     /^A right-to-left ([a-z ]+) reads right to left( in [a-z ]+| when [a-z ]+)?\.?$/i.exec(text);
   if (rtl)
@@ -76,6 +84,7 @@ function automaticHighlight(subject: string, mobile: boolean) {
   if (
     !plainText(text) ||
     text.length > 155 ||
+    /(?:^|\s)\.[a-z][\w-]*\b/i.test(text) ||
     /^(?:Keep|Show|Preserve|Restore|Allow|Offer|Fix|Prevent|Support|Ensure|Add|Remove|Make|Update|Move|Block|Change)\b/.test(
       text,
     ) ||

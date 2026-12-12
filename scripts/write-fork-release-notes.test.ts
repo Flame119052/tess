@@ -75,6 +75,18 @@ describe("Tess release notes", () => {
       "fix(server): project import now uses sessionDir (#54179)",
     );
     commit(
+      "apps/server/src/project.ts",
+      "fix(server): a partial .git folder no longer turns a multi-repo project into one repository (#54220)",
+    );
+    commit(
+      "apps/mobile-nitro/src/features/settings/ScheduledTasksScreen.tsx",
+      "fix(mobile): a new scheduled task can move back after its environment disconnects (#54164)",
+    );
+    commit(
+      "apps/web/src/thread.ts",
+      "fix(web): keep Edit from here when only parent history is paged out (#54176)",
+    );
+    commit(
       "apps/web/src/sidebar.ts",
       "fix(web): a right-to-left thread title reads right to left in the link picker (#54195)",
     );
@@ -97,8 +109,15 @@ describe("Tess release notes", () => {
     expect(daily.lines).toEqual(release.lines);
     expect(daily.body).toContain("### T3 upstream updates");
     expect(daily.body).not.toContain("### Tess updates");
-    expect(daily.lines).toHaveLength(2);
+    expect(daily.lines).toHaveLength(4);
     expect(daily.body).toContain("**Accessibility**");
+    expect(daily.body).toContain(
+      "**Projects** Projects with several repositories now keep them separate even if Git setup is incomplete.",
+    );
+    expect(daily.body).not.toContain("scheduled task");
+    expect(daily.body).toContain(
+      "**Chat** In a forked chat, you can use Edit from here without loading the original thread’s history.",
+    );
     expect(daily.body).toContain("**Previews** Closing a video preview now stops the download.");
     expect(daily.body).not.toMatch(
       /#54|sessionDir|example.invalid|another machine|GitHub|\bsing\b/,
