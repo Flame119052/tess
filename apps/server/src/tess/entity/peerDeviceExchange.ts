@@ -20,6 +20,10 @@ const decodeIdentity = Schema.decodeUnknownEffect(
   Schema.fromJsonString(TessEntityPeerDeviceIdentityResponse),
 );
 
+const decodeRefusal = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(Schema.Struct({ error: Schema.String })),
+);
+
 const postJson = Effect.fn("TessEntity.postPeerJson")(function* (
   http: HttpClient.HttpClient,
   url: string,
@@ -49,7 +53,7 @@ const postJson = Effect.fn("TessEntity.postPeerJson")(function* (
 export const exchangeLinkedDeviceKey = Effect.fn("TessEntity.exchangeLinkedDeviceKey")(
   function* (input: {
     readonly environmentId: EnvironmentId;
-    readonly links: Pick<PeerLinks.PeerLinks["Service"], "resolve">;
+    readonly links: Pick<PeerLinks.PeerLinks["Service"], "resolve" | "requireRelink">;
     readonly http: HttpClient.HttpClient;
     readonly identity: Pick<
       IdentityVerification.IdentityVerificationService["Service"],
@@ -96,6 +100,13 @@ export const exchangeLinkedDeviceKey = Effect.fn("TessEntity.exchangeLinkedDevic
         operations: [],
       },
     ).pipe(Effect.option);
-    return Option.isSome(pushed) && pushed.value.status === 200;
+    if (Option.isNone(pushed)) return false;
+    if (pushed.value.status === 403) {
+      const refused = yield* decodeRefusal(pushed.value.text).pipe(Effect.option);
+      if (Option.isSome(refused) && refused.value.error === "relink_required") {
+        yield* input.links.requireRelink(input.environmentId);
+      }
+    }
+    return pushed.value.status === 200;
   },
 );

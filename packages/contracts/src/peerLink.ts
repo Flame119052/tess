@@ -36,6 +36,11 @@ export type PeerLinkStatus = typeof PeerLinkStatus.Type;
 export const PeerLinkSummary = Schema.Struct({
   ...PeerLink.fields,
   status: PeerLinkStatus,
+  /**
+   * Set on an unreachable link still waiting when the listing gave up, whose
+   * peer answered a call recently. A separate key so older clients still decode.
+   */
+  slow: Schema.optionalKey(Schema.Boolean),
   threadImport: Schema.optionalKey(Schema.Boolean),
 });
 export type PeerLinkSummary = typeof PeerLinkSummary.Type;

@@ -383,7 +383,8 @@ const NOTIFICATION_OUTCOME_LABEL: Record<OrchestrationV2Notification["outcome"],
 
 export function SubagentNotificationLink(props: {
   readonly parentRef: ScopedThreadRef;
-  readonly childThreadId: ThreadId;
+  readonly childThreadId: ThreadId | null;
+  readonly remoteChild?: OrchestrationV2RemoteTaskChild | undefined;
   readonly taskIds?: ReadonlyArray<NodeId> | undefined;
   readonly outcome: OrchestrationV2Notification["outcome"];
   readonly createdAt: string;
@@ -403,7 +404,11 @@ export function SubagentNotificationLink(props: {
     (thread) =>
       thread?.projection.subagents.find((agent) =>
         props.taskIds === undefined
-          ? agent.childThreadId === props.childThreadId
+          ? props.childThreadId !== null
+            ? agent.childThreadId === props.childThreadId
+            : props.remoteChild !== undefined &&
+              agent.remoteChild?.environmentId === props.remoteChild.environmentId &&
+              agent.remoteChild.threadId === props.remoteChild.threadId
           : props.taskIds.includes(agent.id),
       ) ?? null,
   );
@@ -425,6 +430,7 @@ export function SubagentNotificationLink(props: {
       startedAt={agent.startedAt}
       completedAt={agent.completedAt}
       threadId={props.childThreadId}
+      remote={props.remoteChild}
       onOpenThread={props.onOpenThread}
       {...(resumed
         ? {}

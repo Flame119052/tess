@@ -269,6 +269,7 @@ const EXPIRY_WARNING_DAYS = 5;
 
 export type PeerLinkHealth =
   | { readonly kind: "reachable"; readonly expiresInDays: number | null }
+  | { readonly kind: "slow"; readonly detail: string | null }
   | { readonly kind: "unreachable"; readonly detail: string | null }
   | { readonly kind: "failing"; readonly detail: string }
   | { readonly kind: "expired" };
@@ -281,6 +282,9 @@ export type PeerLinkHealth =
 export function peerLinkHealth(link: PeerLinkSummary, now: DateTime.Utc): PeerLinkHealth {
   if (link.status === "expired" || DateTime.isLessThanOrEqualTo(link.expiresAt, now)) {
     return { kind: "expired" };
+  }
+  if (link.status === "unreachable" && link.slow === true) {
+    return { kind: "slow", detail: link.lastError };
   }
   if (link.status === "unreachable") return { kind: "unreachable", detail: link.lastError };
   if (link.lastError !== null) return { kind: "failing", detail: link.lastError };

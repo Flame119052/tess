@@ -21221,5 +21221,7 @@
   "8a7fde7c3ead39fc": "审查导览已就绪",
   "6d7f7e9d1c304fbf": "审查导览生成失败",
   "3c0251c48f1b09b1": "打开导览",
-  "f105ebba00bd4f07": "无法开始生成审查导览"
+  "f105ebba00bd4f07": "无法开始生成审查导览",
+  "a9f1eb30b5560aae": "Slow to answer",
+  "a4640fe53c8fb5c5": "Slow to answer. It may still be waking up; try again in a moment."
 }
