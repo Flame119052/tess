@@ -35,8 +35,8 @@ import {
 // only ceiling on what it starts there is the access the link was paired with.
 const LIMITS = { runtimeMode: "full-access", interactionMode: "default" } as const;
 
-// Hosted HTTP edges can drop a request that is idle for about 100 s, so a wait goes out in pieces.
-const WAIT_PIECE = Duration.seconds(50);
+// The remote t3_thread_wait rejects requests longer than 45 seconds.
+const WAIT_PIECE = Duration.seconds(45);
 
 /** The link is gone or the thread is: asking again cannot help. */
 const isFinal = (error: OrchestratorMcpFailure) =>
