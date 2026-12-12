@@ -9,6 +9,8 @@ Stop if the right resolution is unclear.
   link creation, relay tunneling, and cloud draft archival. Keep LAN and Tailscale routes, SSH,
   local pairing, peer links, MCP OAuth, and self-update. Keep decoding and cleanup for old saved
   state and credentials. See [the Connect removal notes](README.md#t3-connect-is-deleted-not-switched-off).
+  Keep the desktop preload and its bridge free of Connect build variables. Tess does not
+  define them, so even reading one can prevent the local server connection at startup.
 - **Distribution and CI** belong to Tess. Keep the fork's Nightly release, update feed, package
   identities, brand assets, CLI name `tess`, and local `tess-ship` setup. Carry over version
   bumps while keeping the app packages private and their Tess commands and repository intact.

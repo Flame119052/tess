@@ -224,7 +224,8 @@ echo "PASS: catalog keys merge independently, keeping removals and handing off c
 
 fixture conflict
 printf 'upstream edit\n' > shared.txt
-mkdir -p apps/web/src
+mkdir -p apps/web/src apps/desktop/src
+printf '%s\n' 'export const bridge = { connectConfig: __T3CODE_BUILD_CONNECT_CONFIG__, local: true };' > apps/desktop/src/preload.ts
 printf '%s\n' 'import "@clerk/example";' 'export const upstreamFix = true;' > apps/web/src/shared.ts
 printf '%s\n' 'import "@t3tools/shared/relayJwt";' > apps/web/src/relayOnly.ts
 finish_fixture
@@ -244,6 +245,8 @@ resolve_fixture <<'MOCK'
 set -eu
 [[ -z "${SYNC_API_KEY:-}" && -z "${GH_TOKEN:-}" && ! -e .git ]]
 grep -Fxq apps/web/src/shared.ts .sync-policy.txt
+grep -Fxq apps/desktop/src/preload.ts .sync-policy.txt
+printf 'export const bridge = { local: true };\n' > apps/desktop/src/preload.ts
 printf 'merged fork and upstream edits\n' > shared.txt
 printf 'export const upstreamFix = true;\n' > apps/web/src/shared.ts
 printf 'this outside edit must be discarded\n' > portable.txt
@@ -251,6 +254,7 @@ printf '{"status":"complete","delete":["apps/web/src/relayOnly.ts"],"blocked":[]
 printf '{"type":"step_finish"}\n'
 MOCK
 test "$(cat shared.txt)" = 'merged fork and upstream edits'
+test "$(cat apps/desktop/src/preload.ts)" = 'export const bridge = { local: true };'
 test "$(cat apps/web/src/shared.ts)" = 'export const upstreamFix = true;'
 test ! -e apps/web/src/relayOnly.ts
 test "$(cat portable.txt)" = 'upstream improvement'
