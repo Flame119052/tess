@@ -20,6 +20,8 @@ import * as FileSystem from "effect/FileSystem";
 import * as HttpApiClient from "effect/http-api/HttpApiClient";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import type { PlatformError } from "effect/PlatformError";
+import type * as Scope from "effect/Scope";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import {
@@ -30,7 +32,7 @@ import {
   HttpClientRequest,
   HttpClientResponse,
 } from "effect/http";
-import { RpcClient, RpcSerialization } from "effect/rpc";
+import { RpcClient, type RpcClientError, RpcSerialization } from "effect/rpc";
 import { Socket } from "effect/socket";
 
 import { APP_DIR, T3_HOME } from "../e2e.config.ts";
@@ -316,7 +318,14 @@ export const environmentId = (baseUrl: string) =>
   );
 
 /** The typed RPC client of the server on `home` at `origin`, signed in through its own CLI. */
-export const rpcClient = Effect.fn("scenario.rpcClient")(function* (home: string, origin: string) {
+export const rpcClient: (
+  home: string,
+  origin: string,
+) => Effect.Effect<
+  RpcClient.FromGroup<typeof WsRpcGroup, RpcClientError.RpcClientError>,
+  ScenarioError | PlatformError | HttpClientError.HttpClientError | Schema.SchemaError,
+  NodeServices.NodeServices | Scope.Scope
+> = Effect.fn("scenario.rpcClient")(function* (home: string, origin: string) {
   const issued = yield* makeState(home).cli(["auth", "session", "issue", "--token-only"]);
   const { ticket } = yield* HttpClient.execute(
     HttpClientRequest.post(`${origin}/api/auth/websocket-ticket`).pipe(
