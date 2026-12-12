@@ -6050,7 +6050,6 @@
   "272eb179bb3070e5": "Die Fotomediathek ist gerade nicht verfügbar.",
   "a8f24103897e078c": ["Du kannst bis zu ", ["max"], " Anhänge pro Nachricht anhängen."],
   "b3e9819921187846": "Die Kamera konnte nicht geöffnet werden.",
-  "9d66c6d090b00f0d": "Der Kamerazugriff wurde für diese App verweigert. Öffne die Einstellungen, um ihn zu aktivieren.",
   "669bcd01847bdf30": "Die Fotomediathek konnte nicht geöffnet werden.",
   "ae8491fba28c9fc7": "Videoanhänge sind hier nicht verfügbar.",
   "7e6a42242727cb0a": ["Nicht unterstützter Dateityp für '", ["name"], "'."],
@@ -6874,6 +6873,7 @@
   "c084c4ddc415080e": ["Trace-ID ", ["traceId"], " kopieren"],
   "2ca15ba9ec14d00b": "Trace-ID kopieren",
   "8250168b4848d840": "Kamerazugriff erforderlich",
+  "9d66c6d090b00f0d": "Der Kamerazugriff wurde für diese App verweigert. Öffne die Einstellungen, um ihn zu aktivieren.",
   "82d9625338708d43": "Einstellungen öffnen",
   "01b45ad6a6f25940": "Ungültiger QR-Code",
   "67fd501fd7aa6a46": "Der gescannte QR-Code wurde nicht erkannt.",
@@ -11007,7 +11007,7 @@
       "t": "p"
     }
   },
-  "a5ab121035166e53": "Fülle die ausstehenden Antworten aus",
+  "d6b5637818cf8693": "Wähle alle zutreffenden Optionen aus",
   "545e67cafc32dc6b": "Diese Verbindung kann keine Antworten absenden.",
   "870b48c4ace8376f": ["Klonen von ", ["name"], " abgebrochen"],
   "0d56a11efaf66ce6": [["name"], " konnte nicht geklont werden"],
@@ -12024,6 +12024,9 @@
   "552e139c0166cffe": "Im Tempo",
   "e9a32d3bc6c4b17d": "Unter dem Tempo",
   "b6ce3d3b43671157": "Konto",
+  "0f31682a17c49180": [["used"], " % verbraucht"],
+  "95937b8d260b6a03": [["timeLeft"], " % des Zeitfensters übrig"],
+  "94cdb67e3a37baf6": "Kontodetails anzeigen",
   "38d68ba0b865e92e": ["Segment ", ["index"], ", ", ["account"], ", ", ["used"], " % verbraucht"],
   "97ae0f5d60afd341": [
     "Segment ",
@@ -12048,7 +12051,6 @@
     ["timeLeft"],
     " % des Zeitfensters übrig"
   ],
-  "94cdb67e3a37baf6": "Kontodetails anzeigen",
   "9bf9b364249a5911": [
     "Segment ",
     ["index"],
@@ -12143,42 +12145,11 @@
   ],
   "748868c96e771b99": "Wähle eine Umgebung, um Limits zu sehen.",
   "51aa0219340d940c": "Kein Anbieter in den ausgewählten Umgebungen meldet Abo-Limits.",
-  "0f31682a17c49180": [["used"], " % verbraucht"],
   "1d27750e85c2b8dc": "Konto",
   "d0fa717d49d42313": "Konto-E-Mail ausblenden",
   "9028c87074e02483": "Konto-E-Mail anzeigen",
   "fb2fe827fc0ce688": "Angemeldet",
   "689e6589f69aad05": "Quelle",
-  "5b846858b8f65524": [
-    {
-      "t": "Text",
-      "i": 1,
-      "c": [
-        {
-          "i": 2,
-          "v": "v"
-        },
-        "%"
-      ]
-    },
-    " ",
-    "verbraucht"
-  ],
-  "15e5138588b1ae1d": [
-    "noch",
-    " ",
-    {
-      "t": "Text",
-      "i": 1,
-      "c": [
-        {
-          "i": 2,
-          "v": "v"
-        },
-        " %"
-      ]
-    }
-  ],
   "ef6f24ec951d5f6b": [
     {
       "i": 1,
@@ -12262,6 +12233,26 @@
   "64b1023f84cd0e93": "Letzte 30 Tage",
   "39c50a06a75ce971": "90 T.",
   "1517292c613e1db1": "Letzte 90 Tage",
+  "fb8d1b27c581abb5": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["formatted"], " Sitzung"],
+        "other": [["formatted"], " Sitzungen"]
+      }
+    ]
+  ],
+  "caba8b8c1ca63a47": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["tokens"], " Token"],
+        "other": [["tokens"], " Tokens"]
+      }
+    ]
+  ],
   "987fe73f83ddde4a": [["error"], " Gespeicherte Summen werden angezeigt."],
   "8307e928c5f662f2": "Getrennt · gespeicherte Nutzung wird angezeigt",
   "9fbfd08266c021d7": "Warte auf Verbindung…",
@@ -12276,35 +12267,13 @@
   "68fe54fc4a6d82fb": "Verarbeitete Tokens pro Stunde",
   "49d64133cd934a93": "Kosten pro Tag",
   "0c581a229e4b9f18": "Verarbeitete Tokens pro Tag",
-  "7b93ae1a94cbf801": "Rohe Token-Kosten",
-  "1970dd579f8318a4": "Verarbeitete Tokens",
-  "5adf08393a398d50": "* bei Abrechnung zum vollen API-Preis",
-  "f76787a89714a83e": [
-    [
-      "count",
-      "plural",
-      {
-        "one": ["Über ", ["sessions"], " Sitzung"],
-        "other": ["Über ", ["sessions"], " Sitzungen"]
-      }
-    ]
-  ],
-  "a9f93d88f46da966": [
-    ["share"],
-    " der Kosten · ",
-    ["tokens"],
-    " ",
-    [
-      "n",
-      "plural",
-      {
-        "one": "Token",
-        "other": "Tokens"
-      }
-    ]
-  ],
-  "537e46319d96bb6d": [["share"], " der Tokens · ", ["cost"]],
+  "6c9aa89730dc32f3": "Nach Modell",
+  "d818fe0e2e529c56": "API-Schätzung",
+  "2f3938b87c64406c": "Ohne Preis",
+  "b8edb943bfbbf168": [["share"], " der Kosten"],
+  "c7450e8d6a3fcc4a": [["share"], " der Token"],
   "9a72bddd0bfab649": "Summen",
+  "1970dd579f8318a4": "Verarbeitete Tokens",
   "09babaefe414c995": [["tokens"], " pro aktiver Stunde"],
   "e21525aaf4d46f6c": [["tokens"], " pro aktivem Tag"],
   "3871b65032981a52": "Cache-Ersparnis",
@@ -12338,22 +12307,6 @@
   "79eeb28b12199fd3": "Nach Typ",
   "3c3cbf29e6cffcaa": "Nach Geschwindigkeit",
   "482bf515e244b65c": [["cost"], " Aufpreis"],
-  "6c9aa89730dc32f3": "Nach Modell",
-  "fa9f7f538b97854d": [["share"], " der Tokens · keine bekannten Preise"],
-  "cf2ff8847f78cd79": [
-    "keine bekannten Preise · ",
-    ["tokens"],
-    " ",
-    [
-      "n",
-      "plural",
-      {
-        "one": "Token",
-        "other": "Tokens"
-      }
-    ]
-  ],
-  "2f3938b87c64406c": "Ohne Preis",
   "6ae2efb2b48d3ff6": [
     "Einmal gezählt über Umgebungen mit gemeinsamem Transkriptverzeichnis:",
     " ",

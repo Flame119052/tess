@@ -90,7 +90,15 @@ export const installCli = Effect.fn("cli.install.install")(function* () {
     .pipe(Effect.orElseSucceed(() => versionsDir));
   const launcherTarget = (file: string) =>
     windows
-      ? fs.readFileString(file).pipe(Effect.map(generatedWindowsShimTarget), Effect.option)
+      ? fs.readFileString(file).pipe(
+          Effect.map(generatedWindowsShimTarget),
+          Effect.flatMap((target) =>
+            target === undefined
+              ? Effect.undefined
+              : fs.realPath(target).pipe(Effect.orElseSucceed(() => target)),
+          ),
+          Effect.option,
+        )
       : fs.readLink(file).pipe(
           Effect.flatMap((target) =>
             fs.realPath(file).pipe(Effect.orElseSucceed(() => path.resolve(binDir, target))),

@@ -14,7 +14,7 @@ const fixtureWithUnrelatedIpcMessage = () =>
   `data:text/javascript,${encodeURIComponent(`
     process.send?.({ type: "unrelated-control-message" });
     export const TranscribeModel = {
-      load: async () => ({ capabilities: { supportsStreaming: false }, supports: () => false, transcribe: async () => ({ text: "hello" }) }),
+      load: async () => ({ capabilities: { supportsStreaming: false }, supports: () => false, createSession: () => ({ dispose() {}, run: async () => ({ text: "hello" }) }) }),
     };
   `)}`;
 

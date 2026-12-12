@@ -13,6 +13,9 @@ const CLI_RUNTIME_EXTERNAL_PREFIXES = [
   "@transcribe-cpp/",
   "koffi",
   "@koromix/",
+  // The dictation cleanup worker requires it from disk and it loads per-platform binaries.
+  "onnxruntime-node",
+  "onnxruntime-common",
   // The local speech worker imports it from disk to encode MP3 off the server's thread.
   "@breezystack/lamejs",
   // Speech Rule Engine reads its rule files from beside its module, and requires these.
@@ -41,7 +44,7 @@ const CURSOR_RUNTIME_DEPENDENCIES = [
 ] as const;
 
 // Tess loads these from their package directories at runtime, outside the bundler's import graph.
-const TESS_RUNTIME_PACKAGES = ["onnxruntime-node", "phonemizer"] as const;
+const TESS_RUNTIME_PACKAGES = ["phonemizer"] as const;
 
 export function isRuntimeExternalCliDependency(id: string): boolean {
   return (

@@ -60,6 +60,7 @@ export {
   selectEnvironmentSpeechModel,
   selectEnvironmentTtsModel,
   synthesizeEnvironmentTts,
+  prewarmEnvironmentSpeech,
   unloadEnvironmentSpeechModel,
   transcribeEnvironmentPcm,
   unloadEnvironmentVoiceModels,
