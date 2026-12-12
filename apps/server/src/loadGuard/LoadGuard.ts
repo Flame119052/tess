@@ -283,6 +283,14 @@ const make = Effect.gen(function* () {
       yield* release(input.runId);
       return "admit" as const;
     }
+    const origin = input.origin === undefined ? undefined : yield* input.origin;
+    // A direct turn must not reserve a helper's queue position or reset its start spacing.
+    if (current.scope === "agentStarted" && origin === "user") {
+      if (places.has(input.runId) || waiters.has(input.runId) || forced.has(input.runId)) {
+        yield* release(input.runId);
+      }
+      return "admit" as const;
+    }
     const now = yield* Clock.currentTimeMillis;
     pruneWaiters(now);
     const finish = (verdict: "admit" | "hold") => publish().pipe(Effect.as(verdict));
@@ -314,8 +322,7 @@ const make = Effect.gen(function* () {
     const helperLimited =
       input.preparation !== true &&
       current.maxHelpers > 0 &&
-      input.origin !== undefined &&
-      (yield* input.origin) === "agent" &&
+      origin === "agent" &&
       !(input.exempt !== undefined && (yield* input.exempt)) &&
       (yield* runningHelpers.count(heldThreads(input.threadId))) >= current.maxHelpers;
     const lead = grade.causes[0];
@@ -347,14 +354,6 @@ const make = Effect.gen(function* () {
       });
     if (!decide()) {
       if (input.exempt !== undefined && (yield* input.exempt)) return yield* admitNow();
-      // Work the user started himself is never held back; only work another agent started is.
-      if (
-        current.scope === "agentStarted" &&
-        input.origin !== undefined &&
-        (yield* input.origin) === "user"
-      ) {
-        return yield* admitNow();
-      }
       const place = own ?? { since: now, order: (arrivals += 1) };
       places.set(input.runId, { since: place.since, order: place.order, seenAt: now });
       stalePlaceObserved.delete(input.runId);

@@ -407,6 +407,20 @@ describe("LoadGuard", () => {
     ),
   );
 
+  it.effect("keeps a user's worktree preparation outside the helper queue", () =>
+    withGuard({ loadGuard: { startSpacingSeconds: 0 } }, (_pressure, guard) =>
+      Effect.gen(function* () {
+        const user = { ...first, origin: Effect.succeed("user" as const) };
+        assert.strictEqual(yield* guard.request({ ...user, preparation: true }), "admit");
+        assert.strictEqual(
+          yield* guard.request({ ...second, origin: Effect.succeed("agent" as const) }),
+          "admit",
+        );
+        assert.strictEqual(yield* guard.request(user), "admit");
+      }),
+    ),
+  );
+
   it.effect("holds only work an agent started when only agents wait", () =>
     withGuard({ loadGuard: { scope: "agentStarted" } }, (pressure, guard) =>
       Effect.gen(function* () {
