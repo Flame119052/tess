@@ -4,6 +4,7 @@ import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import migration from "./136_PeerLinkLoginSync.ts";
+import requireConsent from "./137_RequireLoginSyncConsent.ts";
 
 it.effect("requires opt-in for both existing and introduced links", () =>
   Effect.gen(function* () {
@@ -33,6 +34,24 @@ it.effect("requires opt-in for both existing and introduced links", () =>
         ["environment-by-hand", 0],
         ["environment-introduced", 0],
       ],
+    );
+  }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+);
+
+it.effect("clears inherited consent when a preview already ran migration 136", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`CREATE TABLE peer_environment_links (
+      environment_id TEXT PRIMARY KEY, provider_login_sync INTEGER NOT NULL DEFAULT 1
+    )`;
+    yield* sql`INSERT INTO peer_environment_links (environment_id) VALUES ('manual')`;
+    yield* requireConsent;
+    const rows = yield* sql<{ readonly provider_login_sync: number }>`
+      SELECT provider_login_sync FROM peer_environment_links
+    `;
+    assert.deepStrictEqual(
+      rows.map((row) => row.provider_login_sync),
+      [0],
     );
   }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
 );
