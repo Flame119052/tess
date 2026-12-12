@@ -539,7 +539,7 @@ export const readProviderCredentials = (
       if (!isUsableCredential(entry.driver, spec.service, bytes)) continue;
       keychainEntries.push({
         service: spec.service,
-        account,
+        account: spec.account,
         valueBase64: bytes.toString("base64"),
         updatedAtMs: Math.floor(
           localCredentialChangedAtMs({
@@ -705,7 +705,8 @@ export const applyProviderCredentials = (input: {
     const spec = input.entry.keychain.find(
       (candidate) =>
         candidate.service === item.service &&
-        keychainAccount(candidate.account, input.paths) === item.account,
+        (candidate.account === item.account ||
+          keychainAccount(candidate.account, input.paths) === item.account),
     );
     if (spec === undefined) {
       rejectedFiles.push(`${item.service}:${item.account}`);
@@ -713,7 +714,7 @@ export const applyProviderCredentials = (input: {
     }
     const bytes = Buffer.from(item.valueBase64, "base64");
     if (input.paths.platform === "darwin") {
-      applyKeychainItem(spec, item.account, bytes, item.updatedAtMs);
+      applyKeychainItem(spec, keychainAccount(spec.account, input.paths), bytes, item.updatedAtMs);
     } else if (spec.fileFallback !== undefined) {
       writeNewestFile(
         spec.service,

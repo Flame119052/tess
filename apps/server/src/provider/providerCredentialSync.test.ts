@@ -130,26 +130,34 @@ describe("provider binary detection", () => {
       const entry = providerSyncEntryFor("codex");
       const binDir = NodePath.join(root, "custom-bin");
       writeExecutable(NodePath.join(binDir, "codex"));
-      expect(detectProviderBinary(entry, pathsFor(root, { pathEnv: binDir }), fs).found).toBe(
-        NodePath.join(binDir, "codex"),
-      );
+      expect(
+        detectProviderBinary(entry, pathsFor(root, { pathEnv: binDir }), rootedFs(root)).found,
+      ).toBe(NodePath.join(binDir, "codex"));
 
       const pnpmHome = NodePath.join(root, "pnpm-home");
       writeExecutable(NodePath.join(pnpmHome, "codex"));
       expect(
-        detectProviderBinary(entry, pathsFor(root, { env: { PNPM_HOME: pnpmHome } }), fs).found,
+        detectProviderBinary(
+          entry,
+          pathsFor(root, { env: { PNPM_HOME: pnpmHome } }),
+          rootedFs(root),
+        ).found,
       ).toBe(NodePath.join(pnpmHome, "codex"));
 
       const bunHome = NodePath.join(root, ".bun");
       writeExecutable(NodePath.join(bunHome, "bin", "codex"));
       expect(detectProviderBinary(entry, pathsFor(root, {}), rootedFs(root)).found).toBeNull();
       expect(
-        detectProviderBinary(entry, pathsFor(root, { env: { BUN_INSTALL: bunHome } }), fs).found,
+        detectProviderBinary(
+          entry,
+          pathsFor(root, { env: { BUN_INSTALL: bunHome } }),
+          rootedFs(root),
+        ).found,
       ).toBe(NodePath.join(bunHome, "bin", "codex"));
 
       const paths = pathsFor(root);
       writeExecutable(NodePath.join(paths.baseDir, "tools", "codex", "versions", "1.0.0", "codex"));
-      expect(detectProviderBinary(entry, paths, fs).found).toContain(
+      expect(detectProviderBinary(entry, paths, rootedFs(root)).found).toContain(
         NodePath.join("tools", "codex"),
       );
     } finally {
@@ -285,7 +293,7 @@ describe("provider credential copy", () => {
       const snapshot = readProviderCredentials(entry, macPaths, fs, macKeychain, undefined);
       expect(snapshot.keychain).toHaveLength(1);
 
-      const linuxPaths = pathsFor(target);
+      const linuxPaths = pathsFor(target, { username: "linux-user" });
       const applied = applyProviderCredentials({
         entry,
         credentials: { driver: ProviderDriverKind.make("claudeAgent"), ...snapshot },
@@ -308,6 +316,16 @@ describe("provider credential copy", () => {
         },
         remove: () => false,
       };
+      const differentMac = applyProviderCredentials({
+        entry,
+        credentials: { driver: ProviderDriverKind.make("claudeAgent"), ...snapshot },
+        paths: pathsFor(target, { platform: "darwin", username: "local-user" }),
+        fs,
+        keychain: macWrite,
+        synced: undefined,
+      });
+      expect(differentMac.appliedKeychain).toEqual(["Claude Code-credentials:local-user"]);
+      expect(written?.account).toBe("local-user");
       const fileSnapshot = readProviderCredentials(entry, linuxPaths, fs, noKeychain, undefined);
       const backToMac = applyProviderCredentials({
         entry,
