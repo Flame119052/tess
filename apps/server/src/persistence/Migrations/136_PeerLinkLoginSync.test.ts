@@ -5,7 +5,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 import migration from "./136_PeerLinkLoginSync.ts";
 
-it.effect("turns provider sign-ins off for links another machine introduced", () =>
+it.effect("requires opt-in for both existing and introduced links", () =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     yield* sql`
@@ -30,7 +30,7 @@ it.effect("turns provider sign-ins off for links another machine introduced", ()
     assert.deepStrictEqual(
       rows.map((row) => [row.environment_id, row.provider_login_sync]),
       [
-        ["environment-by-hand", 1],
+        ["environment-by-hand", 0],
         ["environment-introduced", 0],
       ],
     );

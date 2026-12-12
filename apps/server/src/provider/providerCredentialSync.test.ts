@@ -433,10 +433,12 @@ describe("provider sync gating", () => {
   it("never sends credentials to a below-full-access peer", () => {
     const entry = providerSyncEntryFor("codex");
     expect(canSyncCredentialsToPeer({ access: "full-access", syncEnabled: true, entry })).toBe(
-      true,
+      false,
     );
     for (const access of ["read-only", "approval-required", "auto-accept-edits", "auto"]) {
-      expect(canSyncCredentialsToPeer({ access, syncEnabled: true, entry })).toBe(false);
+      expect(
+        canSyncCredentialsToPeer({ access, syncEnabled: true, machineLoginSync: true, entry }),
+      ).toBe(false);
       expect(shouldEnsureInstalledOnPeer({ access, syncEnabled: true })).toBe(false);
     }
   });
@@ -465,14 +467,24 @@ describe("provider sync gating", () => {
   it("stops syncing when the provider is opted out, and never copies sign-in-here providers", () => {
     const codex = providerSyncEntryFor("codex");
     expect(
-      canSyncCredentialsToPeer({ access: "full-access", syncEnabled: false, entry: codex }),
+      canSyncCredentialsToPeer({
+        access: "full-access",
+        syncEnabled: false,
+        machineLoginSync: true,
+        entry: codex,
+      }),
     ).toBe(false);
     expect(shouldEnsureInstalledOnPeer({ access: "full-access", syncEnabled: false })).toBe(false);
     const fx = providerSyncEntryFor("fx");
     expect(fx.support).toBe("sign-in-here");
-    expect(canSyncCredentialsToPeer({ access: "full-access", syncEnabled: true, entry: fx })).toBe(
-      false,
-    );
+    expect(
+      canSyncCredentialsToPeer({
+        access: "full-access",
+        syncEnabled: true,
+        machineLoginSync: true,
+        entry: fx,
+      }),
+    ).toBe(false);
   });
 });
 

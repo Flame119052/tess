@@ -439,7 +439,7 @@ const make = Effect.gen(function* () {
             autoLinkedViaLabel: row.auto_via_label ?? "",
           }
         : {}),
-      providerLoginSync: row.provider_login_sync !== 0,
+      providerLoginSync: row.provider_login_sync === 1,
     } satisfies PeerLink;
   }, Effect.catch(failStorage));
 
@@ -793,7 +793,7 @@ const make = Effect.gen(function* () {
           ${DateTime.formatIso(now)}, NULL, 1,
           ${autoVia === undefined ? null : autoVia.environmentId},
           ${autoVia === undefined ? null : autoVia.label},
-          ${autoVia === undefined ? 1 : 0}
+          0
         )
         ON CONFLICT (environment_id) DO UPDATE SET
           secret_name = excluded.secret_name,
@@ -832,10 +832,7 @@ const make = Effect.gen(function* () {
         yield* Effect.forkDetach(autoLinkRef.introduce(linked.environmentId)).pipe(Effect.ignore);
       }
     }
-    // Linking again keeps the owner's sign-in choice; an introduced link starts with it off.
-    const providerLoginSync = Option.isSome(previous)
-      ? previous.value.provider_login_sync !== 0
-      : autoVia === undefined;
+    const providerLoginSync = Option.isSome(previous) && previous.value.provider_login_sync === 1;
     return { link: { ...linked, providerLoginSync }, alreadyLinked: false };
   });
 

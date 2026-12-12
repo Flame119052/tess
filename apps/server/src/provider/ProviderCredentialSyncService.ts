@@ -448,6 +448,27 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
     if (Option.isNone(prepared) || prepared.value.status !== 200) return null;
     const receiver = yield* decodePrepare(prepared.value.text).pipe(Effect.option);
     if (Option.isNone(receiver)) return null;
+    // The owner may have turned off sharing while this peer was preparing the transfer.
+    if (
+      input.payload.action === "sync" &&
+      input.payload.providers.some(
+        (provider) =>
+          provider.instance !== undefined ||
+          provider.files.length > 0 ||
+          provider.keychain.length > 0,
+      )
+    ) {
+      const current = yield* peerLinksOption.value
+        .get(input.environmentId)
+        .pipe(Effect.option, Effect.map(Option.flatten));
+      if (
+        Option.isNone(current) ||
+        current.value.access !== "full-access" ||
+        !peerLinkProviderLoginSync(current.value) ||
+        DateTime.isLessThanOrEqualTo(current.value.expiresAt, yield* DateTime.now)
+      )
+        return null;
+    }
     const envelope = encryptProviderSyncPayload(
       input.payload,
       receiver.value.publicKey,
@@ -482,7 +503,7 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
     if (Option.isNone(peerLinksOption)) return [];
     const links = yield* peerLinksOption.value.list.pipe(Effect.option);
     if (Option.isNone(links)) return [];
-    return links.value.filter((link) => link.access === "full-access");
+    return links.value.filter((link) => link.access === "full-access" && link.status !== "expired");
   });
 
   const buildProvidersForLink = Effect.fnUntraced(function* (input: {

@@ -199,8 +199,13 @@ it.effect("records a per-machine provider login sync choice that survives relist
         access: "full-access",
         purpose: "peer-link",
       });
-      yield* a.links.link({ url: b.url, pairingCode: pairing.credential, access: "full-access" });
-      expect((yield* a.links.storedLinks)[0]?.providerLoginSync).toBe(true);
+      const linked = yield* a.links.link({
+        url: b.url,
+        pairingCode: pairing.credential,
+        access: "full-access",
+      });
+      expect(linked.providerLoginSync).toBe(false);
+      expect((yield* a.links.storedLinks)[0]?.providerLoginSync).toBe(false);
 
       const off = yield* a.links.setProviderLoginSync(box.environmentId, false);
       expect(off.providerLoginSync).toBe(false);
@@ -209,6 +214,7 @@ it.effect("records a per-machine provider login sync choice that survives relist
 
       const on = yield* a.links.setProviderLoginSync(box.environmentId, true);
       expect(on.providerLoginSync).toBe(true);
+      expect((yield* a.links.list)[0]?.providerLoginSync).toBe(true);
 
       const unknown = yield* a.links
         .setProviderLoginSync(EnvironmentId.make("environment-missing"), false)

@@ -1007,7 +1007,7 @@ export function ProviderInstanceCard({
       ? credentialSyncStatus.signInReason
       : credentialSyncStatus?.sourceLabel
         ? gt`Sign-in last synced from ${{ machine: credentialSyncStatus.sourceLabel }}.`
-        : gt`Copies this provider's sign-in to your other linked machines at full access. Turning this off stops future syncs.`;
+        : gt`Shares this sign-in only with machines you enable in Linked environments. Turn off to stop future syncs.`;
 
   const updateAccentColor = (value: string) => {
     const normalized = normalizeProviderAccentColor(value);

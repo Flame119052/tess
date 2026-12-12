@@ -3,7 +3,7 @@ import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
 
 import { EnvironmentId } from "./baseSchemas.ts";
-import { PeerLink, type PeerLinkSummary } from "./peerLink.ts";
+import { PeerLink, peerLinkProviderLoginSync, type PeerLinkSummary } from "./peerLink.ts";
 
 const PeerLinkSummaryBeforeSlow = Schema.Struct({
   ...PeerLink.fields,
@@ -13,6 +13,10 @@ const PeerLinkSummaryBeforeSlow = Schema.Struct({
 const decodeBeforeSlow = Schema.decodeUnknownSync(PeerLinkSummaryBeforeSlow);
 
 describe("PeerLinkSummary", () => {
+  it("does not infer login sharing from an older link", () => {
+    expect(peerLinkProviderLoginSync({})).toBe(false);
+  });
+
   it("still decodes in a client from before slow links were marked", () => {
     const now = DateTime.makeUnsafe("2026-12-11T00:00:00.000Z");
     const fromNewServer: unknown = {

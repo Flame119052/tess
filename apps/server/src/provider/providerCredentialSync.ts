@@ -368,13 +368,13 @@ export const ensureProviderBinary = Effect.fn("providerCredentialSync.ensureProv
 export const canSyncCredentialsToPeer = (input: {
   readonly access: string;
   readonly syncEnabled: boolean;
-  /** The receiving machine's per-machine switch; unset means logins may be sent. */
+  /** Only the owner can opt a destination into sign-in sharing. */
   readonly machineLoginSync?: boolean;
   readonly entry: ProviderSyncEntry;
 }): boolean =>
   input.access === "full-access" &&
   input.syncEnabled &&
-  input.machineLoginSync !== false &&
+  input.machineLoginSync === true &&
   input.entry.support === "synced";
 
 /** A missing CLI is still installed for sign-in-here providers; only credentials wait for a local sign-in. */

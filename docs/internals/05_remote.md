@@ -45,10 +45,9 @@ side lists and revokes it in Sharing & access like any other session, and owns i
 - **Provider sign-ins sync between full-access links.** A provider instance's login
   credentials cross only to linked environments at full access, over an encrypted
   handoff the receiver prepares, and only when the instance has not opted out
-  (`syncToLinkedMachines`, default on), and a linked machine can be marked
-  never to receive them (`providerLoginSync` on the link). A link made by hand
-  starts on; a link another machine introduced starts off, because the owner may
-  have kept that machine from sign-ins on the introducing side. A machine with
+  (`syncToLinkedMachines`, default on), and the owner has explicitly enabled
+  `providerLoginSync` on that outgoing link. Existing, new and introduced
+  links start with sharing off. A missing flag also means off. A machine with
   sign-ins off still gets install tells. The receiver answers at once and installs
   a missing CLI in the background (never over an existing one, never on removal).
   The newest real change wins: a file's mtime, a Keychain item's own change date,

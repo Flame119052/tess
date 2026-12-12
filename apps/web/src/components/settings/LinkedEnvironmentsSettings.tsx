@@ -10,6 +10,7 @@ import {
   type AuthMcpClientAccess,
   type EnvironmentId,
   type PeerLinkSummary,
+  peerLinkProviderLoginSync,
 } from "@t3tools/contracts";
 import {
   isAtomCommandInterrupted,
@@ -212,7 +213,7 @@ function LinkedEnvironmentRow({
             <div className="pt-1">
               <div className="flex items-center gap-2">
                 <Switch
-                  checked={link.providerLoginSync ?? true}
+                  checked={peerLinkProviderLoginSync(link)}
                   disabled={!canSetLoginSync}
                   onCheckedChange={(checked) =>
                     void setLoginSync({
@@ -230,7 +231,7 @@ function LinkedEnvironmentRow({
                 </span>
               </div>
               <p className="text-xs text-muted-foreground/80">
-                {gt`Off: this machine still gets install tells, but never your provider logins.`}
+                {gt`When off, this machine can still install providers. Sign-ins stay here.`}
               </p>
             </div>
           ) : null}
