@@ -59,6 +59,12 @@ import { ITEM_ROW_CLASSNAME, ITEM_ROW_INNER_CLASSNAME } from "./itemRows";
 import { LinkAccessPicker } from "./LinkAccessPicker";
 import { LinkAddressWarning, LinkMachineSelect } from "./LinkMachineSelect";
 import { LinkSeveralEnvironmentsAction } from "./LinkSeveralEnvironments";
+import { useHomeLinkPolicy } from "./EnvironmentsHomeMapSettings";
+import {
+  homeLinkBackAllowed,
+  homeLinkSourceAllowed,
+  homeProviderSyncAllowed,
+} from "./environmentsHomeMap.logic";
 import { SettingsRow, SettingsSection } from "./settingsLayout";
 import { useLiveRefresh } from "../../hooks/useLiveRefresh";
 import { m as resolveMessage } from "../../i18n/messages";
@@ -120,6 +126,8 @@ export function LinkedEnvironmentsSettings({
     },
   );
   const canLink = useAtomValue(peerLinkEnvironment.link.permissionAtom(environmentId));
+  // In home mode a worker only receives links: its own list stays, to read and forget.
+  const startsLinks = homeLinkSourceAllowed(useHomeLinkPolicy(), environmentId);
   const search = searchableSetting("linked-environments");
   // A batch needs at least two other machines this app has saved.
   const otherMachines = useEnvironments().environments.length - 1;
@@ -128,7 +136,7 @@ export function LinkedEnvironmentsSettings({
       {...(isSearchTarget ? { id: search.id } : {})}
       title={environmentLabel === null ? search.title : `${search.title} · ${environmentLabel}`}
       headerAction={
-        canLink ? (
+        canLink && startsLinks ? (
           <div className="flex items-center gap-2">
             {otherMachines > 1 ? (
               <LinkSeveralEnvironmentsAction environmentId={environmentId} />
@@ -178,8 +186,12 @@ function LinkedEnvironmentRow({
   const setLoginSync = useAtomCommand(peerLinkEnvironment.setProviderLoginSync, {
     label: "set provider login sync for a linked machine",
   });
+  const policy = useHomeLinkPolicy();
   const { busy, forget } = useForgetPeerLink(environmentId, link);
   const status = peerLinkStatusText(health, gt);
+  const sendsLogins = peerLinkProviderLoginSync(link);
+  // In home mode only a home machine sends sign-ins; a worker's link can still turn it off.
+  const mayToggleLogins = homeProviderSyncAllowed(policy, environmentId, !sendsLogins);
   return (
     <div className={ITEM_ROW_CLASSNAME}>
       <div className={ITEM_ROW_INNER_CLASSNAME}>
@@ -213,17 +225,16 @@ function LinkedEnvironmentRow({
             <div className="pt-1">
               <div className="flex items-center gap-2">
                 <Switch
-                  checked={peerLinkProviderLoginSync(link)}
-                  disabled={!canSetLoginSync}
-                  onCheckedChange={(checked) =>
+                  checked={sendsLogins}
+                  disabled={!canSetLoginSync || !mayToggleLogins}
+                  onCheckedChange={(checked) => {
+                    const enabled = Boolean(checked);
+                    if (!homeProviderSyncAllowed(policy, environmentId, enabled)) return;
                     void setLoginSync({
                       environmentId,
-                      input: {
-                        environmentId: link.environmentId,
-                        enabled: Boolean(checked),
-                      },
-                    })
-                  }
+                      input: { environmentId: link.environmentId, enabled },
+                    });
+                  }}
                   aria-label={gt`Send provider sign-ins to ${{ label: link.label }}`}
                 />
                 <span className="text-xs font-medium text-foreground">
@@ -231,7 +242,9 @@ function LinkedEnvironmentRow({
                 </span>
               </div>
               <p className="text-xs text-muted-foreground/80">
-                {gt`When off, this machine can still install providers. Sign-ins stay here.`}
+                {mayToggleLogins
+                  ? gt`When off, this machine can still install providers. Sign-ins stay here.`
+                  : gt`Only home machines send provider sign-ins. This machine can still install providers.`}
               </p>
             </div>
           ) : null}
@@ -406,12 +419,18 @@ export function LinkEnvironmentDialog({
       ? throughCandidate
       : null;
   const linkBack = useLinkBackOffers(environmentId, targetId === null ? [] : [targetId], open);
-  const backOffer = linkBack.offerFor(targetId);
+  const policy = useHomeLinkPolicy();
+  // Home mode: a link starts only at a chosen home, and the link back only when the target is one.
+  const startsLinks = homeLinkSourceAllowed(policy, environmentId);
+  const backOffer = homeLinkBackAllowed(policy, environmentId, targetId)
+    ? linkBack.offerFor(targetId)
+    : ({ kind: "none" } as const);
   const ready =
-    through !== null ||
-    (selected !== null &&
-      (!needsAddress || address.trim().length > 0) &&
-      (canMint || pairingCode.trim().length > 0));
+    startsLinks &&
+    (through !== null ||
+      (selected !== null &&
+        (!needsAddress || address.trim().length > 0) &&
+        (canMint || pairingCode.trim().length > 0)));
   const handleOpenChange = (next: boolean) => {
     setOpen(next);
     if (!next) {
@@ -473,7 +492,8 @@ export function LinkEnvironmentDialog({
         : prefilledAddress
           ? [address.trim(), ...(prefill?.alternateAddresses ?? [])]
           : [address.trim()];
-    if (inFlight.current || !ready || url === undefined) return;
+    // `ready` already says so; checked again so no path can start a link at a worker.
+    if (inFlight.current || !ready || !startsLinks || url === undefined) return;
     inFlight.current = true;
     setBusy(true);
     const throughInput =
@@ -517,6 +537,8 @@ export function LinkEnvironmentDialog({
       backOffer.kind === "offered" &&
       linkBack.source !== null &&
       targetId !== null &&
+      // The target the box was ticked for can have changed since: the rule is checked on its id.
+      homeLinkBackAllowed(policy, environmentId, targetId) &&
       // A typed address can answer as another machine: the picked one links back only if it did.
       result.value.environmentId === targetId
         ? await linkWithMintedCode({
@@ -593,6 +615,11 @@ export function LinkEnvironmentDialog({
               void submit();
             }}
           >
+            {startsLinks ? null : (
+              <p className="text-xs text-muted-foreground">
+                {gt`Only home machines start agent links.`}
+              </p>
+            )}
             {machines.length > 0 && (through === null || through !== prefilledThrough) ? (
               <LinkMachineSelect
                 machines={machines}

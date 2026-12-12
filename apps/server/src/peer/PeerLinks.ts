@@ -45,6 +45,7 @@ import * as HttpApiClient from "effect/http-api/HttpApiClient";
 import { isLocalLoopbackHost, isTailnetHost } from "@t3tools/shared/hostClassification";
 
 import { makePeerAutoLink, type PeerAutoLink } from "./PeerAutoLink.ts";
+import { autoLinkMayReceive, peerTopologyKind } from "./PeerTopology.ts";
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
@@ -135,6 +136,8 @@ export class PeerLinks extends Context.Service<
     readonly autoLinkRemoved: (
       environmentId: EnvironmentId,
     ) => Effect.Effect<boolean, PeerLinkError>;
+    /** This environment's enrolled home machines; empty keeps the legacy mesh. */
+    readonly homeEnvironments: Effect.Effect<ReadonlyArray<EnvironmentId>>;
     readonly link: (
       input: PeerLinkCreateInput,
       options?: {
@@ -347,6 +350,10 @@ const make = Effect.gen(function* () {
   const autoLinkEnabled = serverSettings.getSettings.pipe(
     Effect.map((settings) => settings.autoLinkEnvironmentsEnabled),
     Effect.orElseSucceed(() => false),
+  );
+  const homeEnvironments = serverSettings.getSettings.pipe(
+    Effect.map((settings) => settings.homeEnvironmentIds),
+    Effect.orElseSucceed(() => [] as ReadonlyArray<EnvironmentId>),
   );
   // Filled in once the service below exists; a link made meanwhile introduces nothing.
   const autoLinkRef: { -readonly [K in keyof PeerAutoLink]: PeerAutoLink[K] } = {
@@ -749,6 +756,20 @@ const make = Effect.gen(function* () {
         return yield* new PeerLinkError({
           reason: "pairing_rejected",
           message: `${peer.label} was removed on this machine, so it is not linked again automatically. Link it by hand if that was a mistake.`,
+        });
+      }
+      // The last word before an automatic link commits: this machine must be
+      // allowed to take this pair right now, whatever the offer claims.
+      const homes = yield* homeEnvironments;
+      if (
+        !autoLinkMayReceive(self.environmentId, homes, autoVia.environmentId, peer.environmentId)
+      ) {
+        return yield* new PeerLinkError({
+          reason: "pairing_rejected",
+          message:
+            peerTopologyKind(self.environmentId, homes) === "worker"
+              ? "This machine is a worker, not an enrolled home machine, so it does not link automatically."
+              : `${peer.label} is not an enrolled home machine, so it is not linked automatically.`,
         });
       }
     }
@@ -1189,6 +1210,7 @@ const make = Effect.gen(function* () {
     enabled,
     autoLinkEnabled,
     autoLinkRemoved: isAutoLinkRemoved,
+    homeEnvironments,
     link,
     linkUnlessLinked,
     list,

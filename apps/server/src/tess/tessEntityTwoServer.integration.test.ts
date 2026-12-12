@@ -178,13 +178,20 @@ printf '%s\n' '__T3CODE_ENV_PATH_END__'
     { mode: 0o755 },
   );
 
-  // The servers are separate logical tailnet machines, but the test must not depend on a real
-  // tailnet or change production safety rules. This process-local DNS shim resolves only the
-  // fixture's two MagicDNS-shaped names to IPv6 loopback inside each spawned server.
-  const dnsShimPath = NodePath.join(binDir, "fixture-dns.mjs");
+  // The two servers must use neither the real tailnet nor the user's login Keychain.
+  // A temporary HOME alone still lets /usr/bin/security open a system dialog.
+  const fixtureShimPath = NodePath.join(binDir, "fixture-host.mjs");
   await NodeFSP.writeFile(
-    dnsShimPath,
+    fixtureShimPath,
     `import dns from "node:dns";
+import { ChildProcess } from "node:child_process";
+const originalSpawn = ChildProcess.prototype.spawn;
+ChildProcess.prototype.spawn = function spawn(options) {
+  if (options.file === "/usr/bin/security" || options.file === "security") {
+    return originalSpawn.call(this, { ...options, file: "/usr/bin/false", args: ["false"] });
+  }
+  return originalSpawn.call(this, options);
+};
 const originalLookup = dns.lookup;
 const hosts = new Map(Object.entries(JSON.parse(process.env.T3_FIXTURE_DNS_MAP ?? "{}")));
 dns.lookup = function lookup(hostname, options, callback) {
@@ -226,7 +233,7 @@ dns.lookup = function lookup(hostname, options, callback) {
           [input.machineName]: "::1",
           [input.peer.ip]: "::1",
         }),
-        NODE_OPTIONS: `--import=${NodeURL.pathToFileURL(dnsShimPath).href}`,
+        NODE_OPTIONS: `--import=${NodeURL.pathToFileURL(fixtureShimPath).href}`,
         SHELL: shellPath,
         T3CODE_AUTO_BOOTSTRAP_PROJECT_FROM_CWD: "0",
         T3_TESS_MACHINE_SETUP_SIMULATE: "1",

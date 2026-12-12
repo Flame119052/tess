@@ -101,6 +101,12 @@ it.effect("an unreachable host keeps the result pending; ack cleans up", () =>
         ),
       );
       const packedBase = yield* git.packCommit({ cwd: host, name: "base", outDir });
+      // The marker HandoffImport writes into every compute worktree it creates.
+      const markComputeWorktree = (worktreePath: string, computeId: string) =>
+        fileSystem.writeFileString(
+          path.join(worktreePath, ".tess-compute-worktree"),
+          `${computeId}\n`,
+        );
       const worktreePath = path.join(root, "box-compute");
       yield* git.applyCommit({
         repoRoot: box,
@@ -109,6 +115,7 @@ it.effect("an unreachable host keeps the result pending; ack cleans up", () =>
         bundlePath: packedBase.bundlePath,
         tip: packedBase.tip,
       });
+      yield* markComputeWorktree(worktreePath, "c1");
       yield* fileSystem.writeFileString(path.join(worktreePath, "app.ts"), "export const v = 3;\n");
       yield* sh(worktreePath, ["commit", "--quiet", "-am", "worker v3"]);
 
@@ -301,6 +308,7 @@ it.effect("an unreachable host keeps the result pending; ack cleans up", () =>
         bundlePath: packedBase.bundlePath,
         tip: packedBase.tip,
       });
+      yield* markComputeWorktree(worktree2, "c2");
       yield* fileSystem.writeFileString(path.join(worktree2, "app.ts"), "export const v = 4;\n");
       yield* sh(worktree2, ["commit", "--quiet", "-am", "watcher v4"]);
       const record2: ComputeService.ComputeForkRecord = {
@@ -339,6 +347,7 @@ it.effect("an unreachable host keeps the result pending; ack cleans up", () =>
         bundlePath: packedBase.bundlePath,
         tip: packedBase.tip,
       });
+      yield* markComputeWorktree(worktree3, "c3");
       yield* fileSystem.writeFileString(path.join(worktree3, "app.ts"), "export const v = 5;\n");
       yield* sh(worktree3, ["commit", "--quiet", "-am", "recovered v5"]);
       yield* compute.registerFork({
@@ -362,8 +371,9 @@ it.effect("an unreachable host keeps the result pending; ack cleans up", () =>
       );
       assert.isFalse(yield* fileSystem.exists(worktree3));
 
-      // Age bound: an entry older than the cap expires on the next prepare,
-      // leaving a tombstone the host is told about instead of waiting forever.
+      // Age bound: an entry older than the cap is marked expired and backed
+      // off on the next prepare, but its worktree, bundle, and entry are
+      // retained (they may be the only copy) for retry or explicit discard.
       const worktree4 = path.join(root, "box-compute-4");
       yield* git.applyCommit({
         repoRoot: box,
@@ -372,6 +382,7 @@ it.effect("an unreachable host keeps the result pending; ack cleans up", () =>
         bundlePath: packedBase.bundlePath,
         tip: packedBase.tip,
       });
+      yield* markComputeWorktree(worktree4, "c4");
       yield* fileSystem.writeFileString(path.join(worktree4, "app.ts"), "export const v = 6;\n");
       yield* sh(worktree4, ["commit", "--quiet", "-am", "stale v6"]);
       const record4: ComputeService.ComputeForkRecord = {
@@ -393,6 +404,7 @@ it.effect("an unreachable host keeps the result pending; ack cleans up", () =>
         bundlePath: packedBase.bundlePath,
         tip: packedBase.tip,
       });
+      yield* markComputeWorktree(worktree5, "c5");
       yield* fileSystem.writeFileString(path.join(worktree5, "app.ts"), "export const v = 7;\n");
       yield* sh(worktree5, ["commit", "--quiet", "-am", "fresh v7"]);
       const record5: ComputeService.ComputeForkRecord = {
@@ -405,15 +417,25 @@ it.effect("an unreachable host keeps the result pending; ack cleans up", () =>
       };
       yield* compute.registerFork(record5);
       yield* compute.prepareResult(record5, "completed", "fresh summary");
-      const expiredResult = yield* compute.deliver("c4");
-      assert.isTrue(
-        expiredResult.error?.startsWith("Expired result") ?? false,
-        expiredResult.error ?? "delivered",
+      const retainedExpired = (yield* compute.listOutbox()).find(
+        (entry) => entry.resultId === "c4",
       );
+      assert.isDefined(retainedExpired);
+      assert.isTrue(
+        retainedExpired.lastError?.startsWith("Expired") ?? false,
+        retainedExpired.lastError ?? "no expiry marker",
+      );
+      assert.isTrue(yield* fileSystem.exists(worktree4));
+      assert.isTrue(Option.isSome(yield* compute.forkById("c4")));
+      // An explicit retry still delivers the retained result and only then
+      // cleans up, exactly like a result that never aged out.
+      const retriedExpired = yield* compute.deliver("c4");
+      assert.isTrue(retriedExpired.delivered, retriedExpired.error ?? "");
       assert.equal(
         (yield* compute.listOutbox()).some((entry) => entry.resultId === "c4"),
         false,
       );
+      assert.isFalse(yield* fileSystem.exists(worktree4));
 
       // Discard leaves a tombstone: deliver reports discarded, not missing.
       assert.isTrue(yield* compute.discard("c5"));
@@ -441,6 +463,7 @@ it.effect("an unreachable host keeps the result pending; ack cleans up", () =>
           bundlePath: packedBase.bundlePath,
           tip: packedBase.tip,
         });
+        yield* markComputeWorktree(wt, suffix);
         yield* fileSystem.writeFileString(path.join(wt, "app.ts"), "export const v = 8;\n");
         yield* sh(wt, ["commit", "--quiet", "-am", `${status} exit`]);
         const exitRecord: ComputeService.ComputeForkRecord = {
@@ -461,6 +484,97 @@ it.effect("an unreachable host keeps the result pending; ack cleans up", () =>
         assert.equal(yield* countWorktrees(box), worktreesBefore - 1);
         assert.equal((yield* compute.listOutbox()).length, 0);
       }
+
+      // Post-pack edits are not in the acknowledged bundle, so ack cleanup
+      // and discard must refuse to destroy them: first uncommitted, then
+      // committed (the branch tip has moved past the packed tip).
+      const worktree8 = path.join(root, "box-compute-c8");
+      yield* git.applyCommit({
+        repoRoot: box,
+        worktreePath: worktree8,
+        branch: "compute/c8",
+        bundlePath: packedBase.bundlePath,
+        tip: packedBase.tip,
+      });
+      yield* markComputeWorktree(worktree8, "c8");
+      yield* fileSystem.writeFileString(path.join(worktree8, "app.ts"), "export const v = 9;\n");
+      yield* sh(worktree8, ["commit", "--quiet", "-am", "c8 packed"]);
+      const record8: ComputeService.ComputeForkRecord = {
+        ...record,
+        computeId: "c8",
+        threadId: recoveryThreadId,
+        worktreePath: worktree8,
+        branch: "compute/c8",
+        resultBranch: "remote/host/c8",
+      };
+      yield* compute.registerFork(record8);
+      yield* compute.prepareResult(record8, "completed", "c8 summary");
+      yield* fileSystem.writeFileString(path.join(worktree8, "app.ts"), "export const v = 10;\n");
+      const dirtyDeliver = yield* compute.deliver("c8");
+      assert.isFalse(dirtyDeliver.delivered);
+      assert.isTrue(
+        (dirtyDeliver.error ?? "").includes("uncommitted"),
+        dirtyDeliver.error ?? "no error",
+      );
+      assert.isTrue(yield* fileSystem.exists(worktree8));
+      assert.include(
+        yield* fileSystem.readFileString(path.join(worktree8, "app.ts")),
+        "export const v = 10;",
+      );
+      assert.isFalse(yield* compute.discard("c8"));
+      assert.isTrue((yield* compute.listOutbox()).some((pending) => pending.resultId === "c8"));
+      yield* sh(worktree8, ["commit", "--quiet", "-am", "c8 post-pack commit"]);
+      const movedTip = yield* sh(worktree8, ["rev-parse", "HEAD"]);
+      const movedDeliver = yield* compute.deliver("c8");
+      assert.isFalse(movedDeliver.delivered);
+      assert.isTrue(
+        (movedDeliver.error ?? "").includes("not the expected"),
+        movedDeliver.error ?? "no error",
+      );
+      assert.isTrue(yield* fileSystem.exists(worktree8));
+      assert.equal(yield* sh(box, ["rev-parse", "refs/heads/compute/c8"]), movedTip);
+      assert.isTrue((yield* compute.listOutbox()).some((pending) => pending.resultId === "c8"));
+
+      // An unmarked or detached worktree is not ours to remove either:
+      // discard refuses until the marker and branch identity are restored,
+      // then the same discard cleans up completely.
+      const worktree9 = path.join(root, "box-compute-c9");
+      yield* git.applyCommit({
+        repoRoot: box,
+        worktreePath: worktree9,
+        branch: "compute/c9",
+        bundlePath: packedBase.bundlePath,
+        tip: packedBase.tip,
+      });
+      yield* markComputeWorktree(worktree9, "c9");
+      yield* fileSystem.writeFileString(path.join(worktree9, "app.ts"), "export const v = 11;\n");
+      yield* sh(worktree9, ["commit", "--quiet", "-am", "c9 packed"]);
+      const record9: ComputeService.ComputeForkRecord = {
+        ...record,
+        computeId: "c9",
+        threadId: recoveryThreadId,
+        worktreePath: worktree9,
+        branch: "compute/c9",
+        resultBranch: "remote/host/c9",
+      };
+      yield* compute.registerFork(record9);
+      yield* compute.prepareResult(record9, "completed", "c9 summary");
+      yield* fileSystem.remove(path.join(worktree9, ".tess-compute-worktree"));
+      assert.isFalse(yield* compute.discard("c9"));
+      assert.isTrue(yield* fileSystem.exists(worktree9));
+      yield* markComputeWorktree(worktree9, "c9");
+      yield* sh(worktree9, ["checkout", "--quiet", "--detach", "HEAD"]);
+      assert.isFalse(yield* compute.discard("c9"));
+      assert.isTrue(yield* fileSystem.exists(worktree9));
+      yield* sh(worktree9, ["checkout", "--quiet", "compute/c9"]);
+      assert.isTrue(yield* compute.discard("c9"));
+      assert.isFalse(yield* fileSystem.exists(worktree9));
+      assert.equal(yield* sh(box, ["branch", "--list", "compute/c9"]), "");
+      assert.isTrue((yield* compute.deliver("c9")).error?.startsWith("Discarded result") ?? false);
+      assert.equal(
+        (yield* compute.listOutbox()).some((pending) => pending.resultId === "c9"),
+        false,
+      );
       assert.equal(yield* sh(host, ["rev-parse", "refs/heads/remote/host/c1"]), entry.snapshot);
     }),
   ).pipe(

@@ -1,9 +1,9 @@
 import {
   AuthProvidersManageScope,
-  peerLinkProviderLoginSync,
   type EnvironmentId,
   type ProviderConsumeResetCreditOutcome,
   ProviderConsumeResetCreditInput,
+  ProviderInstanceId,
   ServerProvider,
   ServerProviderResetCredits,
   ServerProviderUsageWindow,
@@ -11,7 +11,7 @@ import {
 } from "@t3tools/contracts";
 import { useAtomValue } from "@effect/atom-react";
 import { normalizeProviderAccentColor } from "@t3tools/client-runtime/state/provider-instance-display";
-import { refreshUsageLimits, resetCreditFailureText } from "@t3tools/client-runtime/state/usage";
+import { resetCreditFailureText } from "@t3tools/client-runtime/state/usage";
 import {
   type LimitPace,
   paceOf,
@@ -29,9 +29,7 @@ import { environmentLoadGuardAtom, environmentPresentations } from "../../state/
 import { useEnvironmentScope, readEnvironmentScope } from "../../state/session";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
-import { usePrimaryEnvironmentId } from "../../state/environments";
 import { peerLinkEnvironment } from "../../state/peerLinks";
-import { useEnvironmentQuery } from "../../state/query";
 import { formatUpcomingTimestamp } from "../../timestampFormat";
 import {
   AlertDialog,
@@ -43,6 +41,7 @@ import {
   AlertDialogTitle,
 } from "../ui/alert-dialog";
 import { Button } from "../ui/button";
+import { toastManager } from "../ui/toast";
 import { UsageLimitsPooled } from "./UsageLimitsPooled";
 import { formatResetsIn, resetCreditChoices } from "@t3tools/shared/usageLimitsCopy";
 import { PROVIDER_PRESENTATION } from "./usageProviders";
@@ -426,25 +425,7 @@ export function UsageLimitsSection({
       ];
     }),
   );
-  const primaryEnvironmentId = usePrimaryEnvironmentId();
-  const primaryLinks = useEnvironmentQuery(
-    primaryEnvironmentId === null
-      ? null
-      : peerLinkEnvironment.list({ environmentId: primaryEnvironmentId, input: {} }),
-  );
-  const loginSyncEnabled = new Set(
-    (primaryLinks.data?.links ?? [])
-      .filter(
-        (link) =>
-          link.access === "full-access" &&
-          link.status !== "expired" &&
-          peerLinkProviderLoginSync(link),
-      )
-      .map((link) => String(link.environmentId)),
-  );
-  const loginSyncDisabledEnvironmentIds = new Set(
-    [...selected.keys()].filter((id) => id !== primaryEnvironmentId && !loginSyncEnabled.has(id)),
-  );
+  const gt = useGT();
   const syncSignInFromLinked = useAtomCommand(peerLinkEnvironment.syncSignInFromLinkedMachines, {
     label: "sync provider sign-in from linked machines",
   });
@@ -470,21 +451,32 @@ export function UsageLimitsSection({
     <UsageLimitsPooled
       presentations={selected}
       now={now}
-      loginSyncDisabledEnvironmentIds={loginSyncDisabledEnvironmentIds}
       queuedByEnvironment={queuedByEnvironment}
       onRequestSync={(entry) => {
         const environmentId = entry.environmentId as EnvironmentId;
+        const reportSyncFailure = () => {
+          toastManager.add({ type: "error", title: gt`Provider sign-in failed. Try again.` });
+        };
         void syncSignInFromLinked({
           environmentId,
           input: { drivers: entry.driver === undefined ? [] : [entry.driver] },
         }).then((result) => {
-          if (result._tag !== "Success") return;
-          void refreshUsageLimits(environmentId, () =>
-            refreshProviders({ environmentId, input: {} }),
-          ).then(
-            () => {},
-            () => {},
-          );
+          if (result._tag !== "Success" || result.value.machinesAsked === 0) {
+            reportSyncFailure();
+            return;
+          }
+          // Reload secrets and scan only the row's instance. `fresh` keeps this scan from
+          // joining an ordinary scan that may have read the provider before the sign-in arrived.
+          void refreshProviders({
+            environmentId,
+            input: {
+              ...(entry.instanceId === undefined
+                ? {}
+                : { instanceId: ProviderInstanceId.make(entry.instanceId) }),
+              fresh: true,
+              reloadSecrets: true,
+            },
+          });
         });
       }}
     />

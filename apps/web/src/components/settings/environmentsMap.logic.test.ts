@@ -4,6 +4,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   buildFleetGraph,
+  fleetMapProjection,
   FLEET_CLIENT_NODE_ID,
   fleetEnvironmentNodeId,
   FLEET_STACK_SHOWN_MAX,
@@ -1240,5 +1241,44 @@ describe("fitting the view", () => {
   it("zooms around the anchor", () => {
     const view = zoomFleetView({ x: 10, y: 20, scale: 1 }, 2, { x: 100, y: 100 });
     expect(view).toEqual({ scale: 2, x: -80, y: -60 });
+  });
+});
+
+describe("fleet map overview", () => {
+  const graph = build([
+    environment("desk", [link("server"), link("worker")], {
+      routes: [
+        { id: "loop", kind: "loopback" },
+        { id: "tailnet", kind: "tailnet" },
+        { id: "ssh", kind: "ssh" },
+      ],
+      activeRouteId: "ssh",
+      refusedRouteIds: ["loop"],
+    }),
+    environment("server", [link("desk"), link("worker")]),
+  ]);
+  it("shows the active route once and keeps both paths to a link-only worker", () => {
+    const map = fleetMapProjection(graph, null);
+    expect(map.edges.filter(isRouteEdge).map((e) => e.routeId)).toEqual(["ssh", "tailnet"]);
+    expect(map.edges.filter((e) => e.kind === "link").map((e) => e.to)).toEqual([
+      node("worker"),
+      node("worker"),
+    ]);
+    expect(graph.edges).toHaveLength(8);
+    const layout = layoutFleetGraph(map, [], 840);
+    const view = fitFleetLayout(layout, { width: 840, height: 470 });
+    const worker = layout.nodes.get(node("worker"))!;
+    expect(view.x + (worker.x + worker.width) * view.scale).toBeLessThan(840);
+  });
+  it("expands just the chosen machine's routes and both directions of its peer links", () => {
+    const map = fleetMapProjection(graph, { kind: "node", id: node("desk") });
+    expect(map.edges.filter(isRouteEdge)).toHaveLength(4);
+    expect(map.edges.filter((e) => e.kind === "link")).toHaveLength(4);
+    const edge = graph.edges.find((e) => e.kind === "link" && e.to === node("desk"))!;
+    expect(
+      fleetMapProjection(graph, { kind: "edge", id: edge.id }).edges.filter(
+        (e) => e.kind === "link",
+      ),
+    ).toHaveLength(4);
   });
 });

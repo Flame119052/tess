@@ -506,6 +506,46 @@ export type FleetFocus =
   | { readonly kind: "edge"; readonly id: string }
   | { readonly kind: "stack"; readonly id: string };
 
+/** Keep discovery and details on the full graph. Only the drawing collapses fallback routes
+ * and links between saved machines. A link-only machine always needs its incoming path. */
+export function fleetMapProjection(graph: FleetGraph, selection: FleetFocus | null): FleetGraph {
+  const targets = new Set(
+    graph.nodes.filter((node) => node.kind === "target").map((node) => node.id),
+  );
+  const selected = selection?.kind === "node" ? selection.id : null;
+  const pair = selection?.kind === "edge" ? fleetTwoWayLinks(graph).get(selection.id) : undefined;
+  const primary = new Map<string, FleetRouteEdge>();
+  const priority: Record<FleetRouteState, number> = {
+    "in-use": 0,
+    trying: 1,
+    standby: 2,
+    refused: 3,
+    down: 4,
+    idle: 5,
+  };
+  for (const edge of graph.edges) {
+    if (edge.kind !== "route") continue;
+    const previous = primary.get(edge.to);
+    if (!previous || priority[edge.state] < priority[previous.state]) primary.set(edge.to, edge);
+  }
+  return {
+    nodes: graph.nodes,
+    edges: graph.edges.filter((edge) => {
+      if (edge.kind === "route")
+        return selected === edge.to || selected === edge.from || primary.get(edge.to) === edge;
+      return (
+        targets.has(edge.to) ||
+        selected === edge.from ||
+        selected === edge.to ||
+        edge.id === selection?.id ||
+        pair?.forward === edge ||
+        pair?.back === edge ||
+        selection?.kind === "stack"
+      );
+    }),
+  };
+}
+
 export interface FleetNeighborhood {
   readonly nodes: ReadonlySet<string>;
   readonly edges: ReadonlySet<string>;

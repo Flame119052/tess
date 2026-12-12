@@ -14,6 +14,10 @@ const mocks = vi.hoisted(() => ({
   link: vi.fn(async (_request: unknown): Promise<unknown> => undefined),
   pairThrough: vi.fn(async (_request: unknown): Promise<unknown> => undefined),
   through: { allowed: false },
+  machines: [] as ReadonlyArray<Record<string, unknown>>,
+  /** Targets the link-back rule of the linking environments would offer, before home mode. */
+  backTargets: [] as ReadonlyArray<string>,
+  homes: null as ReadonlyArray<string> | null,
 }));
 
 vi.mock(import("~/state/use-atom-command"), async (original) => ({
@@ -37,15 +41,26 @@ vi.mock(import("~/state/peerLinks"), async (original) => {
         permissionAtom: () => (mocks.through.allowed ? allowed : denied),
       },
     },
-    useLinkableMachines: (() => []) as never,
+    useLinkableMachines: (() => mocks.machines) as never,
     useLinkThroughRoutes: (() => new Map()) as never,
-    useLinkBackOffers: (() => ({ source: null, offerFor: () => ({ kind: "none" }) })) as never,
+    useLinkBackOffers: (() => ({
+      source: mocks.backTargets.length > 0 ? mocks.machines[0] : null,
+      offerFor: (id: string | null) =>
+        id !== null && mocks.backTargets.includes(id) ? { kind: "offered" } : { kind: "none" },
+    })) as never,
   };
 });
+vi.mock(import("./EnvironmentsHomeMapSettings"), async (original) => ({
+  ...(await original()),
+  useHomeLinkPolicy: (() =>
+    mocks.homes === null ? null : { homes: new Set(mocks.homes) }) as never,
+}));
 vi.mock(import("~/state/environments"), async (original) => ({
   ...(await original()),
   useEnvironment: ((environmentId: string | null) =>
-    environmentId === "nucbox" ? { environmentId, label: "nucbox" } : null) as never,
+    environmentId === "nucbox" || environmentId === "mac"
+      ? { environmentId, label: environmentId }
+      : null) as never,
 }));
 vi.mock(import("~/state/session"), async (original) => ({
   ...(await original()),
@@ -64,7 +79,25 @@ const through = {
   label: "vm",
 };
 
-function renderDialog(prefill: Partial<LinkEnvironmentPrefill> = {}) {
+const machine = (id: string) => ({
+  environmentId: EnvironmentId.make(id),
+  label: id,
+  machine: "server",
+  connected: false,
+  connectOnly: false,
+  linked: false,
+  urls: [`https://${id}.example.ts.net`],
+});
+
+/** `homes` turns home mode on with those machines chosen; the targets are ubuntu and cloud. */
+function renderDialog(
+  prefill: Partial<LinkEnvironmentPrefill> = {},
+  homes: ReadonlyArray<string> | null = null,
+) {
+  mocks.homes = homes;
+  mocks.machines = homes === null ? [] : [machine("ubuntu"), machine("cloud")];
+  // Without home mode both would be offered a link back.
+  mocks.backTargets = homes === null ? [] : ["ubuntu", "cloud"];
   mocks.link.mockReset();
   // Settles as a cancelled link, so the dialog stays quiet once the request is seen.
   mocks.link.mockResolvedValue(AsyncResult.failure(Cause.interrupt()));
@@ -200,5 +233,33 @@ describe("LinkEnvironmentDialog", () => {
     await vi.waitFor(() => expect(mocks.link).toHaveBeenCalledOnce());
     expect(linkInput()).toMatchObject({ url: "https://other.example" });
     expect(linkInput()).not.toHaveProperty("expectedEnvironmentId");
+  });
+
+  it("in home mode offers the link back only when the target is a chosen home", async () => {
+    const homes = ["mac", "ubuntu"];
+    {
+      await using _screen = await renderDialog({ choice: "ubuntu" }, homes);
+      await expect.element(page.getByText("Also link ubuntu back to mac")).toBeVisible();
+    }
+    {
+      await using _screen = await renderDialog({ choice: "cloud" }, homes);
+      await userEvent.fill(page.getByPlaceholder("Paste the code"), "CODE");
+      await expect.element(page.getByText("Also link cloud back to mac")).not.toBeInTheDocument();
+      // The worker is still a target: only the reverse link is withheld.
+      await userEvent.click(page.getByRole("button", { name: "Link", exact: true }));
+      await vi.waitFor(() => expect(mocks.link).toHaveBeenCalledOnce());
+      expect(linkInput()).toMatchObject({ expectedEnvironmentId: EnvironmentId.make("cloud") });
+    }
+  });
+
+  it("in home mode starts no link from a machine that is not a chosen home", async () => {
+    await using _screen = await renderDialog({ choice: "ubuntu" }, ["ubuntu"]);
+
+    await userEvent.fill(page.getByPlaceholder("Paste the code"), "CODE");
+    await expect.element(page.getByRole("button", { name: "Link", exact: true })).toBeDisabled();
+    // Enter submits the form without the button: the submit itself refuses.
+    await userEvent.keyboard("{Enter}");
+    expect(mocks.link).not.toHaveBeenCalled();
+    await expect.element(page.getByText("Also link ubuntu back to mac")).not.toBeInTheDocument();
   });
 });

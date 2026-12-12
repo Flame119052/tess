@@ -89,7 +89,6 @@ describe("UsageLimitsPooled limit notices", () => {
       <UsageLimitsPooled
         presentations={presentations}
         now={Date.parse(checkedAt)}
-        loginSyncDisabledEnvironmentIds={new Set(["en"])}
         onRequestSync={(entry) => synced.push(`${entry.environmentId}:${entry.driver ?? ""}`)}
         queuedByEnvironment={
           new Map([
@@ -106,12 +105,13 @@ describe("UsageLimitsPooled limit notices", () => {
     await expect.element(screen.getByText(/Codex CLI is not authenticated/).first()).toBeVisible();
     await expect.element(screen.getByText(/Muse Code CLI version check timed out/)).toBeVisible();
 
-    // omarchy may sync its Codex sign-in from a linked machine; EN has logins off, so its
-    // row points at linked-machine settings instead of offering a sync that cannot run.
+    // Each sync-covered row asks its own machine; only the machines involved know which
+    // links exist and which senders opted in. The settings remedy is always beside it.
     // A failed-to-run row never offers "Install CLI" through the sign-in sync: its path
     // is provider settings, scoped to its own machine and instance.
-    await expect.element(screen.getByText("Sync sign-in")).toBeVisible();
-    await expect.element(screen.getByText("Linked machines")).toBeVisible();
+    const syncButtons = screen.getByText("Sync sign-in");
+    await expect.element(syncButtons).toHaveLength(2);
+    await expect.element(screen.getByText("Linked machines")).toHaveLength(2);
     expect(screen.container.textContent).not.toContain("Install CLI");
     await expect.element(screen.getByText("Provider settings").first()).toBeVisible();
 
@@ -125,11 +125,16 @@ describe("UsageLimitsPooled limit notices", () => {
           href.includes("instanceId=muse"),
       ),
     ).toBe(true);
-    expect(hrefs.some((href) => href.includes("/settings/connections"))).toBe(true);
+    expect(
+      hrefs.some(
+        (href) => href.includes("/settings/connections") && href.includes("#linked-environments"),
+      ),
+    ).toBe(true);
 
-    // Sync asks the row's own machine, not the primary.
-    await screen.getByText("Sync sign-in").click();
-    expect(synced).toEqual(["omarchy:codex"]);
+    // Sync asks each row's own machine, not the primary.
+    await syncButtons.first().click();
+    await syncButtons.nth(1).click();
+    expect(synced).toEqual(["omarchy:codex", "en:codex"]);
 
     // Queue info shows only machines actually holding runs.
     await expect.element(screen.getByText(/omarchy · 2 runs queued/)).toBeVisible();

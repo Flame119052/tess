@@ -13,6 +13,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 
 import { branchNameFromHeadRef } from "../../vcs/gitRefs.ts";
@@ -219,11 +220,19 @@ export class HandoffGit extends Context.Service<
       ReadonlyArray<{ readonly branch: string; readonly createdAtMs: number }>,
       HandoffGitError
     >;
-    /** Removes a compute worktree and its branch; missing pieces are fine. */
+    /**
+     * Removes a compute worktree and branch only after re-verifying branch,
+     * expected tip/marker, and cleanliness; the ref deletes compare-and-swap.
+     * Any doubt fails and deletes nothing. Missing pieces are fine.
+     */
     readonly removeComputeWorktree: (input: {
       readonly repoRoot: string;
       readonly worktreePath: string;
       readonly branch: string;
+      /** The tip the caller verified; the branch must still be exactly here. */
+      readonly expectedTip?: string | undefined;
+      /** The marker content (compute id) the worktree must still carry. */
+      readonly expectedMarker?: string | undefined;
     }) => Effect.Effect<void, HandoffGitError>;
   }
 >()("t3/peer/handoff/HandoffGit") {}
@@ -2112,12 +2121,146 @@ const make = Effect.gen(function* () {
     "HandoffGit.removeComputeWorktree",
   )(function* (input) {
     const repoRoot = yield* outPath(input.repoRoot, ["rev-parse", "--show-toplevel"]);
-    yield* git(repoRoot, [...NO_HOOKS_ARGS, "worktree", "remove", "--force", input.worktreePath], {
-      allowNonZeroExit: true,
-    }).pipe(Effect.ignore);
-    yield* git(repoRoot, [...NO_HOOKS_ARGS, "update-ref", "-d", `refs/heads/${input.branch}`], {
-      allowNonZeroExit: true,
-    }).pipe(Effect.ignore);
+    const commonDir = yield* outPath(repoRoot, [
+      "rev-parse",
+      "--path-format=absolute",
+      "--git-common-dir",
+    ]);
+    // Serialize against worktree/branch creation for this repo (repoLocks),
+    // then re-verify everything inside the lock before destroying anything.
+    return yield* repoLocks.withLock(
+      commonDir,
+      Effect.gen(function* () {
+        const branchRef = `refs/heads/${input.branch}`;
+        const refuse = (detail: string) => new HandoffGitStepError({ step: "worktree", detail });
+        const tipMismatch = (actual: string | null) =>
+          `Branch ${input.branch} is at ${actual ?? "<missing>"}, not the expected tip; it moved after the caller checked it, refusing to delete it.`;
+        const existsOrTrue = (target: string) =>
+          fileSystem.exists(target).pipe(Effect.orElseSucceed(() => true));
+        const tipNow = () =>
+          git(repoRoot, ["rev-parse", "--verify", "--quiet", `${branchRef}^{commit}`], {
+            allowNonZeroExit: true,
+          }).pipe(Effect.map((result) => (result.exitCode === 0 ? result.stdout.trim() : null)));
+
+        const worktreeExists = yield* existsOrTrue(input.worktreePath);
+        if (input.expectedTip !== undefined) {
+          const current = yield* tipNow();
+          if (current !== input.expectedTip) {
+            // Both pieces already gone is an idempotent success; anything
+            // else means the ref moved or vanished under the caller.
+            if (current === null && !worktreeExists) return;
+            return yield* refuse(tipMismatch(current));
+          }
+        }
+        const expectedTip = input.expectedTip ?? (yield* tipNow());
+
+        if (worktreeExists) {
+          const wtTop = yield* outPath(input.worktreePath, ["rev-parse", "--show-toplevel"]);
+          if (wtTop === repoRoot) {
+            return yield* refuse(
+              `${input.worktreePath} is the main checkout, refusing to remove it as a compute worktree.`,
+            );
+          }
+          const wtCommon = yield* outPath(wtTop, [
+            "rev-parse",
+            "--path-format=absolute",
+            "--git-common-dir",
+          ]);
+          if (wtCommon !== commonDir) {
+            return yield* refuse(
+              `${input.worktreePath} belongs to a different repository, refusing to remove it.`,
+            );
+          }
+          const headRef = yield* git(wtTop, ["symbolic-ref", "--quiet", "HEAD"], {
+            allowNonZeroExit: true,
+          });
+          if (headRef.exitCode !== 0 || headRef.stdout.trim() !== branchRef) {
+            return yield* refuse(
+              `Compute worktree ${input.worktreePath} is not checked out at ${input.branch} (HEAD is ${headRef.exitCode === 0 ? headRef.stdout.trim() : "detached"}), refusing to remove it.`,
+            );
+          }
+          if (expectedTip === null) {
+            return yield* refuse(
+              `Branch ${input.branch} no longer exists but ${input.worktreePath} remains, refusing to remove it.`,
+            );
+          }
+          const headSha = yield* out(wtTop, ["rev-parse", "HEAD"]);
+          if (headSha !== expectedTip) {
+            return yield* refuse(tipMismatch(headSha));
+          }
+          const markerPath = path.join(wtTop, ".tess-compute-worktree");
+          if (input.expectedMarker !== undefined) {
+            const marker = yield* fileSystem
+              .readFileString(markerPath)
+              .pipe(
+                Effect.mapError(() =>
+                  refuse(
+                    `Compute worktree ${input.worktreePath} no longer carries its marker, refusing to remove it.`,
+                  ),
+                ),
+              );
+            if (marker.trim() !== input.expectedMarker) {
+              return yield* refuse(
+                `Compute worktree ${input.worktreePath} carries a different marker, refusing to remove it.`,
+              );
+            }
+          }
+          const status = yield* git(wtTop, ["status", "--porcelain"]);
+          const dirtyLine = status.stdout
+            .split("\n")
+            .find(
+              (line) => line.trim() !== "" && line.slice(3).trim() !== ".tess-compute-worktree",
+            );
+          if (dirtyLine !== undefined) {
+            return yield* refuse(
+              `Compute worktree ${input.worktreePath} has uncommitted changes (${dirtyLine.slice(3).trim()}), refusing to remove it.`,
+            );
+          }
+          const tipAfterChecks = yield* tipNow();
+          if (tipAfterChecks !== expectedTip) {
+            return yield* refuse(tipMismatch(tipAfterChecks));
+          }
+          // The verified marker is untracked and would block an unforced
+          // removal; delete just it, and restore it if removal then fails.
+          let markerRemoved = false;
+          if (input.expectedMarker !== undefined) {
+            yield* fileSystem
+              .remove(markerPath, { force: true })
+              .pipe(Effect.mapError(() => refuse(`Could not clear the marker in ${wtTop}.`)));
+            markerRemoved = true;
+          }
+          const removal = yield* git(repoRoot, [
+            ...NO_HOOKS_ARGS,
+            "worktree",
+            "remove",
+            input.worktreePath,
+          ]).pipe(Effect.result);
+          if (Result.isFailure(removal)) {
+            if (markerRemoved && input.expectedMarker !== undefined) {
+              yield* fileSystem
+                .writeFileString(markerPath, `${input.expectedMarker}\n`)
+                .pipe(Effect.ignore);
+            }
+            return yield* removal.failure;
+          }
+          if (yield* existsOrTrue(input.worktreePath)) {
+            return yield* refuse(
+              `Compute worktree ${input.worktreePath} is still present after removal, leaving its branch untouched.`,
+            );
+          }
+        }
+
+        if (expectedTip !== null) {
+          const finalTip = yield* tipNow();
+          if (finalTip !== null && finalTip !== expectedTip) {
+            return yield* refuse(tipMismatch(finalTip));
+          }
+          if (finalTip !== null) {
+            yield* git(repoRoot, [...NO_HOOKS_ARGS, "update-ref", "-d", branchRef, expectedTip]);
+          }
+        }
+      }),
+    );
   });
 
   const listComputeBranches: HandoffGit["Service"]["listComputeBranches"] = Effect.fn(

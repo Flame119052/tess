@@ -81,6 +81,7 @@ import {
   fleetSearch,
   fleetLayoutWidth,
   fleetShapeKey,
+  fleetMapProjection,
   fleetStackPartial,
   fleetStacks,
   fleetTwoWayLinks,
@@ -130,8 +131,8 @@ type GT = ReturnType<typeof useGT>;
 type Messages = ReturnType<typeof useMessages>;
 
 /** One ordinal scale for access, read only to full access: a link's line gets heavier and darker. */
-const ACCESS_STROKE_WIDTHS = [1.25, 1.75, 2.25, 2.75, 3.5];
-const ACCESS_STROKE_OPACITIES = [0.4, 0.5, 0.62, 0.76, 0.9];
+export const ACCESS_STROKE_WIDTHS = [1, 1.15, 1.3, 1.5, 1.75];
+const ACCESS_STROKE_OPACITIES = [0.4, 0.48, 0.56, 0.64, 0.72];
 /** Short maps get a short canvas; a tall one grows to this, then the fit shrinks it or it pans. */
 const CANVAS_HEIGHT = { min: 180, max: 840 };
 const ARROW_ROVE: Record<string, FleetDirection> = {
@@ -150,7 +151,7 @@ const APPEAR =
   "transition-opacity duration-200 ease-out starting:opacity-0 motion-reduce:transition-none";
 
 /** Dashes repeat a link's health without colour, one pattern per kind of trouble. */
-function healthDash(health: PeerLinkHealth): string | undefined {
+export function healthDash(health: PeerLinkHealth): string | undefined {
   if (health.kind === "expired") return "1 5";
   if (health.kind === "failing") return "8 3 1 3";
   if (health.kind === "slow") return "2 3";
@@ -192,10 +193,10 @@ const ROUTE_STYLES: Record<
   },
 };
 
-function routeKindLabel(kind: ConnectionRouteKind, gt: GT): string {
+export function routeKindLabel(kind: ConnectionRouteKind, gt: GT): string {
   switch (kind) {
     case "loopback":
-      return gt`This device`;
+      return gt`Local`;
     case "lan":
       return "LAN";
     case "tailnet":
@@ -226,7 +227,8 @@ function routeStateLabel(state: FleetRouteState, gt: GT): string {
   }
 }
 
-function useFleetGraph() {
+/** The fleet as this app knows it: saved environments, their routes and the links they list. */
+export function useFleetGraph() {
   const gt = useGT();
   const m = useMessages();
   const { environments } = useEnvironments();
@@ -321,6 +323,26 @@ function useFleetLayout(
   return next;
 }
 
+/** What the link dialog opens with for an offer from the map, or for no machine named. */
+export function linkDialogPrefill(
+  offer: Extract<FleetLinkOffer, { kind: "link" }> | null,
+): LinkEnvironmentPrefill {
+  return offer === null
+    ? { choice: null }
+    : offer.target.kind === "machine"
+      ? { choice: offer.target.environmentId }
+      : {
+          choice: ANOTHER_ADDRESS,
+          address: offer.target.addresses[0] ?? "",
+          ...(offer.target.addresses.length > 1
+            ? { alternateAddresses: offer.target.addresses.slice(1) }
+            : {}),
+          ...(offer.target.saved ? { saved: true } : {}),
+          ...(offer.target.expected ? { expected: offer.target.expected } : {}),
+          ...(offer.target.through ? { through: offer.target.through } : {}),
+        };
+}
+
 interface LinkRequest {
   readonly serial: number;
   readonly environmentId: EnvironmentId;
@@ -346,13 +368,23 @@ type CodeOnlyDrop = Extract<FleetLinkAction, { kind: "code-only" }>;
  */
 export function EnvironmentsMap(
   props: Pick<FleetDetailsProps, "renderSavedEnvironment" | "onAddEnvironment"> & {
-    readonly footerId?: string;
+    readonly footerId?: string | undefined;
+    /**
+     * Set once home machines are chosen: only these environments are offered as the source of
+     * a link, so a worker is never asked to link back. Unset keeps every environment's offer.
+     */
+    readonly linkSources?: ReadonlySet<EnvironmentId> | null | undefined;
   },
 ) {
+  const { linkSources, ...detailsProps } = props;
   const { graph, environments } = useFleetGraph();
+  const mayLinkFrom = (nodeId: string) => {
+    if (linkSources == null) return true;
+    const node = graph.nodes.find((entry) => entry.id === nodeId);
+    return node?.kind === "environment" && linkSources.has(node.environmentId);
+  };
   const [expanded, setExpanded] = useState(NO_STACKS);
   const stacks = fleetStacks(graph, expanded);
-  const key = fleetShapeKey(graph, stacks);
   const [picked, setPicked] = useState<FleetFocus | null>(null);
   // Machines ticked for a batch link: apart from `picked`, which is what the details show.
   const [ticked, setTicked] = useState(NO_SELECTION);
@@ -405,30 +437,18 @@ export function EnvironmentsMap(
       serial: (current?.serial ?? 0) + 1,
       environmentId,
       open: true,
-      prefill:
-        offer === null
-          ? { choice: null }
-          : offer.target.kind === "machine"
-            ? { choice: offer.target.environmentId }
-            : {
-                choice: ANOTHER_ADDRESS,
-                address: offer.target.addresses[0] ?? "",
-                ...(offer.target.addresses.length > 1
-                  ? { alternateAddresses: offer.target.addresses.slice(1) }
-                  : {}),
-                ...(offer.target.saved ? { saved: true } : {}),
-                ...(offer.target.expected ? { expected: offer.target.expected } : {}),
-                ...(offer.target.through ? { through: offer.target.through } : {}),
-              },
+      prefill: linkDialogPrefill(offer),
     }));
   };
   /** One link from `sourceId` to `targetId`, whatever is selected. */
   const requestOneLink = (sourceId: string, targetId: string) => {
+    if (!mayLinkFrom(sourceId)) return;
     const offer = fleetLinkOffer(graph, sourceId, targetId);
     if (offer.kind === "link") openLinkDialog(offer.sourceEnvironmentId, offer);
   };
   // One way in for every gesture: the handle, a drop, the details and the toolbar.
   const requestLink = (sourceId: string, targetId: string | null) => {
+    if (!mayLinkFrom(sourceId)) return;
     const action = fleetLinkAction(graph, stacks, selected, sourceId, targetId);
     if (action === null) return;
     if (action.kind === "code-only") {
@@ -451,6 +471,7 @@ export function EnvironmentsMap(
   const requestBatch = (sourceId: string) => {
     const source = graph.nodes.find((node) => node.id === sourceId);
     if (source?.kind !== "environment" || source.linking !== "ready") return;
+    if (!mayLinkFrom(sourceId)) return;
     const action = fleetLinkAction(graph, stacks, selected, sourceId, null);
     setDropped(null);
     setBatchRequest((current) => ({
@@ -470,7 +491,6 @@ export function EnvironmentsMap(
       <FleetCanvas
         graph={graph}
         stacks={stacks}
-        shapeKey={key}
         environments={environments}
         selection={selection}
         selected={selected}
@@ -487,10 +507,12 @@ export function EnvironmentsMap(
           setPicked({ kind: "stack", id: stackId });
           setFound(memberId);
         }}
+        linkSources={linkSources ?? null}
       />
       <SettingsSearchTarget id={props.footerId}>
         <FleetDetails
-          {...props}
+          {...detailsProps}
+          mayLinkFrom={linkSources == null ? undefined : mayLinkFrom}
           graph={graph}
           stacks={stacks}
           environments={environments}
@@ -541,11 +563,11 @@ interface FleetSceneProps {
   readonly onTick: (ids: ReadonlyArray<string>, mode: "toggle" | "add") => void;
   readonly onLink: (sourceId: string, targetId: string | null) => void;
   readonly onToggleStack: (stackId: string) => void;
+  /** The environments offered as a link's source; null offers every one that can link. */
+  readonly linkSources?: ReadonlySet<EnvironmentId> | null;
 }
 
 interface FleetCanvasProps extends Omit<FleetSceneProps, "layout"> {
-  /** The graph's shape. The canvas lays it out at its own width. */
-  readonly shapeKey: string;
   readonly onClearTicked: () => void;
   readonly onLinkSeveral: (sourceId: string) => void;
   readonly dropped: CodeOnlyDrop | null;
@@ -555,8 +577,7 @@ interface FleetCanvasProps extends Omit<FleetSceneProps, "layout"> {
   readonly onFind: (stackId: string, memberId: string) => void;
 }
 
-function FleetCanvas({
-  shapeKey: graphKey,
+export function FleetCanvas({
   onClearTicked,
   onLinkSeveral,
   dropped,
@@ -569,7 +590,9 @@ function FleetCanvas({
   const { graph, stacks, selection, selected, onSelect, onTick } = scene;
   const [canvas, setCanvas] = useState<HTMLDivElement | null>(null);
   const [width, setWidth] = useState<number | null>(null);
-  const { key: layoutKey, layout } = useFleetLayout(graph, stacks, graphKey, width);
+  const drawing = fleetMapProjection(graph, selection);
+  const graphKey = fleetShapeKey(drawing, stacks);
+  const { key: layoutKey, layout } = useFleetLayout(drawing, stacks, graphKey, width);
   const [query, setQuery] = useState("");
   // A held view lasts while the map keeps its shape, whatever the width; otherwise it fits itself.
   const [manual, setManual] = useState<FleetHeldView | null>(null);
@@ -825,7 +848,10 @@ function FleetCanvas({
   };
 
   const sources = graph.nodes.filter(
-    (node): node is FleetEnvironmentNode => node.kind === "environment" && node.linking === "ready",
+    (node): node is FleetEnvironmentNode =>
+      node.kind === "environment" &&
+      node.linking === "ready" &&
+      (scene.linkSources == null || scene.linkSources.has(node.environmentId)),
   );
   // The environment in the details is the one the user means; a lone one needs no asking.
   const source =
@@ -1017,7 +1043,7 @@ function FleetCanvas({
       </div>
       {/* Below the canvas, not over it: nothing on the map can end up under the controls. */}
       <div className="flex items-center justify-between gap-3 bg-background/50 px-3 py-1">
-        <FleetLegend twoWay={fleetTwoWayLinks(graph).size > 0} />
+        <FleetLegend twoWay={fleetTwoWayLinks(drawing).size > 0} />
         <div className="flex shrink-0 items-center gap-1 rounded-lg border border-border/60 bg-popover/90 p-0.5 shadow-xs/5">
           <Button
             size="icon-xs"
@@ -1066,7 +1092,7 @@ function FleetLegend({ twoWay }: { readonly twoWay: boolean }) {
   return (
     <ul
       aria-label={gt`How to read the lines`}
-      className="flex min-w-0 items-center gap-x-3 overflow-clip text-2xs whitespace-nowrap text-muted-foreground"
+      className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-2xs whitespace-nowrap text-muted-foreground"
     >
       <li className="flex items-center gap-1.5">
         {sample("in-use")}
@@ -1303,6 +1329,7 @@ const FleetScene = memo(function FleetScene({
   onLink,
   onToggleStack,
   onReveal,
+  linkSources,
 }: FleetSceneProps & {
   /** Machines a search names; the rest step back. Null when nothing is searched for. */
   readonly matches: ReadonlySet<string> | null;
@@ -1694,9 +1721,10 @@ const FleetScene = memo(function FleetScene({
               fadeName(!routeLit(edge)),
             )}
           >
-            <span className="truncate">
-              {edge.routeLabel ?? routeKindLabel(edge.routeKind, gt)}
-            </span>
+            <SharedTooltipTrigger
+              render={<span className="truncate">{routeKindLabel(edge.routeKind, gt)}</span>}
+              label={`${edge.routeLabel ?? routeKindLabel(edge.routeKind, gt)} · ${routeStateLabel(edge.state, gt)}`}
+            />
           </span>
         );
       })}
@@ -1706,12 +1734,8 @@ const FleetScene = memo(function FleetScene({
         const target = { kind: "edge", id: edge.id } as const;
         const back = backOf(edge);
         const health = back === undefined ? edge.health : worseLinkHealth(edge.health, back.health);
-        // With no clear place of its own, the name shows only while its link is the one in focus.
-        if (
-          badge.onDemand &&
-          !isSelected("edge", edge.id) &&
-          !(focus?.kind === "edge" && focus.id === edge.id)
-        ) {
+        // Access details belong to the focused link, never across neighboring routes.
+        if (!isSelected("edge", edge.id) && !(focus?.kind === "edge" && focus.id === edge.id)) {
           return null;
         }
         return (
@@ -2122,7 +2146,9 @@ const FleetScene = memo(function FleetScene({
                 </span>
               </span>
             </button>
-            {handle !== undefined && node.linking === "ready" ? (
+            {handle !== undefined &&
+            node.linking === "ready" &&
+            (linkSources == null || linkSources.has(node.environmentId)) ? (
               <button
                 type="button"
                 data-fleet-item=""

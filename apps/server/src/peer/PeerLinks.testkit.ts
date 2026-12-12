@@ -75,6 +75,7 @@ const noLinks: PeerLinks.PeerLinks["Service"] = {
   enabled: Effect.succeed(false),
   autoLinkEnabled: Effect.succeed(false),
   autoLinkRemoved: () => Effect.succeed(false),
+  homeEnvironments: Effect.succeed([]),
   link: () => Effect.die("this peer links nowhere"),
   linkUnlessLinked: () => Effect.die("this peer links nowhere"),
   list: Effect.die("this peer links nowhere"),

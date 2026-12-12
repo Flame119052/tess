@@ -576,6 +576,17 @@ export function usePrimarySettings<T = UnifiedSettings>(
   return useMergedSettings(settings, selector);
 }
 
+/** Legacy and hosted clients keep their local choices until the coordinator saves a policy. */
+export function useLoadBalancingSettings() {
+  return usePrimarySettings((settings) => {
+    const preferences = settings.loadGuard.machinePreferences;
+    return {
+      loadBalancingEnabled: preferences?.enabled ?? settings.loadBalancingEnabled,
+      loadBalancingWeights: preferences?.weights ?? settings.loadBalancingWeights,
+    };
+  });
+}
+
 export const PRIMARY_SETTINGS_UNAVAILABLE_MESSAGE = msg(
   "This setting is saved on a server, and the hosted app is not anchored to one. Change it from the desktop app or from the server's own address.",
 );

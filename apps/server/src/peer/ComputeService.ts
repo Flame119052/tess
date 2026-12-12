@@ -28,6 +28,7 @@ import { AttachmentToolkit } from "../mcp/toolkits/attachment/tools.ts";
 import { ProjectToolkit } from "../mcp/toolkits/project/tools.ts";
 import * as PeerForwarding from "./PeerForwarding.ts";
 import * as PeerLinks from "./PeerLinks.ts";
+import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as HttpBody from "effect/http/HttpBody";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
@@ -84,6 +85,19 @@ const decodeDelegationJson = Schema.decodeUnknownEffect(
   Schema.fromJsonString(DelegatedComputeRecord),
 );
 const encodeDelegationJson = Schema.encodeEffect(Schema.fromJsonString(DelegatedComputeRecord));
+
+/** One preserved or failed item from an orphan sweep, with the reason why. */
+export type ComputeJanitorItem = { readonly id: string; readonly reason: string };
+
+/**
+ * What an orphan sweep did: `removed` is verified gone only; `skipped` was
+ * deliberately preserved; `errors` failed or unverified removal.
+ */
+export type ComputeOrphanSweepReport = {
+  readonly removed: ReadonlyArray<string>;
+  readonly skipped: ReadonlyArray<ComputeJanitorItem>;
+  readonly errors: ReadonlyArray<ComputeJanitorItem>;
+};
 
 /** A result the peer was told will never land, so its follower stops waiting. */
 const Tombstone = Schema.Struct({
@@ -167,10 +181,13 @@ export class ComputeService extends Context.Service<
     readonly discard: (resultId: string) => Effect.Effect<boolean>;
     /**
      * Removes orphaned compute worktrees, branches, and bundles past the
-     * age bound with no live job. Returns what it removed; never touches a
-     * worktree that is not marked ours.
+     * age bound with no live job. Returns only what was actually removed
+     * (verified gone); never touches a worktree that is not marked ours,
+     * a dirty worktree, or a branch holding commits found nowhere else.
      */
     readonly sweepOrphans: () => Effect.Effect<ReadonlyArray<string>>;
+    /** Like `sweepOrphans`, plus every skipped and failed item with its reason. */
+    readonly sweepOrphansReport: () => Effect.Effect<ComputeOrphanSweepReport>;
     /** Watches forked threads: prepares and delivers results as runs end. */
     readonly start_: () => Effect.Effect<void, never, Scope.Scope>;
   }
@@ -327,6 +344,38 @@ const make = Effect.gen(function* () {
     RepositoryIdentityResolver.RepositoryIdentityResolver,
   );
   const hereSvc = yield* Effect.serviceOption(ServerEnvironment.ServerEnvironment);
+  const vcsSvc = yield* Effect.serviceOption(VcsProcess.VcsProcess);
+
+  const errorText = (error: unknown): string => {
+    if (error instanceof Error) return error.message;
+    if (typeof error === "string") return error;
+    if (
+      error !== null &&
+      typeof error === "object" &&
+      "message" in error &&
+      typeof (error as { message: unknown }).message === "string"
+    ) {
+      return (error as { message: string }).message;
+    }
+    return "unknown error";
+  };
+
+  /** Existence that errs towards "present": a failed check must preserve, never reclaim. */
+  const pathExists = (target: string) =>
+    fileSystem.exists(target).pipe(Effect.orElseSucceed(() => true));
+
+  /** Runs git for the janitor's safety checks; fails (never guesses) when unwired. */
+  const gitText = Effect.fn("ComputeService.gitText")(function* (
+    cwd: string,
+    args: ReadonlyArray<string>,
+  ) {
+    if (Option.isNone(vcsSvc)) {
+      return yield* Effect.fail("git is not available on this machine");
+    }
+    return (yield* vcsSvc.value
+      .run({ operation: "ComputeService.janitor", command: "git", cwd, args, timeoutMs: 30_000 })
+      .pipe(Effect.mapError((error) => errorText(error)))).stdout;
+  });
 
   const outboxDir = path.join(config.stateDir, "compute", "outbox");
   const outboxEntryPath = (resultId: string) => path.join(outboxDir, `${fileStem(resultId)}.json`);
@@ -410,16 +459,38 @@ const make = Effect.gen(function* () {
       .toSorted((a, b) => a.createdAt.localeCompare(b.createdAt));
   });
 
-  /** Entries past the age cap expire with a tombstone, never silently. */
+  const EXPIRED_PENDING_MESSAGE =
+    "Expired after 30 days in the outbox; retained for delivery retry or explicit discard.";
+
+  /** Age of a stored entry; unparseable timestamps count as newborn (never expired). */
+  const entryAgeMs = (entry: StoredEntry, nowMs: number) => {
+    const created = DateTime.make(entry.createdAt);
+    return Option.isSome(created) ? nowMs - DateTime.toEpochMillis(created.value) : 0;
+  };
+
+  /**
+   * Entries past the age cap are marked expired and backed off, never
+   * age-deleted: a pending result's bundle and worktree may be the only
+   * copy, and only an acknowledged delivery or an explicit discard may
+   * destroy them. Explicit `deliver` retries ignore the backoff.
+   */
   const pruneExpired = Effect.fn("ComputeService.pruneExpired")(function* () {
     const now = yield* DateTime.now;
     const nowMs = DateTime.toEpochMillis(now);
     for (const entry of yield* listStored()) {
-      const createdMs = DateTime.toEpochMillis(
-        Option.getOrElse(DateTime.make(entry.createdAt), () => now),
-      );
-      if (nowMs - createdMs > MAX_OUTBOX_AGE_MS) {
-        yield* cleanupEntryForPrune(entry);
+      if (
+        entryAgeMs(entry, nowMs) > MAX_OUTBOX_AGE_MS &&
+        entry.lastError !== EXPIRED_PENDING_MESSAGE
+      ) {
+        yield* writeStored({
+          ...entry,
+          lastError: EXPIRED_PENDING_MESSAGE,
+          updatedAt: DateTime.formatIso(now),
+          nextAttemptAt: nowMs + MAX_OUTBOX_AGE_MS,
+        });
+        yield* Effect.logWarning("compute janitor marked a stale result expired (retained)", {
+          resultId: entry.resultId,
+        });
       }
     }
     const names = yield* fileSystem
@@ -439,13 +510,6 @@ const make = Effect.gen(function* () {
           .pipe(Effect.ignore);
       }
     }
-  });
-
-  const cleanupEntryForPrune = Effect.fn("ComputeService.cleanupEntryForPrune")(function* (
-    entry: StoredEntry,
-  ) {
-    yield* cleanupEntry(entry);
-    yield* writeTombstone(entry.resultId, "expired");
   });
 
   const prepareResult: ComputeService["Service"]["prepareResult"] = Effect.fn(
@@ -526,18 +590,29 @@ const make = Effect.gen(function* () {
     return (yield* listStored()).map(wireEntry);
   });
 
-  /** After the host's ack (or an explicit discard): worktree, branch, entry, record. */
+  /**
+   * After the host's ack (or an explicit discard): worktree, branch, entry,
+   * record. Removal failure fails everything before bundle/entry/record go,
+   * so the pending result stays retryable.
+   */
   const cleanupEntry = Effect.fn("ComputeService.cleanupEntry")(function* (stored: StoredEntry) {
     if (Option.isSome(handoffGit)) {
       const record = yield* forkById(stored.resultId);
       const repoRoot = Option.isSome(record) ? record.value.repoRoot : stored.worktreePath;
-      yield* handoffGit.value
-        .removeComputeWorktree({
-          repoRoot,
-          worktreePath: stored.worktreePath,
-          branch: stored.branch,
-        })
-        .pipe(Effect.ignore);
+      yield* handoffGit.value.removeComputeWorktree({
+        repoRoot,
+        worktreePath: stored.worktreePath,
+        branch: stored.branch,
+        // Only the exact work packed into this result may be destroyed:
+        // a moved tip or post-pack edits fail the removal inside HandoffGit.
+        expectedTip: stored.tip,
+        expectedMarker: stored.resultId,
+      });
+      if (yield* fileSystem.exists(stored.worktreePath)) {
+        return yield* Effect.fail<string>(
+          `Compute worktree ${stored.worktreePath} is still present after removal.`,
+        );
+      }
     }
     yield* fileSystem.remove(stored.bundlePath, { force: true }).pipe(Effect.ignore);
     yield* fileSystem.remove(outboxEntryPath(stored.resultId), { force: true }).pipe(Effect.ignore);
@@ -548,7 +623,13 @@ const make = Effect.gen(function* () {
     function* (resultId) {
       const stored = yield* readStored(resultId);
       if (Option.isNone(stored)) return false;
-      yield* cleanupEntry(stored.value);
+      const cleaned = yield* cleanupEntry(stored.value).pipe(Effect.option);
+      if (Option.isNone(cleaned)) {
+        yield* Effect.logWarning("compute discard cleanup failed; result kept pending", {
+          resultId,
+        });
+        return false;
+      }
       yield* writeTombstone(resultId, "discarded");
       return true;
     },
@@ -557,144 +638,198 @@ const make = Effect.gen(function* () {
   const backoffMs = (attempts: number) =>
     Math.min(30 * 60_000, 30_000 * 2 ** Math.min(attempts, 10));
 
-  const deliver: ComputeService["Service"]["deliver"] = Effect.fn("ComputeService.deliver")(
-    function* (resultId) {
-      const storedOpt = yield* readStored(resultId);
-      if (Option.isNone(storedOpt)) {
-        const tombstone = yield* readTombstone(resultId);
-        return {
-          resultId,
-          delivered: false,
-          branch: null,
-          error:
-            Option.isSome(tombstone) && tombstone.value.kind === "discarded"
-              ? `Discarded result ${resultId} in this machine's outbox.`
-              : Option.isSome(tombstone)
-                ? `Expired result ${resultId} in this machine's outbox.`
-                : `No pending result ${resultId} in this machine's outbox.`,
-        };
-      }
-      const stored = storedOpt.value;
-      const attempt = Effect.gen(function* () {
-        if (Option.isNone(forwardingSvc) || Option.isNone(linksSvc) || Option.isNone(httpSvc)) {
-          return yield* Effect.fail("delivery is not wired on this machine");
-        }
-        if (Option.isNone(threadsSvc) || Option.isNone(hereSvc)) {
-          return yield* Effect.fail("delivery is not wired on this machine");
-        }
-        const forwarding = forwardingSvc.value;
-        const links = linksSvc.value;
-        const httpClient = httpSvc.value;
-        const thread = yield* threadsSvc.value.getThreadRecords(stored.threadId, []).pipe(
-          Effect.map((records) => records.thread),
-          Effect.mapError(() => "the finished thread could not be read here"),
-        );
-        const hereId = yield* hereSvc.value.getEnvironmentId.pipe(
-          Effect.mapError(() => "this machine's identity could not be read"),
-        );
-        const scope: McpInvocationContext.McpThreadInvocationScope = {
-          environmentId: hereId,
-          requestNamespace: `compute:${stored.threadId}`,
-          thread: {
-            threadId: stored.threadId,
-            providerSessionId: `compute:${stored.threadId}`,
-            providerInstanceId: thread.providerInstanceId,
-          },
-          client: undefined,
-          capabilities: new Set(["orchestration"]),
-          issuedAt: 0,
-        };
-        const bundleBytes = Number(
-          (yield* fileSystem
-            .stat(stored.bundlePath)
-            .pipe(Effect.mapError((error) => error.message))).size,
-        );
-        const prepared = yield* forwarding
-          .call(
-            scope,
-            AttachmentToolkit.tools.t3_attachment_prepare_upload,
-            stored.hostEnvironmentId,
-            {
-              upload: {
-                type: "file",
-                name: `${stored.resultId}.bundle`,
-                mimeType: "application/x-git-bundle",
-                sizeBytes: bundleBytes,
-              },
-            },
-          )
-          .pipe(Effect.mapError((error) => error.message));
-        const resolved = yield* links
-          .resolve(stored.hostEnvironmentId)
-          .pipe(Effect.mapError((error) => error.message));
-        const bytes = yield* fileSystem
-          .readFile(stored.bundlePath)
-          .pipe(Effect.mapError(() => "The result bundle could not be read."));
-        const response = yield* httpClient
-          .execute(
-            HttpClientRequest.post(`${resolved.url}${prepared.relativeUrl}`).pipe(
-              HttpClientRequest.setBody(HttpBody.uint8Array(bytes, "application/x-git-bundle")),
-            ),
-          )
-          .pipe(Effect.mapError(() => "The delegating host stopped answering mid-upload."));
-        if (response.status !== 204) {
-          const detail = (yield* response.text.pipe(Effect.orElseSucceed(() => ""))).trim();
-          return yield* Effect.fail(
-            `The delegating host refused the result bundle (HTTP ${response.status})${detail === "" ? "." : `: ${detail.slice(0, 300)}`}`,
-          );
-        }
-        const label =
-          (yield* links.get(stored.hostEnvironmentId).pipe(
-            Effect.map((link) => Option.getOrUndefined(link)?.label),
-            Effect.orElseSucceed(() => undefined),
-          )) ?? hereId;
-        const landed = yield* forwarding
-          .call(scope, ProjectToolkit.tools.t3_compute_land, stored.hostEnvironmentId, {
-            environmentId: stored.hostEnvironmentId,
-            resultId: stored.resultId,
-            sourceEnvironmentId: hereId,
-            sourceThreadId: stored.threadId,
-            sourceLabel: label,
-            repositoryKey: stored.repositoryKey,
-            resultBranch: stored.resultBranch,
-            tip: stored.tip,
-            snapshot: stored.snapshot,
-            status: stored.status,
-            summary: stored.summary,
-            attachmentId: prepared.attachmentId,
-          })
-          .pipe(Effect.mapError(() => "the delegating host refused to land the result"));
-        yield* cleanupEntry(stored);
-        return { resultId: stored.resultId, delivered: true, branch: landed.branch, error: null };
+  /**
+   * One delivery attempt. Automatic attempts (`deliverDue`) never destroy an
+   * expired-marked pending result — checked at entry and again immediately
+   * before cleanup, since a concurrent prune may mark it mid-upload — while
+   * an explicit `deliver` retry clears the mark and proceeds.
+   */
+  const deliverWithMode = Effect.fn("ComputeService.deliver")(function* (
+    resultId: string,
+    automatic: boolean,
+  ) {
+    const storedOpt = yield* readStored(resultId);
+    if (Option.isNone(storedOpt)) {
+      const tombstone = yield* readTombstone(resultId);
+      return {
+        resultId,
+        delivered: false,
+        branch: null,
+        error:
+          Option.isSome(tombstone) && tombstone.value.kind === "discarded"
+            ? `Discarded result ${resultId} in this machine's outbox.`
+            : Option.isSome(tombstone)
+              ? `Expired result ${resultId} in this machine's outbox.`
+              : `No pending result ${resultId} in this machine's outbox.`,
+      };
+    }
+    const stored = storedOpt.value;
+    if (
+      automatic &&
+      (stored.lastError === EXPIRED_PENDING_MESSAGE ||
+        entryAgeMs(stored, DateTime.toEpochMillis(yield* DateTime.now)) > MAX_OUTBOX_AGE_MS)
+    ) {
+      return { resultId, delivered: false, branch: null, error: EXPIRED_PENDING_MESSAGE };
+    }
+    if (!automatic && stored.lastError === EXPIRED_PENDING_MESSAGE) {
+      // An explicit retry overrides the expiry backoff.
+      yield* writeStored({
+        ...stored,
+        lastError: null,
+        updatedAt: DateTime.formatIso(yield* DateTime.now),
+        nextAttemptAt: 0,
       });
-      return yield* attempt.pipe(
-        Effect.catch((message) =>
-          Effect.gen(function* () {
-            const text = typeof message === "string" ? message : "Delivery failed.";
-            const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+    }
+    const attempt = Effect.gen(function* () {
+      if (Option.isNone(forwardingSvc) || Option.isNone(linksSvc) || Option.isNone(httpSvc)) {
+        return yield* Effect.fail("delivery is not wired on this machine");
+      }
+      if (Option.isNone(threadsSvc) || Option.isNone(hereSvc)) {
+        return yield* Effect.fail("delivery is not wired on this machine");
+      }
+      const forwarding = forwardingSvc.value;
+      const links = linksSvc.value;
+      const httpClient = httpSvc.value;
+      const thread = yield* threadsSvc.value.getThreadRecords(stored.threadId, []).pipe(
+        Effect.map((records) => records.thread),
+        Effect.mapError(() => "the finished thread could not be read here"),
+      );
+      const hereId = yield* hereSvc.value.getEnvironmentId.pipe(
+        Effect.mapError(() => "this machine's identity could not be read"),
+      );
+      const scope: McpInvocationContext.McpThreadInvocationScope = {
+        environmentId: hereId,
+        requestNamespace: `compute:${stored.threadId}`,
+        thread: {
+          threadId: stored.threadId,
+          providerSessionId: `compute:${stored.threadId}`,
+          providerInstanceId: thread.providerInstanceId,
+        },
+        client: undefined,
+        capabilities: new Set(["orchestration"]),
+        issuedAt: 0,
+      };
+      const bundleBytes = Number(
+        (yield* fileSystem.stat(stored.bundlePath).pipe(Effect.mapError((error) => error.message)))
+          .size,
+      );
+      const prepared = yield* forwarding
+        .call(
+          scope,
+          AttachmentToolkit.tools.t3_attachment_prepare_upload,
+          stored.hostEnvironmentId,
+          {
+            upload: {
+              type: "file",
+              name: `${stored.resultId}.bundle`,
+              mimeType: "application/x-git-bundle",
+              sizeBytes: bundleBytes,
+            },
+          },
+        )
+        .pipe(Effect.mapError((error) => error.message));
+      const resolved = yield* links
+        .resolve(stored.hostEnvironmentId)
+        .pipe(Effect.mapError((error) => error.message));
+      const bytes = yield* fileSystem
+        .readFile(stored.bundlePath)
+        .pipe(Effect.mapError(() => "The result bundle could not be read."));
+      const response = yield* httpClient
+        .execute(
+          HttpClientRequest.post(`${resolved.url}${prepared.relativeUrl}`).pipe(
+            HttpClientRequest.setBody(HttpBody.uint8Array(bytes, "application/x-git-bundle")),
+          ),
+        )
+        .pipe(Effect.mapError(() => "The delegating host stopped answering mid-upload."));
+      if (response.status !== 204) {
+        const detail = (yield* response.text.pipe(Effect.orElseSucceed(() => ""))).trim();
+        return yield* Effect.fail(
+          `The delegating host refused the result bundle (HTTP ${response.status})${detail === "" ? "." : `: ${detail.slice(0, 300)}`}`,
+        );
+      }
+      const label =
+        (yield* links.get(stored.hostEnvironmentId).pipe(
+          Effect.map((link) => Option.getOrUndefined(link)?.label),
+          Effect.orElseSucceed(() => undefined),
+        )) ?? hereId;
+      const landed = yield* forwarding
+        .call(scope, ProjectToolkit.tools.t3_compute_land, stored.hostEnvironmentId, {
+          environmentId: stored.hostEnvironmentId,
+          resultId: stored.resultId,
+          sourceEnvironmentId: hereId,
+          sourceThreadId: stored.threadId,
+          sourceLabel: label,
+          repositoryKey: stored.repositoryKey,
+          resultBranch: stored.resultBranch,
+          tip: stored.tip,
+          snapshot: stored.snapshot,
+          status: stored.status,
+          summary: stored.summary,
+          attachmentId: prepared.attachmentId,
+        })
+        .pipe(Effect.mapError(() => "the delegating host refused to land the result"));
+      if (automatic) {
+        const fresh = yield* readStored(stored.resultId);
+        if (Option.isNone(fresh)) {
+          // A concurrent explicit delivery already cleaned up.
+          return { resultId: stored.resultId, delivered: true, branch: landed.branch, error: null };
+        }
+        if (
+          fresh.value.lastError === EXPIRED_PENDING_MESSAGE ||
+          entryAgeMs(fresh.value, DateTime.toEpochMillis(yield* DateTime.now)) > MAX_OUTBOX_AGE_MS
+        ) {
+          return {
+            resultId: stored.resultId,
+            delivered: false,
+            branch: null,
+            error: EXPIRED_PENDING_MESSAGE,
+          };
+        }
+      }
+      yield* cleanupEntry(stored);
+      return { resultId: stored.resultId, delivered: true, branch: landed.branch, error: null };
+    });
+    return yield* attempt.pipe(
+      Effect.catch((message) =>
+        Effect.gen(function* () {
+          const text = typeof message === "string" ? message : errorText(message);
+          const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+          // A concurrent successful delivery (or discard) may already have
+          // removed this entry; recording the failure against the copy read at
+          // attempt start would resurrect it as a phantom pending result.
+          const stillPending = yield* readStored(stored.resultId);
+          if (Option.isSome(stillPending)) {
             yield* writeStored({
-              ...stored,
-              attempts: stored.attempts + 1,
+              ...stillPending.value,
+              attempts: stillPending.value.attempts + 1,
               lastError: text,
               updatedAt: DateTime.formatIso(yield* DateTime.now),
-              nextAttemptAt: nowMs + backoffMs(stored.attempts),
+              nextAttemptAt: nowMs + backoffMs(stillPending.value.attempts),
             });
-            return {
-              resultId: stored.resultId,
-              delivered: false,
-              branch: null,
-              error: text,
-            };
-          }),
-        ),
-      );
-    },
-  );
+          }
+          return {
+            resultId: stored.resultId,
+            delivered: false,
+            branch: null,
+            error: text,
+          };
+        }),
+      ),
+    );
+  });
+
+  const deliver: ComputeService["Service"]["deliver"] = (resultId) =>
+    deliverWithMode(resultId, false);
 
   const deliverDue = Effect.fn("ComputeService.deliverDue")(function* () {
+    // Expire (back off) stale entries before choosing what is due, so an
+    // automatic pass never delivers one the age bound has already flagged.
+    yield* pruneExpired().pipe(Effect.ignoreCause({ log: true }));
     const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
-    const due = (yield* listStored()).filter((entry) => entry.nextAttemptAt <= nowMs);
-    yield* Effect.forEach(due, (entry) => deliver(entry.resultId), { discard: true });
+    const due = (yield* listStored()).filter(
+      (entry) => entry.nextAttemptAt <= nowMs && entryAgeMs(entry, nowMs) <= MAX_OUTBOX_AGE_MS,
+    );
+    yield* Effect.forEach(due, (entry) => deliverWithMode(entry.resultId, true), { discard: true });
   });
 
   const terminalStatus = (status: string): ComputeResultStatus =>
@@ -711,7 +846,7 @@ const make = Effect.gen(function* () {
     if (Option.isNone(record)) return;
     const existing = yield* readStored(record.value.computeId);
     if (Option.isSome(existing)) {
-      yield* deliver(record.value.computeId);
+      yield* deliverWithMode(record.value.computeId, true);
       return;
     }
     const summary = yield* threadsSvc.value
@@ -725,7 +860,7 @@ const make = Effect.gen(function* () {
         Effect.orElseSucceed(() => "(The compute task ended without a reply.)"),
       );
     yield* prepareResult(record.value, terminalStatus(status), summary).pipe(
-      Effect.andThen(deliver(record.value.computeId)),
+      Effect.andThen(deliverWithMode(record.value.computeId, true)),
       Effect.ignoreCause({ log: true }),
     );
   });
@@ -745,7 +880,7 @@ const make = Effect.gen(function* () {
       const resultId = record.value.computeId;
       const existing = yield* readStored(resultId);
       if (Option.isSome(existing)) {
-        yield* deliver(resultId);
+        yield* deliverWithMode(resultId, true);
         continue;
       }
       const threadId = ThreadIdValue.make(record.value.threadId);
@@ -764,109 +899,373 @@ const make = Effect.gen(function* () {
 
   const ORPHAN_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 
-  const listForks = Effect.fn("ComputeService.listForks")(function* () {
+  const listForksDetailed = Effect.fn("ComputeService.listForksDetailed")(function* () {
     const names = yield* fileSystem
       .readDirectory(forksDir)
       .pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []));
-    const records = yield* Effect.forEach(
+    const pairs = yield* Effect.forEach(
       names.filter((name) => name.endsWith(".json")),
-      (name) => readFork(path.join(forksDir, name)),
+      (name) =>
+        Effect.gen(function* () {
+          return { name, record: yield* readFork(path.join(forksDir, name)) };
+        }),
       { concurrency: 4 },
     );
-    return records.filter(Option.isSome).map((record) => record.value);
+    return {
+      records: pairs.flatMap((pair) =>
+        Option.match(pair.record, {
+          onNone: () => [],
+          onSome: (record) => [record],
+        }),
+      ),
+      unreadable: pairs.filter((pair) => Option.isNone(pair.record)).map((pair) => pair.name),
+    };
+  });
+
+  /** Stored outbox entries plus the entry files that could not be read as entries. */
+  const listStoredDetailed = Effect.fn("ComputeService.listStoredDetailed")(function* () {
+    const names = yield* fileSystem
+      .readDirectory(outboxDir)
+      .pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []));
+    const pairs = yield* Effect.forEach(
+      names.filter((name) => name.endsWith(".json")),
+      (name) =>
+        Effect.gen(function* () {
+          const text = yield* readJson(path.join(outboxDir, name));
+          const entry =
+            text === null
+              ? Option.none<StoredEntry>()
+              : yield* decodeStored(text).pipe(Effect.option);
+          return { name, entry };
+        }),
+      { concurrency: 4 },
+    );
+    return {
+      entries: pairs
+        .flatMap((pair) =>
+          Option.match(pair.entry, {
+            onNone: () => [],
+            onSome: (entry) => [entry],
+          }),
+        )
+        .toSorted((a, b) => a.createdAt.localeCompare(b.createdAt)),
+      unreadable: pairs.filter((pair) => Option.isNone(pair.entry)).map((pair) => pair.name),
+    };
+  });
+
+  const TERMINAL_RUN_STATUSES = ["completed", "failed", "cancelled", "interrupted", "rolled_back"];
+
+  const branchTip = Effect.fn("ComputeService.branchTip")(function* (
+    repoRoot: string,
+    branch: string,
+  ) {
+    const resolved = yield* gitText(repoRoot, [
+      "rev-parse",
+      "--verify",
+      "--quiet",
+      `refs/heads/${branch}^{commit}`,
+    ]).pipe(Effect.option);
+    return Option.isSome(resolved) && resolved.value.trim() !== ""
+      ? Option.some(resolved.value.trim())
+      : Option.none<string>();
+  });
+
+  /**
+   * Whether `tip` is still reachable from some ref other than `branch`
+   * itself. `null` means git could not answer, which callers treat as
+   * unknown (preserve), never as disposable.
+   */
+  const branchReachableElsewhere = Effect.fn("ComputeService.branchReachableElsewhere")(function* (
+    repoRoot: string,
+    branch: string,
+    tip: string,
+  ) {
+    const listing = yield* gitText(repoRoot, ["branch", "-a", "--contains", tip]).pipe(
+      Effect.option,
+    );
+    if (Option.isNone(listing)) return null;
+    return (
+      listing.value
+        .split("\n")
+        .map((line) => line.trim().replace(/^[*+]\s*/, ""))
+        .filter((line) => line !== "" && line !== branch).length > 0
+    );
+  });
+
+  /** Whether the worktree has uncommitted or untracked changes (the marker file aside); `null` = unknown. */
+  const worktreeDirty = Effect.fn("ComputeService.worktreeDirty")(function* (worktreePath: string) {
+    const status = yield* gitText(worktreePath, ["status", "--porcelain"]).pipe(Effect.option);
+    if (Option.isNone(status)) return null;
+    return status.value
+      .split("\n")
+      .filter((line) => line.trim() !== "")
+      .some((line) => line.slice(3).trim() !== ".tess-compute-worktree");
+  });
+
+  /** Branches checked out in any worktree of the repo; `null` = unknown. */
+  const checkedOutBranches = Effect.fn("ComputeService.checkedOutBranches")(function* (
+    repoRoot: string,
+  ) {
+    const listing = yield* gitText(repoRoot, ["worktree", "list", "--porcelain"]).pipe(
+      Effect.option,
+    );
+    if (Option.isNone(listing)) return null;
+    const branches = new Set<string>();
+    for (const line of listing.value.split("\n")) {
+      if (line.startsWith("branch refs/heads/")) {
+        branches.add(line.slice("branch refs/heads/".length).trim());
+      }
+    }
+    return branches;
+  });
+
+  const sweepOrphansReport: ComputeService["Service"]["sweepOrphansReport"] = Effect.fn(
+    "ComputeService.sweepOrphansReport",
+  )(function* () {
+    const removed: Array<string> = [];
+    const skipped: Array<ComputeJanitorItem> = [];
+    const errors: Array<ComputeJanitorItem> = [];
+    const skip = (id: string, reason: string) => {
+      skipped.push({ id, reason });
+    };
+    const now = yield* DateTime.now;
+    const nowMs = DateTime.toEpochMillis(now);
+    const { records, unreadable: unreadableForks } = yield* listForksDetailed();
+    const { entries: storedEntries, unreadable: unreadableEntries } = yield* listStoredDetailed();
+    const storedByResultId = new Map(storedEntries.map((entry) => [entry.resultId, entry]));
+    const ageOf = (iso: string) => {
+      const parsed = DateTime.make(iso);
+      return Option.isSome(parsed) ? nowMs - DateTime.toEpochMillis(parsed.value) : null;
+    };
+    for (const record of records) {
+      if (!record.branch.startsWith("compute/")) continue;
+      const ageMs = ageOf(record.createdAt);
+      if (ageMs === null) {
+        skip(record.computeId, "created-at-unparseable");
+        continue;
+      }
+      if (ageMs < ORPHAN_AGE_MS) continue;
+      // A pending (or unreadable) outbox entry is an unacknowledged result:
+      // the host may be disconnected, but the work must survive for delivery.
+      if (yield* pathExists(outboxEntryPath(record.computeId))) {
+        skip(
+          record.computeId,
+          storedByResultId.has(record.computeId)
+            ? "pending-outbox-entry"
+            : "outbox-entry-unreadable",
+        );
+        continue;
+      }
+      // Unknown thread state preserves the fork: a failed read, no service,
+      // or no runs at all must never be mistaken for "finished".
+      if (Option.isNone(threadsSvc)) {
+        skip(record.computeId, "thread-state-unknown");
+        continue;
+      }
+      const reads = yield* threadsSvc.value
+        .getThreadRecords(ThreadIdValue.make(record.threadId), ["runs"])
+        .pipe(Effect.option);
+      const latest =
+        Option.isSome(reads) && reads.value.runs.length > 0 ? reads.value.runs.at(-1) : undefined;
+      if (latest === undefined) {
+        skip(record.computeId, "thread-state-unknown");
+        continue;
+      }
+      if (!TERMINAL_RUN_STATUSES.includes(latest.status)) {
+        skip(record.computeId, "run-not-terminal");
+        continue;
+      }
+      if (Option.isNone(handoffGit) || Option.isNone(vcsSvc)) {
+        skip(record.computeId, "git-unavailable");
+        continue;
+      }
+      const git = handoffGit.value;
+      const worktreeExists = yield* pathExists(record.worktreePath);
+      if (worktreeExists) {
+        if (record.worktreePath === record.repoRoot) {
+          skip(record.computeId, "worktree-path-unsafe");
+          continue;
+        }
+        // Only a worktree still carrying our exact marker is ours to remove;
+        // a missing marker means someone else's folder now sits at this path.
+        const marker = yield* fileSystem
+          .readFileString(path.join(record.worktreePath, ".tess-compute-worktree"))
+          .pipe(Effect.orElseSucceed(() => null));
+        if (marker === null || marker.trim() !== record.computeId) {
+          skip(record.computeId, "worktree-unmarked");
+          continue;
+        }
+        const dirty = yield* worktreeDirty(record.worktreePath);
+        if (dirty === null) {
+          skip(record.computeId, "worktree-state-unknown");
+          continue;
+        }
+        if (dirty) {
+          skip(record.computeId, "worktree-dirty");
+          continue;
+        }
+      }
+      const tip = yield* branchTip(record.repoRoot, record.branch);
+      if (!worktreeExists && Option.isNone(tip)) {
+        // Both are already gone; only the stale record remains to reclaim.
+        yield* removeFork(record.computeId);
+        removed.push(record.computeId);
+        continue;
+      }
+      if (Option.isNone(tip)) {
+        skip(record.computeId, "branch-state-unknown");
+        continue;
+      }
+      // Commits past the base that exist nowhere else are the only copy of
+      // the work; deleting the branch would destroy them unsaved.
+      if (tip.value !== record.baseCommit) {
+        const reachable = yield* branchReachableElsewhere(
+          record.repoRoot,
+          record.branch,
+          tip.value,
+        );
+        if (reachable === null) {
+          skip(record.computeId, "branch-state-unknown");
+          continue;
+        }
+        if (!reachable) {
+          skip(record.computeId, "branch-has-unique-commits");
+          continue;
+        }
+      }
+      const removal = yield* git
+        .removeComputeWorktree({
+          repoRoot: record.repoRoot,
+          worktreePath: record.worktreePath,
+          branch: record.branch,
+          expectedTip: tip.value,
+          expectedMarker: record.computeId,
+        })
+        .pipe(Effect.result);
+      if (Result.isFailure(removal)) {
+        // Keep the fork record: it is the only pointer a later sweep has.
+        errors.push({ id: record.computeId, reason: errorText(removal.failure) });
+        continue;
+      }
+      const stillThere =
+        (yield* pathExists(record.worktreePath)) ||
+        Option.isSome(yield* branchTip(record.repoRoot, record.branch));
+      if (stillThere) {
+        errors.push({ id: record.computeId, reason: "removal-incomplete" });
+        continue;
+      }
+      yield* removeFork(record.computeId);
+      removed.push(record.computeId);
+    }
+    // Stray compute branches (no fork record). An unreadable fork record
+    // could belong to any of them, so that pass waits until records parse.
+    if (unreadableForks.length > 0) {
+      errors.push({ id: "compute-fork-records", reason: "fork-records-unreadable" });
+    } else if (Option.isNone(handoffGit) || Option.isNone(vcsSvc)) {
+      skip("compute-branches", "git-unavailable");
+    } else {
+      const git = handoffGit.value;
+      const knownBranches = new Set([
+        ...records.map((record) => record.branch),
+        ...storedEntries.map((entry) => entry.branch),
+      ]);
+      const repos = [...new Set(records.map((record) => record.repoRoot))];
+      for (const repoRoot of repos) {
+        const listed = yield* git.listComputeBranches(repoRoot).pipe(Effect.result);
+        if (Result.isFailure(listed)) {
+          errors.push({ id: repoRoot, reason: errorText(listed.failure) });
+          continue;
+        }
+        const checkedOut = yield* checkedOutBranches(repoRoot);
+        for (const branch of listed.success) {
+          if (knownBranches.has(branch.branch)) continue;
+          if (nowMs - branch.createdAtMs < ORPHAN_AGE_MS) continue;
+          if (checkedOut === null) {
+            skip(branch.branch, "branch-state-unknown");
+            continue;
+          }
+          if (checkedOut.has(branch.branch)) {
+            skip(branch.branch, "branch-checked-out");
+            continue;
+          }
+          const tip = yield* branchTip(repoRoot, branch.branch);
+          if (Option.isNone(tip)) {
+            skip(branch.branch, "branch-state-unknown");
+            continue;
+          }
+          const reachable = yield* branchReachableElsewhere(repoRoot, branch.branch, tip.value);
+          if (reachable === null) {
+            skip(branch.branch, "branch-state-unknown");
+            continue;
+          }
+          if (!reachable) {
+            skip(branch.branch, "branch-has-unique-commits");
+            continue;
+          }
+          const removal = yield* git
+            .removeComputeWorktree({
+              repoRoot,
+              worktreePath: path.join(repoRoot, ".tess-compute-missing-worktree"),
+              branch: branch.branch,
+              expectedTip: tip.value,
+            })
+            .pipe(Effect.result);
+          if (Result.isFailure(removal)) {
+            errors.push({ id: branch.branch, reason: errorText(removal.failure) });
+            continue;
+          }
+          if (Option.isSome(yield* branchTip(repoRoot, branch.branch))) {
+            errors.push({ id: branch.branch, reason: "removal-incomplete" });
+            continue;
+          }
+          removed.push(branch.branch);
+        }
+      }
+    }
+    // Bundles no pending entry references. An unreadable entry may reference
+    // any of them, so the pass waits until entries parse again.
+    if (unreadableEntries.length > 0) {
+      errors.push({ id: "compute-outbox-bundles", reason: "outbox-entries-unreadable" });
+    } else {
+      const referencedBundles = new Set(storedEntries.map((entry) => entry.bundlePath));
+      const bundleNames = yield* fileSystem
+        .readDirectory(outboxDir)
+        .pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []));
+      for (const name of bundleNames.filter((candidate) => candidate.endsWith(".bundle"))) {
+        const bundlePath = path.join(outboxDir, name);
+        if (referencedBundles.has(bundlePath)) continue;
+        const info = yield* fileSystem.stat(bundlePath).pipe(Effect.option);
+        if (Option.isNone(info)) {
+          skip(name, "bundle-state-unknown");
+          continue;
+        }
+        const mtimeMs = Option.match(info.value.mtime, {
+          onNone: () => nowMs,
+          onSome: (mtime) => mtime.getTime(),
+        });
+        if (nowMs - mtimeMs < ORPHAN_AGE_MS) continue;
+        const removal = yield* fileSystem.remove(bundlePath, { force: true }).pipe(Effect.result);
+        if (Result.isFailure(removal)) {
+          errors.push({ id: name, reason: errorText(removal.failure) });
+          continue;
+        }
+        if (yield* pathExists(bundlePath)) {
+          errors.push({ id: name, reason: "removal-incomplete" });
+          continue;
+        }
+        removed.push(name);
+      }
+    }
+    if (removed.length > 0 || skipped.length > 0 || errors.length > 0) {
+      yield* Effect.logWarning("compute janitor removed orphans", { removed, skipped, errors });
+    }
+    return { removed, skipped, errors };
   });
 
   const sweepOrphans: ComputeService["Service"]["sweepOrphans"] = Effect.fn(
     "ComputeService.sweepOrphans",
   )(function* () {
-    const removed: Array<string> = [];
-    const now = yield* DateTime.now;
-    const nowMs = DateTime.toEpochMillis(now);
-    const records = yield* listForks();
-    const ageOf = (iso: string) => {
-      const parsed = DateTime.make(iso);
-      return Option.isSome(parsed) ? nowMs - DateTime.toEpochMillis(parsed.value) : 0;
-    };
-    for (const record of records) {
-      if (!record.branch.startsWith("compute/")) continue;
-      if (ageOf(record.createdAt) < ORPHAN_AGE_MS) continue;
-      const entry = yield* readStored(record.computeId);
-      if (Option.isSome(entry)) continue;
-      if (Option.isSome(threadsSvc)) {
-        const reads = yield* threadsSvc.value
-          .getThreadRecords(ThreadIdValue.make(record.threadId), ["runs"])
-          .pipe(Effect.option);
-        const latest =
-          Option.isSome(reads) && reads.value.runs.length > 0 ? reads.value.runs.at(-1) : undefined;
-        if (
-          latest !== undefined &&
-          !["completed", "failed", "cancelled", "interrupted", "rolled_back"].includes(
-            latest.status,
-          )
-        ) {
-          continue;
-        }
-      }
-      const marker = yield* fileSystem
-        .readFileString(path.join(record.worktreePath, ".tess-compute-worktree"))
-        .pipe(Effect.orElseSucceed(() => null));
-      if (marker !== null && marker.trim() !== record.computeId) continue;
-      if (Option.isSome(handoffGit)) {
-        yield* handoffGit.value
-          .removeComputeWorktree({
-            repoRoot: record.repoRoot,
-            worktreePath: record.worktreePath,
-            branch: record.branch,
-          })
-          .pipe(Effect.ignore);
-      }
-      yield* removeFork(record.computeId);
-      removed.push(record.computeId);
-    }
-    if (Option.isSome(handoffGit)) {
-      const knownBranches = new Set(records.map((record) => record.branch));
-      const repos = [...new Set(records.map((record) => record.repoRoot))];
-      for (const repoRoot of repos) {
-        const branches = yield* handoffGit.value
-          .listComputeBranches(repoRoot)
-          .pipe(
-            Effect.orElseSucceed((): ReadonlyArray<{ branch: string; createdAtMs: number }> => []),
-          );
-        for (const branch of branches) {
-          if (knownBranches.has(branch.branch)) continue;
-          if (nowMs - branch.createdAtMs < ORPHAN_AGE_MS) continue;
-          yield* handoffGit.value
-            .removeComputeWorktree({
-              repoRoot,
-              worktreePath: path.join(repoRoot, ".tess-compute-missing-worktree"),
-              branch: branch.branch,
-            })
-            .pipe(Effect.ignore);
-          removed.push(branch.branch);
-        }
-      }
-    }
-    const referencedBundles = new Set((yield* listStored()).map((entry) => entry.bundlePath));
-    const bundleNames = yield* fileSystem
-      .readDirectory(outboxDir)
-      .pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []));
-    for (const name of bundleNames.filter((candidate) => candidate.endsWith(".bundle"))) {
-      const bundlePath = path.join(outboxDir, name);
-      if (referencedBundles.has(bundlePath)) continue;
-      const info = yield* fileSystem.stat(bundlePath).pipe(Effect.option);
-      if (Option.isNone(info)) continue;
-      const mtimeMs = Option.match(info.value.mtime, {
-        onNone: () => nowMs,
-        onSome: (mtime) => mtime.getTime(),
-      });
-      if (nowMs - mtimeMs < ORPHAN_AGE_MS) continue;
-      yield* fileSystem.remove(bundlePath, { force: true }).pipe(Effect.ignore);
-      removed.push(name);
-    }
-    if (removed.length > 0) {
-      yield* Effect.logWarning("compute janitor removed orphans", { removed });
-    }
-    return removed;
+    return (yield* sweepOrphansReport()).removed;
   });
 
   const start_: ComputeService["Service"]["start_"] = () =>
@@ -925,6 +1324,7 @@ const make = Effect.gen(function* () {
     deliver,
     discard,
     sweepOrphans,
+    sweepOrphansReport,
     start_,
   });
 });

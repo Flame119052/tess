@@ -45,6 +45,36 @@ const machine = (overrides: Partial<PlacementMachine>): PlacementMachine => ({
 const opus = [{ driverKind: "claudeAgent", model: "claude-opus" }];
 
 describe("placeHelper", () => {
+  it("honors Manual only until named, and weighs idle machines without overriding pressure or slots", () => {
+    const pick = (
+      weight: number,
+      remote: Partial<PlacementMachine> = {},
+      named: typeof dell | undefined = undefined,
+    ) =>
+      placeHelper({
+        named,
+        choices: opus,
+        machines: [machine({}), machine({ environmentId: dell, label: "Dell", ...remote })],
+        preferences: { enabled: true, localEnvironmentId: "desk", weights: { [dell]: weight } },
+      });
+    expect(pick(100)).toMatchObject({ machine: { label: "Dell" } });
+    expect(pick(25)).toMatchObject({ machine: { label: "Mac" } });
+    expect(pick(0)).toMatchObject({ machine: { label: "Mac" } });
+    expect(pick(0, {}, dell)).toMatchObject({ machine: { label: "Dell" } });
+    expect(pick(100, { load: "elevated" })).toMatchObject({ machine: { label: "Mac" } });
+    expect(pick(100, { runningHelpers: 2, maxHelpers: 2 })).toMatchObject({
+      machine: { label: "Mac" },
+    });
+    expect(
+      placeHelper({
+        named: undefined,
+        choices: opus,
+        machines: [machine({})],
+        preferences: { enabled: true, localEnvironmentId: "desk", weights: { desk: 0 } },
+      }),
+    ).toMatchObject({ type: "refuse" });
+  });
+
   it("uses an idle peer before an elevated machine and keeps named work pinned", () => {
     const machines = [
       machine({ load: "elevated" }),

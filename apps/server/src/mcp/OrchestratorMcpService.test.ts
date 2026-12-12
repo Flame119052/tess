@@ -3493,6 +3493,12 @@ describe("OrchestratorMcpService provider resolution", () => {
     { name: "has no eligible peers", here: "whenAsked", quota: false, offline: true },
     { name: "needs an isolated checkout", here: "whenAsked", quota: false, isolated: true },
     { name: "takes helpers only when asked", here: "whenAsked", quota: false },
+    {
+      name: "is idle but the owner prefers an idle peer",
+      here: "always",
+      quota: false,
+      prefer: true,
+    },
     { name: "has a helper running and an idle peer", here: "always", quota: false, busy: true },
     { name: "is out of quota for the model", here: "always", quota: true },
   ] as const)("keeps a helper off this machine when it $name", (scenario) =>
@@ -3551,7 +3557,20 @@ describe("OrchestratorMcpService provider resolution", () => {
             ),
           dispatch: () => Ref.update(dispatched, (count) => count + 1).pipe(Effect.as({} as never)),
         }),
-        ServerSettings.layerTest({ loadGuard: { helpersHere: scenario.here } }),
+        ServerSettings.layerTest({
+          loadGuard: {
+            helpersHere: scenario.here,
+            ...("prefer" in scenario
+              ? {
+                  machinePreferences: {
+                    enabled: true,
+                    localEnvironmentId: "desk",
+                    weights: { [dell]: 100 },
+                  },
+                }
+              : {}),
+          },
+        }),
         Layer.succeed(LoadGuard, {
           ...LoadGuard.defaultValue(),
           runningHelpers: Effect.succeed("busy" in scenario ? 1 : 0),
@@ -3573,7 +3592,7 @@ describe("OrchestratorMcpService provider resolution", () => {
                       environmentId: dell,
                       label: "Dell",
                       helpersHere: "always",
-                      runningHelpers: "busy" in scenario ? 0 : 1,
+                      runningHelpers: "busy" in scenario || "prefer" in scenario ? 0 : 1,
                       maxHelpers: 4,
                       load: "calm",
                       providers: [

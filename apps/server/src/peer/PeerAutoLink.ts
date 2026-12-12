@@ -23,6 +23,7 @@ import * as HttpClient from "effect/http/HttpClient";
 import type * as SqlClient from "effect/sql/SqlClient";
 
 import type * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import { autoLinkMayIntroduce, autoLinkMayReceive, autoLinkPairAllowed } from "./PeerTopology.ts";
 
 const AutoLinkApi = HttpApi.make(EnvironmentHttpApi.identifier)
   .add(EnvironmentHttpApi.groups.peerLink)
@@ -57,6 +58,8 @@ interface LinkAccess {
   readonly enabled: Effect.Effect<boolean>;
   readonly autoLinkEnabled: Effect.Effect<boolean>;
   readonly autoLinkRemoved: (environmentId: EnvironmentId) => Effect.Effect<boolean, PeerLinkError>;
+  /** This machine's enrolled home machines; empty keeps the legacy mesh. */
+  readonly homeEnvironments: Effect.Effect<ReadonlyArray<EnvironmentId>>;
   readonly storedLinks: Effect.Effect<ReadonlyArray<PeerLink>, PeerLinkError>;
   readonly get: (
     environmentId: EnvironmentId,
@@ -366,6 +369,9 @@ export const makePeerAutoLink = (deps: {
     yield* Effect.gen(function* () {
       if (!(yield* links.enabled) || !(yield* links.autoLinkEnabled)) return;
       const self = yield* deps.environment.getDescriptor;
+      const homeEnvironments = yield* links.homeEnvironments;
+      // A worker starts no introductions; a home pairs only enrolled machines.
+      if (!autoLinkMayIntroduce(self.environmentId, homeEnvironments)) return;
       const now = yield* DateTime.now;
       const stored = yield* links.storedLinks;
       const next = stored.find(
@@ -386,7 +392,13 @@ export const makePeerAutoLink = (deps: {
         if (
           member.environmentId === newEnvironmentId ||
           member.environmentId === self.environmentId ||
-          !eligible(member, now)
+          !eligible(member, now) ||
+          !autoLinkPairAllowed(
+            self.environmentId,
+            homeEnvironments,
+            member.environmentId,
+            next.environmentId,
+          )
         ) {
           continue;
         }
@@ -433,6 +445,7 @@ export const makePeerAutoLink = (deps: {
       lastReachedAt: null,
       lastError: null,
     };
+    const homeEnvironments = yield* links.homeEnvironments;
     const byId = new Map(stored.value.map((link) => [link.environmentId, link]));
     for (const row of rows) {
       const member = byId.get(EnvironmentId.make(row.member_environment_id));
@@ -441,7 +454,15 @@ export const makePeerAutoLink = (deps: {
         member === undefined ||
         next === undefined ||
         !eligible(member, now) ||
-        !eligible(next, now)
+        !eligible(next, now) ||
+        // A stale row is re-checked now, not when it was recorded: a machine
+        // since made a worker, or a pair no longer both enrolled, drops out.
+        !autoLinkPairAllowed(
+          self.environmentId,
+          homeEnvironments,
+          member.environmentId,
+          next.environmentId,
+        )
       ) {
         yield* clearOutbox(
           member?.environmentId ?? EnvironmentId.make(row.member_environment_id),
@@ -502,6 +523,18 @@ export const makePeerAutoLink = (deps: {
     if (yield* links.autoLinkRemoved(input.newEnvironmentId)) {
       return { accepts: false, reason: "removed" };
     }
+    // A worker takes no offer; a home takes one only between enrolled machines.
+    const self = yield* deps.environment.getDescriptor;
+    if (
+      !autoLinkMayReceive(
+        self.environmentId,
+        yield* links.homeEnvironments,
+        input.viaEnvironmentId,
+        input.newEnvironmentId,
+      )
+    ) {
+      return { accepts: false, reason: "auto_link_off" };
+    }
     return { accepts: true };
   });
 
@@ -520,6 +553,19 @@ export const makePeerAutoLink = (deps: {
       if (!(yield* links.autoLinkEnabled)) return { status: "skipped", reason: "auto_link_off" };
       if (yield* links.autoLinkRemoved(offer.newEnvironmentId)) {
         return { status: "skipped", reason: "removed" };
+      }
+      // Same rule at receipt as at preflight, so an offer minted before a
+      // demotion, or one a non-enforcing peer sent, still redeems nothing.
+      const self = yield* deps.environment.getDescriptor;
+      if (
+        !autoLinkMayReceive(
+          self.environmentId,
+          yield* links.homeEnvironments,
+          offer.viaEnvironmentId,
+          offer.newEnvironmentId,
+        )
+      ) {
+        return { status: "skipped", reason: "auto_link_off" };
       }
       const existing = yield* links.get(offer.newEnvironmentId);
       if (

@@ -19,6 +19,15 @@ const candidate = (overrides: Partial<ComputeCandidate>): ComputeCandidate => ({
 });
 
 describe("pickComputeEnvironment", () => {
+  it("applies machine preferences inside the eligible load tier", () => {
+    const preferred = candidate({ weight: 100 });
+    const normal = candidate({ weight: 50 });
+    assert.equal(pickComputeEnvironment([normal, preferred]), preferred);
+    assert.isNull(pickComputeEnvironment([candidate({ weight: 0 })]));
+    assert.equal(pickComputeEnvironment([normal, { ...preferred, severePressure: true }]), normal);
+    assert.equal(pickComputeEnvironment([normal, { ...preferred, openTasks: 8 }]), normal);
+  });
+
   it("picks the least loaded eligible machine", () => {
     const busy = candidate({
       environmentId: EnvironmentId.make("environment-busy"),

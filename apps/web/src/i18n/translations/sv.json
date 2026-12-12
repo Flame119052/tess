@@ -16868,6 +16868,7 @@
   "cba32673d613be50": "Av",
   "7cbf6648fc51999c": "Balansera belastningen automatiskt",
   "0437f14dc850d81d": ["Belastningsinställning för ", ["environment"]],
+  "99c9cf02d95f25c6": "Inställningarna gäller nya trådar i delade projekt och agenter som startas här. Maskiner som enbart är länkade kan utföra agentuppgifter. ”Endast manuellt” utesluter en maskin från automatiska val.",
   "a49a651079f9664d": "Nya trådar i delade projekt startar på den dator som har mest ledig CPU och minne, viktat efter varje dators inställning.",
   "a5c510be6394cee8": "All threads",
   "15321a8c1731a4b4": "Only work an agent started",

@@ -1,0 +1,467 @@
+import * as Context from "effect/Context";
+import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Schema from "effect/Schema";
+
+import * as ServerConfig from "../config.ts";
+import * as VcsProcess from "../vcs/VcsProcess.ts";
+
+/**
+ * The provider a box came from. Only the instabox implementation exists
+ * today; the shapes below stay provider-neutral so a second provider adds a
+ * member here and its own layer, not new methods on this interface.
+ */
+const SANDBOX_PROVIDER_INSTABOX = "instabox" as const;
+export type SandboxProviderId = typeof SANDBOX_PROVIDER_INSTABOX;
+
+/**
+ * A coarse box state. Provider state strings outside the known set map to
+ * "unknown" for listing; removal refuses an unknown state (see REPORT.md).
+ */
+export type SandboxBoxState =
+  | "running"
+  | "paused"
+  | "stopped"
+  | "creating"
+  | "deleting"
+  | "error"
+  | "unknown";
+
+/**
+ * The sanitized box identity every operation returns. Only these fields
+ * survive: provider output beyond them (tokens, hosts, metadata, commands)
+ * is dropped at the parse boundary and never reaches callers or errors.
+ */
+export interface SandboxBox {
+  readonly provider: SandboxProviderId;
+  /** The exact instabox account, as the string form of whoami's userId. */
+  readonly accountId: string;
+  /** The provider's immutable box id, fetched from ls/get. Never a name. */
+  readonly boxId: string;
+  readonly name: string;
+  readonly state: SandboxBoxState;
+}
+
+export type SandboxOperation = "list" | "provision" | "remove";
+
+export type SandboxErrorStage =
+  | "invalid-input"
+  | "not-activated"
+  | "account-mismatch"
+  | "process-failed"
+  | "invalid-output"
+  | "not-found"
+  | "ambiguous"
+  | "confirmation-failed"
+  | "state-unknown"
+  | "removal-unconfirmed";
+
+/**
+ * Output-free by design: the message is built only from the bounded
+ * operation, stage and (validated) box id. No CLI stdout/stderr, arguments
+ * beyond the box id, or cause text is retained on the error.
+ */
+export class SandboxProviderError extends Schema.TaggedError<SandboxProviderError>()(
+  "SandboxProviderError",
+  {
+    operation: Schema.Literals(["list", "provision", "remove"]),
+    stage: Schema.Literals([
+      "invalid-input",
+      "not-activated",
+      "account-mismatch",
+      "process-failed",
+      "invalid-output",
+      "not-found",
+      "ambiguous",
+      "confirmation-failed",
+      "state-unknown",
+      "removal-unconfirmed",
+    ]),
+    boxId: Schema.optionalKey(Schema.String),
+  },
+) {
+  override get message(): string {
+    const what =
+      this.operation === "list"
+        ? "Listing sandboxes"
+        : this.operation === "provision"
+          ? "Provisioning a sandbox"
+          : "Removing a sandbox";
+    const box = this.boxId === undefined ? "" : ` (${this.boxId})`;
+    switch (this.stage) {
+      case "invalid-input":
+        return `${what} was refused: the input is outside the accepted bounds.`;
+      case "not-activated":
+        return `${what} failed: the instabox account is not activated.`;
+      case "account-mismatch":
+        return `${what} failed: the signed-in account is not the expected account${box}.`;
+      case "process-failed":
+        return `${what} failed: the instabox CLI did not complete${box}.`;
+      case "invalid-output":
+        return `${what} failed: the instabox CLI returned output that could not be verified${box}.`;
+      case "not-found":
+        return `${what} failed: no sandbox with that id exists on this account${box}.`;
+      case "ambiguous":
+        return `${what} failed: more than one sandbox matches${box}; nothing was changed.`;
+      case "confirmation-failed":
+        return `${what} could not be confirmed against the provider${box}; nothing further was done.`;
+      case "state-unknown":
+        return `${what} was refused: the sandbox state is unknown${box}.`;
+      case "removal-unconfirmed":
+        return `${what} failed: the sandbox is still listed after removal${box}.`;
+    }
+  }
+}
+
+const INSTABOX_COMMAND = "instabox";
+const MAX_BOXES = 256;
+const MAX_OUTPUT_BYTES = 1_000_000;
+const READ_TIMEOUT_MS = 30_000;
+const CREATE_TIMEOUT_MS = 600_000;
+const REMOVE_TIMEOUT_MS = 600_000;
+/** Unique per provision request; the filtered ls is how create is confirmed. */
+const REQUEST_META_KEY = "tess-sandbox-request";
+
+const BOX_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+const REQUEST_ID = /^[A-Za-z0-9][A-Za-z0-9-]{0,63}$/;
+const ACCOUNT_ID = /^[0-9]{1,19}$/;
+// A single argv entry (never a shell string), still kept to a bounded,
+// dash-safe token: no leading '-', path separators or control characters.
+const PROVISION_NAME = /^[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}$/;
+
+const decodeJson = Schema.decodeEffect(Schema.fromJsonString(Schema.Unknown));
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+const hasControlCharacter = (text: string): boolean =>
+  [...text].some((character) => {
+    const code = character.codePointAt(0) ?? 0;
+    return code < 32 || code === 127;
+  });
+
+const normalizeBoxId = (value: unknown): string | null => {
+  if (typeof value === "number") {
+    return Number.isSafeInteger(value) && value >= 0 ? String(value) : null;
+  }
+  return typeof value === "string" && BOX_ID.test(value) ? value : null;
+};
+
+const normalizeAccountId = (value: unknown): string | null => {
+  if (typeof value === "number") {
+    return Number.isSafeInteger(value) && value > 0 ? String(value) : null;
+  }
+  return typeof value === "string" && ACCOUNT_ID.test(value) ? value : null;
+};
+
+const normalizeState = (value: unknown): SandboxBoxState | null => {
+  if (typeof value !== "string" || value.length === 0 || value.length > 32) return null;
+  if (hasControlCharacter(value)) return null;
+  switch (value.trim().toLowerCase()) {
+    case "running":
+    case "run":
+    case "active":
+      return "running";
+    case "paused":
+    case "pause":
+    case "suspended":
+    case "suspend":
+    case "sleeping":
+      return "paused";
+    case "stopped":
+    case "stop":
+    case "halted":
+    case "terminated":
+      return "stopped";
+    case "creating":
+    case "provisioning":
+    case "pending":
+    case "starting":
+      return "creating";
+    case "deleting":
+    case "removing":
+    case "destroying":
+      return "deleting";
+    case "error":
+    case "failed":
+    case "failure":
+      return "error";
+    default:
+      return "unknown";
+  }
+};
+
+/**
+ * One raw ls/get entry to a sanitized box, or null when anything required is
+ * missing or malformed. Callers fail the whole operation on null: a partial
+ * list is never silently shortened, and never grounds a removal.
+ */
+const parseBox = (value: unknown, accountId: string): SandboxBox | null => {
+  if (!isRecord(value)) return null;
+  const boxId = normalizeBoxId(value.id ?? value.sandboxId ?? value.boxId);
+  if (boxId === null) return null;
+  if (typeof value.name !== "string") return null;
+  const name = value.name.trim();
+  if (name.length === 0 || name.length > 128 || hasControlCharacter(name)) return null;
+  const state = normalizeState(value.state);
+  if (state === null) return null;
+  // When the provider names an owner on the box it must be this account.
+  for (const key of ["userId", "ownerId", "accountId", "user_id", "owner_id"]) {
+    if (value[key] !== undefined && normalizeAccountId(value[key]) !== accountId) return null;
+  }
+  return {
+    provider: SANDBOX_PROVIDER_INSTABOX,
+    accountId,
+    boxId,
+    name,
+    state,
+  };
+};
+
+const validProvisionName = (name: string): string | null => {
+  if (typeof name !== "string") return null;
+  const trimmed = name.trim();
+  return trimmed.length >= 1 && trimmed.length <= 64 && PROVISION_NAME.test(trimmed)
+    ? trimmed
+    : null;
+};
+
+/**
+ * The provider-neutral sandbox surface. Implementations bind every call to
+ * the provider account whoami reports; removal additionally requires the
+ * caller's expected account to match it exactly, and acts only on an
+ * immutable id fetched from the provider — a name is never a selector.
+ */
+export class SandboxProvider extends Context.Service<
+  SandboxProvider,
+  {
+    /** Every box on the signed-in account, sanitized. Fails whole on malformed output. */
+    readonly listBoxes: () => Effect.Effect<ReadonlyArray<SandboxBox>, SandboxProviderError>;
+    /**
+     * Creates one box named `name` with no vault items, confirms it through a
+     * filtered ls on the unique request metadata, and returns it. A retry
+     * with the same requestId adopts the box that request already created.
+     */
+    readonly provisionBox: (input: {
+      readonly name: string;
+      readonly requestId?: string | undefined;
+    }) => Effect.Effect<SandboxBox, SandboxProviderError>;
+    /**
+     * Deletes the box with this immutable id on this exact account. The id is
+     * re-fetched (ls, then get) and both fetches must agree on id, name and a
+     * known state before `rm <fetched-id>` runs; any doubt refuses.
+     */
+    readonly removeBox: (input: {
+      readonly accountId: string;
+      readonly boxId: string;
+    }) => Effect.Effect<SandboxBox, SandboxProviderError>;
+  }
+>()("t3/peer/SandboxProvider") {}
+
+const make = Effect.gen(function* () {
+  const processes = yield* VcsProcess.VcsProcess;
+  const config = yield* ServerConfig.ServerConfig;
+  const random = yield* SecureRandom.SecureRandom;
+
+  const makeError = (
+    operation: SandboxOperation,
+    stage: SandboxErrorStage,
+    boxId?: string,
+  ): SandboxProviderError =>
+    new SandboxProviderError({
+      operation,
+      stage,
+      ...(boxId === undefined ? {} : { boxId }),
+    });
+
+  /**
+   * The only door to the CLI: an argv array via VcsProcess, never a shell
+   * string. No endpoint, credential or insecure flag is passed — the host's
+   * own instabox configuration owns auth and server selection. Process
+   * failures become a stage only; output is never copied into the error.
+   */
+  const runCli = Effect.fn("SandboxProvider.runCli")(function* (
+    operation: SandboxOperation,
+    args: ReadonlyArray<string>,
+    timeoutMs: number,
+    boxId?: string,
+  ) {
+    return yield* processes
+      .run({
+        operation: `SandboxProvider.${operation}`,
+        command: INSTABOX_COMMAND,
+        cwd: config.cwd,
+        args,
+        timeoutMs,
+        maxOutputBytes: MAX_OUTPUT_BYTES,
+      })
+      .pipe(Effect.mapError(() => makeError(operation, "process-failed", boxId)));
+  });
+
+  const decodeOutput = Effect.fn("SandboxProvider.decodeOutput")(function* (
+    operation: SandboxOperation,
+    stdout: string,
+    truncated: boolean,
+    boxId?: string,
+  ) {
+    if (truncated) return yield* makeError(operation, "invalid-output", boxId);
+    return yield* decodeJson(stdout).pipe(
+      Effect.mapError(() => makeError(operation, "invalid-output", boxId)),
+    );
+  });
+
+  /** The exact signed-in account; every operation starts here. */
+  const accountId = Effect.fn("SandboxProvider.accountId")(function* (operation: SandboxOperation) {
+    const output = yield* runCli(operation, ["whoami", "--json"], READ_TIMEOUT_MS);
+    const decoded = yield* decodeOutput(operation, output.stdout, output.stdoutTruncated);
+    if (!isRecord(decoded)) return yield* makeError(operation, "invalid-output");
+    const account = normalizeAccountId(decoded.userId);
+    if (account === null || typeof decoded.activated !== "boolean") {
+      return yield* makeError(operation, "invalid-output");
+    }
+    if (!decoded.activated) return yield* makeError(operation, "not-activated");
+    return account;
+  });
+
+  const parseList = (decoded: unknown, account: string): ReadonlyArray<SandboxBox> | null => {
+    if (!Array.isArray(decoded) || decoded.length > MAX_BOXES) return null;
+    const boxes: Array<SandboxBox> = [];
+    for (const entry of decoded) {
+      const box = parseBox(entry, account);
+      if (box === null) return null;
+      boxes.push(box);
+    }
+    return boxes;
+  };
+
+  /** A full, strict ls. Any malformed entry fails the whole list. */
+  const listFromProvider = Effect.fn("SandboxProvider.listFromProvider")(function* (
+    operation: SandboxOperation,
+    account: string,
+    extraArgs: ReadonlyArray<string>,
+  ) {
+    const output = yield* runCli(operation, ["ls", "--json", ...extraArgs], READ_TIMEOUT_MS);
+    const decoded = yield* decodeOutput(operation, output.stdout, output.stdoutTruncated);
+    const boxes = parseList(decoded, account);
+    if (boxes === null) return yield* makeError(operation, "invalid-output");
+    return boxes;
+  });
+
+  const getFromProvider = Effect.fn("SandboxProvider.getFromProvider")(function* (
+    account: string,
+    fetchedId: string,
+  ) {
+    const output = yield* runCli(
+      "remove",
+      ["get", fetchedId, "--json"],
+      READ_TIMEOUT_MS,
+      fetchedId,
+    );
+    const decoded = yield* decodeOutput("remove", output.stdout, output.stdoutTruncated, fetchedId);
+    const box = parseBox(decoded, account);
+    if (box === null) return yield* makeError("remove", "invalid-output", fetchedId);
+    return box;
+  });
+
+  const listBoxes: SandboxProvider["Service"]["listBoxes"] = Effect.fn("SandboxProvider.listBoxes")(
+    function* () {
+      const account = yield* accountId("list");
+      const boxes = yield* listFromProvider("list", account, []);
+      if (new Set(boxes.map((box) => box.boxId)).size !== boxes.length) {
+        return yield* makeError("list", "invalid-output");
+      }
+      return boxes;
+    },
+  );
+
+  const provisionBox: SandboxProvider["Service"]["provisionBox"] = Effect.fn(
+    "SandboxProvider.provisionBox",
+  )(function* (input) {
+    const name = validProvisionName(input.name);
+    if (name === null || (input.requestId !== undefined && !REQUEST_ID.test(input.requestId))) {
+      return yield* makeError("provision", "invalid-input");
+    }
+    const account = yield* accountId("provision");
+    const requestId = input.requestId ?? (yield* random.uuidV4());
+    const filterArgs = ["--meta", `${REQUEST_META_KEY}=${requestId}`];
+
+    // A retry with the same request id adopts the box it already created
+    // instead of creating a second one.
+    const existing = yield* listFromProvider("provision", account, filterArgs);
+    if (existing.length > 1) return yield* makeError("provision", "ambiguous");
+    const prior = existing[0];
+    if (prior !== undefined) {
+      if (prior.name !== name) {
+        return yield* makeError("provision", "confirmation-failed", prior.boxId);
+      }
+      return prior;
+    }
+
+    // create has no --json mode and its text output is not an identity:
+    // confirmation is the filtered ls below, never the create output.
+    // --no-vault keeps the box free of vault items from the start.
+    yield* runCli(
+      "provision",
+      ["create", "--name", name, "--meta", `${REQUEST_META_KEY}=${requestId}`, "--no-vault"],
+      CREATE_TIMEOUT_MS,
+    );
+
+    const confirmed = yield* listFromProvider("provision", account, filterArgs);
+    if (confirmed.length !== 1) {
+      return yield* makeError("provision", "confirmation-failed", confirmed[0]?.boxId);
+    }
+    const box = confirmed[0]!;
+    if (box.name !== name) {
+      return yield* makeError("provision", "confirmation-failed", box.boxId);
+    }
+    return box;
+  });
+
+  const removeBox: SandboxProvider["Service"]["removeBox"] = Effect.fn("SandboxProvider.removeBox")(
+    function* (input) {
+      const boxId = normalizeBoxId(input.boxId);
+      if (boxId === null || !ACCOUNT_ID.test(input.accountId)) {
+        return yield* makeError("remove", "invalid-input");
+      }
+      const account = yield* accountId("remove");
+      if (account !== input.accountId) {
+        return yield* makeError("remove", "account-mismatch", boxId);
+      }
+
+      // The deletion selector comes from this fetched list, matched on the
+      // immutable id alone. A name that happens to equal the input matches
+      // nothing here and refuses below; the input is never passed to rm.
+      const boxes = yield* listFromProvider("remove", account, []);
+      const matches = boxes.filter((box) => box.boxId === boxId);
+      if (matches.length === 0) return yield* makeError("remove", "not-found", boxId);
+      if (matches.length > 1) return yield* makeError("remove", "ambiguous", boxId);
+      const listed = matches[0]!;
+      if (listed.state === "unknown") {
+        return yield* makeError("remove", "state-unknown", boxId);
+      }
+
+      const fetched = yield* getFromProvider(account, listed.boxId);
+      if (fetched.boxId !== listed.boxId || fetched.name !== listed.name) {
+        return yield* makeError("remove", "confirmation-failed", boxId);
+      }
+      if (fetched.state === "unknown") {
+        return yield* makeError("remove", "state-unknown", boxId);
+      }
+
+      // No --no-wait: rm blocks until the deletion completes, and only the
+      // fetched immutable id is ever given to it.
+      yield* runCli("remove", ["rm", fetched.boxId], REMOVE_TIMEOUT_MS, fetched.boxId);
+
+      const after = yield* listFromProvider("remove", account, []);
+      if (after.some((box) => box.boxId === fetched.boxId)) {
+        return yield* makeError("remove", "removal-unconfirmed", fetched.boxId);
+      }
+      return fetched;
+    },
+  );
+
+  return SandboxProvider.of({ listBoxes, provisionBox, removeBox });
+});
+
+export const layer = Layer.effect(SandboxProvider, make);

@@ -16942,6 +16942,7 @@
   "cba32673d613be50": "Desactivado",
   "7cbf6648fc51999c": "Equilibrar la carga automáticamente",
   "0437f14dc850d81d": ["Preferencia de carga de ", ["environment"]],
+  "99c9cf02d95f25c6": "Las preferencias se aplican a los hilos nuevos de proyectos compartidos y a los agentes iniciados aquí. Los equipos que solo están vinculados pueden ejecutar tareas de agentes. «Solo manual» excluye al equipo de la selección automática.",
   "a49a651079f9664d": "Los nuevos hilos de los proyectos compartidos empiezan en la máquina con más CPU y memoria libres, ponderado por la preferencia de cada máquina.",
   "a5c510be6394cee8": "All threads",
   "15321a8c1731a4b4": "Only work an agent started",

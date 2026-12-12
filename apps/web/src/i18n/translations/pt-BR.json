@@ -16968,6 +16968,7 @@
   "cba32673d613be50": "Desativado",
   "7cbf6648fc51999c": "Balancear carga automaticamente",
   "0437f14dc850d81d": ["Preferência de carga de ", ["environment"]],
+  "99c9cf02d95f25c6": "As preferências orientam as novas conversas em projetos compartilhados e os agentes iniciados aqui. Máquinas apenas vinculadas podem executar tarefas de agentes. “Somente manual” exclui uma máquina da seleção automática.",
   "a49a651079f9664d": "Novas threads em projetos compartilhados começam na máquina com mais CPU e memória livres, ponderado pela preferência de cada máquina.",
   "a5c510be6394cee8": "All threads",
   "15321a8c1731a4b4": "Only work an agent started",

@@ -1,6 +1,5 @@
 import {
   CommandId,
-  DEFAULT_LOAD_GUARD_SETTINGS,
   ProviderDriverKind,
   ProviderInstanceId,
   type EnvironmentId,
@@ -135,6 +134,7 @@ import {
   type Placement,
   type PlacementMachine,
   placeHelper,
+  machineWeight,
   placementMachine,
   placementNote,
   unreachableMachine,
@@ -1848,6 +1848,11 @@ const make = Effect.gen(function* () {
       })
       .pipe(Effect.mapError(threadManagementFailure));
 
+  const placementSettings = serverSettings.getSettings.pipe(
+    Effect.map((settings) => settings.loadGuard),
+    Effect.mapError(() => failure("orchestration_error", "Unable to read machine preferences.")),
+  );
+
   /** Returns the remote task, a local queue note, or undefined for ordinary local dispatch. */
   const placeElsewhere = Effect.fn("OrchestratorMcpService.placeElsewhere")(function* (
     callerScope: McpInvocationScope,
@@ -1865,18 +1870,17 @@ const make = Effect.gen(function* () {
     ) {
       return undefined;
     }
-    const guard = yield* serverSettings.getSettings.pipe(
-      Effect.map((settings) => settings.loadGuard),
-      Effect.orElseSucceed(() => DEFAULT_LOAD_GUARD_SETTINGS),
-    );
-    if (Result.isSuccess(resolved) && guard.helpersHere === "always") {
+    const guard = yield* placementSettings;
+    const preferences = guard.machinePreferences;
+    const allowHere = guard.helpersHere === "always" && machineWeight(preferences, null) > 0;
+    if (Result.isSuccess(resolved) && allowHere && !preferences?.enabled) {
       // Spare capacity here does not mean this is the least busy eligible machine.
       if ((yield* loadGuard.runningHelpers) === 0 && (yield* loadGuard.state).level === "calm") {
         return undefined;
       }
     }
     if (input.isolation === "worktree") {
-      if (guard.helpersHere === "always") return undefined;
+      if (allowHere) return undefined;
       return yield* failure(
         "provider_unavailable",
         "This machine takes helpers only when a task names it. Name its environment to create a worktree here.",
@@ -1899,6 +1903,7 @@ const make = Effect.gen(function* () {
     const placed = placeHelper({
       named: undefined,
       choices: [{ driverKind, model: selection.model }],
+      preferences,
       machines: [here, ...linked],
     });
     if (placed.type === "refuse") {
@@ -2002,7 +2007,12 @@ const make = Effect.gen(function* () {
         `No machine offers a reviewer from another model family than the author's ${author}. Name target.model to pick one.`,
       );
     }
-    const placed = placeHelper({ named, choices, machines });
+    const placed = placeHelper({
+      named,
+      choices,
+      machines,
+      preferences: (yield* placementSettings).machinePreferences,
+    });
     if (placed.type === "refuse") {
       return yield* failure(
         "provider_unavailable",
@@ -3388,7 +3398,13 @@ const make = Effect.gen(function* () {
         // Automatic placement picks the least-loaded linked machine; an
         // explicit environmentId is taken as named.
         const placed =
-          environmentId === undefined ? yield* remoteDelegation.place(scope, input) : undefined;
+          environmentId === undefined
+            ? yield* remoteDelegation.place(
+                scope,
+                input,
+                (yield* placementSettings).machinePreferences,
+              )
+            : undefined;
         const chosenEnvironmentId = environmentId ?? placed!.environmentId;
         if (input.role === "review") {
           const { parent } = yield* loadThreadCaller(callerScope, "delegate_task");

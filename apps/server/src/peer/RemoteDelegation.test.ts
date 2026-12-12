@@ -2438,3 +2438,66 @@ it.effect("automatic placement respects a machine that accepts only named tasks"
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
+
+it.effect("cloud run metadata round-trips and rejects anything else", () =>
+  Effect.sync(() => {
+    const commit = "a".repeat(40);
+    const requestId = "b".repeat(32);
+    const computeId = RemoteDelegation.cloudComputeId(42, commit, "tests", requestId);
+    expect(RemoteDelegation.parseCloudComputeId(computeId)).toEqual({
+      runId: 42,
+      commit,
+      profile: "tests",
+      requestId,
+    });
+    // Tasks recorded before the metadata grew still parse by run id alone.
+    expect(RemoteDelegation.parseCloudComputeId("cloud:42")).toEqual({ runId: 42 });
+    expect(RemoteDelegation.parseCloudComputeId(undefined)).toBeNull();
+    expect(RemoteDelegation.parseCloudComputeId("cloud:0")).toBeNull();
+    expect(RemoteDelegation.parseCloudComputeId("cloud:-1")).toBeNull();
+    expect(RemoteDelegation.parseCloudComputeId("cloud:1.5")).toBeNull();
+    expect(
+      RemoteDelegation.parseCloudComputeId(`cloud:42:not-a-sha:tests:${requestId}`),
+    ).toBeNull();
+    expect(
+      RemoteDelegation.parseCloudComputeId(`cloud:42:${commit}:deploy:${requestId}`),
+    ).toBeNull();
+    // A prompt, a key, or any free text is never valid cloud metadata.
+    expect(RemoteDelegation.parseCloudComputeId("cloud:run the tests please")).toBeNull();
+    expect(RemoteDelegation.parseCloudComputeId(`cloud:42:${commit}:tests`)).toBeNull();
+  }),
+);
+
+it.effect("the cloud request id is a short deterministic hash fragment", () =>
+  Effect.sync(() => {
+    const digest = "c".repeat(64);
+    const requestId = RemoteDelegation.cloudRequestIdFromDigest(digest);
+    expect(requestId).toBe("c".repeat(32));
+    expect(requestId).toMatch(/^[0-9a-f]{32}$/);
+    // Same logical request, same id; a different digest, a different id.
+    expect(RemoteDelegation.cloudRequestIdFromDigest(digest)).toBe(requestId);
+    expect(RemoteDelegation.cloudRequestIdFromDigest("d".repeat(64))).not.toBe(requestId);
+    expect(RemoteDelegation.cloudRequestIdFromDigest("not hex")).toBeNull();
+    expect(RemoteDelegation.cloudRequestIdFromDigest("c".repeat(63))).toBeNull();
+  }),
+);
+
+it.effect("a recorded cloud ref is reused only for the same commit and profile", () =>
+  Effect.sync(() => {
+    const commit = "a".repeat(40);
+    const ref = RemoteDelegation.parseCloudComputeId(
+      RemoteDelegation.cloudComputeId(42, commit, "tests", "b".repeat(32)),
+    );
+    expect(RemoteDelegation.cloudRefMatchesInputs(ref, commit, "tests")).toBe(true);
+    // A stale retry under the same key with different work is refused.
+    expect(RemoteDelegation.cloudRefMatchesInputs(ref, "d".repeat(40), "tests")).toBe(false);
+    expect(RemoteDelegation.cloudRefMatchesInputs(ref, commit, "build")).toBe(false);
+    expect(RemoteDelegation.cloudRefMatchesInputs(ref, "d".repeat(40), "build")).toBe(false);
+    // Legacy refs recorded before commit/profile were stored cannot be
+    // checked against the inputs, and a missing ref never matches.
+    expect(RemoteDelegation.cloudRefMatchesInputs({ runId: 42 }, "d".repeat(40), "build")).toBe(
+      true,
+    );
+    expect(RemoteDelegation.cloudRefMatchesInputs(null, commit, "tests")).toBe(false);
+  }),
+);

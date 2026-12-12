@@ -17006,6 +17006,7 @@
   "cba32673d613be50": "Désactivé",
   "7cbf6648fc51999c": "Répartir automatiquement la charge",
   "0437f14dc850d81d": ["Préférence de charge de ", ["environment"]],
+  "99c9cf02d95f25c6": "Les préférences guident les nouveaux fils des projets partagés et les agents lancés ici. Les machines uniquement liées peuvent exécuter des tâches d’agent. « Manuel uniquement » exclut une machine de la sélection automatique.",
   "a49a651079f9664d": "Les nouveaux fils des projets partagés démarrent sur la machine qui a le plus de CPU et de mémoire libres, pondéré par la préférence de chaque machine.",
   "a5c510be6394cee8": "All threads",
   "15321a8c1731a4b4": "Only work an agent started",

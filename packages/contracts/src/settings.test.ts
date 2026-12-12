@@ -23,6 +23,21 @@ import {
 const decodeClientSettings = Schema.decodeUnknownSync(ClientSettingsSchema);
 const encodeClientSettings = Schema.encodeSync(ClientSettingsSchema);
 const decodeServerSettings = Schema.decodeUnknownSync(ServerSettings);
+it("retains per-machine weights on the coordinator, including explicit zero", () => {
+  const machinePreferences = {
+    enabled: true,
+    localEnvironmentId: "desk",
+    weights: { desk: 0, peer: 100 },
+  };
+  const patch = { loadGuard: { machinePreferences } };
+  expect(decodeServerSettingsPatch(patch)).toEqual(patch);
+  expect(decodeServerSettings(patch).loadGuard.machinePreferences).toEqual(machinePreferences);
+  expect(() =>
+    decodeServerSettings({
+      loadGuard: { machinePreferences: { ...machinePreferences, weights: { peer: -1 } } },
+    }),
+  ).toThrow();
+});
 const encodeProviderInstanceEnvironment = Schema.encodeSync(ProviderInstanceEnvironment);
 const decodeProviderInstanceEnvironment = Schema.decodeSync(ProviderInstanceEnvironment);
 // The environment variable shape builds released before secret references decode.
@@ -380,5 +395,28 @@ describe("server model preferences", () => {
     const input = { favorites: [], providerModelPreferences: {} };
     expect(encodeServerSettings(decodeServerSettings(input))).toMatchObject(input);
     expect(decodeServerSettingsPatch(input)).toEqual(input);
+  });
+});
+
+describe("home environment enrollment", () => {
+  it("defaults to the legacy mesh and reads back a configured fleet", () => {
+    // An unconfigured install enrolls nobody and keeps legacy mesh behavior.
+    expect(decodeServerSettings({}).homeEnvironmentIds).toEqual([]);
+    expect(DEFAULT_SERVER_SETTINGS.homeEnvironmentIds).toEqual([]);
+
+    const fleet = { homeEnvironmentIds: ["environment-laptop", "environment-server"] };
+    expect(decodeServerSettings(fleet).homeEnvironmentIds).toEqual(fleet.homeEnvironmentIds);
+    expect(encodeServerSettings(decodeServerSettings(fleet))).toMatchObject(fleet);
+  });
+
+  it("applies through a sparse patch and rejects duplicate enrollment", () => {
+    const patch = { homeEnvironmentIds: ["environment-laptop", "environment-server"] };
+    expect(decodeServerSettingsPatch(patch)).toEqual(patch);
+    // Unset stays unset: a patch without the key does not enroll anyone.
+    expect(decodeServerSettingsPatch({})).toEqual({});
+
+    const duplicate = { homeEnvironmentIds: ["environment-laptop", "environment-laptop"] };
+    expect(() => decodeServerSettingsPatch(duplicate)).toThrow();
+    expect(() => decodeServerSettings(duplicate)).toThrow();
   });
 });

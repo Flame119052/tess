@@ -1,6 +1,6 @@
 import { NodeHttpServer } from "@effect/platform-node";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
-import { type EnvironmentId, type ExecutionEnvironmentDescriptor } from "@t3tools/contracts";
+import { EnvironmentId, type ExecutionEnvironmentDescriptor } from "@t3tools/contracts";
 import { expect, it } from "@effect/vitest";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -33,9 +33,15 @@ const autoCaps = { linkClientPairing: true, linkPairingForLink: true, peerAutoLi
  * socket. Its auth, settings and database are one set, as a real machine's
  * are, shared by what it serves and by the links it holds.
  */
-const makeMachine = (descriptor: ExecutionEnvironmentDescriptor) =>
+const makeMachine = (
+  descriptor: ExecutionEnvironmentDescriptor,
+  homeEnvironmentIds: ReadonlyArray<EnvironmentId> = [],
+) =>
   Effect.gen(function* () {
-    const settingsLayer = ServerSettings.layerTest({ linkedEnvironmentsEnabled: true });
+    const settingsLayer = ServerSettings.layerTest({
+      linkedEnvironmentsEnabled: true,
+      homeEnvironmentIds,
+    });
     const authLayer = layerEnvironmentAuth(
       "t3-peer-link-machine-",
       Sqlite.layerMemory,
@@ -376,6 +382,228 @@ it.effect("a failed links read leaves owed introductions untouched", () =>
             AND new_environment_id = ${next.descriptor.environmentId}
         `,
       ).toMatchObject([{ attempts: 3, status: "pending" }]);
+    }),
+  ).pipe(Effect.provide(Layer.mergeAll(NodeHttpServer.layerTest, NodeCrypto.layer))),
+);
+
+/** The enrolled home machines of a configured fleet; a fourth machine is its worker. */
+const FLEET = [
+  EnvironmentId.make("environment-laptop"),
+  EnvironmentId.make("environment-member"),
+  EnvironmentId.make("environment-new"),
+];
+
+/**
+ * A hub linked full-access to two enrolled home machines and to a worker, all
+ * with the fleet configured: hub, member and next are home machines, the
+ * worker is the same fleet's worker because it is not in its own list.
+ */
+const makeFleetHub = Effect.gen(function* () {
+  const hub = yield* makeMachine(descriptorOf("environment-laptop", "Laptop", autoCaps), FLEET);
+  const member = yield* makeMachine(descriptorOf("environment-member", "Member", autoCaps), FLEET);
+  const next = yield* makeMachine(descriptorOf("environment-new", "Newbox", autoCaps), FLEET);
+  const worker = yield* makeMachine(descriptorOf("environment-worker", "Worker", autoCaps), FLEET);
+  yield* hub.settings.updateSettings({ autoLinkEnvironmentsEnabled: false });
+  yield* linkTo(hub.links, member.served, "full-access");
+  yield* linkTo(hub.links, next.served, "full-access");
+  yield* linkTo(hub.links, worker.served, "full-access");
+  yield* hub.settings.updateSettings({ autoLinkEnvironmentsEnabled: true });
+  return { hub, member, next, worker };
+});
+
+it.effect("a configured fleet introduces enrolled machines to each other, never a worker", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { hub, member, next, worker } = yield* makeFleetHub;
+      yield* hub.links.introduceAutoLinks(next.descriptor.environmentId);
+
+      // Both directions of the enrolled pair are made.
+      expect(Option.isSome(yield* linked(member, next.descriptor.environmentId))).toBe(true);
+      expect(Option.isSome(yield* linked(next, member.descriptor.environmentId))).toBe(true);
+      // The worker is offered nothing, in either direction.
+      expect(Option.isNone(yield* linked(worker, next.descriptor.environmentId))).toBe(true);
+      expect(Option.isNone(yield* linked(next, worker.descriptor.environmentId))).toBe(true);
+      expect(Option.isNone(yield* linked(worker, member.descriptor.environmentId))).toBe(true);
+
+      // Asking for the worker by name offers it nothing either.
+      yield* hub.links.introduceAutoLinks(worker.descriptor.environmentId);
+      expect(Option.isNone(yield* linked(member, worker.descriptor.environmentId))).toBe(true);
+      expect(Option.isNone(yield* linked(next, worker.descriptor.environmentId))).toBe(true);
+
+      // The owner's manual link to the worker still reaches it...
+      yield* hub.links.resolve(worker.descriptor.environmentId);
+      // ...and unlinking it records the removal exactly as before.
+      yield* hub.links.unlink(worker.descriptor.environmentId);
+      expect(yield* hub.links.autoLinkRemoved(worker.descriptor.environmentId)).toBe(true);
+    }),
+  ).pipe(Effect.provide(Layer.mergeAll(NodeHttpServer.layerTest, NodeCrypto.layer))),
+);
+
+it.effect("a worker takes no offer and starts no introduction", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      // The hub is unconfigured, so it is the legacy mesh and offers to
+      // everyone; only the worker's own settings make it a worker.
+      const hub = yield* makeMachine(descriptorOf("environment-laptop", "Laptop", autoCaps));
+      const worker = yield* makeMachine(
+        descriptorOf("environment-worker", "Worker", autoCaps),
+        FLEET,
+      );
+      const next = yield* makeMachine(descriptorOf("environment-new", "Newbox", autoCaps));
+      yield* hub.settings.updateSettings({ autoLinkEnvironmentsEnabled: false });
+      yield* linkTo(hub.links, worker.served, "full-access");
+      yield* linkTo(hub.links, next.served, "full-access");
+      yield* hub.settings.updateSettings({ autoLinkEnvironmentsEnabled: true });
+      const mintedOnNext = (yield* next.served.auth.listPairingLinks()).length;
+
+      // The offer stops at the worker's preflight: nothing minted, no link,
+      // and the hub records it like any automatic-linking-off refusal.
+      yield* hub.links.introduceAutoLinks(next.descriptor.environmentId);
+      expect(Option.isNone(yield* linked(worker, next.descriptor.environmentId))).toBe(true);
+      expect(Option.isNone(yield* linked(next, worker.descriptor.environmentId))).toBe(true);
+      expect((yield* next.served.auth.listPairingLinks()).length).toBe(mintedOnNext);
+      expect(
+        yield* hub.sql<{ status: string; last_error: string | null }>`
+          SELECT status, last_error FROM peer_auto_link_outbox
+          WHERE member_environment_id = ${worker.descriptor.environmentId}
+            AND new_environment_id = ${next.descriptor.environmentId}
+        `,
+      ).toMatchObject([{ status: "pending" }]);
+
+      // The same refusal at receipt: an offer minted anyway redeems nothing.
+      const caller = {
+        peerLink: true,
+        access: "full-access" as const,
+        peerEnvironmentId: hub.descriptor.environmentId,
+      };
+      expect(
+        yield* worker.links.receiveAutoLinkPreflight(caller, {
+          viaEnvironmentId: hub.descriptor.environmentId,
+          viaLabel: "Laptop",
+          newEnvironmentId: next.descriptor.environmentId,
+          newLabel: "Newbox",
+          access: "full-access",
+        }),
+      ).toEqual({ accepts: false, reason: "auto_link_off" });
+      const pairing = yield* next.served.auth.issuePairingCredential({
+        access: "full-access",
+        purpose: "peer-link",
+      });
+      expect(
+        yield* worker.links.receiveAutoLinkOffer(caller, {
+          viaEnvironmentId: hub.descriptor.environmentId,
+          viaLabel: "Laptop",
+          newEnvironmentId: next.descriptor.environmentId,
+          newLabel: "Newbox",
+          urls: [next.served.url],
+          access: "full-access",
+          pairingCode: pairing.credential,
+        }),
+      ).toEqual({ status: "skipped", reason: "auto_link_off" });
+
+      // And at the commit itself: linking it by hand past the offer still fails.
+      const pairingAgain = yield* next.served.auth.issuePairingCredential({
+        access: "full-access",
+        purpose: "peer-link",
+      });
+      const refused = yield* worker.links
+        .link(
+          {
+            url: next.served.url,
+            pairingCode: pairingAgain.credential,
+            access: "full-access",
+            expectedEnvironmentId: next.descriptor.environmentId,
+          },
+          { autoViaEnvironmentId: hub.descriptor.environmentId, autoViaLabel: "Laptop" },
+        )
+        .pipe(Effect.flip);
+      expect(refused.reason).toBe("pairing_rejected");
+      expect(refused.message).toContain("worker");
+      expect(Option.isNone(yield* linked(worker, next.descriptor.environmentId))).toBe(true);
+
+      // A worker may link machines by hand; it still introduces none of them.
+      const member = yield* makeMachine(descriptorOf("environment-member", "Member", autoCaps));
+      yield* linkTo(worker.links, member.served, "full-access");
+      yield* linkTo(worker.links, next.served, "full-access");
+      yield* worker.links.introduceAutoLinks(next.descriptor.environmentId);
+      expect(Option.isNone(yield* linked(member, next.descriptor.environmentId))).toBe(true);
+      expect(Option.isNone(yield* linked(next, member.descriptor.environmentId))).toBe(true);
+    }),
+  ).pipe(Effect.provide(Layer.mergeAll(NodeHttpServer.layerTest, NodeCrypto.layer))),
+);
+
+it.effect("retry drops a pair no longer allowed and still delivers an enrolled one", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { hub, member, next, worker } = yield* makeFleetHub;
+      // Owed pairs recorded while everything was eligible: one now crosses the
+      // fleet boundary, one does not.
+      const past = DateTime.formatIso(DateTime.subtract(yield* DateTime.now, { minutes: 5 }));
+      const seedRow = (memberId: EnvironmentId, newId: EnvironmentId) => hub.sql`
+        INSERT INTO peer_auto_link_outbox (
+          member_environment_id, new_environment_id, attempts, last_error, updated_at,
+          status, next_attempt_at
+        ) VALUES (${memberId}, ${newId}, 3, 'seeded', ${past}, 'pending', ${past})
+      `;
+      yield* seedRow(worker.descriptor.environmentId, next.descriptor.environmentId);
+      yield* seedRow(member.descriptor.environmentId, next.descriptor.environmentId);
+      const mintedOnWorker = (yield* worker.served.auth.listPairingLinks()).length;
+
+      yield* hub.links.retryAutoLinkOffers;
+
+      // The enrolled pair linked both ways; the worker pair minted nothing.
+      expect(Option.isSome(yield* linked(member, next.descriptor.environmentId))).toBe(true);
+      expect(Option.isSome(yield* linked(next, member.descriptor.environmentId))).toBe(true);
+      expect(Option.isNone(yield* linked(worker, next.descriptor.environmentId))).toBe(true);
+      expect(Option.isNone(yield* linked(next, worker.descriptor.environmentId))).toBe(true);
+      expect(yield* hub.sql`SELECT member_environment_id FROM peer_auto_link_outbox`).toEqual([]);
+      // The worker's row was dropped before it was even asked for a code.
+      expect((yield* worker.served.auth.listPairingLinks()).length).toBe(mintedOnWorker);
+    }),
+  ).pipe(Effect.provide(Layer.mergeAll(NodeHttpServer.layerTest, NodeCrypto.layer))),
+);
+
+it.effect("an enrolled machine refuses an automatic link to a machine outside the fleet", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { hub, member, worker } = yield* makeFleetHub;
+      // Preflight says no before anything is minted.
+      expect(
+        yield* member.links.receiveAutoLinkPreflight(
+          {
+            peerLink: true,
+            access: "full-access",
+            peerEnvironmentId: hub.descriptor.environmentId,
+          },
+          {
+            viaEnvironmentId: hub.descriptor.environmentId,
+            viaLabel: "Laptop",
+            newEnvironmentId: worker.descriptor.environmentId,
+            newLabel: "Worker",
+            access: "full-access",
+          },
+        ),
+      ).toEqual({ accepts: false, reason: "auto_link_off" });
+
+      // And the commit refuses it even with a fresh pairing code in hand.
+      const pairing = yield* worker.served.auth.issuePairingCredential({
+        access: "full-access",
+        purpose: "peer-link",
+      });
+      const refused = yield* member.links
+        .link(
+          {
+            url: worker.served.url,
+            pairingCode: pairing.credential,
+            access: "full-access",
+            expectedEnvironmentId: worker.descriptor.environmentId,
+          },
+          { autoViaEnvironmentId: hub.descriptor.environmentId, autoViaLabel: "Laptop" },
+        )
+        .pipe(Effect.flip);
+      expect(refused.reason).toBe("pairing_rejected");
+      expect(refused.message).toContain("not an enrolled home machine");
+      expect(Option.isNone(yield* linked(member, worker.descriptor.environmentId))).toBe(true);
     }),
   ).pipe(Effect.provide(Layer.mergeAll(NodeHttpServer.layerTest, NodeCrypto.layer))),
 );

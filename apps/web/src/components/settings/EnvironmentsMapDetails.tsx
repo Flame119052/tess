@@ -139,6 +139,17 @@ export interface FleetDetailsProps {
   /** The list's own row for a saved environment, or null where the list has none. */
   readonly renderSavedEnvironment: (environment: EnvironmentPresentation) => ReactNode;
   readonly onAddEnvironment: (target: AddEnvironmentPrefill) => void;
+  /**
+   * Whether a machine may be offered as the source of a new link or a link back. Unset offers
+   * every machine that can link; the home map sets it so a worker is never asked to link back.
+   */
+  readonly mayLinkFrom?: ((nodeId: string) => boolean) | undefined;
+  /** Overrides `mayLinkFrom` for a link back alone: `edge.to` would link to `edge.from`. */
+  readonly mayLinkBack?: ((edge: FleetLinkEdge) => boolean) | undefined;
+  /** Replaces the add button on a machine known only through links, such as a direct pairing. */
+  readonly renderTargetAction?:
+    | ((node: Extract<FleetNode, { kind: "target" }>) => ReactNode)
+    | undefined;
 }
 
 const SECTION = "px-3 py-3 sm:px-4";
@@ -146,6 +157,9 @@ const SECTION = "px-3 py-3 sm:px-4";
 /** What is selected on the map, with the controls the list keeps on each row. */
 export function FleetDetails(props: FleetDetailsProps) {
   const { graph, stacks, selection, onSelect } = props;
+  const linkBackOffered = (link: FleetLinkEdge) =>
+    fleetLinkBackOffered(graph, link) &&
+    (props.mayLinkBack?.(link) ?? props.mayLinkFrom?.(link.to) ?? true);
   const gt = useGT();
   const panel = useRef<HTMLDivElement>(null);
   const links = graph.edges.filter(isLinkEdge);
@@ -188,9 +202,7 @@ export function FleetDetails(props: FleetDetailsProps) {
                 sourceLabel={labelOf(link.from)}
                 targetLabel={labelOf(link.to)}
                 onSelect={selectWithin}
-                {...(fleetLinkBackOffered(graph, link)
-                  ? { onLinkBack: () => props.onLinkBack(link) }
-                  : {})}
+                {...(linkBackOffered(link) ? { onLinkBack: () => props.onLinkBack(link) } : {})}
               />
             ))}
           </div>
@@ -203,9 +215,7 @@ export function FleetDetails(props: FleetDetailsProps) {
             sourceLabel={labelOf(edge.from)}
             targetLabel={labelOf(edge.to)}
             onSelect={selectWithin}
-            {...(fleetLinkBackOffered(graph, edge)
-              ? { onLinkBack: () => props.onLinkBack(edge) }
-              : {})}
+            {...(linkBackOffered(edge) ? { onLinkBack: () => props.onLinkBack(edge) } : {})}
           />
         </div>
       ) : stack ? (
@@ -581,14 +591,16 @@ function MemberButton({
 function LinkAnother({
   node,
   onLinkFrom,
+  offered,
 }: {
   readonly node: FleetEnvironmentNode;
   readonly onLinkFrom: (sourceId: string) => void;
+  readonly offered: boolean;
 }) {
   const gt = useGT();
   // The command's own permission, which follows the session as the node's snapshot cannot.
   const canLink = useAtomValue(peerLinkEnvironment.link.permissionAtom(node.environmentId));
-  if (!canLink || node.linking !== "ready") return null;
+  if (!offered || !canLink || node.linking !== "ready") return null;
   return (
     <Button size="xs" onClick={() => onLinkFrom(node.id)}>
       <PlusIcon className="size-3" />
@@ -675,6 +687,8 @@ function NodeDetails({
   onLinkFrom,
   renderSavedEnvironment,
   onAddEnvironment,
+  mayLinkFrom,
+  renderTargetAction,
 }: Omit<FleetDetailsProps, "selection" | "found" | "stacks" | "onToggleStack" | "onSelect"> & {
   readonly node: FleetNode;
   readonly links: ReadonlyArray<FleetLinkEdge>;
@@ -720,20 +734,24 @@ function NodeDetails({
       <div className={SECTION}>
         <div className="flex flex-wrap items-start justify-between gap-2">
           <Heading detail={gt`Known only through a link`}>{node.label}</Heading>
-          <Button
-            size="xs"
-            variant="outline"
-            onClick={() =>
-              onAddEnvironment({
-                environmentId: node.environmentId,
-                label: node.label,
-                host: node.address,
-              })
-            }
-          >
-            <PlusIcon className="size-3" />
-            {gt`Add environment`}
-          </Button>
+          {renderTargetAction ? (
+            renderTargetAction(node)
+          ) : (
+            <Button
+              size="xs"
+              variant="outline"
+              onClick={() =>
+                onAddEnvironment({
+                  environmentId: node.environmentId,
+                  label: node.label,
+                  host: node.address,
+                })
+              }
+            >
+              <PlusIcon className="size-3" />
+              {gt`Add environment`}
+            </Button>
+          )}
         </div>
         {/* A machine known only through its links is its links, so each one is shown in full. */}
         <div className="space-y-4">
@@ -792,7 +810,13 @@ function NodeDetails({
                 )}`
               : null
           }
-          action={<LinkAnother node={node} onLinkFrom={onLinkFrom} />}
+          action={
+            <LinkAnother
+              node={node}
+              onLinkFrom={onLinkFrom}
+              offered={mayLinkFrom?.(node.id) ?? true}
+            />
+          }
           edges={out}
           labelOf={(edge) => labelOf(edge.to)}
           onSelect={onSelect}

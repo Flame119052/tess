@@ -260,7 +260,7 @@ import {
   shouldShowInstanceBadge,
 } from "../providerInstances";
 import {
-  useClientSettings,
+  useLoadBalancingSettings,
   useClientSettingsHydrated,
   useEnvironmentSettings,
 } from "../hooks/useSettings";
@@ -1536,10 +1536,7 @@ export default function ChatView(props: ChatViewProps) {
   const canChangeEnvironment =
     hasMultipleEnvironments && !envLocked && draftId !== null && !draftThread?.promotedTo;
 
-  const loadBalancingSettings = useClientSettings((settings) => ({
-    loadBalancingEnabled: settings.loadBalancingEnabled,
-    loadBalancingWeights: settings.loadBalancingWeights,
-  }));
+  const loadBalancingSettings = useLoadBalancingSettings();
   const automaticEnvironment = Boolean(
     clientSettingsHydrated &&
     draftId &&

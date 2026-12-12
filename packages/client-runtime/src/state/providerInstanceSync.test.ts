@@ -73,6 +73,10 @@ describe("portableProviderInstance", () => {
   it("adds the provider switched on, so a driver that defaults to off runs there too", () => {
     expect(portableProviderInstance({ driver: opencode })?.enabled).toBe(true);
   });
+
+  it("never copies an instance kept off linked machines, so it cannot be a source", () => {
+    expect(portableProviderInstance({ ...macClaude, syncToLinkedMachines: false })).toBeUndefined();
+  });
 });
 
 // Devin from the ACP registry as the Mac set it up: its id, how the registry ships it, and a
@@ -275,6 +279,128 @@ describe("planProviderInstanceSync", () => {
           }),
         },
         { environmentId: vps, instances: instances({}) },
+      ]),
+    ).toEqual([]);
+  });
+
+  it("does not let a worker seed a configured fleet, but a home still seeds the worker", () => {
+    const workerOnly = [
+      { environmentId: mac, instances: instances({}) },
+      { environmentId: vps, instances: instances({}) },
+      { environmentId: omarchy, instances: instances({ claudeAgent: macClaude }) },
+    ];
+    expect(
+      planProviderInstanceSync(workerOnly, undefined, { homeEnvironmentIds: [mac, vps] }),
+    ).toEqual([]);
+
+    const homeSends = [
+      { environmentId: mac, instances: instances({ claudeAgent: macClaude }) },
+      { environmentId: omarchy, instances: instances({}) },
+    ];
+    expect(planProviderInstanceSync(homeSends, undefined, { homeEnvironmentIds: [mac] })).toEqual([
+      {
+        environmentId: omarchy,
+        instanceId: instance("claudeAgent"),
+        instance: portableProviderInstance(macClaude),
+      },
+    ]);
+  });
+
+  it("prefers the earliest home's copy when several homes hold the instance", () => {
+    const writes = planProviderInstanceSync(
+      [
+        {
+          environmentId: mac,
+          instances: instances({ claudeAgent: { ...macClaude, displayName: "Mac Claude" } }),
+        },
+        {
+          environmentId: vps,
+          instances: instances({ claudeAgent: { ...macClaude, displayName: "VPS Claude" } }),
+        },
+        { environmentId: omarchy, instances: instances({}) },
+      ],
+      undefined,
+      { homeEnvironmentIds: [vps, mac] },
+    );
+    expect(writes).toEqual([
+      {
+        environmentId: omarchy,
+        instanceId: instance("claudeAgent"),
+        instance: portableProviderInstance({ ...macClaude, displayName: "VPS Claude" }),
+      },
+    ]);
+  });
+
+  it("keeps the legacy mesh when the authoritative roster is empty", () => {
+    expect(
+      planProviderInstanceSync(
+        [
+          { environmentId: omarchy, instances: instances({ claudeAgent: macClaude }) },
+          { environmentId: vps, instances: instances({}) },
+        ],
+        undefined,
+        { homeEnvironmentIds: [] },
+      ),
+    ).toHaveLength(1);
+  });
+
+  it("plans nothing while the primary's roster is unknown", () => {
+    expect(
+      planProviderInstanceSync(
+        [
+          { environmentId: mac, instances: instances({ claudeAgent: macClaude }) },
+          { environmentId: vps, instances: instances({}) },
+        ],
+        undefined,
+        { homeEnvironmentIds: null },
+      ),
+    ).toEqual([]);
+  });
+
+  it("lets another machine send an instance one machine opted out of sending", () => {
+    const writes = planProviderInstanceSync([
+      {
+        environmentId: mac,
+        instances: instances({
+          claudeAgent: { ...macClaude, displayName: "Mac Claude", syncToLinkedMachines: false },
+        }),
+      },
+      {
+        environmentId: vps,
+        instances: instances({ claudeAgent: { ...macClaude, displayName: "VPS Claude" } }),
+      },
+      { environmentId: omarchy, instances: instances({}) },
+    ]);
+
+    expect(writes).toEqual([
+      {
+        environmentId: omarchy,
+        instanceId: instance("claudeAgent"),
+        instance: portableProviderInstance({ ...macClaude, displayName: "VPS Claude" }),
+      },
+    ]);
+  });
+
+  it("leaves an opted-out copy off on the machine that holds it", () => {
+    expect(
+      planProviderInstanceSync([
+        {
+          environmentId: mac,
+          instances: instances({ opencode: { driver: opencode, enabled: true } }),
+        },
+        {
+          environmentId: omarchy,
+          instances: instances({ opencode: { driver: opencode, syncToLinkedMachines: false } }),
+        },
+      ]),
+    ).toEqual([]);
+  });
+
+  it("does not enable a local copy whose driver conflicts with the source identity", () => {
+    expect(
+      planProviderInstanceSync([
+        { environmentId: mac, instances: instances({ shared: { driver: codex, enabled: true } }) },
+        { environmentId: omarchy, instances: instances({ shared: { driver: opencode } }) },
       ]),
     ).toEqual([]);
   });

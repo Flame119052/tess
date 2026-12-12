@@ -1,6 +1,7 @@
 import {
   providerInstanceConfigEnabledFlag,
   resolveProviderInstanceEnabled,
+  resolveProviderInstanceSyncToLinkedMachines,
   type EnvironmentId,
   type ProviderInstanceConfig,
   type ProviderInstanceConfigMap,
@@ -83,7 +84,8 @@ export function supportsSharedSettingsSync(environment: {
 /**
  * An instance's `config` names things that only exist on the machine that wrote it (`binaryPath`,
  * `commandPath`), and its credentials live in that machine's secret store. Both are left behind, so
- * a machine given an instance gets the provider itself and asks for its own sign-in.
+ * a machine given an instance gets the provider itself and asks for its own sign-in. This path only
+ * ever carries that safe discovery metadata, never credentials.
  */
 const isPortableEnvironmentVariable = (
   variable: ProviderInstanceEnvironmentVariable,
@@ -111,6 +113,9 @@ const portableAcpRegistryConfig = (config: unknown): Record<string, string> | un
 export function portableProviderInstance(
   instance: ProviderInstanceConfig,
 ): ProviderInstanceConfig | undefined {
+  // Sending end of the opt-out: an instance its owner kept off linked machines is never a source,
+  // whatever fleet configuration applies.
+  if (!resolveProviderInstanceSyncToLinkedMachines(instance)) return undefined;
   let config: Record<string, string> | undefined;
   if (instance.driver === ACP_REGISTRY_DRIVER) {
     config = portableAcpRegistryConfig(instance.config);
@@ -150,20 +155,51 @@ export interface ProviderInstanceSyncWrite {
   readonly instance: ProviderInstanceConfig;
 }
 
+export interface ProviderInstanceSyncOptions {
+  /** Null blocks writes while the primary loads. An empty list allows legacy discovery. */
+  readonly homeEnvironmentIds?: ReadonlyArray<EnvironmentId> | null;
+}
+
+// The registry agent an ACP instance runs, when its config names one. Two instances with different
+// agents are different identities that happen to share an id, never copies of each other.
+const acpRegistryAgentId = (instance: ProviderInstanceConfig): string | undefined => {
+  if (instance.driver !== ACP_REGISTRY_DRIVER) return undefined;
+  if (
+    instance.config === null ||
+    typeof instance.config !== "object" ||
+    Array.isArray(instance.config)
+  ) {
+    return undefined;
+  }
+  const agentId = (instance.config as { readonly agentId?: unknown }).agentId;
+  return typeof agentId === "string" && agentId.trim() !== "" ? agentId : undefined;
+};
+
 /**
- * A provider switched on anywhere is added where it is missing, and switched on where it is only
- * off by default. Nothing is ever removed or switched off, and a machine that switched one off on
- * purpose keeps it off, so a copy another machine received can never overrule that.
+ * Homes seed missing providers in roster order. Respect opt-outs at both ends,
+ * deliberate local changes and distinct accounts sharing the same instance ID.
  */
 export function planProviderInstanceSync(
   environments: ReadonlyArray<ProviderInstanceSyncEnvironment>,
   writable: ReadonlySet<EnvironmentId> = new Set(
     environments.map(({ environmentId }) => environmentId),
   ),
+  options: ProviderInstanceSyncOptions = {},
 ): ReadonlyArray<ProviderInstanceSyncWrite> {
+  const { homeEnvironmentIds } = options;
+  if (homeEnvironmentIds === null) return [];
+
+  const homes = homeEnvironmentIds === undefined ? [] : [...new Set(homeEnvironmentIds)];
+  const sources =
+    homes.length === 0
+      ? environments
+      : homes.flatMap((homeEnvironmentId) =>
+          environments.filter(({ environmentId }) => environmentId === homeEnvironmentId),
+        );
+
   // Holds the copy each machine would receive; an instance that cannot be copied is never a source.
   const switchedOn = new Map<ProviderInstanceId, ProviderInstanceConfig>();
-  for (const { instances } of environments) {
+  for (const { instances } of sources) {
     for (const [instanceId, instance] of Object.entries(instances) as Array<
       [ProviderInstanceId, ProviderInstanceConfig]
     >) {
@@ -182,6 +218,18 @@ export function planProviderInstanceSync(
         const local = Object.hasOwn(instances, instanceId) ? instances[instanceId] : undefined;
         if (local === undefined) {
           return [{ environmentId, instanceId, instance: source }];
+        }
+        // Receiving end of the opt-out, plus conflicting identities: leave the copy alone.
+        if (!resolveProviderInstanceSyncToLinkedMachines(local)) return [];
+        if (local.driver !== source.driver) return [];
+        const localAgentId = acpRegistryAgentId(local);
+        const sourceAgentId = acpRegistryAgentId(source);
+        if (
+          localAgentId !== undefined &&
+          sourceAgentId !== undefined &&
+          localAgentId !== sourceAgentId
+        ) {
+          return [];
         }
         return resolveProviderInstanceEnabled(local) || switchedOffOnPurpose(local)
           ? []

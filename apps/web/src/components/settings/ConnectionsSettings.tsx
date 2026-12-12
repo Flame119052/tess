@@ -2,8 +2,8 @@ import { errorDisplayMessage, thrownErrorMessage } from "@t3tools/client-runtime
 import { m as resolveMessage } from "~/i18n/messages";
 import { managedCapabilityDenial } from "@t3tools/client-runtime/contract-labels";
 import { SessionPermissions } from "./SessionPermissions";
-import { useSearch } from "@tanstack/react-router";
-import { ChevronRightIcon, EllipsisIcon } from "lucide-react";
+import { useLocation, useSearch } from "@tanstack/react-router";
+import { ChevronRightIcon, EllipsisIcon, HouseIcon } from "lucide-react";
 import { useAtom, useAtomValue } from "@effect/atom-react";
 import { type ReactNode, useState } from "react";
 import { T, useGT, useMessages, Var, plural, part } from "gt-react";
@@ -48,6 +48,9 @@ import { IdentityVerificationSettings } from "./IdentityVerificationSettings";
 import { EnvironmentIconMenu } from "./EnvironmentIconPicker";
 import { FoldedSettingsSection } from "./FoldedSettingsSection";
 import { EnvironmentsMap } from "./EnvironmentsMap";
+import { EnvironmentsHomeMap } from "./EnvironmentsHomeMap";
+import { HomeEnvironmentsDialog, useHomeEnvironmentSetting } from "./EnvironmentsHomeMapSettings";
+import { toggleHomeEnvironment } from "./environmentsHomeMap.logic";
 import { LinkedEnvironmentsSettings } from "./LinkedEnvironmentsSettings";
 import { type AddEnvironmentPrefill, addEnvironmentPrefillAtom } from "~/state/linkedThreadView";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
@@ -371,8 +374,40 @@ function ConnectionsSettingsContent({
   };
   // The map is the page's main view where there is room; the list is its equivalent everywhere.
   const roomForMap = useMediaQuery("md");
-  const [pickedEnvironmentsView, setPickedEnvironmentsView] = useState<"map" | "list" | null>(null);
-  const environmentsView = roomForMap ? (pickedEnvironmentsView ?? "map") : "list";
+  const locationHash = useLocation({ select: (location) => location.hash.replace(/^#/, "") });
+  const linkedEnvironmentsSearch = searchableSetting("linked-environments");
+  const linkedEnvironmentsTargeted = locationHash === linkedEnvironmentsSearch.id;
+  const [linkedEnvironmentsOpened, setLinkedEnvironmentsOpened] = useState(
+    linkedEnvironmentsTargeted,
+  );
+  const [seenLinkedEnvironmentsTargeted, setSeenLinkedEnvironmentsTargeted] = useState(
+    linkedEnvironmentsTargeted,
+  );
+  if (seenLinkedEnvironmentsTargeted !== linkedEnvironmentsTargeted) {
+    setSeenLinkedEnvironmentsTargeted(linkedEnvironmentsTargeted);
+    if (linkedEnvironmentsTargeted) setLinkedEnvironmentsOpened(true);
+  }
+  // Home machines, once chosen, make the home map the page's main view at any width; with none
+  // chosen the page is as it was, and the full map keeps every route and diagnostic.
+  const homeSetting = useHomeEnvironmentSetting();
+  const [homeDialogOpen, setHomeDialogOpen] = useState(false);
+  const hasHomes = homeSetting.ids.length > 0;
+  const homeLinkSources = hasHomes ? new Set(homeSetting.ids) : null;
+  const environmentsViews = [
+    ...(hasHomes ? (["home"] as const) : []),
+    ...(roomForMap ? (["map"] as const) : []),
+    "list" as const,
+  ];
+  const [pickedEnvironmentsView, setPickedEnvironmentsView] = useState<
+    "home" | "map" | "list" | null
+  >(null);
+  const environmentsView =
+    pickedEnvironmentsView !== null && environmentsViews.includes(pickedEnvironmentsView)
+      ? pickedEnvironmentsView
+      : (environmentsViews[0] ?? "list");
+  const showLinkedEnvironmentsSettings =
+    environmentsView === "list" ||
+    ((linkedEnvironmentsTargeted || linkedEnvironmentsOpened) && peerLinkHosts.length > 0);
   const [removingSavedEnvironmentId, setRemovingSavedEnvironmentId] =
     useState<EnvironmentId | null>(null);
   const [isUpdatingDesktopServerExposure, setIsUpdatingDesktopServerExposure] = useState(false);
@@ -1709,6 +1744,20 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
 
   if (showsAccess) return <SettingsPageContainer>{primarySettings}</SettingsPageContainer>;
 
+  // Both maps show the list's own row, with its controls, for a saved environment in focus.
+  const renderMapSavedEnvironment = (environment: EnvironmentPresentation) =>
+    listedEnvironments.some((listed) => listed.environmentId === environment.environmentId) ? (
+      <SavedBackendListRow
+        key={environment.environmentId}
+        environment={environment}
+        initialRoutesOpen
+        removingEnvironmentId={removingSavedEnvironmentId}
+        onSetEnabled={handleSetSavedBackendEnabled}
+        onRemove={handleRemoveSavedBackend}
+        onAddRoute={openAddRoute}
+      />
+    ) : null;
+
   return (
     <SettingsPageContainer>
       {desktopBridge ? (
@@ -1720,18 +1769,33 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
         {...searchableSetting("remote-environments")}
         title={gt`Environments`}
         titleAction={
-          roomForMap ? (
+          environmentsViews.length > 1 ? (
             <ToggleGroup
               aria-label={gt`Show environments as`}
               value={[environmentsView]}
               onValueChange={(next) => {
                 const value = next[0];
-                if (value === "map" || value === "list") setPickedEnvironmentsView(value);
+                if (value === "home" || value === "map" || value === "list") {
+                  setPickedEnvironmentsView(value);
+                }
               }}
             >
-              <Toggle value="map">
-                {gt({ context: "view switch: show machines as a diagram" })`Map`}
-              </Toggle>
+              {hasHomes ? (
+                <Toggle value="home">
+                  {gt({
+                    context: "view switch: home machines in a row with their workers below",
+                  })`Home`}
+                </Toggle>
+              ) : null}
+              {roomForMap ? (
+                <Toggle value="map">
+                  {hasHomes
+                    ? gt({
+                        context: "view switch: every machine, route and link as a diagram",
+                      })`All routes`
+                    : gt({ context: "view switch: show machines as a diagram" })`Map`}
+                </Toggle>
+              ) : null}
               <Toggle value="list">
                 {gt({ context: "view switch: show items as a list" })`List`}
               </Toggle>
@@ -1743,6 +1807,10 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
             {savedServerUpdateTargets.length > 0 ? (
               <ServerUpdatesAction targets={savedServerUpdateTargets} variant="ghost-muted" />
             ) : null}
+            <Button size="xs" variant="ghost-muted" onClick={() => setHomeDialogOpen(true)}>
+              <HouseIcon aria-hidden />
+              {gt`Home machines`}
+            </Button>
             {/* Actions on several machines at once, such as linking several, go here. */}
             <AddEnvironmentDialog
               key={addPrefill?.environmentId ?? "any"}
@@ -1757,26 +1825,40 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
           </div>
         }
       >
-        {environmentsView === "map" ? (
-          <EnvironmentsMap
-            footerId={searchableSetting("linked-environments").id}
+        {environmentsView === "home" ? (
+          <EnvironmentsHomeMap
+            homeEnvironmentIds={homeSetting.ids}
+            footerId={showLinkedEnvironmentsSettings ? undefined : linkedEnvironmentsSearch.id}
             onAddEnvironment={openAddEnvironment}
-            renderSavedEnvironment={(environment) =>
-              listedEnvironments.some(
-                (listed) => listed.environmentId === environment.environmentId,
-              ) ? (
-                <SavedBackendListRow
-                  key={environment.environmentId}
-                  environment={environment}
-                  initialRoutesOpen
-                  removingEnvironmentId={removingSavedEnvironmentId}
-                  onSetEnabled={handleSetSavedBackendEnabled}
-                  onRemove={handleRemoveSavedBackend}
-                  onAddRoute={openAddRoute}
-                />
-              ) : null
+            renderSavedEnvironment={renderMapSavedEnvironment}
+            onSetHome={
+              homeSetting.available
+                ? (environmentId, home) =>
+                    homeSetting.save(toggleHomeEnvironment(homeSetting.ids, environmentId, home))
+                : null
             }
           />
+        ) : environmentsView === "map" ? (
+          <>
+            {!hasHomes ? (
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/60 px-3 py-2 text-xs text-muted-foreground sm:px-4">
+                <T>
+                  Choose the machines you work from to see them in one row, linked to each other,
+                  with your workers below.
+                </T>
+                <Button size="xs" variant="outline" onClick={() => setHomeDialogOpen(true)}>
+                  <HouseIcon aria-hidden />
+                  <T>Choose home machines…</T>
+                </Button>
+              </div>
+            ) : null}
+            <EnvironmentsMap
+              footerId={showLinkedEnvironmentsSettings ? undefined : linkedEnvironmentsSearch.id}
+              onAddEnvironment={openAddEnvironment}
+              linkSources={homeLinkSources}
+              renderSavedEnvironment={renderMapSavedEnvironment}
+            />
+          </>
         ) : (
           <>
             {listedEnvironments.map((environment) => (
@@ -1792,7 +1874,7 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
           </>
         )}
       </SettingsSection>
-      {environmentsView === "list"
+      {showLinkedEnvironmentsSettings
         ? peerLinkHosts.map((environment, index) => (
             <LinkedEnvironmentsSettings
               key={environment.environmentId}
@@ -1804,6 +1886,11 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
         : null}
       <LoadBalancingSettings environments={loadBalancingEnvironments} />
       <PullRequestRoutingSettings environments={loadBalancingEnvironments} />
+      <HomeEnvironmentsDialog
+        open={homeDialogOpen}
+        onOpenChange={setHomeDialogOpen}
+        setting={homeSetting}
+      />
     </SettingsPageContainer>
   );
 }

@@ -11,6 +11,7 @@ export interface ComputeCandidate {
   readonly diskFreeGb: number | null;
   readonly severePressure: boolean;
   readonly openTasks: number;
+  readonly weight?: number;
   /** A provider there can run this task's driver/model. */
   readonly hasProvider: boolean;
   /** The protected host machine, which gets the least work. */
@@ -30,12 +31,14 @@ const score = (candidate: ComputeCandidate): number => {
       : 0.5;
   const diskPressure = candidate.diskFreeGb === null ? 0 : candidate.diskFreeGb < 10 ? 0.5 : 0;
   return (
-    cpu +
-    (1 - memoryRatio) +
-    diskPressure +
-    candidate.openTasks * 0.75 +
-    (candidate.queuedCount ?? 0) * 2 +
-    (candidate.protectedHost ? 5 : 0)
+    (1 +
+      cpu +
+      (1 - memoryRatio) +
+      diskPressure +
+      candidate.openTasks * 0.75 +
+      (candidate.queuedCount ?? 0) * 2 +
+      (candidate.protectedHost ? 5 : 0)) /
+    (candidate.weight ?? 50)
   );
 };
 
@@ -50,6 +53,7 @@ export const pickComputeEnvironment = (
   const eligible = candidates.filter(
     (candidate) =>
       candidate.reachable &&
+      (candidate.weight ?? 50) > 0 &&
       candidate.readOnly !== true &&
       candidate.hasProvider &&
       !candidate.severePressure &&

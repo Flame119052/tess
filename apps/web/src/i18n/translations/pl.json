@@ -18346,6 +18346,7 @@
   "cba32673d613be50": "Wyłączone",
   "7cbf6648fc51999c": "Automatycznie balansuj obciążenie",
   "0437f14dc850d81d": ["Preferencje obciążenia: ", ["environment"]],
+  "99c9cf02d95f25c6": "Preferencje dotyczą nowych wątków we wspólnych projektach i agentów uruchamianych tutaj. Maszyny połączone tylko przez link mogą wykonywać zadania agentów. Opcja „Tylko ręcznie” wyklucza maszynę z automatycznego wyboru.",
   "a49a651079f9664d": "Nowe wątki we współdzielonych projektach uruchamiają się na komputerze z największą ilością wolnego CPU i pamięci, ważonym zgodnie z preferencjami każdego komputera.",
   "a5c510be6394cee8": "All threads",
   "15321a8c1731a4b4": "Only work an agent started",

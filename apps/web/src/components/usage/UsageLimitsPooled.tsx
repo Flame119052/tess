@@ -695,13 +695,11 @@ function PoolSection({ pool, now }: { readonly pool: LimitPool; readonly now: nu
 export function UsageLimitsPooled({
   presentations,
   now,
-  loginSyncDisabledEnvironmentIds,
   onRequestSync,
   queuedByEnvironment,
 }: {
   readonly presentations: Parameters<typeof collectLimitAccounts>[0];
   readonly now: number;
-  readonly loginSyncDisabledEnvironmentIds?: ReadonlySet<string> | undefined;
   readonly onRequestSync?: ((entry: LimitNoticeEntry) => void) | undefined;
   /** Runs the load guard is holding, per machine. Only machines holding runs appear. */
   readonly queuedByEnvironment?:
@@ -805,11 +803,7 @@ export function UsageLimitsPooled({
         </section>
       ))}
       <QueuedLines queuedByEnvironment={queuedByEnvironment} />
-      <LimitNotices
-        entries={noticeEntries}
-        loginSyncDisabledEnvironmentIds={loginSyncDisabledEnvironmentIds}
-        onRequestSync={onRequestSync}
-      />
+      <LimitNotices entries={noticeEntries} onRequestSync={onRequestSync} />
     </div>
   );
 }
@@ -837,11 +831,9 @@ function QueuedLines({
 
 function LimitNotices({
   entries,
-  loginSyncDisabledEnvironmentIds,
   onRequestSync,
 }: {
   readonly entries: readonly LimitNoticeEntry[];
-  readonly loginSyncDisabledEnvironmentIds?: ReadonlySet<string> | undefined;
   readonly onRequestSync?: ((entry: LimitNoticeEntry) => void) | undefined;
 }) {
   const gt = useGT();
@@ -879,7 +871,9 @@ function LimitNotices({
             to="/settings/providers"
             search={{
               environmentId: EnvironmentId.make(entry.environmentId),
-              instanceId: entry.instanceId ? ProviderInstanceId.make(entry.instanceId) : undefined,
+              ...(entry.instanceId === undefined
+                ? {}
+                : { instanceId: ProviderInstanceId.make(entry.instanceId) }),
             }}
           />
         }
@@ -888,22 +882,6 @@ function LimitNotices({
       </Button>
     );
     if (entry.kind !== "signedOut" || !entry.syncCovered) return providerSettings;
-    const disabled = loginSyncDisabledEnvironmentIds?.has(entry.environmentId) ?? false;
-    if (disabled) {
-      return (
-        <>
-          <Button
-            type="button"
-            size="xs"
-            variant="outline"
-            render={<Link to="/settings/connections" />}
-          >
-            {gt`Linked machines`}
-          </Button>
-          {providerSettings}
-        </>
-      );
-    }
     return (
       <>
         <Button
@@ -914,6 +892,14 @@ function LimitNotices({
           onClick={() => onRequestSync?.(entry)}
         >
           {gt`Sync sign-in`}
+        </Button>
+        <Button
+          type="button"
+          size="xs"
+          variant="outline"
+          render={<Link to="/settings/connections" hash="linked-environments" />}
+        >
+          {gt`Linked machines`}
         </Button>
         {providerSettings}
       </>

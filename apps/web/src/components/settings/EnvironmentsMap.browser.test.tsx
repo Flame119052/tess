@@ -7,10 +7,13 @@ import { page } from "vite-plus/test/browser";
 
 import "~/index.css";
 import { render } from "../../../test/render";
+import { useState } from "react";
+import { FleetCanvas } from "./EnvironmentsMap";
 import { FleetDetails } from "./EnvironmentsMapDetails";
 import {
   buildFleetGraph,
   type FleetEnvironmentInput,
+  type FleetFocus,
   fleetEnvironmentNodeId,
   fleetStacks,
 } from "./environmentsMap.logic";
@@ -116,4 +119,80 @@ describe("EnvironmentsMap", () => {
       host: "https://vm.example.ts.net",
     });
   });
+});
+
+it("fits the linked-only worker and shows alternate routes on demand", async () => {
+  await page.viewport(870, 580);
+  const hosts = ["VPS", "Laptop", "Cloud", "Desktop"];
+  const graph = buildFleetGraph({
+    clientLabel: "This device",
+    now: linkedAt,
+    environments: hosts.map((label, index) => ({
+      ...hub,
+      environmentId: EnvironmentId.make(label),
+      label,
+      machine: index === 1 ? "laptop" : index === 3 ? "desktop" : "cloud",
+      phase: index === 2 ? "error" : "connected",
+      routes:
+        index === 1
+          ? [
+              { id: "local", kind: "loopback" },
+              { id: "alt", kind: "tailnet" },
+              { id: "ssh", kind: "ssh" },
+            ]
+          : [{ id: "main", kind: index === 3 ? "loopback" : "tailnet" }],
+      refusedRouteIds: index === 1 ? ["local", "alt"] : [],
+      activeRouteId: index === 1 ? "ssh" : index === 2 ? null : "main",
+      outgoing: {
+        state: "loaded",
+        links: (index === 2
+          ? []
+          : [...hosts.filter((x) => x !== label), ...(index === 1 ? [] : ["Worker"])]
+        ).map((name) => ({
+          ...hubLinks[0]!,
+          environmentId: EnvironmentId.make(name),
+          label: name,
+          access: "full-access" as const,
+        })),
+      },
+    })),
+  });
+  function Example() {
+    const [selection, onSelect] = useState<FleetFocus | null>(null);
+    return (
+      <div style={{ width: 840, maxWidth: "100%" }}>
+        <FleetCanvas
+          graph={graph}
+          stacks={[]}
+          environments={[]}
+          selection={selection}
+          selected={new Set()}
+          onSelect={onSelect}
+          onTick={vi.fn()}
+          onLink={vi.fn()}
+          onToggleStack={vi.fn()}
+          onClearTicked={vi.fn()}
+          onLinkSeveral={vi.fn()}
+          dropped={null}
+          onLinkOne={vi.fn()}
+          onDismissDropped={vi.fn()}
+          onFind={vi.fn()}
+        />
+      </div>
+    );
+  }
+  await using screen = await render(<Example />);
+  const laptop = page.getByRole("button", { name: /^Laptop,/ });
+  await expect.element(laptop).toBeVisible();
+  const scene = screen.container.querySelector("[data-fleet-scene]")!;
+  const worker = page.getByRole("button", { name: /^Worker,/ });
+  await expect.element(worker).toBeVisible();
+  expect(worker.element().getBoundingClientRect().right).toBeLessThanOrEqual(
+    scene.parentElement!.getBoundingClientRect().right,
+  );
+  expect(scene.querySelectorAll("path[stroke=transparent]")).toHaveLength(2);
+  await laptop.click();
+  await expect
+    .poll(() => scene.querySelectorAll("path[stroke=transparent]").length)
+    .toBeGreaterThan(2);
 });

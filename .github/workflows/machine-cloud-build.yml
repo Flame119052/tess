@@ -5,7 +5,12 @@ name: machine-cloud-build
 # exact commit and a unique request id, and the run is found by that id.
 #
 # The workflow-file sha256 the caller pins does not bind what GitHub executes:
-# GitHub runs the workflow file as it exists on the dispatch ref.
+# GitHub runs the workflow file as it exists on the dispatch ref. The caller
+# always dispatches from the trusted default branch and pins that copy's
+# digest; the pin check below then fails closed unless the workflow file at
+# the checked-out commit is identical. The commit to build arrives as an
+# input and is checked out by exact SHA, so non-default branches need no
+# branch dispatch.
 # The real guards are that dispatching needs repo write access, this file
 # only runs on workflow_dispatch, and the job token is read-only for
 # contents (actions: write exists only so the artifact can upload).
@@ -40,14 +45,20 @@ permissions:
   contents: read
   actions: write
 
+# One group per dispatch, never per commit/profile: a shared group keeps
+# only one pending run, and the next dispatch silently cancels it, stranding
+# that caller. Each caller polls its own run by request_id.
 concurrency:
-  group: machine-cloud-build-${{ inputs.commit }}-${{ inputs.profile }}
+  group: machine-cloud-build-${{ inputs.request_id }}
   cancel-in-progress: false
 
 jobs:
   cloud:
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    # Matches the caller's 30-minute waiter (RemoteDelegation). Keep the two
+    # in step: a job timeout far past the waiter only burns runner time for
+    # a result nobody is waiting to collect.
+    timeout-minutes: 30
     env:
       INPUT_COMMIT: ${{ inputs.commit }}
       INPUT_PROFILE: ${{ inputs.profile }}
@@ -63,13 +74,17 @@ jobs:
             *) echo "unknown profile: $INPUT_PROFILE" >&2; exit 2 ;;
           esac
           test -n "$INPUT_REQUEST_ID"
-          test -n "$INPUT_WORKFLOW_SHA256"
+          echo "$INPUT_REQUEST_ID" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9-]{0,63}$'
+          echo "$INPUT_WORKFLOW_SHA256" | grep -Eq '^[0-9a-f]{64}$'
 
       - name: Check out the exact commit
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           ref: ${{ inputs.commit }}
           fetch-depth: 1
+          # The profile steps run checked-out code; do not leave the job
+          # token in .git/config for them to read. Nothing here pushes.
+          persist-credentials: false
 
       # Before any install: the checkout is the named commit, and this
       # workflow file is the one the caller pinned a digest for.
@@ -112,7 +127,8 @@ jobs:
         run: |
           set -eu
           test -f exit.txt || echo "1" > exit.txt
-          payload_sha="$(sha256sum logs.txt 2>/dev/null | awk '{print $1}' || true)"
+          test -f logs.txt || : > logs.txt
+          payload_sha="$(sha256sum logs.txt | awk '{print $1}')"
           if test "$(cat exit.txt)" = "0"; then conclusion="success"; else conclusion="failure"; fi
           printf '{"conclusion":"%s","payloadSha256":"%s","commit":"%s","profile":"%s"}\n' \
             "$conclusion" "$payload_sha" "$INPUT_COMMIT" "$INPUT_PROFILE" > result.json

@@ -1485,6 +1485,13 @@ const LoadGuardMaxHelpers = Schema.Int.check(
   Schema.isBetween({ minimum: 0, maximum: MAX_LOAD_GUARD_HELPERS }),
 );
 
+// Saved on the coordinator so unattended work follows the same choices after the app closes.
+const MachinePreferences = Schema.Struct({
+  enabled: Schema.Boolean,
+  localEnvironmentId: TrimmedNonEmptyString,
+  weights: LoadBalancingWeights,
+});
+
 const LoadGuardSettingsValue = Schema.Struct({
   enabled: Schema.Boolean,
   /** `agentStarted` holds only work a user did not start himself, such as a subagent or a delegated task. */
@@ -1505,6 +1512,7 @@ const LoadGuardSettingsValue = Schema.Struct({
   diskEnabled: Schema.Boolean,
   diskFreeGiB: LoadGuardThresholdGiB,
   /** `whenAsked` keeps helpers off this machine unless a task names it, as on the machine you work at. */
+  machinePreferences: Schema.optionalKey(MachinePreferences),
   helpersHere: LoadGuardHelpersHere,
   /** Helpers that may run here at once; more wait in the queue. 0 means no limit. */
   maxHelpers: LoadGuardMaxHelpers,
@@ -1527,6 +1535,7 @@ const LoadGuardSettingsInput = Schema.Struct({
   diskEnabled: Schema.optionalKey(Schema.Boolean),
   diskFreeGiB: Schema.optionalKey(LoadGuardThresholdGiB),
   diskFreeSevereGiB: Schema.optionalKey(LoadGuardThresholdGiB),
+  machinePreferences: Schema.optionalKey(MachinePreferences),
   helpersHere: Schema.optionalKey(LoadGuardHelpersHere),
   maxHelpers: Schema.optionalKey(LoadGuardMaxHelpers),
 });
@@ -1578,6 +1587,9 @@ export const LoadGuardSettings = LoadGuardSettingsInput.pipe(
         diskEnabled: raw.diskEnabled ?? DEFAULT_LOAD_GUARD_SETTINGS_VALUE.diskEnabled,
         diskFreeGiB:
           raw.diskFreeGiB ?? raw.diskFreeSevereGiB ?? DEFAULT_LOAD_GUARD_SETTINGS_VALUE.diskFreeGiB,
+        ...(raw.machinePreferences === undefined
+          ? {}
+          : { machinePreferences: raw.machinePreferences }),
         helpersHere: raw.helpersHere ?? DEFAULT_LOAD_GUARD_SETTINGS_VALUE.helpersHere,
         maxHelpers: raw.maxHelpers ?? DEFAULT_LOAD_GUARD_SETTINGS_VALUE.maxHelpers,
       }),
@@ -1931,6 +1943,14 @@ export const ServerSettings = Schema.Struct({
    * Off refuses offers and makes none. A removed machine stays removed either way. */
   autoLinkEnvironmentsEnabled: Schema.Boolean.pipe(
     Schema.withDecodingDefault(Effect.succeed(true)),
+  ),
+  /**
+   * An empty roster keeps existing peer discovery. With a roster, only the named
+   * homes can introduce machines to one another.
+   */
+  homeEnvironmentIds: Schema.Array(EnvironmentId).pipe(
+    Schema.check(Schema.isUnique()),
+    Schema.withDecodingDefault(Effect.succeed([])),
   ),
   /** Beta: durable workflows from the workflows folder of the T3 home. Off runs none of them. */
   workflowsEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
@@ -2354,6 +2374,7 @@ export const ServerSettingsPatch = Schema.Struct({
       diskFreeGiB: Schema.optionalKey(
         Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 4096 })),
       ),
+      machinePreferences: Schema.optionalKey(MachinePreferences),
       helpersHere: Schema.optionalKey(LoadGuardHelpersHere),
       maxHelpers: Schema.optionalKey(LoadGuardMaxHelpers),
     }),
@@ -2461,6 +2482,7 @@ export const ServerSettingsPatch = Schema.Struct({
   guestSharingEnabled: Schema.optionalKey(Schema.Boolean),
   linkedEnvironmentsEnabled: Schema.optionalKey(Schema.Boolean),
   autoLinkEnvironmentsEnabled: Schema.optionalKey(Schema.Boolean),
+  homeEnvironmentIds: Schema.optionalKey(Schema.Array(EnvironmentId).check(Schema.isUnique())),
   workflowsEnabled: Schema.optionalKey(Schema.Boolean),
   workflowSkippedRunsKept: Schema.optionalKey(WorkflowSkippedRunsKept),
   promptSuggestionsEnabled: Schema.optionalKey(Schema.Boolean),

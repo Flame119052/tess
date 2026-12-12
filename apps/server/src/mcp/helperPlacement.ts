@@ -1,6 +1,7 @@
 import type {
   EnvironmentId,
   LoadGuardLevel,
+  LoadGuardSettings,
   OrchestratorMcpCapabilitiesResult,
 } from "@t3tools/contracts";
 
@@ -65,6 +66,16 @@ export const placementMachine = (
   providers: capabilities.providers,
 });
 
+export type PlacementPreferences = LoadGuardSettings["machinePreferences"];
+
+export function machineWeight(
+  preferences: PlacementPreferences,
+  environmentId: EnvironmentId | null,
+) {
+  if (!preferences?.enabled) return 50;
+  return preferences.weights[environmentId ?? preferences.localEnvironmentId] ?? 50;
+}
+
 const LOAD_RANK: Record<LoadGuardLevel, number> = { calm: 0, elevated: 1, severe: 2 };
 
 const hasRoom = (machine: PlacementMachine) =>
@@ -110,19 +121,25 @@ function providerFor(
  * with a free slot and lower load, breaking ties locally.
  */
 export function placeHelper(input: {
+  readonly preferences?: PlacementPreferences;
   readonly named: EnvironmentId | null | undefined;
   readonly choices: ReadonlyArray<PlacementChoice>;
   readonly machines: ReadonlyArray<PlacementMachine>;
 }): Placement {
   const isNamed = (machine: PlacementMachine) =>
     input.named !== undefined && machine.environmentId === input.named;
+  const weight = (machine: PlacementMachine) =>
+    machineWeight(input.preferences, machine.environmentId);
   const eligible = input.machines.filter(
     (machine) =>
       machine.unreachable === undefined &&
-      (input.named === undefined ? machine.helpersHere === "always" : isNamed(machine)),
+      (input.named === undefined
+        ? machine.helpersHere === "always" && weight(machine) > 0
+        : isNamed(machine)),
   );
   const rank = (machine: PlacementMachine) => [
     LOAD_RANK[machine.load],
+    (1 + machine.runningHelpers) / Math.max(1, weight(machine)),
     machine.maxHelpers === null ? 0 : machine.runningHelpers / machine.maxHelpers,
     machine.runningHelpers,
     machine.environmentId === null ? 0 : 1,
@@ -154,7 +171,7 @@ export function placeHelper(input: {
     .filter((machine) => input.named === undefined || isNamed(machine))
     .map((machine) => {
       if (machine.unreachable !== undefined) return `${machine.label}: ${machine.unreachable}`;
-      if (!isNamed(machine) && machine.helpersHere === "whenAsked") {
+      if (!isNamed(machine) && (machine.helpersHere === "whenAsked" || weight(machine) === 0)) {
         return `${machine.label}: takes helpers only when a task names it`;
       }
       const problems = input.choices.map((choice) => {
