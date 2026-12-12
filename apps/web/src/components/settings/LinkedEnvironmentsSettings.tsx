@@ -15,15 +15,21 @@ import {
   AuthAccessWriteScope,
   type AuthMcpClientAccess,
   type EnvironmentId,
+  type PeerLink,
+  type PeerLinkClientPairingResult,
+  type PeerLinkCreateInput,
+  type PeerLinkLinkPairingInput,
   type PeerLinkSummary,
   peerLinkProviderLoginSync,
 } from "@t3tools/contracts";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
+  type AtomCommandResult,
 } from "@t3tools/client-runtime/state/runtime";
 import { peerLinkHealth, type PeerLinkHealth } from "@t3tools/client-runtime/state/peerLinks";
 import * as DateTime from "effect/DateTime";
+import { Atom } from "effect/reactivity";
 import * as Option from "effect/Option";
 import * as Result from "effect/Result";
 import { PlusIcon } from "lucide-react";
@@ -46,6 +52,7 @@ import {
   useEnvironmentScopeDenied,
   usePreparedConnection,
 } from "~/state/session";
+import { environmentPresentations } from "~/state/presentation";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { accessConfig } from "../auth/ConnectAgentSurface";
 import { ConnectionStatusDot } from "../ConnectionStatusDot";
@@ -74,6 +81,7 @@ import {
   homeLinkBackAllowed,
   homeLinkSourceAllowed,
   homeProviderSyncAllowed,
+  type HomeLinkPolicy,
 } from "./environmentsHomeMap.logic";
 import { SettingsRow, SettingsSection } from "./settingsLayout";
 import { useLiveRefresh } from "../../hooks/useLiveRefresh";
@@ -329,26 +337,71 @@ export interface LinkEnvironmentPrefill {
  * The one link flow. When this client is connected to the picked machine and may create pairing
  * links there, it mints the code itself; otherwise it asks for one.
  */
-export function LinkEnvironmentDialog({
-  environmentId,
-  open,
-  onOpenChange,
-  trigger = null,
-  prefill,
-}: {
+export type LinkableMachine = ReturnType<typeof useLinkableMachines>[number];
+export type LinkThroughRoutes = ReturnType<typeof useLinkThroughRoutes>;
+export type LinkBackOffers = ReturnType<typeof useLinkBackOffers>;
+
+/** The dialog's writes, wired by the production wrapper below. */
+export interface LinkEnvironmentActions {
+  readonly link: (value: {
+    readonly environmentId: EnvironmentId;
+    readonly input: PeerLinkCreateInput;
+  }) => Promise<AtomCommandResult<PeerLink, unknown>>;
+  readonly linkOnTarget: (value: {
+    readonly environmentId: EnvironmentId;
+    readonly input: PeerLinkCreateInput;
+  }) => Promise<AtomCommandResult<PeerLink, unknown>>;
+  readonly pairThrough: (value: {
+    readonly environmentId: EnvironmentId;
+    readonly input: PeerLinkLinkPairingInput;
+  }) => Promise<AtomCommandResult<PeerLinkClientPairingResult, unknown>>;
+}
+
+const NO_VIA_LABEL_ATOM = Atom.make<string | null>(null).pipe(
+  Atom.withLabel("link-dialog:via-label:none"),
+);
+
+const viaLabelAtomFamily = Atom.family((environmentId: EnvironmentId) =>
+  Atom.make(
+    (get) =>
+      get(environmentPresentations.presentationAtom(environmentId))?.entry.target.label ?? null,
+  ).pipe(Atom.withLabel(`link-dialog:via-label:${environmentId}`)),
+);
+
+export interface LinkEnvironmentDialogViewProps {
   readonly environmentId: EnvironmentId;
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
   readonly trigger?: ReactNode;
   readonly prefill?: LinkEnvironmentPrefill;
-}) {
+  readonly source: { readonly label: string } | null;
+  readonly saved: ReadonlyArray<LinkableMachine>;
+  readonly routes: LinkThroughRoutes;
+  readonly linkBack: LinkBackOffers;
+  readonly policy: HomeLinkPolicy;
+  readonly viaLabelAtom: (viaEnvironmentId: EnvironmentId | null) => Atom.Atom<string | null>;
+  readonly pairLinkPermissionAtom: typeof peerLinkEnvironment.pairLink.permissionAtom;
+  readonly actions: LinkEnvironmentActions;
+}
+
+export function LinkEnvironmentDialogView({
+  environmentId,
+  open,
+  onOpenChange,
+  trigger = null,
+  prefill,
+  source,
+  saved,
+  routes,
+  linkBack,
+  policy,
+  viaLabelAtom,
+  pairLinkPermissionAtom,
+  actions,
+}: LinkEnvironmentDialogViewProps) {
   const gt = useGT();
   const m = useMessages();
   const setOpen = onOpenChange;
-  // Named in the title: from the map, nothing else on screen says which machine is linking.
-  const source = useEnvironment(environmentId);
-  const saved = useLinkableMachines(environmentId, open);
-  const routes = useLinkThroughRoutes(environmentId, open);
   // Machines this app has no entry for are still pickable when one of its environments links
   // to them at full access.
   const machines = [
@@ -380,19 +433,7 @@ export function LinkEnvironmentDialog({
   // Enter then a click can both run before a re-render; this guard is synchronous.
   const inFlight = useRef(false);
   const formId = useId();
-  const link = useAtomCommand(peerLinkEnvironment.link, { label: LINK_COMMAND_LABEL });
-  const linkOnTarget = useAtomCommand(peerLinkEnvironment.link, {
-    label: "link environment back",
-    // The failure cause holds the request, and with it the code; keep it out of the console.
-    reportFailure: false,
-    reportDefect: false,
-  });
-  const pairThrough = useAtomCommand(peerLinkEnvironment.pairLink, {
-    label: "pair link through a linked environment",
-    // The answer is a credential; keep it out of the console.
-    reportFailure: false,
-    reportDefect: false,
-  });
+  const { link, linkOnTarget, pairThrough } = actions;
   // Machines that would not give a code through a link, so the dialog asks for one instead.
   const [throughFailed, setThroughFailed] = useState<ReadonlySet<EnvironmentId>>(new Set());
   const [alsoLinkBack, setAlsoLinkBack] = useState(false);
@@ -434,10 +475,11 @@ export function LinkEnvironmentDialog({
   const throughCandidate = pairingInput.pasted
     ? null
     : (prefilledThrough ?? (targetId === null || canMint ? null : (routes.get(targetId) ?? null)));
-  const via = useEnvironment(throughCandidate?.viaEnvironmentId ?? null);
+  const viaLabel = useAtomValue(viaLabelAtom(throughCandidate?.viaEnvironmentId ?? null));
+  const via = viaLabel === null ? null : { label: viaLabel };
   // The environment holding the link refuses a level this client's session there does not hold.
   const mayPairThrough = useAtomValue(
-    peerLinkEnvironment.pairLink.permissionAtom(
+    pairLinkPermissionAtom(
       throughCandidate?.viaEnvironmentId ?? null,
       throughCandidate === null
         ? undefined
@@ -455,8 +497,6 @@ export function LinkEnvironmentDialog({
     through === null && (pairing.kind === "checking" || pairing.kind === "unavailable")
       ? pairing
       : null;
-  const linkBack = useLinkBackOffers(environmentId, targetId === null ? [] : [targetId], open);
-  const policy = useHomeLinkPolicy();
   // Home mode: a link starts only at a chosen home, and the link back only when the target is one.
   const startsLinks = homeLinkSourceAllowed(policy, environmentId);
   const backOffer = homeLinkBackAllowed(policy, environmentId, targetId)
@@ -792,6 +832,58 @@ export function LinkEnvironmentDialog({
         </DialogFooter>
       </DialogPopup>
     </Dialog>
+  );
+}
+
+/**
+ * The production dialog: wires the real roster, routes, home policy, commands and permissions
+ * into the view. Its props are the only ones callers get — no override of enforcement.
+ */
+export function LinkEnvironmentDialog(props: {
+  readonly environmentId: EnvironmentId;
+  readonly open: boolean;
+  readonly onOpenChange: (open: boolean) => void;
+  readonly trigger?: ReactNode;
+  readonly prefill?: LinkEnvironmentPrefill;
+}) {
+  const { environmentId, open } = props;
+  const source = useEnvironment(environmentId);
+  const saved = useLinkableMachines(environmentId, open);
+  const routes = useLinkThroughRoutes(environmentId, open);
+  const policy = useHomeLinkPolicy();
+  // Offers are read for every machine the picker can name, so the view's pick needs no new read.
+  const linkBack = useLinkBackOffers(
+    environmentId,
+    [...saved.map((machine) => machine.environmentId), ...routes.keys()],
+    open,
+  );
+  const link = useAtomCommand(peerLinkEnvironment.link, { label: LINK_COMMAND_LABEL });
+  const linkOnTarget = useAtomCommand(peerLinkEnvironment.link, {
+    label: "link environment back",
+    // The failure cause holds the request, and with it the code; keep it out of the console.
+    reportFailure: false,
+    reportDefect: false,
+  });
+  const pairThrough = useAtomCommand(peerLinkEnvironment.pairLink, {
+    label: "pair link through a linked environment",
+    // The answer is a credential; keep it out of the console.
+    reportFailure: false,
+    reportDefect: false,
+  });
+  return (
+    <LinkEnvironmentDialogView
+      {...props}
+      source={source}
+      saved={saved}
+      routes={routes}
+      linkBack={linkBack}
+      policy={policy}
+      viaLabelAtom={(viaEnvironmentId) =>
+        viaEnvironmentId === null ? NO_VIA_LABEL_ATOM : viaLabelAtomFamily(viaEnvironmentId)
+      }
+      pairLinkPermissionAtom={peerLinkEnvironment.pairLink.permissionAtom}
+      actions={{ link, linkOnTarget, pairThrough }}
+    />
   );
 }
 

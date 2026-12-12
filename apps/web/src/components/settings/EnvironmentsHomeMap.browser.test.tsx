@@ -9,8 +9,6 @@ import { HomeMapCanvas } from "./EnvironmentsHomeMap";
 import { buildFleetGraph, type FleetEnvironmentInput } from "./environmentsMap.logic";
 import { buildHomeMap } from "./environmentsHomeMap.logic";
 
-vi.mock("../chat/GlobalVoiceInputIndicator", () => ({ GlobalVoiceInputIndicator: () => null }));
-
 const now = DateTime.makeUnsafe("2026-12-12T12:00:00.000Z");
 const link = (target: string, access: PeerLinkSummary["access"]): PeerLinkSummary => ({
   environmentId: EnvironmentId.make(target),
