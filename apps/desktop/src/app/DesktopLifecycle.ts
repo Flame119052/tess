@@ -1,3 +1,5 @@
+import { msg } from "gt-i18n";
+import { m } from "../i18n/messages.ts";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
@@ -25,7 +27,9 @@ import * as DesktopState from "./DesktopState.ts";
 import * as DesktopWindow from "../window/DesktopWindow.ts";
 import * as DesktopBackendPool from "../backend/DesktopBackendPool.ts";
 import * as DesktopLocalEnvironmentAuth from "../backend/DesktopLocalEnvironmentAuth.ts";
+import * as DesktopQuitIntent from "./DesktopQuitIntent.ts";
 import * as ElectronDialog from "../electron/ElectronDialog.ts";
+import * as ElectronPowerMonitor from "../electron/ElectronPowerMonitor.ts";
 
 export class DesktopLifecycleRelaunchError extends Schema.TaggedError<DesktopLifecycleRelaunchError>()(
   "DesktopLifecycleRelaunchError",
@@ -109,8 +113,27 @@ const requestDesktopShutdownAndWait = Effect.fn("desktop.lifecycle.requestShutdo
 );
 
 interface QuitState {
-  phase: "running" | "waiting" | "allowed";
+  // "choosing": user choice pending (no dialog/shutdown/exit yet). "waiting":
+  // confirmed quit in progress, so stalled-shutdown recovery applies.
+  phase: "running" | "choosing" | "waiting" | "allowed";
   waitingSinceNanos: bigint;
+  activeIntentKind: DesktopQuitIntent.DesktopQuitIntentKind;
+  // Monotonic-ms time of an unconsumed powerMonitor "shutdown", or null.
+  pendingShutdownIntentAtMs: number | null;
+}
+
+// A shutdown announcement is consumed once and expires, so it cannot relabel a later quit.
+const PENDING_SHUTDOWN_INTENT_TTL_MS = 2 * 60 * 1000;
+
+const monotonicMs = () => Number(process.hrtime.bigint() / 1_000_000n);
+
+function consumePendingShutdownIntent(
+  quit: QuitState,
+): DesktopQuitIntent.DesktopQuitDialogIntentKind {
+  const announcedAtMs = quit.pendingShutdownIntentAtMs;
+  quit.pendingShutdownIntentAtMs = null;
+  if (announcedAtMs === null) return "quit";
+  return monotonicMs() - announcedAtMs <= PENDING_SHUTDOWN_INTENT_TTL_MS ? "shutdown" : "quit";
 }
 
 // Longer than a backend's stop budget (SIGTERM, 5s grace, SIGKILL, 1s wait),
@@ -150,10 +173,7 @@ interface TessShutdownStatus {
   readonly policy?: { readonly shutdownGuardEnabled?: boolean };
 }
 
-/**
- * The Tess shutdown machinery the interactive guard and the Windows session-end path share:
- * a status reader plus a move request, or null when the guard does not apply on this machine.
- */
+/** Status reader and move request for the quit guard, or null when it does not apply here. */
 const tessShutdownPreparation = Effect.fn("desktop.lifecycle.tessShutdownPreparation")(
   function* () {
     const backendPoolOption = yield* Effect.serviceOption(DesktopBackendPool.DesktopBackendPool);
@@ -189,68 +209,107 @@ const tessShutdownPreparation = Effect.fn("desktop.lifecycle.tessShutdownPrepara
         Effect.orElseSucceed((): unknown => null),
       )) as TessShutdownStatus | null;
     });
-    const requestMove = HttpClientRequest.bodyJsonUnsafe(
-      HttpClientRequest.bearerToken(
-        HttpClientRequest.post(new URL("/api/tess/entity/move", baseUrl).href),
-        token,
-      ),
-      { reason: "The active computer is shutting down." },
-    );
-    return { execute, readStatus, requestMove } as const;
+    const requestMove = (reason: string) =>
+      HttpClientRequest.bodyJsonUnsafe(
+        HttpClientRequest.bearerToken(
+          HttpClientRequest.post(new URL("/api/tess/entity/move", baseUrl).href),
+          token,
+        ),
+        { reason },
+      );
+    const waitForMoveAway = Effect.fn("desktop.lifecycle.waitForMoveAway")(function* (
+      localHostId: string,
+      attempts: number,
+    ) {
+      for (let attempt = 0; attempt < attempts; attempt += 1) {
+        yield* Effect.sleep(500);
+        const moved = yield* readStatus();
+        if (DesktopQuitIntent.hasMovedAwayFrom(moved, localHostId)) return true;
+      }
+      return false;
+    });
+    return { execute, readStatus, requestMove, waitForMoveAway } as const;
   },
 );
 
-const tessShutdownChoice = Effect.fn("desktop.lifecycle.tessShutdownChoice")(function* () {
+const tessQuitChoice = Effect.fn("desktop.lifecycle.tessQuitChoice")(function* (
+  intentKind: DesktopQuitIntent.DesktopQuitDialogIntentKind,
+  platform: NodeJS.Platform,
+  quit: QuitState,
+) {
   const dialogOption = yield* Effect.serviceOption(ElectronDialog.ElectronDialog);
   if (dialogOption._tag === "None") return "allow" as const;
   const preparation = yield* tessShutdownPreparation();
   if (preparation === null) return "allow" as const;
-  const { execute, readStatus, requestMove } = preparation;
+  const { execute, readStatus, requestMove, waitForMoveAway } = preparation;
 
   const status = yield* readStatus();
-  if (
-    status === null ||
-    status.policy?.shutdownGuardEnabled === false ||
-    status.activeHostId === null ||
-    status.activeHostId !== status.localHostId
-  ) {
+  const isLocalOwner = DesktopQuitIntent.isActiveLocalOwner(status);
+  yield* logLifecycleInfo("tess quit guard status", {
+    intentKind,
+    guardEnabled: status !== null && status.policy?.shutdownGuardEnabled !== false,
+    isLocalOwner,
+  });
+  if (!isLocalOwner || status?.policy?.shutdownGuardEnabled === false) {
+    return "allow" as const;
+  }
+  const localHostId = status.localHostId;
+
+  // A shutdown announcement may land after before-quit; upgrade only on it.
+  let effectiveIntentKind = intentKind;
+  if (effectiveIntentKind === "quit" && consumePendingShutdownIntent(quit) === "shutdown") {
+    effectiveIntentKind = "shutdown";
+    quit.activeIntentKind = "shutdown";
+    yield* logLifecycleInfo("OS shutdown announced; using shutdown wording", {
+      intentKind: "shutdown",
+      source: "power-monitor",
+    });
+  }
+  const copy = DesktopQuitIntent.desktopQuitDialogCopy(effectiveIntentKind);
+
+  // Windows shutdowns cannot wait on a dialog: bounded move, then proceed.
+  if (effectiveIntentKind === "shutdown" && platform === "win32") {
+    yield* execute(requestMove(copy.moveReason));
+    const moved = yield* waitForMoveAway(localHostId, 8);
+    if (!moved) {
+      yield* logLifecycleInfo("system ending: Tess handoff did not finish; proceeding", {
+        intentKind: effectiveIntentKind,
+      });
+    }
     return "allow" as const;
   }
 
+  // A failed dialog while this host owns Tess cancels; never assume consent.
   const choice = yield* dialogOption.value
     .showMessageBox({
       type: "warning",
-      title: "Tess is active on this computer",
-      message: "Tess is active on this computer.",
-      detail:
-        "Shutdown is paused so Tess can save her partial work and move to another paired computer. macOS can delay application termination, but it cannot guarantee the machine will wait forever.",
-      buttons: ["Move Tess and shut down", "Shut down anyway", "Cancel"],
+      title: m(msg("Tess is active on this computer")),
+      message: m(msg("Tess is active on this computer.")),
+      detail: copy.detail,
+      buttons: [copy.moveButton, copy.overrideButton, m(msg("Cancel"))],
       defaultId: 0,
       cancelId: 2,
       noLink: true,
     })
-    .pipe(Effect.orElseSucceed(() => ({ response: 2 }) as Electron.MessageBoxReturnValue));
+    .pipe(Effect.orElseSucceed(() => ({ response: 2, checkboxChecked: false })));
   if (choice.response === 2) return "cancel" as const;
   if (choice.response === 1) return "allow" as const;
 
-  yield* execute(requestMove);
-  for (let attempt = 0; attempt < 12; attempt += 1) {
-    yield* Effect.sleep(500);
-    const moved = yield* readStatus();
-    if (moved !== null && moved.activeHostId !== moved.localHostId) return "allow" as const;
-  }
+  yield* execute(requestMove(copy.moveReason));
+  const moved = yield* waitForMoveAway(localHostId, 12);
+  if (moved) return "allow" as const;
   const failed = yield* dialogOption.value
     .showMessageBox({
       type: "warning",
-      title: "Tess could not move",
-      message: "Tess could not move before shutdown.",
-      detail: "No paired voter accepted ownership in time. You can override and shut down anyway.",
-      buttons: ["Shut down anyway", "Cancel"],
+      title: m(msg("Tess could not move")),
+      message: copy.failureMessage,
+      detail: copy.failureDetail,
+      buttons: [copy.overrideButton, m(msg("Cancel"))],
       defaultId: 1,
       cancelId: 1,
       noLink: true,
     })
-    .pipe(Effect.orElseSucceed(() => ({ response: 1 }) as Electron.MessageBoxReturnValue));
+    .pipe(Effect.orElseSucceed(() => ({ response: 1, checkboxChecked: false })));
   return failed.response === 0 ? ("allow" as const) : ("cancel" as const);
 });
 
@@ -261,23 +320,24 @@ const tessShutdownChoice = Effect.fn("desktop.lifecycle.tessShutdownChoice")(fun
 const tessSessionEndMove = Effect.fn("desktop.lifecycle.tessSessionEndMove")(function* () {
   const preparation = yield* tessShutdownPreparation();
   if (preparation === null) return;
-  const { execute, readStatus, requestMove } = preparation;
+  const { execute, readStatus, requestMove, waitForMoveAway } = preparation;
   const status = yield* readStatus();
   if (
-    status === null ||
-    status.policy?.shutdownGuardEnabled === false ||
-    status.activeHostId === null ||
-    status.activeHostId !== status.localHostId
+    !DesktopQuitIntent.isActiveLocalOwner(status) ||
+    status?.policy?.shutdownGuardEnabled === false
   ) {
     return;
   }
-  yield* execute(requestMove);
-  for (let attempt = 0; attempt < 8; attempt += 1) {
-    yield* Effect.sleep(500);
-    const moved = yield* readStatus();
-    if (moved !== null && moved.activeHostId !== moved.localHostId) return;
+  // Session end may be a logoff; the reason says so (see DesktopQuitIntent).
+  const localHostId = status.localHostId;
+  const copy = DesktopQuitIntent.desktopQuitIntentCopy("session-end");
+  yield* execute(requestMove(copy.moveReason));
+  const moved = yield* waitForMoveAway(localHostId, 8);
+  if (!moved) {
+    yield* logLifecycleInfo("session end: Tess handoff did not finish before Windows moved on", {
+      intentKind: "session-end",
+    });
   }
-  yield* logLifecycleInfo("session end: Tess handoff did not finish before Windows moved on");
 });
 
 function handleBeforeQuit(
@@ -286,36 +346,81 @@ function handleBeforeQuit(
     effect: Effect.Effect<A, E, DesktopLifecycleRegistrationServices>,
   ) => Promise<A>,
   quit: QuitState,
+  platform: NodeJS.Platform,
 ): void {
   if (quit.phase === "allowed") {
     void runEffect(
       Effect.gen(function* () {
         const state = yield* DesktopState.DesktopState;
         yield* Ref.set(state.quitting, true);
-        yield* logLifecycleInfo("before-quit received");
+        yield* logLifecycleInfo("before-quit received", {
+          intentKind: quit.activeIntentKind,
+          source: "before-quit",
+        });
       }).pipe(Effect.withSpan("desktop.lifecycle.beforeQuit")),
     );
     return;
   }
 
   event.preventDefault();
+  if (quit.phase === "choosing") {
+    // A choice is already pending: no duplicate dialog and no force exit.
+    void runEffect(
+      logLifecycleInfo("before-quit ignored while quit choice is pending", {
+        intentKind: quit.activeIntentKind,
+        source: "before-quit",
+      }).pipe(Effect.withSpan("desktop.lifecycle.beforeQuitWhileChoosing")),
+    );
+    return;
+  }
   if (quit.phase === "waiting") {
     void runEffect(exitIfShutdownStalled(quit, "before-quit"));
     return;
   }
+
+  // Only a consumed powerMonitor "shutdown" labels this a shutdown.
+  const intentKind = consumePendingShutdownIntent(quit);
+  quit.activeIntentKind = intentKind;
+  quit.phase = "choosing";
   void runEffect(
     Effect.gen(function* () {
       const state = yield* DesktopState.DesktopState;
       const electronWindow = yield* ElectronWindow.ElectronWindow;
-      yield* startWaitingForShutdown(quit);
       yield* Ref.set(state.quitting, true);
-      yield* logLifecycleInfo("before-quit received");
-      const tessChoice = yield* tessShutdownChoice();
+      yield* logLifecycleInfo("before-quit received", {
+        intentKind,
+        source: "before-quit",
+        positiveShutdownEvidence: intentKind === "shutdown",
+      });
+      const tessChoice = yield* tessQuitChoice(intentKind, platform, quit).pipe(
+        Effect.catchCause((cause) =>
+          Effect.gen(function* () {
+            yield* logLifecycleError("quit choice failed; keeping the app running", {
+              intentKind,
+              cause,
+            });
+            return "cancel" as const;
+          }),
+        ),
+      );
+      if (quit.phase !== "choosing") {
+        // The updater took over the quit while the choice was pending.
+        yield* logLifecycleInfo("quit choice superseded; updater owns the quit", { intentKind });
+        return "superseded" as const;
+      }
       if (tessChoice === "cancel") {
         quit.phase = "running";
         yield* Ref.set(state.quitting, false);
-        return;
+        yield* logLifecycleInfo("quit cancelled; app stays running", {
+          intentKind: quit.activeIntentKind,
+        });
+        return "cancelled" as const;
       }
+      // Confirmed: only now does the stalled-shutdown recovery arm.
+      yield* startWaitingForShutdown(quit);
+      yield* logLifecycleInfo("quit confirmed; stopping Tess", {
+        intentKind: quit.activeIntentKind,
+      });
       yield* requestDesktopShutdownAndWait(
         electronWindow.destroyAll.pipe(
           Effect.catchCause((cause) =>
@@ -323,16 +428,43 @@ function handleBeforeQuit(
           ),
         ),
       );
+      return "confirmed" as const;
     }).pipe(Effect.withSpan("desktop.lifecycle.beforeQuit")),
-  ).finally(() => {
-    quit.phase = "allowed";
-    void runEffect(
-      Effect.gen(function* () {
-        const electronApp = yield* ElectronApp.ElectronApp;
-        yield* electronApp.quit;
-      }).pipe(Effect.withSpan("desktop.lifecycle.quitAfterShutdown")),
-    );
-  });
+  ).then(
+    (outcome) => {
+      // Only a completed confirmed quit re-enters quit; cancel/failure do not.
+      if (outcome !== "confirmed" || quit.phase !== "waiting") return;
+      quit.phase = "allowed";
+      void runEffect(
+        Effect.gen(function* () {
+          const electronApp = yield* ElectronApp.ElectronApp;
+          yield* electronApp.quit;
+        }).pipe(Effect.withSpan("desktop.lifecycle.quitAfterShutdown")),
+      ).catch(() => undefined);
+    },
+    (cause) =>
+      void runEffect(
+        Effect.gen(function* () {
+          const state = yield* DesktopState.DesktopState;
+          if (quit.phase === "choosing" || quit.phase === "running") {
+            quit.phase = "running";
+            yield* Ref.set(state.quitting, false);
+            yield* logLifecycleError("quit attempt failed; app stays running", {
+              intentKind,
+              cause,
+            });
+          } else if (quit.phase === "waiting") {
+            yield* logLifecycleError(
+              "desktop shutdown failed after quit was confirmed; " +
+                "a repeated quit can force exit once stalled",
+              { intentKind, cause },
+            );
+          } else {
+            yield* logLifecycleError("quit attempt failed", { intentKind, cause });
+          }
+        }),
+      ).catch(() => undefined),
+  );
 }
 
 function quitFromSignal(
@@ -342,10 +474,21 @@ function quitFromSignal(
   ) => Promise<A>,
   quit: QuitState,
 ): void {
+  if (quit.phase === "choosing") {
+    void runEffect(
+      logLifecycleInfo("process signal ignored while quit choice is pending", {
+        intentKind: quit.activeIntentKind,
+        signal,
+      }),
+    );
+    return;
+  }
   if (quit.phase === "waiting") {
     void runEffect(exitIfShutdownStalled(quit, signal));
     return;
   }
+  if (quit.phase === "allowed") return;
+  quit.activeIntentKind = "signal";
   void runEffect(
     Effect.gen(function* () {
       yield* Effect.annotateCurrentSpan({ signal });
@@ -354,12 +497,21 @@ function quitFromSignal(
       const wasQuitting = yield* Ref.getAndSet(state.quitting, true);
       if (wasQuitting) return;
       yield* startWaitingForShutdown(quit);
-      yield* logLifecycleInfo("process signal received", { signal });
+      yield* logLifecycleInfo("process signal received", { signal, intentKind: "signal" });
       yield* requestDesktopShutdownAndWait();
       quit.phase = "allowed";
       yield* electronApp.quit;
-    }).pipe(Effect.withSpan("desktop.lifecycle.processSignal")),
-  );
+    }).pipe(
+      Effect.withSpan("desktop.lifecycle.processSignal"),
+      Effect.catchCause((cause) =>
+        logLifecycleError("process-signal shutdown failed", {
+          signal,
+          intentKind: "signal",
+          cause,
+        }),
+      ),
+    ),
+  ).catch(() => undefined);
 }
 
 /** @public */
@@ -402,7 +554,12 @@ export const make = DesktopLifecycle.of({
     const environment = yield* DesktopEnvironment.DesktopEnvironment;
     const context = yield* Effect.context<DesktopLifecycleRegistrationServices>();
     const runEffect = Effect.runPromiseWith(context);
-    const quit: QuitState = { phase: "running", waitingSinceNanos: 0n };
+    const quit: QuitState = {
+      phase: "running",
+      waitingSinceNanos: 0n,
+      activeIntentKind: "quit",
+      pendingShutdownIntentAtMs: null,
+    };
     yield* electronTheme.onUpdated(() => {
       void runEffect(
         desktopWindow.syncAppearance.pipe(Effect.withSpan("desktop.lifecycle.themeUpdated")),
@@ -413,13 +570,20 @@ export const make = DesktopLifecycle.of({
       // Cancelling the following app "before-quit" event breaks that sequence,
       // most visibly on macOS where the native updater performs the relaunch.
       quit.phase = "allowed";
+      quit.activeIntentKind = "update";
+      quit.pendingShutdownIntentAtMs = null;
       // This event is synchronous and the updater's quit proceeds as soon as
       // the listener returns, so a forked destroyAll would race the quit
       // and windows could still be open when the process exits (visible on
       // macOS). Destroy them inline.
       Effect.runSyncWith(context)(
         electronWindow.destroyAll.pipe(
-          Effect.andThen(logLifecycleInfo("allowing updater-controlled quit")),
+          Effect.andThen(
+            logLifecycleInfo("allowing updater-controlled quit", {
+              intentKind: "update",
+              source: "auto-updater",
+            }),
+          ),
           Effect.catchCause((cause) =>
             logLifecycleError("failed to destroy windows before updater quit", { cause }),
           ),
@@ -428,8 +592,23 @@ export const make = DesktopLifecycle.of({
       );
     });
     yield* electronApp.on("before-quit", (event: Electron.Event) => {
-      handleBeforeQuit(event, runEffect, quit);
+      handleBeforeQuit(event, runEffect, quit, environment.platform);
     });
+    // Record shutdown intent only; never quit from power events.
+    const powerMonitorOption = yield* Effect.serviceOption(
+      ElectronPowerMonitor.ElectronPowerMonitor,
+    );
+    if (powerMonitorOption._tag === "Some") {
+      yield* powerMonitorOption.value.onSimpleEvent("shutdown", () => {
+        quit.pendingShutdownIntentAtMs = monotonicMs();
+        void runEffect(
+          logLifecycleInfo("OS shutdown announced; recording quit intent", {
+            intentKind: "shutdown",
+            source: "power-monitor",
+          }),
+        );
+      });
+    }
     yield* electronApp.on("activate", () => {
       void runEffect(
         Effect.gen(function* () {
@@ -463,7 +642,11 @@ export const make = DesktopLifecycle.of({
             const shutdown = yield* DesktopShutdown.DesktopShutdown;
             // "allowed" without a finished shutdown is the updater's quit; its relaunched app is a child.
             if (quit.phase === "allowed" || (yield* shutdown.isComplete)) return;
-            const attributes = { exitCode, quitPhase: quit.phase };
+            const attributes = {
+              exitCode,
+              quitPhase: quit.phase,
+              intentKind: quit.activeIntentKind,
+            };
             yield* Effect.gen(function* () {
               yield* logLifecycleError(
                 "desktop main process exiting before shutdown completed",
@@ -486,9 +669,10 @@ export const make = DesktopLifecycle.of({
         if (phase === "query") {
           event.preventDefault();
           void runEffect(
-            logLifecycleInfo("Windows session end queried; delaying for Tess handoff").pipe(
-              Effect.withSpan("desktop.lifecycle.querySessionEnd"),
-            ),
+            logLifecycleInfo("Windows session end queried; delaying for Tess handoff", {
+              intentKind: "session-end",
+              source: "query-session-end",
+            }).pipe(Effect.withSpan("desktop.lifecycle.querySessionEnd")),
           );
         }
         if (sessionHandoffRunning) return;
