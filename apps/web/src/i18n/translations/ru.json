@@ -3918,7 +3918,7 @@
     ]
   ],
   "f5655e9e3559a718": "Работает",
-  "5fd3e9d8430ef53c": "Queued",
+  "5fd3e9d8430ef53c": "В очереди",
   "8f87dd57633cf866": "Нужно подтверждение",
   "775c4a4f12684201": "Нужен ваш ответ",
   "0a85b907cb9dc873": "Готово",
@@ -10861,7 +10861,7 @@
   "be258efc83b0ebfe": "Tess is slow to respond. It starts when the load drops.",
   "58b0fc94f12291c9": "Disk space is running low. It starts when space frees up.",
   "73c37ee5171d2989": ["Disk: ", ["reading"], " free. It starts when space frees up."],
-  "7780d276b7778d92": "This machine runs as many helpers as you allow. It starts when one finishes.",
+  "7780d276b7778d92": "Этот компьютер запускает столько помощников, сколько вы разрешаете. Новый запускается, когда предыдущий завершается.",
   "977cfc4547402d7d": "Queued: this machine is busy",
   "07738a0c196148f6": ["Start now anyway. ", ["cause"]],
   "2eeb2777b4b59949": "Start now anyway",
@@ -17326,11 +17326,11 @@
   "732f68fd72e6c3ad": "Подключите окружение, чтобы просматривать его настройки и доступ.",
   "e07af20313f28479": "Это приложение",
   "26562aa6a47c090c": "Показывать окружения как",
-  "2cc35a70a26c0dee": "Home",
-  "8036e1a6d863435c": "All routes",
+  "2cc35a70a26c0dee": "Главные машины",
+  "8036e1a6d863435c": "Все маршруты",
   "32ba54fde0d97929": "Карта",
   "b11c890761d84354": "Список",
-  "539b6350b2417a75": "Home machines",
+  "539b6350b2417a75": "Главные машины",
   "493685e264877b13": "Доступ для",
   "5b2287f7b10cfa2f": "Не в сети",
   "03f150efa96ec728": "Переключиться на Windows",
@@ -17354,8 +17354,8 @@
   "2a0148ea9068a814": "Порт HTTPS",
   "7f4f2ba57d3d1c76": "Введите порт от 1 до 65535.",
   "82af9c66caf2f40c": "HTTPS-адрес",
-  "a4c28e7dce1cb898": "Choose the machines you work from to see them in one row, linked to each other, with your workers below.",
-  "174b6de3b9a9873d": "Choose home machines…",
+  "a4c28e7dce1cb898": "Выберите компьютеры, с которых вы работаете, чтобы видеть их в одном ряду, связанными друг с другом, а рабочие машины — ниже.",
+  "174b6de3b9a9873d": "Выберите главные машины…",
   "3f48a92617b7e6ce": "Закреплённые",
   "f505b62311ba6476": "Другие окружения",
   "7925ae502ce5cf55": "значение",
@@ -17669,47 +17669,57 @@
   "191fa21f1cfda1ef": "Хост отклонил вход с этого устройства. Повторите сопряжение по этому адресу через «Добавить маршрут».",
   "219bc3612d646a01": "Удалить маршрут",
   "e2095f820dbc3072": ["через ", ["route"]],
-  "ac318723f7326f67": "Linked both ways with",
-  "181612f458abc0bf": "Links to",
-  "f6cdc2e60a9a77b7": "Linked from",
+  "ac318723f7326f67": "Связано в обе стороны с",
+  "181612f458abc0bf": "Связывается с",
+  "f6cdc2e60a9a77b7": "Связано из",
   "44b33cecd5a5cf7b": [
     [
       "count",
       "plural",
       {
-        "one": ["and ", 0, " more"],
-        "other": ["and ", 0, " more"]
+        "one": [" и ", 0, " ещё"],
+        "few": [" и ", 0, " ещё"],
+        "many": [" и ", 0, " ещё"],
+        "other": [" и ", 0, " ещё"]
       }
     ]
   ],
-  "1540a3e0bce4f79a": "Unreachable from this device",
+  "1540a3e0bce4f79a": "Недостижимо с этого устройства",
   "2972f2817ea47c52": "Подключение…",
-  "ccff83568af63351": "Connect",
-  "9bc7ef59155a7ae4": "Add…",
-  "49fbf8ba7db41503": ["App: ", ["status"]],
-  "a261c7d0ec9fba84": ["Agents: ", ["links"]],
-  "c3e77b8d24f24f41": "App",
-  "c5b68c212e076670": "Agents",
-  "b45a8f2424c1c7c1": ["This device could not reach ", ["label"], " at its linked addresses."],
+  "ccff83568af63351": "Подключить",
+  "9bc7ef59155a7ae4": "Добавить…",
+  "49fbf8ba7db41503": ["Приложение: ", ["status"]],
+  "a261c7d0ec9fba84": ["Агенты: ", ["links"]],
+  "c3e77b8d24f24f41": "Приложение",
+  "c5b68c212e076670": "Агенты",
+  "b45a8f2424c1c7c1": [
+    "Это устройство не смогло связаться с ",
+    ["label"],
+    " по его связанным адресам."
+  ],
   "b57049738a9f227c": [
     [
       "count",
       "plural",
       {
-        "one": [0, " more worker"],
-        "other": [0, " more workers"]
+        "one": [0, " дополнительная рабочая машина"],
+        "few": [0, " дополнительные рабочие машины"],
+        "many": [0, " дополнительных рабочих машин"],
+        "other": [0, " дополнительных рабочих машин"]
       }
     ]
   ],
-  "f4f68c28f94c5b6f": [["usable"], " reachable by agents"],
-  "5a42afbd6757501c": "Workers",
+  "f4f68c28f94c5b6f": [["usable"], " доступно агентам"],
+  "5a42afbd6757501c": "Рабочие машины",
   "b4bcccd727949cd2": [
     [
       "homes",
       "plural",
       {
-        "one": [0, " home machine"],
-        "other": [0, " home machines"]
+        "one": [0, " главная машина"],
+        "few": [0, " главные машины"],
+        "many": [0, " главных машин"],
+        "other": [0, " главных машин"]
       }
     ],
     ", ",
@@ -17717,28 +17727,49 @@
       "workers",
       "plural",
       {
-        "=0": "no workers",
-        "one": [0, " worker"],
-        "other": [0, " workers"]
+        "=0": "нет рабочих машин",
+        "one": [0, " рабочая машина"],
+        "few": [0, " рабочие машины"],
+        "many": [0, " рабочих машин"],
+        "other": [0, " рабочих машин"]
       }
     ]
   ],
-  "42b15eb6da1f5352": "No links read yet",
-  "f8466b51a2b17d6d": "No links",
-  "bacc7c327f85d291": [["usable"], " of ", ["total"], " links usable by agents"],
-  "6e1713f2c6729b70": [["linked"], " of ", ["total"], " home pairs linked both ways"],
+  "42b15eb6da1f5352": "Связи ещё не прочитаны",
+  "f8466b51a2b17d6d": "Нет связей",
+  "bacc7c327f85d291": [["usable"], " из ", ["total"], " связей, доступных агентам"],
+  "6e1713f2c6729b70": [
+    ["linked"],
+    " из ",
+    ["total"],
+    " пар главных машин, связанных в обе стороны"
+  ],
   "fb2f047c93fbdd05": [
-    "Links held by ",
+    "Связи, удерживаемые ",
     ["machines"],
-    " are not shown: this app cannot list them right now, so a missing line there is not proof of no link."
+    ", не показаны: это приложение не может сейчас их перечислить, поэтому отсутствующая строка там не доказывает отсутствие связи."
   ],
   "fa2853e5d0acea89": [
     [
       "count",
       "plural",
       {
-        "one": [0, " home machine is not found in this app or in any link it can read."],
-        "other": [0, " home machines are not found in this app or in any link it can read."]
+        "one": [
+          0,
+          " главная машина не найдена в этом приложении или ни в одной связи, которую оно может прочитать."
+        ],
+        "few": [
+          0,
+          " главные машины не найдены в этом приложении или ни в одной связи, которую оно может прочитать."
+        ],
+        "many": [
+          0,
+          " главных машин не найдено в этом приложении или ни в одной связи, которую оно может прочитать."
+        ],
+        "other": [
+          0,
+          " главных машин не найдено в этом приложении или ни в одной связи, которую оно может прочитать."
+        ]
       }
     ]
   ],
@@ -17747,56 +17778,62 @@
       "count",
       "plural",
       {
-        "one": [0, " link between home machines is missing."],
-        "other": [0, " links between home machines are missing."]
+        "one": [0, " связь между главными машинами отсутствует."],
+        "few": [0, " связи между главными машинами отсутствуют."],
+        "many": [0, " связей между главными машинами отсутствует."],
+        "other": [0, " связей между главными машинами отсутствует."]
       }
     ]
   ],
-  "80eea8bf570080ab": "Review",
-  "8eaca83676c25e41": "Linked both ways",
-  "6b59efdf032d5b9c": "Heavier: more access",
-  "a9f1eb30b5560aae": "Slow to answer",
-  "c8b93eff52f2cff2": "Failing or expired",
+  "80eea8bf570080ab": "Проверить",
+  "8eaca83676c25e41": "Связано в обе стороны",
+  "6b59efdf032d5b9c": "Тяжелее: больше доступа",
+  "a9f1eb30b5560aae": "Медленно отвечает",
+  "c8b93eff52f2cff2": "С ошибкой или истекло",
   "515e51144f464bb3": "Не отвечает",
   "68e242fbb4e1a37a": "привязано к",
-  "20b87e7f49f66711": "Details",
-  "59b78827eb2e4c11": "No link. Workers only receive links.",
-  "f708fe396c32b6ba": "No link.",
-  "13874d6edd9e7ab1": ["Unknown: this app cannot list the links ", ["label"], " holds."],
-  "b95c11bcd54bf70c": "Renew…",
-  "e556b1baf47d9e1e": "Link…",
-  "b8b32fd9cc83a32d": "Make it a worker",
-  "fc2bf0fbd7998d25": "Make it a home machine",
-  "e38558c488dc1871": "Workers only receive links. Only home machines start agent links and send provider sign-ins.",
-  "c4992ee167924f0b": "Chosen as a home machine, but this app has no entry for it and no link it can read names it.",
-  "fff6204c94ef6fb2": "This app's connection works. The saved routes are listed below.",
-  "ae0e32105d3967ae": [
-    "Connect pairs this app with ",
+  "20b87e7f49f66711": "Подробнее",
+  "59b78827eb2e4c11": "Нет связи. Рабочие машины только получают связи.",
+  "f708fe396c32b6ba": "Нет связи.",
+  "13874d6edd9e7ab1": [
+    "Неизвестно: это приложение не может перечислить связи, удерживаемые ",
     ["label"],
-    " through ",
+    "."
+  ],
+  "b95c11bcd54bf70c": "Продлить…",
+  "e556b1baf47d9e1e": "Связать…",
+  "b8b32fd9cc83a32d": "Сделать рабочей машиной",
+  "fc2bf0fbd7998d25": "Сделать главной машиной",
+  "e38558c488dc1871": "Рабочие машины только получают связи. Только главные машины начинают связи агентов и отправляют входы провайдеров.",
+  "c4992ee167924f0b": "Выбрано как главная машина, но в этом приложении нет для неё записи, и ни одна связь, которую оно может прочитать, её не называет.",
+  "fff6204c94ef6fb2": "Соединение этого приложения работает. Сохранённые маршруты перечислены ниже.",
+  "ae0e32105d3967ae": [
+    "Подключение связывает это приложение с ",
+    ["label"],
+    " через связь с полным доступом компьютера ",
     ["via"],
-    "'s full-access link, after checking it answers as that machine. Nothing changes on the link itself."
+    ", после проверки, что он отвечает как этот компьютер. Сама связь при этом не меняется."
   ],
   "b750ce51b835175c": [
-    "No full-access link that answers can pair this app with ",
+    "Ни одна отвечающая связь с полным доступом не может связать это приложение с ",
     ["label"],
-    ". Add it with a pairing code from that machine: Settings → Sharing & access → Authorized clients → Create link."
+    ". Добавьте его с кодом сопряжения с этого компьютера: Настройки → Общий доступ и доступ → Авторизованные клиенты → Создать связь."
   ],
   "4df84de1254eee35": [
-    "This device could not reach ",
+    "Это устройство не смогло связаться с ",
     ["label"],
-    " at its linked addresses. Add it with a pairing code at an address this device can reach."
+    " по его связанным адресам. Добавьте его с кодом сопряжения по адресу, до которого это устройство может достучаться."
   ],
   "59e790e6c67bf7f9": [
-    "This app cannot list the links ",
+    "Это приложение не может сейчас перечислить связи, удерживаемые ",
     ["label"],
-    " holds right now, so lines from it may be missing."
+    ", поэтому строки от него могут отсутствовать."
   ],
-  "edf844a23a544c8a": [["from"], "'s link to ", ["to"], " has expired."],
-  "11d36b81d9ee0144": [["from"], " does not link to ", ["to"], "."],
-  "fe3ce02a4869218c": "Home map",
-  "66c633cec36bb2bf": "Selected on the home map",
-  "911f3d6653a796d4": "Every worker, in the order the map places them. Select one for its links and controls.",
+  "edf844a23a544c8a": [["from"], ": связь с ", ["to"], " истекла."],
+  "11d36b81d9ee0144": [["from"], ": не связана с ", ["to"], "."],
+  "fe3ce02a4869218c": "Карта главных машин",
+  "66c633cec36bb2bf": "Выбрано на карте главных машин",
+  "911f3d6653a796d4": "Каждая рабочая машина в порядке, заданном картой. Выберите одну, чтобы увидеть её связи и элементы управления.",
   "b3f75956c0383b83": "Срок истёк",
   "64cb46f72002c126": "Сбой",
   "b76bd86598f18228": "Доступно",
@@ -17812,35 +17849,39 @@
       }
     ]
   ],
-  "92d18d0e6303d40b": ["Connected · ", ["route"]],
-  "5d0ba2a0ed888e1c": "Sign-in refused on every route",
-  "959a8f9941ef5e8b": "Switched off in this app",
-  "51f4e522e4360a9f": "Needs an update to connect",
-  "3faeab8d01ba341c": "Not added to this app",
-  "7e42ba5a68cca2de": "Not found",
+  "92d18d0e6303d40b": ["Подключено · ", ["route"]],
+  "5d0ba2a0ed888e1c": "Вход отклонён на каждом маршруте",
+  "959a8f9941ef5e8b": "Отключено в этом приложении",
+  "51f4e522e4360a9f": "Нужно обновление для подключения",
+  "3faeab8d01ba341c": "Не добавлено в это приложение",
+  "7e42ba5a68cca2de": "Не найдено",
   "88b828ed9946bc9a": [
     [
       "count",
       "plural",
       {
-        "=0": "No links in",
-        "one": [0, " link in"],
-        "other": [0, " links in"]
+        "=0": "Нет связей в",
+        "one": [0, " связь в"],
+        "few": [0, " связи в"],
+        "many": [0, " связей в"],
+        "other": [0, " связей в"]
       }
     ]
   ],
-  "d8eb16873a27c838": [["out"], " out · ", ["in"], " in"],
-  "2c65616bc51cfc28": "Linking off there",
-  "cbc14e9d7857bca9": "Loading its own links…",
-  "2bad44a77b0c77ad": "Its own links could not load",
-  "c5e2c87416a3bcad": "Its own links unknown",
+  "d8eb16873a27c838": [["out"], " исходящих · ", ["in"], " входящих"],
+  "2c65616bc51cfc28": "Связывание там отключено",
+  "cbc14e9d7857bca9": "Загрузка её собственных связей…",
+  "2bad44a77b0c77ad": "Не удалось загрузить её собственные связи",
+  "c5e2c87416a3bcad": "Её собственные связи неизвестны",
   "889a91816cf80e0c": [
     [
       "count",
       "plural",
       {
-        "one": [0, " more route on standby"],
-        "other": [0, " more routes on standby"]
+        "one": [0, " дополнительный маршрут в режиме ожидания"],
+        "few": [0, " дополнительные маршруты в режиме ожидания"],
+        "many": [0, " дополнительных маршрутов в режиме ожидания"],
+        "other": [0, " дополнительных маршрутов в режиме ожидания"]
       }
     ]
   ],
@@ -17849,86 +17890,104 @@
       "count",
       "plural",
       {
-        "one": [0, " route refused sign-in"],
-        "other": [0, " routes refused sign-in"]
+        "one": [0, " маршрут отклонил вход"],
+        "few": [0, " маршруты отклонили вход"],
+        "many": [0, " маршрутов отклонило вход"],
+        "other": [0, " маршрутов отклонило вход"]
       }
     ]
   ],
-  "46db8ac602ac9df4": "Home machine",
-  "75077a76ff46ac25": "Worker",
-  "69d18e18f41915dc": ["Connect this app to ", ["from"], " to link from it."],
+  "46db8ac602ac9df4": "Главная машина",
+  "75077a76ff46ac25": "Рабочая машина",
+  "69d18e18f41915dc": ["Подключите это приложение к ", ["from"], ", чтобы связываться с него."],
   "6c0af040b1ed0841": [
-    "Turn on Linked environments in ",
+    "Включите «Связанные среды» в настройках Labs компьютера ",
     ["from"],
-    "'s Labs settings to link from it."
+    ", чтобы связываться с него."
   ],
   "812f76ed6bca72b2": [
-    "This app's session on ",
+    "Сессия этого приложения на ",
     ["from"],
-    " may not manage access, so it cannot link from there."
+    " может не управлять доступом, поэтому она не может связываться оттуда."
   ],
-  "e4205013d25c19c1": ["Add ", ["from"], " to this app to link from it."],
+  "e4205013d25c19c1": ["Добавьте ", ["from"], " в это приложение, чтобы связываться с него."],
   "9d05421baf6e6d4b": "Локально",
   "af62f47adc48f93d": "Публичный",
-  "fce3f6e470201cf9": "This app's server",
-  "ecb3cb6877ce50d5": "Home enrollment",
-  "51527c1c27fd8bc9": "this app",
-  "80fd4f90f72c2b35": "update home list",
-  "b701ec0fa50de074": "home list already saved",
-  "4381d39ef4f6ec22": ["Send provider sign-ins from ", ["host"], " to ", ["target"]],
-  "30cc3c9501cd4ea5": ["Stop sending provider sign-ins from ", ["host"], " to ", ["target"]],
-  "8ac778925725d0b7": ["start sending sign-ins to ", ["targets"]],
-  "8e2f582475c73205": ["stop sending sign-ins to ", ["targets"]],
-  "99d738908775f68d": ["receive sign-ins from ", ["hosts"]],
-  "96f92398f077a95b": "Not found in this app or its links",
+  "fce3f6e470201cf9": "Сервер этого приложения",
+  "ecb3cb6877ce50d5": "Регистрация главной машины",
+  "51527c1c27fd8bc9": "это приложение",
+  "80fd4f90f72c2b35": "обновить список главных машин",
+  "b701ec0fa50de074": "список главных машин уже сохранён",
+  "4381d39ef4f6ec22": ["Отправлять входы провайдеров с ", ["host"], " на ", ["target"]],
+  "30cc3c9501cd4ea5": ["Прекратить отправку входов провайдеров с ", ["host"], " на ", ["target"]],
+  "8ac778925725d0b7": ["начать отправку входов на ", ["targets"]],
+  "8e2f582475c73205": ["прекратить отправку входов на ", ["targets"]],
+  "99d738908775f68d": ["получать входы от ", ["hosts"]],
+  "96f92398f077a95b": "Не найдено в этом приложении или его связях",
   "6ee680ce140df035": "Известна только по привязке",
-  "5e9c9161d231f145": ["Move ", ["label"], " left in the home row"],
-  "1db9785dfa84ff19": ["Move ", ["label"], " right in the home row"],
-  "58e2a23154ee1062": [["label"], " is a home machine"],
-  "d86fe310832a6827": ["Don’t sync sign-ins to ", ["label"]],
-  "5a342fa0fc09b7b2": ["Link changes for ", ["label"]],
-  "3bb4686a5bea27bb": "Can't save on this app's server here",
-  "8c912ca34212a192": ["Couldn't read links from ", ["label"], ", so nothing will change there"],
-  "dac97bc8ff187df4": ["Updated ", ["label"]],
-  "ba7fb461ce759c47": ["Couldn't update ", ["label"]],
-  "c7a145c1bfd6cc61": "Save home machines",
-  "63ee7b43e24cf8c4": ["Can't update ", ["label"], ": this app has no saved connection to it"],
-  "651dfab00df16979": ["Can't update ", ["label"], " yet: it isn't connected"],
-  "1ace9cdba3d40fd7": ["Can't update ", ["label"], ": this connection can't change its settings"],
-  "05d7f78bdf33723f": ["Can't update ", ["label"], " yet: its current settings couldn't be read"],
-  "b75e40407ae41ae8": "this connection can't change them",
-  "472711ccabe6a7e4": [["host"], " is not a saved machine here"],
-  "9081ff809103ab53": [["host"], " is not enrolled and readable yet"],
-  "0c2d40e6bf4e3ba0": [["target"], " is not enrolled and readable yet"],
+  "5e9c9161d231f145": ["Переместить ", ["label"], " влево в ряду главных машин"],
+  "1db9785dfa84ff19": ["Переместить ", ["label"], " вправо в ряду главных машин"],
+  "58e2a23154ee1062": [["label"], " — главная машина"],
+  "d86fe310832a6827": ["Не синхронизировать входы на ", ["label"]],
+  "5a342fa0fc09b7b2": ["Изменения связей для ", ["label"]],
+  "3bb4686a5bea27bb": "Нельзя сохранить на сервере этого приложения здесь",
+  "8c912ca34212a192": [
+    "Не удалось прочитать связи с ",
+    ["label"],
+    ", поэтому там ничего не изменится"
+  ],
+  "dac97bc8ff187df4": ["Обновлено: ", ["label"]],
+  "ba7fb461ce759c47": ["Не удалось обновить: ", ["label"]],
+  "c7a145c1bfd6cc61": "Сохранить главные машины",
+  "63ee7b43e24cf8c4": [
+    "Нельзя обновить ",
+    ["label"],
+    ": в этом приложении нет сохранённого соединения с ней"
+  ],
+  "651dfab00df16979": ["Нельзя ещё обновить ", ["label"], ": она не подключена"],
+  "1ace9cdba3d40fd7": [
+    "Нельзя обновить ",
+    ["label"],
+    ": это соединение не может изменить его настройки"
+  ],
+  "05d7f78bdf33723f": [
+    "Нельзя ещё обновить ",
+    ["label"],
+    ": не удалось прочитать его текущие настройки"
+  ],
+  "b75e40407ae41ae8": "это соединение не может их изменить",
+  "472711ccabe6a7e4": [["host"], " не является сохранённой здесь машиной"],
+  "9081ff809103ab53": [["host"], " ещё не зарегистрирована и недоступна для чтения"],
+  "0c2d40e6bf4e3ba0": [["target"], " ещё не зарегистрирована и недоступна для чтения"],
   "f4cd47c96f20dfd8": [
-    "Won't start sending sign-ins from ",
+    "Не начнёт отправку входов с ",
     ["host"],
-    " to ",
+    " на ",
     ["target"],
     ": ",
     ["reason"]
   ],
   "286893d322e9febd": [
-    "Won't stop sending sign-ins from ",
+    "Не прекратит отправку входов с ",
     ["host"],
-    " to ",
+    " на ",
     ["target"],
     ": ",
     ["reason"]
   ],
-  "54ac4c58ca75680b": "Home machines",
-  "8246a1c78db8784d": "Home machines are the ones you work from. Only they start agent links and send provider sign-ins, and only over links where you turn that on. Every other machine is a worker that only receives links. Choosing changes no existing link, sign-in or access until you save.",
-  "deb1c9e2299b5551": "Add an environment first. Machines this app saves or links to are listed here.",
-  "68a3c2da144bc26c": "Also send provider sign-ins to these machines",
-  "1792add87399e547": "Separate consent from choosing home machines. Only a home machine sends, only over a full-access link, and only to a machine you do not mark Don’t sync. Workers never send. In home mode, a machine sign-ins are not already sent to stays off until you turn its Don’t sync off.",
-  "732f4cf6771c14fa": "sign-ins on now",
-  "7e16bd6e2e0793f3": "off now",
-  "9bbfd6082e5277cc": "Don’t sync",
-  "f5336bad8b65ee6a": "What saving will change",
-  "344f5b01f1971c1f": "Saving updates each named machine’s own settings with this same home list. It creates no new links and grants no new access.",
-  "0ff28e8848efa4cf": "Nothing will change.",
-  "be7bccced27fd4e2": "Some machines weren’t updated. Fix the problem and save again to retry.",
-  "5157aa113fd206b5": "Clear home machines",
+  "54ac4c58ca75680b": "Главные машины",
+  "8246a1c78db8784d": "Главные машины — это те, с которых вы работаете. Только они начинают связи агентов и отправляют входы провайдеров, и только по связям, где вы это включаете. Каждая другая машина является рабочей машиной, которая только получает связи. Выбор не меняет ни одну существующую связь, вход или доступ, пока вы не сохраните.",
+  "deb1c9e2299b5551": "Сначала добавьте среду. Здесь перечислены машины, которые это приложение сохраняет или с которыми связывается.",
+  "68a3c2da144bc26c": "Также отправлять входы провайдеров на эти машины",
+  "1792add87399e547": "Отделите согласие от выбора главных машин. Только главная машина отправляет, и только по связи с полным доступом и только на машину, которую вы не помечаете как «Не синхронизировать». Рабочие машины никогда не отправляют. В главном режиме машина, на которую входы ещё не отправляются, остаётся отключённой, пока вы не отключите для неё «Не синхронизировать».",
+  "732f4cf6771c14fa": "входы включены сейчас",
+  "7e16bd6e2e0793f3": "отключены сейчас",
+  "9bbfd6082e5277cc": "Не синхронизировать",
+  "f5336bad8b65ee6a": "Что изменит сохранение",
+  "344f5b01f1971c1f": "Сохранение обновляет собственные настройки каждой названной машины тем же списком главных машин. Оно не создаёт новых связей и не предоставляет нового доступа.",
+  "0ff28e8848efa4cf": "Ничего не изменится.",
+  "be7bccced27fd4e2": "Некоторые машины не обновились. Исправьте проблему и сохраните снова, чтобы повторить.",
+  "5157aa113fd206b5": "Очистить главные машины",
   "b6c07ff58fac32f9": "Этот браузер",
   "8d7e603e04935522": "Shift-щелчок или Shift-перетаскивание выбирает несколько",
   "fd4641ee78daf931": "Найти машину на карте",
@@ -18231,7 +18290,7 @@
   "33eebd6e0005965c": ["Не удалось загрузить привязки ", ["label"], ": ", ["error"]],
   "e0817800dcff657b": "Загрузка привязанных окружений…",
   "795a90347cecb382": "Срок истёк. Свяжите заново с новым кодом сопряжения.",
-  "a4640fe53c8fb5c5": "Slow to answer. It may still be waking up; try again in a moment.",
+  "a4640fe53c8fb5c5": "Медленно отвечает. Она может ещё просыпаться; попробуйте ещё раз через минуту.",
   "5b60debdda719afc": "Сейчас не отвечает.",
   "8814083b2c0276ea": [
     [
@@ -18625,7 +18684,7 @@
   "80bbda74ee500b82": "Машина",
   "613383a88d730855": "Привязать несколько окружений",
   "5b94e4df777b5267": ["Связать несколько машин с ", ["source"]],
-  "10e0071dee9fc143": "Only home machines start agent links.",
+  "10e0071dee9fc143": "Только главные машины начинают связи агентов.",
   "7a06c344a44a1337": "Снять выделение",
   "9dd213c5175c8eca": "Выбрать все",
   "9a39c49efb0558f8": [
@@ -18719,8 +18778,8 @@
   "d7f0c33e9e3c1c86": ["Отправить входы провайдеров на ", ["label"]],
   "b361e7e083707c0d": "Отправить входы провайдеров сюда",
   "12fcb424692af6f5": "Если отключить, на этом компьютере по-прежнему можно устанавливать провайдеров. Данные входа останутся здесь.",
-  "66d80d66c63dd4a4": "Only home machines send provider sign-ins. This machine can still install providers.",
-  "38b53c0ae1d0726a": "This machine is no longer a home machine. Turning sign-in sending off still works.",
+  "66d80d66c63dd4a4": "Только главные машины отправляют входы провайдеров. Этот компьютер всё ещё может устанавливать провайдеров.",
+  "38b53c0ae1d0726a": "Этот компьютер больше не является главной машиной. Отключение отправки входов по-прежнему работает.",
   "193ef0f7d070bed2": [["via"], " не удалось получить код сопряжения от ", ["target"]],
   "bd3cdefd7c725f7f": "Введите её адрес и код сопряжения с неё.",
   "0e731b3862330fb5": "Не удалось привязать окружение",
@@ -18768,8 +18827,8 @@
   "a49a651079f9664d": "Новые треды в общих проектах запускаются на машине с наибольшим запасом CPU и памяти с учётом приоритета каждой машины.",
   "a5c510be6394cee8": "All threads",
   "15321a8c1731a4b4": "Only work an agent started",
-  "90674c5ba6ef45a8": "Whenever it has room",
-  "8325460d9904362d": "Only when a task names it",
+  "90674c5ba6ef45a8": "Когда есть свободное место",
+  "8325460d9904362d": "Только когда задача её называет",
   "c0a89b2c5f508fc0": "When it is struggling",
   "e006ec16b44c30b6": "As soon as it is busy",
   "6ad40238f898dc1a": "When this machine runs short of memory, disk space, or processing power, new work waits in a queue instead of making it unresponsive. Running turns keep going, and queued work starts by itself, oldest first, once the load drops. Each queued item has a Start now anyway button. Swap, event-loop stalls and disk I/O always count unless this is off.",
@@ -18791,10 +18850,10 @@
   "abb842a83a7ab3c5": "Disk free threshold in GiB",
   "6d3356dd4a159acf": "GiB free",
   "e37249d1a8040019": "Wait when disk space is low",
-  "617d782e9ca2889c": "When a subagent or delegated task names no machine, Tess starts it on a linked machine that has the provider signed in, quota left, and room. Choose \"Only when a task names it\" for the machine you work at.",
-  "845ff0a4e0b1cb6b": "Helpers here",
-  "aeeca79c23a2ab6d": "Subagents and delegated tasks that may run here at once. More wait in the queue and start as others finish. 0 means no limit.",
-  "f28ed3aac6281622": "Most helpers at once",
+  "617d782e9ca2889c": "Когда субагент или делегированная задача не называет машину, Tess запускает её на связанной машине, на которой провайдер авторизован, остался лимит и есть место. Выберите «Только когда задача её называет» для машины, за которой вы работаете.",
+  "845ff0a4e0b1cb6b": "Помощники здесь",
+  "aeeca79c23a2ab6d": "Субагенты и делегированные задачи, которые могут одновременно выполняться здесь. Остальные ждут в очереди и запускаются по мере завершения других. 0 означает отсутствие ограничения.",
+  "f28ed3aac6281622": "Больше всего помощников одновременно",
   "eee9cceb562f819c": "Не удалось изменить эту настройку.",
   "2c72b6c96170cafe": "Запускать агентов на этом компьютере. Выключите, чтобы использовать Tess только с удалёнными окружениями.",
   "6dae9abc78e31699": "Выключено. Агенты работают только в удалённых окружениях.",
@@ -19876,79 +19935,79 @@
   ],
   "e3f32bcf2e8f7f4e": "Логические байты по операциям",
   "d569919e62b36eb2": "Нативные счётчики показывают, какой процесс читает или пишет. Эти счётчики уровня приложения показывают известные операции Tess, чтобы всплески процессов можно было сопоставить с конкретными путями хранения и логирования.",
-  "268b4fd0dd3f2125": "This sandbox can't be created here because this browser can't generate a secure request id. Open Tess over HTTPS or localhost and try again.",
-  "e1835516456cec7f": ["Created sandbox ", ["name"]],
-  "e161b7152864492f": ["Created through ", ["provider"], ". It is not connected to Tess."],
-  "4563aee5f2ccc71c": "Could not confirm the sandbox was created",
-  "e0714cf5ceac0a0c": "We couldn't confirm it was created. Try again: the same request is reused, so no duplicate is created if the first attempt went through.",
-  "9b93487f59e33bf5": ["Removed sandbox ", ["name"]],
-  "27a9f94aa03e7d1d": ["The sandbox was removed from your ", ["provider"], " account."],
-  "ae875e22f1d3f062": "Could not confirm the sandbox was removed",
-  "16c8b3aa436aff28": "We couldn't confirm it was removed. If it's still listed, try again.",
-  "5b132854834064d3": "Sandboxes",
-  "9c691d87cb2c8b46": "Cloud sandboxes",
-  "1f5c65362aa7f960": "No primary environment is available on this device.",
+  "268b4fd0dd3f2125": "Эту песочницу нельзя создать здесь, потому что этот браузер не может сгенерировать безопасный идентификатор запроса. Откройте Tess по HTTPS или localhost и попробуйте снова.",
+  "e1835516456cec7f": ["Песочница создана: ", ["name"]],
+  "e161b7152864492f": ["Создано через ", ["provider"], ". Она не подключена к Tess."],
+  "4563aee5f2ccc71c": "Не удалось подтвердить создание песочницы",
+  "e0714cf5ceac0a0c": "Не удалось подтвердить создание. Попробуйте снова: тот же запрос используется повторно, поэтому дубликат не будет создан, если первая попытка прошла успешно.",
+  "9b93487f59e33bf5": ["Песочница удалена: ", ["name"]],
+  "27a9f94aa03e7d1d": ["Песочница была удалена из вашего аккаунта ", ["provider"], "."],
+  "ae875e22f1d3f062": "Не удалось подтвердить удаление песочницы",
+  "16c8b3aa436aff28": "Не удалось подтвердить удаление. Если она всё ещё в списке, попробуйте снова.",
+  "5b132854834064d3": "Песочницы",
+  "9c691d87cb2c8b46": "Облачные песочницы",
+  "1f5c65362aa7f960": "На этом устройстве нет доступной основной среды.",
   "6c491fc39d182225": [
-    "Cloud sandboxes through ",
+    "Облачные песочницы через ",
     ["provider"],
-    " on this machine. Nothing is loaded until you open this section."
+    " на этом компьютере. Ничего не загружается, пока вы не откроете этот раздел."
   ],
-  "dcf2cc19288227d6": "No primary environment",
-  "386c2b4abcfea62d": "Sandboxes are managed on this machine's primary environment, which is not available right now.",
-  "c5521296f423d4c2": ["This machine's ", ["provider"], " account"],
-  "e724a2ac3132ebe4": "Sandboxes on the primary environment. Creating one does not connect it to Tess.",
-  "1444c1110ac1412d": "This list repeats a sandbox",
-  "96644d5347e58c75": "Removal is off until a fresh list shows each sandbox once.",
-  "a1ab6178d9e02a79": "Could not load sandboxes",
-  "a9878cef2732372c": "Loading sandboxes…",
-  "36f0c55356c9bb2c": "No sandboxes",
-  "e433c6a579414fb3": ["There are no sandboxes on this ", ["provider"], " account."],
+  "dcf2cc19288227d6": "Нет основной среды",
+  "386c2b4abcfea62d": "Песочницы управляются в основной среде этого компьютера, которая сейчас недоступна.",
+  "c5521296f423d4c2": ["Аккаунт ", ["provider"], " на этом компьютере"],
+  "e724a2ac3132ebe4": "Песочницы в основной среде. Создание песочницы не подключает её к Tess.",
+  "1444c1110ac1412d": "В этом списке песочница повторяется",
+  "96644d5347e58c75": "Удаление отключено, пока новый список не покажет каждую песочницу один раз.",
+  "a1ab6178d9e02a79": "Не удалось загрузить песочницы",
+  "a9878cef2732372c": "Загрузка песочниц…",
+  "36f0c55356c9bb2c": "Нет песочниц",
+  "e433c6a579414fb3": ["В этом аккаунте ", ["provider"], " нет песочниц."],
   "ab33356c8b1c56de": [
     ["state"],
     " · ",
     ["provider"],
-    " · Account ",
+    " · Аккаунт ",
     ["accountId"],
     " · ",
     ["boxId"]
   ],
   "795f6b613f378165": "Удалить",
-  "6a50ebc1213b56c8": "Sandbox name",
-  "8c7782e604ded9f8": "I understand creating this sandbox may incur cost",
-  "9754a05005797367": "Create sandbox",
-  "3d82e47755a19e14": ["Remove ", ["name"], "?"],
-  "05d5b8e186165368": "Remove sandbox?",
+  "6a50ebc1213b56c8": "Название песочницы",
+  "8c7782e604ded9f8": "Я понимаю, что создание этой песочницы может повлечь расходы",
+  "9754a05005797367": "Создать песочницу",
+  "3d82e47755a19e14": ["Удалить ", ["name"], "?"],
+  "05d5b8e186165368": "Удалить песочницу?",
   "ff6142236d6b01da": [
-    "This permanently deletes ",
+    "Это навсегда удалит ",
     ["name"],
-    " from your ",
+    " из вашего аккаунта ",
     ["provider"],
-    " account. All its files and data will be lost. No Tess connection is removed."
+    ". Все её файлы и данные будут потеряны. Соединение Tess при этом не удаляется."
   ],
-  "3d65e5f9852a76ef": ["Type ", ["name"], " to confirm"],
-  "7756ac188feba3c1": "Type the sandbox name to confirm",
-  "af1abb8d2a4ec326": "Remove permanently",
+  "3d65e5f9852a76ef": ["Введите ", ["name"], " для подтверждения"],
+  "7756ac188feba3c1": "Введите название песочницы для подтверждения",
+  "af1abb8d2a4ec326": "Удалить навсегда",
   "921e608e5fef7ef6": "Ошибка",
-  "605ed96ad765e74e": "Show sandboxes",
-  "23a98d3f9b9adcd8": "Hide sandboxes",
-  "40d89cca524849fa": "Create a sandbox",
-  "c1e955de96831cf0": "The list could not be trusted for removal.",
-  "8fcd9cf23d2c00aa": "Listing failed.",
-  "456067b8efc83eb5": "Unknown state. Refresh to check again; removal is unavailable.",
+  "605ed96ad765e74e": "Показать песочницы",
+  "23a98d3f9b9adcd8": "Скрыть песочницы",
+  "40d89cca524849fa": "Создать песочницу",
+  "c1e955de96831cf0": "Этому списку нельзя доверять для удаления.",
+  "8fcd9cf23d2c00aa": "Не удалось перечислить.",
+  "456067b8efc83eb5": "Неизвестное состояние. Обновите, чтобы проверить снова; удаление недоступно.",
   "b560e471d8534d46": [
-    "Create a cloud sandbox through ",
+    "Создайте облачную песочницу через ",
     {
       "i": 1,
       "v": "v"
     },
-    " on this machine. It may incur cost, and it is not connected to Tess."
+    " на этом компьютере. Это может повлечь расходы, и она не подключена к Tess."
   ],
-  "882c36f1972999bc": "Sandbox name",
-  "057dda76737185f4": "Use 1 to 64 characters, starting with a letter or number, then letters, numbers, spaces, dots, hyphens or underscores.",
-  "12e594dba901825b": "I understand creating this sandbox may incur cost.",
-  "509cfed476ae41ab": "Your connection doesn't have permission to create sandboxes here.",
-  "c7dac84ac28e6935": "Remove this sandbox?",
-  "1e6c774705ab6378": "Type the sandbox name to confirm",
+  "882c36f1972999bc": "Название песочницы",
+  "057dda76737185f4": "Используйте от 1 до 64 символов: первый — буква или цифра, далее буквы, цифры, пробелы, точки, дефисы или подчёркивания.",
+  "12e594dba901825b": "Я понимаю, что создание этой песочницы может повлечь расходы.",
+  "509cfed476ae41ab": "У вашего соединения нет разрешения создавать песочницы здесь.",
+  "c7dac84ac28e6935": "Удалить эту песочницу?",
+  "1e6c774705ab6378": "Введите название песочницы для подтверждения",
   "7df42b68a7c35187": ["Переподключение: ", ["error"]],
   "03c0131f9b8891fe": ["Ошибка подключения: ", ["error"]],
   "217b8df0fc8e3f8c": "API буфера обмена недоступен при копировании URL MCP.",
@@ -23135,9 +23194,9 @@
   "e782eebe65c6b644": "load guard cpu load average per core threshold queue wait",
   "d9691328d43afe16": "Disk space threshold for queueing",
   "8ec366f326aa497d": "load guard disk free space gib threshold queue wait",
-  "e3b051e15406ab80": "Helpers on this machine",
-  "3d9b5fa6de57465d": "helpers subagents delegated tasks placement other machine linked only when asked",
-  "10e7ffd34fe88e7c": "helpers subagents delegated limit maximum concurrent queue wait",
+  "e3b051e15406ab80": "Помощники на этом компьютере",
+  "3d9b5fa6de57465d": "помощники субагенты делегированные задачи размещение другой компьютер связанный только по запросу",
+  "10e7ffd34fe88e7c": "помощники субагенты делегированные ограничение максимум одновременно очередь ожидание",
   "97da9f198299a802": "сбалансированный производительность экономия батареи дополнительно git fetch проверка провайдеров обновление питание хоста монитор простой политика",
   "2daed4667c7dad3b": "рабочая область по умолчанию режим черновик локально рабочее дерево",
   "bc2c491bd598d957": "Подмодули",
@@ -23479,7 +23538,7 @@
   ],
   "5b43574dce682f85": "Произошла ошибка",
   "f923e3ed6cf7fd31": "Отложить тред",
-  "9132026329ae25da": "Queued",
+  "9132026329ae25da": "В очереди",
   "9440a93941cd8f94": "Настройка",
   "9d97a7f9e1151ede": "Цель",
   "a64bf8a49e0b84ca": "Работает",

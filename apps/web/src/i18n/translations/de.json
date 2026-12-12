@@ -3352,7 +3352,7 @@
     ]
   ],
   "f5655e9e3559a718": "Arbeitet",
-  "5fd3e9d8430ef53c": "Queued",
+  "5fd3e9d8430ef53c": "In der Warteschlange",
   "8f87dd57633cf866": "Genehmigung nötig",
   "775c4a4f12684201": "Braucht deine Eingabe",
   "0a85b907cb9dc873": "Fertig",
@@ -10020,7 +10020,7 @@
   "be258efc83b0ebfe": "Tess is slow to respond. It starts when the load drops.",
   "58b0fc94f12291c9": "Disk space is running low. It starts when space frees up.",
   "73c37ee5171d2989": ["Disk: ", ["reading"], " free. It starts when space frees up."],
-  "7780d276b7778d92": "This machine runs as many helpers as you allow. It starts when one finishes.",
+  "7780d276b7778d92": "Dieser Computer führt so viele Helfer aus, wie Sie zulassen. Ein Helfer startet, wenn einer fertig ist.",
   "977cfc4547402d7d": "Queued: this machine is busy",
   "07738a0c196148f6": ["Start now anyway. ", ["cause"]],
   "2eeb2777b4b59949": "Start now anyway",
@@ -16192,11 +16192,11 @@
   "732f68fd72e6c3ad": "Verbinde eine Umgebung, um ihre Einstellungen und Zugriffe zu sehen.",
   "e07af20313f28479": "Diese App",
   "26562aa6a47c090c": "Umgebungen anzeigen als",
-  "2cc35a70a26c0dee": "Home",
-  "8036e1a6d863435c": "All routes",
+  "2cc35a70a26c0dee": "Hauptcomputer",
+  "8036e1a6d863435c": "Alle Routen",
   "32ba54fde0d97929": "Karte",
   "b11c890761d84354": "Liste",
-  "539b6350b2417a75": "Home machines",
+  "539b6350b2417a75": "Hauptcomputer",
   "493685e264877b13": "Zugriff wird angezeigt für",
   "5b2287f7b10cfa2f": "Offline",
   "03f150efa96ec728": "Zu Windows wechseln",
@@ -16220,8 +16220,8 @@
   "2a0148ea9068a814": "HTTPS-Port",
   "7f4f2ba57d3d1c76": "Gib einen Port von 1 bis 65535 ein.",
   "82af9c66caf2f40c": "HTTPS-Endpunkt",
-  "a4c28e7dce1cb898": "Choose the machines you work from to see them in one row, linked to each other, with your workers below.",
-  "174b6de3b9a9873d": "Choose home machines…",
+  "a4c28e7dce1cb898": "Wählen Sie die Computer, von denen aus Sie arbeiten, damit sie in einer Reihe und miteinander verbunden angezeigt werden, mit Ihren Arbeitscomputern darunter.",
+  "174b6de3b9a9873d": "Hauptcomputer auswählen…",
   "3f48a92617b7e6ce": "Angeheftet",
   "f505b62311ba6476": "Andere Umgebungen",
   "7925ae502ce5cf55": "Wert",
@@ -16538,47 +16538,51 @@
   "191fa21f1cfda1ef": "Der Host hat die Anmeldung dieses Geräts abgelehnt. Kopple diese Adresse erneut über „Route hinzufügen“.",
   "219bc3612d646a01": "Route entfernen",
   "e2095f820dbc3072": ["über ", ["route"]],
-  "ac318723f7326f67": "Linked both ways with",
-  "181612f458abc0bf": "Links to",
-  "f6cdc2e60a9a77b7": "Linked from",
+  "ac318723f7326f67": "In beide Richtungen verbunden mit",
+  "181612f458abc0bf": "Verbindungen zu",
+  "f6cdc2e60a9a77b7": "Verbunden von",
   "44b33cecd5a5cf7b": [
     [
       "count",
       "plural",
       {
-        "one": ["and ", 0, " more"],
-        "other": ["and ", 0, " more"]
+        "one": [" und ", 0, " weitere"],
+        "other": [" und ", 0, " weitere"]
       }
     ]
   ],
-  "1540a3e0bce4f79a": "Unreachable from this device",
+  "1540a3e0bce4f79a": "Von diesem Gerät aus nicht erreichbar",
   "2972f2817ea47c52": "Verbinde…",
-  "ccff83568af63351": "Connect",
-  "9bc7ef59155a7ae4": "Add…",
+  "ccff83568af63351": "Verbinden",
+  "9bc7ef59155a7ae4": "Hinzufügen…",
   "49fbf8ba7db41503": ["App: ", ["status"]],
-  "a261c7d0ec9fba84": ["Agents: ", ["links"]],
+  "a261c7d0ec9fba84": ["Agenten: ", ["links"]],
   "c3e77b8d24f24f41": "App",
-  "c5b68c212e076670": "Agents",
-  "b45a8f2424c1c7c1": ["This device could not reach ", ["label"], " at its linked addresses."],
+  "c5b68c212e076670": "Agenten",
+  "b45a8f2424c1c7c1": [
+    "Dieses Gerät konnte ",
+    ["label"],
+    " unter seinen verknüpften Adressen nicht erreichen."
+  ],
   "b57049738a9f227c": [
     [
       "count",
       "plural",
       {
-        "one": [0, " more worker"],
-        "other": [0, " more workers"]
+        "one": [0, " weiterer Arbeitscomputer"],
+        "other": [0, " weitere Arbeitscomputer"]
       }
     ]
   ],
-  "f4f68c28f94c5b6f": [["usable"], " reachable by agents"],
-  "5a42afbd6757501c": "Workers",
+  "f4f68c28f94c5b6f": [["usable"], " von Agenten erreichbar"],
+  "5a42afbd6757501c": "Arbeitscomputer",
   "b4bcccd727949cd2": [
     [
       "homes",
       "plural",
       {
-        "one": [0, " home machine"],
-        "other": [0, " home machines"]
+        "one": [0, " Hauptcomputer"],
+        "other": [0, " Hauptcomputer"]
       }
     ],
     ", ",
@@ -16586,28 +16590,39 @@
       "workers",
       "plural",
       {
-        "=0": "no workers",
-        "one": [0, " worker"],
-        "other": [0, " workers"]
+        "=0": "keine Arbeitscomputer",
+        "one": [0, " Arbeitscomputer"],
+        "other": [0, " Arbeitscomputer"]
       }
     ]
   ],
-  "42b15eb6da1f5352": "No links read yet",
-  "f8466b51a2b17d6d": "No links",
-  "bacc7c327f85d291": [["usable"], " of ", ["total"], " links usable by agents"],
-  "6e1713f2c6729b70": [["linked"], " of ", ["total"], " home pairs linked both ways"],
+  "42b15eb6da1f5352": "Noch keine Verbindungen gelesen",
+  "f8466b51a2b17d6d": "Keine Verbindungen",
+  "bacc7c327f85d291": [["usable"], " von ", ["total"], " von Agenten nutzbare Verbindungen"],
+  "6e1713f2c6729b70": [
+    ["linked"],
+    " von ",
+    ["total"],
+    " Hauptcomputerpaare in beide Richtungen verbunden"
+  ],
   "fb2f047c93fbdd05": [
-    "Links held by ",
+    "Die von ",
     ["machines"],
-    " are not shown: this app cannot list them right now, so a missing line there is not proof of no link."
+    " gehaltenen Verbindungen werden nicht angezeigt: Diese App kann sie derzeit nicht auflisten, sodass eine fehlende Zeile dort kein Beweis für das Fehlen einer Verbindung ist."
   ],
   "fa2853e5d0acea89": [
     [
       "count",
       "plural",
       {
-        "one": [0, " home machine is not found in this app or in any link it can read."],
-        "other": [0, " home machines are not found in this app or in any link it can read."]
+        "one": [
+          0,
+          " Hauptcomputer wird in dieser App oder in einer Verbindung, die sie lesen kann, nicht gefunden."
+        ],
+        "other": [
+          0,
+          " Hauptcomputer werden in dieser App oder in einer Verbindung, die sie lesen kann, nicht gefunden."
+        ]
       }
     ]
   ],
@@ -16616,56 +16631,60 @@
       "count",
       "plural",
       {
-        "one": [0, " link between home machines is missing."],
-        "other": [0, " links between home machines are missing."]
+        "one": [0, " Verbindung zwischen Hauptcomputern fehlt."],
+        "other": [0, " Verbindungen zwischen Hauptcomputern fehlen."]
       }
     ]
   ],
-  "80eea8bf570080ab": "Review",
-  "8eaca83676c25e41": "Linked both ways",
-  "6b59efdf032d5b9c": "Heavier: more access",
-  "a9f1eb30b5560aae": "Slow to answer",
-  "c8b93eff52f2cff2": "Failing or expired",
+  "80eea8bf570080ab": "Prüfen",
+  "8eaca83676c25e41": "In beide Richtungen verbunden",
+  "6b59efdf032d5b9c": "Schwerer: mehr Zugriff",
+  "a9f1eb30b5560aae": "Langsame Antwort",
+  "c8b93eff52f2cff2": "Fehlerhaft oder abgelaufen",
   "515e51144f464bb3": "Antwortet nicht",
   "68e242fbb4e1a37a": "ist verknüpft mit",
   "20b87e7f49f66711": "Details",
-  "59b78827eb2e4c11": "No link. Workers only receive links.",
-  "f708fe396c32b6ba": "No link.",
-  "13874d6edd9e7ab1": ["Unknown: this app cannot list the links ", ["label"], " holds."],
-  "b95c11bcd54bf70c": "Renew…",
-  "e556b1baf47d9e1e": "Link…",
-  "b8b32fd9cc83a32d": "Make it a worker",
-  "fc2bf0fbd7998d25": "Make it a home machine",
-  "e38558c488dc1871": "Workers only receive links. Only home machines start agent links and send provider sign-ins.",
-  "c4992ee167924f0b": "Chosen as a home machine, but this app has no entry for it and no link it can read names it.",
-  "fff6204c94ef6fb2": "This app's connection works. The saved routes are listed below.",
-  "ae0e32105d3967ae": [
-    "Connect pairs this app with ",
+  "59b78827eb2e4c11": "Keine Verbindung. Arbeitscomputer empfangen nur Verbindungen.",
+  "f708fe396c32b6ba": "Keine Verbindung.",
+  "13874d6edd9e7ab1": [
+    "Unbekannt: Diese App kann die Verbindungen nicht auflisten, die ",
     ["label"],
-    " through ",
+    " hält."
+  ],
+  "b95c11bcd54bf70c": "Verlängern…",
+  "e556b1baf47d9e1e": "Verbinden…",
+  "b8b32fd9cc83a32d": "Als Arbeitscomputer festlegen",
+  "fc2bf0fbd7998d25": "Als Hauptcomputer festlegen",
+  "e38558c488dc1871": "Arbeitscomputer empfangen nur Verbindungen. Nur Hauptcomputer starten Agentenverbindungen und senden Anbieter-Anmeldungen.",
+  "c4992ee167924f0b": "Als Hauptcomputer ausgewählt, aber diese App hat keinen Eintrag für ihn und keine Verbindung, die sie lesen kann, nennt ihn.",
+  "fff6204c94ef6fb2": "Die Verbindung dieser App funktioniert. Die gespeicherten Routen sind unten aufgeführt.",
+  "ae0e32105d3967ae": [
+    "Verbinden koppelt diese App mit ",
+    ["label"],
+    " über die Verbindung mit vollem Zugriff von ",
     ["via"],
-    "'s full-access link, after checking it answers as that machine. Nothing changes on the link itself."
+    " , nachdem geprüft wurde, dass sie als dieser Computer antwortet. An der Verbindung selbst ändert sich nichts."
   ],
   "b750ce51b835175c": [
-    "No full-access link that answers can pair this app with ",
+    "Keine Verbindung mit vollem Zugriff, die antwortet, kann diese App mit ",
     ["label"],
-    ". Add it with a pairing code from that machine: Settings → Sharing & access → Authorized clients → Create link."
+    " koppeln. Fügen Sie sie mit einem Kopplungscode von diesem Computer hinzu: Einstellungen → Freigabe & Zugriff → Autorisierte Clients → Verbindung erstellen."
   ],
   "4df84de1254eee35": [
-    "This device could not reach ",
+    "Dieses Gerät konnte ",
     ["label"],
-    " at its linked addresses. Add it with a pairing code at an address this device can reach."
+    " unter den verknüpften Adressen nicht erreichen. Fügen Sie sie mit einem Kopplungscode unter einer Adresse hinzu, die dieses Gerät erreichen kann."
   ],
   "59e790e6c67bf7f9": [
-    "This app cannot list the links ",
+    "Diese App kann die Verbindungen, die ",
     ["label"],
-    " holds right now, so lines from it may be missing."
+    " derzeit hält, nicht auflisten, sodass Zeilen von ihr möglicherweise fehlen."
   ],
-  "edf844a23a544c8a": [["from"], "'s link to ", ["to"], " has expired."],
-  "11d36b81d9ee0144": [["from"], " does not link to ", ["to"], "."],
-  "fe3ce02a4869218c": "Home map",
-  "66c633cec36bb2bf": "Selected on the home map",
-  "911f3d6653a796d4": "Every worker, in the order the map places them. Select one for its links and controls.",
+  "edf844a23a544c8a": [["from"], ": Verbindung zu ", ["to"], " ist abgelaufen."],
+  "11d36b81d9ee0144": [["from"], ": keine Verbindung zu ", ["to"], "."],
+  "fe3ce02a4869218c": "Karte der Hauptcomputer",
+  "66c633cec36bb2bf": "Auf der Hauptkarte ausgewählt",
+  "911f3d6653a796d4": "Jeder Arbeitscomputer in der Reihenfolge, in der die Karte ihn platziert. Wählen Sie einen aus, um seine Verbindungen und Steuerungen zu sehen.",
   "b3f75956c0383b83": "Abgelaufen",
   "64cb46f72002c126": "Fehlerhaft",
   "b76bd86598f18228": "Erreichbar",
@@ -16679,35 +16698,35 @@
       }
     ]
   ],
-  "92d18d0e6303d40b": ["Connected · ", ["route"]],
-  "5d0ba2a0ed888e1c": "Sign-in refused on every route",
-  "959a8f9941ef5e8b": "Switched off in this app",
-  "51f4e522e4360a9f": "Needs an update to connect",
-  "3faeab8d01ba341c": "Not added to this app",
-  "7e42ba5a68cca2de": "Not found",
+  "92d18d0e6303d40b": ["Verbunden · ", ["route"]],
+  "5d0ba2a0ed888e1c": "Anmeldung auf jeder Route abgelehnt",
+  "959a8f9941ef5e8b": "In dieser App ausgeschaltet",
+  "51f4e522e4360a9f": "Zum Verbinden ist ein Update erforderlich",
+  "3faeab8d01ba341c": "Nicht zu dieser App hinzugefügt",
+  "7e42ba5a68cca2de": "Nicht gefunden",
   "88b828ed9946bc9a": [
     [
       "count",
       "plural",
       {
-        "=0": "No links in",
-        "one": [0, " link in"],
-        "other": [0, " links in"]
+        "=0": "Keine Verbindungen in",
+        "one": [0, " Verbindung in"],
+        "other": [0, " Verbindungen in"]
       }
     ]
   ],
-  "d8eb16873a27c838": [["out"], " out · ", ["in"], " in"],
-  "2c65616bc51cfc28": "Linking off there",
-  "cbc14e9d7857bca9": "Loading its own links…",
-  "2bad44a77b0c77ad": "Its own links could not load",
-  "c5e2c87416a3bcad": "Its own links unknown",
+  "d8eb16873a27c838": [["out"], " ausgehend · ", ["in"], " eingehend"],
+  "2c65616bc51cfc28": "Dort ist die Verknüpfung ausgeschaltet",
+  "cbc14e9d7857bca9": "Eigene Verbindungen werden geladen…",
+  "2bad44a77b0c77ad": "Eigene Verbindungen konnten nicht geladen werden",
+  "c5e2c87416a3bcad": "Eigene Verbindungen unbekannt",
   "889a91816cf80e0c": [
     [
       "count",
       "plural",
       {
-        "one": [0, " more route on standby"],
-        "other": [0, " more routes on standby"]
+        "one": [0, " weitere Route im Standby"],
+        "other": [0, " weitere Routen im Standby"]
       }
     ]
   ],
@@ -16716,86 +16735,99 @@
       "count",
       "plural",
       {
-        "one": [0, " route refused sign-in"],
-        "other": [0, " routes refused sign-in"]
+        "one": [0, " Route hat die Anmeldung abgelehnt"],
+        "other": [0, " Routen haben die Anmeldung abgelehnt"]
       }
     ]
   ],
-  "46db8ac602ac9df4": "Home machine",
-  "75077a76ff46ac25": "Worker",
-  "69d18e18f41915dc": ["Connect this app to ", ["from"], " to link from it."],
+  "46db8ac602ac9df4": "Hauptcomputer",
+  "75077a76ff46ac25": "Arbeitscomputer",
+  "69d18e18f41915dc": ["Verbinden Sie diese App mit ", ["from"], " , um von dort zu verknüpfen."],
   "6c0af040b1ed0841": [
-    "Turn on Linked environments in ",
+    "Aktivieren Sie Verknüpfte Umgebungen in den Labs-Einstellungen von ",
     ["from"],
-    "'s Labs settings to link from it."
+    ", um von dort zu verknüpfen."
   ],
   "812f76ed6bca72b2": [
-    "This app's session on ",
+    "Die Sitzung dieser App auf ",
     ["from"],
-    " may not manage access, so it cannot link from there."
+    " kann den Zugriff möglicherweise nicht verwalten, sodass sie von dort keine Verbindung herstellen kann."
   ],
-  "e4205013d25c19c1": ["Add ", ["from"], " to this app to link from it."],
+  "e4205013d25c19c1": ["Fügen Sie ", ["from"], " zu dieser App hinzu, um von dort zu verknüpfen."],
   "9d05421baf6e6d4b": "Lokal",
   "af62f47adc48f93d": "Öffentlich",
-  "fce3f6e470201cf9": "This app's server",
-  "ecb3cb6877ce50d5": "Home enrollment",
-  "51527c1c27fd8bc9": "this app",
-  "80fd4f90f72c2b35": "update home list",
-  "b701ec0fa50de074": "home list already saved",
-  "4381d39ef4f6ec22": ["Send provider sign-ins from ", ["host"], " to ", ["target"]],
-  "30cc3c9501cd4ea5": ["Stop sending provider sign-ins from ", ["host"], " to ", ["target"]],
-  "8ac778925725d0b7": ["start sending sign-ins to ", ["targets"]],
-  "8e2f582475c73205": ["stop sending sign-ins to ", ["targets"]],
-  "99d738908775f68d": ["receive sign-ins from ", ["hosts"]],
-  "96f92398f077a95b": "Not found in this app or its links",
-  "6ee680ce140df035": "Nur über eine Verknüpfung bekannt",
-  "5e9c9161d231f145": ["Move ", ["label"], " left in the home row"],
-  "1db9785dfa84ff19": ["Move ", ["label"], " right in the home row"],
-  "58e2a23154ee1062": [["label"], " is a home machine"],
-  "d86fe310832a6827": ["Don’t sync sign-ins to ", ["label"]],
-  "5a342fa0fc09b7b2": ["Link changes for ", ["label"]],
-  "3bb4686a5bea27bb": "Can't save on this app's server here",
-  "8c912ca34212a192": ["Couldn't read links from ", ["label"], ", so nothing will change there"],
-  "dac97bc8ff187df4": ["Updated ", ["label"]],
-  "ba7fb461ce759c47": ["Couldn't update ", ["label"]],
-  "c7a145c1bfd6cc61": "Save home machines",
-  "63ee7b43e24cf8c4": ["Can't update ", ["label"], ": this app has no saved connection to it"],
-  "651dfab00df16979": ["Can't update ", ["label"], " yet: it isn't connected"],
-  "1ace9cdba3d40fd7": ["Can't update ", ["label"], ": this connection can't change its settings"],
-  "05d7f78bdf33723f": ["Can't update ", ["label"], " yet: its current settings couldn't be read"],
-  "b75e40407ae41ae8": "this connection can't change them",
-  "472711ccabe6a7e4": [["host"], " is not a saved machine here"],
-  "9081ff809103ab53": [["host"], " is not enrolled and readable yet"],
-  "0c2d40e6bf4e3ba0": [["target"], " is not enrolled and readable yet"],
-  "f4cd47c96f20dfd8": [
-    "Won't start sending sign-ins from ",
+  "fce3f6e470201cf9": "Server dieser App",
+  "ecb3cb6877ce50d5": "Registrierung als Hauptcomputer",
+  "51527c1c27fd8bc9": "diese App",
+  "80fd4f90f72c2b35": "Hauptcomputerliste aktualisieren",
+  "b701ec0fa50de074": "Hauptcomputerliste bereits gespeichert",
+  "4381d39ef4f6ec22": ["Senden von Anbieter-Anmeldungen von ", ["host"], " an ", ["target"]],
+  "30cc3c9501cd4ea5": [
+    "Stoppen des Sendens von Anbieter-Anmeldungen von ",
     ["host"],
-    " to ",
+    " an ",
+    ["target"]
+  ],
+  "8ac778925725d0b7": ["Beginn des Sendens von Anmeldungen an ", ["targets"]],
+  "8e2f582475c73205": ["Stopp des Sendens von Anmeldungen an ", ["targets"]],
+  "99d738908775f68d": ["Anmeldungen von ", ["hosts"]],
+  "96f92398f077a95b": "In dieser App oder ihren Verbindungen nicht gefunden",
+  "6ee680ce140df035": "Nur über eine Verknüpfung bekannt",
+  "5e9c9161d231f145": ["Verschieben Sie ", ["label"], " in der Hauptcomputerreihe nach links"],
+  "1db9785dfa84ff19": ["Verschieben Sie ", ["label"], " in der Hauptcomputerreihe nach rechts"],
+  "58e2a23154ee1062": [["label"], " ist ein Hauptcomputer"],
+  "d86fe310832a6827": ["Keine Synchronisierung von Anmeldungen an ", ["label"]],
+  "5a342fa0fc09b7b2": ["Verbindungsänderungen für ", ["label"]],
+  "3bb4686a5bea27bb": "Speichern auf dem Server dieser App ist hier nicht möglich",
+  "8c912ca34212a192": ["Verbindungen von ", ["label"], ", sodass dort nichts geändert wird"],
+  "dac97bc8ff187df4": ["Aktualisiert: ", ["label"]],
+  "ba7fb461ce759c47": ["Konnte nicht aktualisieren: ", ["label"]],
+  "c7a145c1bfd6cc61": "Hauptcomputer speichern",
+  "63ee7b43e24cf8c4": ["Kann ", ["label"], ": diese App hat keine gespeicherte Verbindung dazu"],
+  "651dfab00df16979": ["Kann ", ["label"], " noch nicht aktualisieren: Er ist nicht verbunden"],
+  "1ace9cdba3d40fd7": [
+    "Kann ",
+    ["label"],
+    ": diese Verbindung kann ihre Einstellungen nicht ändern"
+  ],
+  "05d7f78bdf33723f": [
+    "Kann ",
+    ["label"],
+    " noch nicht aktualisieren: Ihre aktuellen Einstellungen konnten nicht gelesen werden"
+  ],
+  "b75e40407ae41ae8": "diese Verbindung kann sie nicht ändern",
+  "472711ccabe6a7e4": [["host"], " ist hier kein gespeicherter Computer"],
+  "9081ff809103ab53": [["host"], " ist noch nicht registriert und lesbar"],
+  "0c2d40e6bf4e3ba0": [["target"], " ist noch nicht registriert und lesbar"],
+  "f4cd47c96f20dfd8": [
+    "Das Senden von Anmeldungen von ",
+    ["host"],
+    " an ",
     ["target"],
     ": ",
     ["reason"]
   ],
   "286893d322e9febd": [
-    "Won't stop sending sign-ins from ",
+    "Der Versand von Anmeldungen von ",
     ["host"],
-    " to ",
+    " an ",
     ["target"],
     ": ",
     ["reason"]
   ],
-  "54ac4c58ca75680b": "Home machines",
-  "8246a1c78db8784d": "Home machines are the ones you work from. Only they start agent links and send provider sign-ins, and only over links where you turn that on. Every other machine is a worker that only receives links. Choosing changes no existing link, sign-in or access until you save.",
-  "deb1c9e2299b5551": "Add an environment first. Machines this app saves or links to are listed here.",
-  "68a3c2da144bc26c": "Also send provider sign-ins to these machines",
-  "1792add87399e547": "Separate consent from choosing home machines. Only a home machine sends, only over a full-access link, and only to a machine you do not mark Don’t sync. Workers never send. In home mode, a machine sign-ins are not already sent to stays off until you turn its Don’t sync off.",
-  "732f4cf6771c14fa": "sign-ins on now",
-  "7e16bd6e2e0793f3": "off now",
-  "9bbfd6082e5277cc": "Don’t sync",
-  "f5336bad8b65ee6a": "What saving will change",
-  "344f5b01f1971c1f": "Saving updates each named machine’s own settings with this same home list. It creates no new links and grants no new access.",
-  "0ff28e8848efa4cf": "Nothing will change.",
-  "be7bccced27fd4e2": "Some machines weren’t updated. Fix the problem and save again to retry.",
-  "5157aa113fd206b5": "Clear home machines",
+  "54ac4c58ca75680b": "Hauptcomputer",
+  "8246a1c78db8784d": "Hauptcomputer sind die Computer, von denen aus Sie arbeiten. Nur sie starten Agentenverbindungen und senden Anbieter-Anmeldungen, und zwar nur über Verbindungen, in denen Sie dies aktiviert haben. Jeder andere Computer ist ein Arbeitscomputer, der nur Verbindungen empfängt. Die Auswahl ändert keine bestehende Verbindung, keine Anmeldung und keinen Zugriff, bis Sie speichern.",
+  "deb1c9e2299b5551": "Fügen Sie zuerst eine Umgebung hinzu. Hier werden Computer aufgelistet, die diese App speichert oder mit denen sie sich verbindet.",
+  "68a3c2da144bc26c": "Senden Sie Anbieter-Anmeldungen auch an diese Computer",
+  "1792add87399e547": "Trennen Sie die Zustimmung von der Auswahl der Hauptcomputer. Nur ein Hauptcomputer sendet, und zwar nur über eine Verbindung mit vollem Zugriff und nur an einen Computer, den Sie nicht mit „Nicht synchronisieren“ markieren. Arbeitscomputer senden niemals. Im Hauptcomputermodus bleibt ein Computer, an den Anmeldungen noch nicht gesendet werden, ausgeschaltet, bis Sie „Nicht synchronisieren“ für ihn deaktivieren.",
+  "732f4cf6771c14fa": "Anmeldungen jetzt ein",
+  "7e16bd6e2e0793f3": "jetzt aus",
+  "9bbfd6082e5277cc": "Nicht synchronisieren",
+  "f5336bad8b65ee6a": "Was das Speichern ändern wird",
+  "344f5b01f1971c1f": "Beim Speichern werden die eigenen Einstellungen jedes genannten Computers mit derselben Hauptcomputerliste aktualisiert. Es werden keine neuen Verbindungen erstellt und kein neuer Zugriff gewährt.",
+  "0ff28e8848efa4cf": "Nichts wird sich ändern.",
+  "be7bccced27fd4e2": "Manche Computer wurden nicht aktualisiert. Beheben Sie das Problem und speichern Sie erneut, um es erneut zu versuchen.",
+  "5157aa113fd206b5": "Auswahl der Hauptcomputer löschen",
   "b6c07ff58fac32f9": "Dieser Browser",
   "8d7e603e04935522": "Umschalt-Klick oder Umschalt-Ziehen wählt mehrere aus",
   "fd4641ee78daf931": "Einen Rechner auf der Karte finden",
@@ -17071,7 +17103,7 @@
   ],
   "e0817800dcff657b": "Verknüpfte Umgebungen werden geladen…",
   "795a90347cecb382": "Abgelaufen. Verknüpfe es erneut mit einem neuen Kopplungscode.",
-  "a4640fe53c8fb5c5": "Slow to answer. It may still be waking up; try again in a moment.",
+  "a4640fe53c8fb5c5": "Langsame Antwort. Er wacht möglicherweise noch auf; versuchen Sie es gleich erneut.",
   "5b60debdda719afc": "Antwortet gerade nicht.",
   "8814083b2c0276ea": [
     [
@@ -17459,7 +17491,7 @@
   "80bbda74ee500b82": "Rechner",
   "613383a88d730855": "Mehrere Umgebungen verknüpfen",
   "5b94e4df777b5267": ["Mehrere Rechner von ", ["source"], " aus verknüpfen"],
-  "10e0071dee9fc143": "Only home machines start agent links.",
+  "10e0071dee9fc143": "Nur Hauptcomputer starten Agentenverbindungen.",
   "7a06c344a44a1337": "Nichts auswählen",
   "9dd213c5175c8eca": "Alles auswählen",
   "9a39c49efb0558f8": [
@@ -17541,8 +17573,8 @@
   "d7f0c33e9e3c1c86": ["Anbieter-Anmeldungen an ", ["label"], " senden"],
   "b361e7e083707c0d": "Anbieter-Anmeldungen hierher senden",
   "12fcb424692af6f5": "Bei deaktivierter Option kann dieser Computer weiterhin Anbieter installieren. Anmeldedaten bleiben hier.",
-  "66d80d66c63dd4a4": "Only home machines send provider sign-ins. This machine can still install providers.",
-  "38b53c0ae1d0726a": "This machine is no longer a home machine. Turning sign-in sending off still works.",
+  "66d80d66c63dd4a4": "Nur Hauptcomputer senden Anbieter-Anmeldungen. Dieser Computer kann weiterhin Anbieter installieren.",
+  "38b53c0ae1d0726a": "Dieser Computer ist kein Hauptcomputer mehr. Das Ausschalten des Versands von Anmeldungen funktioniert weiterhin.",
   "193ef0f7d070bed2": [["via"], " konnte keinen Kopplungscode von ", ["target"], " abrufen"],
   "bd3cdefd7c725f7f": "Gib stattdessen die Adresse und einen Kopplungscode von dort ein.",
   "0e731b3862330fb5": "Umgebung konnte nicht verknüpft werden",
@@ -17597,8 +17629,8 @@
   "a49a651079f9664d": "Neue Threads in gemeinsamen Projekten starten auf dem Rechner mit der meisten freien CPU und dem meisten freien Speicher, gewichtet nach der Präferenz jedes Rechners.",
   "a5c510be6394cee8": "All threads",
   "15321a8c1731a4b4": "Only work an agent started",
-  "90674c5ba6ef45a8": "Whenever it has room",
-  "8325460d9904362d": "Only when a task names it",
+  "90674c5ba6ef45a8": "Wann immer Platz ist",
+  "8325460d9904362d": "Nur wenn eine Aufgabe ihn benennt",
   "c0a89b2c5f508fc0": "When it is struggling",
   "e006ec16b44c30b6": "As soon as it is busy",
   "6ad40238f898dc1a": "When this machine runs short of memory, disk space, or processing power, new work waits in a queue instead of making it unresponsive. Running turns keep going, and queued work starts by itself, oldest first, once the load drops. Each queued item has a Start now anyway button. Swap, event-loop stalls and disk I/O always count unless this is off.",
@@ -17620,10 +17652,10 @@
   "abb842a83a7ab3c5": "Disk free threshold in GiB",
   "6d3356dd4a159acf": "GiB free",
   "e37249d1a8040019": "Wait when disk space is low",
-  "617d782e9ca2889c": "When a subagent or delegated task names no machine, Tess starts it on a linked machine that has the provider signed in, quota left, and room. Choose \"Only when a task names it\" for the machine you work at.",
-  "845ff0a4e0b1cb6b": "Helpers here",
-  "aeeca79c23a2ab6d": "Subagents and delegated tasks that may run here at once. More wait in the queue and start as others finish. 0 means no limit.",
-  "f28ed3aac6281622": "Most helpers at once",
+  "617d782e9ca2889c": "Wenn ein Subagent oder eine delegierte Aufgabe keinen Computer benennt, startet Tess sie auf einem verknüpften Computer, bei dem der Anbieter angemeldet ist, Kontingent übrig ist und Platz ist. Wählen Sie „Nur wenn eine Aufgabe ihn benennt“ für den Computer, an dem Sie arbeiten.",
+  "845ff0a4e0b1cb6b": "Helfer hier",
+  "aeeca79c23a2ab6d": "Subagenten und delegierte Aufgaben, die hier gleichzeitig laufen dürfen. Weitere warten in der Warteschlange und starten, wenn andere fertig sind. 0 bedeutet kein Limit.",
+  "f28ed3aac6281622": "Maximale Anzahl von Helfern gleichzeitig",
   "eee9cceb562f819c": "Diese Einstellung konnte nicht geändert werden.",
   "2c72b6c96170cafe": "Agenten auf diesem Computer ausführen. Ausschalten, um Tess nur mit Remote-Umgebungen zu nutzen.",
   "6dae9abc78e31699": "Ausgeschaltet. Agenten laufen nur in Remote-Umgebungen.",
@@ -18672,79 +18704,79 @@
   ],
   "e3f32bcf2e8f7f4e": "Logische Bytes nach Vorgang",
   "d569919e62b36eb2": "Native Zähler zeigen, welcher Prozess liest oder schreibt. Diese Zähler auf Anwendungsebene identifizieren bekannte T3-Vorgänge, sodass sich Prozessspitzen bestimmten Persistenz- und Logging-Pfaden zuordnen lassen.",
-  "268b4fd0dd3f2125": "This sandbox can't be created here because this browser can't generate a secure request id. Open Tess over HTTPS or localhost and try again.",
-  "e1835516456cec7f": ["Created sandbox ", ["name"]],
-  "e161b7152864492f": ["Created through ", ["provider"], ". It is not connected to Tess."],
-  "4563aee5f2ccc71c": "Could not confirm the sandbox was created",
-  "e0714cf5ceac0a0c": "We couldn't confirm it was created. Try again: the same request is reused, so no duplicate is created if the first attempt went through.",
-  "9b93487f59e33bf5": ["Removed sandbox ", ["name"]],
-  "27a9f94aa03e7d1d": ["The sandbox was removed from your ", ["provider"], " account."],
-  "ae875e22f1d3f062": "Could not confirm the sandbox was removed",
-  "16c8b3aa436aff28": "We couldn't confirm it was removed. If it's still listed, try again.",
+  "268b4fd0dd3f2125": "Diese Sandbox kann hier nicht erstellt werden, weil dieser Browser keine sichere Anfrage-ID erzeugen kann. Öffnen Sie Tess über HTTPS oder localhost und versuchen Sie es erneut.",
+  "e1835516456cec7f": ["Sandbox erstellt: ", ["name"]],
+  "e161b7152864492f": ["Erstellt über ", ["provider"], ". Sie ist nicht mit Tess verbunden."],
+  "4563aee5f2ccc71c": "Die Erstellung der Sandbox konnte nicht bestätigt werden",
+  "e0714cf5ceac0a0c": "Wir konnten nicht bestätigen, dass sie erstellt wurde. Versuchen Sie es erneut: Dieselbe Anfrage wird wiederverwendet, sodass kein Duplikat erstellt wird, wenn der erste Versuch erfolgreich war.",
+  "9b93487f59e33bf5": ["Sandbox entfernt: ", ["name"]],
+  "27a9f94aa03e7d1d": ["Die Sandbox wurde von Ihrem ", ["provider"], " Konto entfernt."],
+  "ae875e22f1d3f062": "Das Entfernen der Sandbox konnte nicht bestätigt werden",
+  "16c8b3aa436aff28": "Wir konnten nicht bestätigen, dass sie entfernt wurde. Wenn sie noch aufgeführt ist, versuchen Sie es erneut.",
   "5b132854834064d3": "Sandboxes",
-  "9c691d87cb2c8b46": "Cloud sandboxes",
-  "1f5c65362aa7f960": "No primary environment is available on this device.",
+  "9c691d87cb2c8b46": "Cloud-Sandboxes",
+  "1f5c65362aa7f960": "Auf diesem Gerät ist keine primäre Umgebung verfügbar.",
   "6c491fc39d182225": [
-    "Cloud sandboxes through ",
+    "Cloud-Sandboxes über ",
     ["provider"],
-    " on this machine. Nothing is loaded until you open this section."
+    " auf diesem Computer. Nichts wird geladen, bis Sie diesen Bereich öffnen."
   ],
-  "dcf2cc19288227d6": "No primary environment",
-  "386c2b4abcfea62d": "Sandboxes are managed on this machine's primary environment, which is not available right now.",
-  "c5521296f423d4c2": ["This machine's ", ["provider"], " account"],
-  "e724a2ac3132ebe4": "Sandboxes on the primary environment. Creating one does not connect it to Tess.",
-  "1444c1110ac1412d": "This list repeats a sandbox",
-  "96644d5347e58c75": "Removal is off until a fresh list shows each sandbox once.",
-  "a1ab6178d9e02a79": "Could not load sandboxes",
-  "a9878cef2732372c": "Loading sandboxes…",
-  "36f0c55356c9bb2c": "No sandboxes",
-  "e433c6a579414fb3": ["There are no sandboxes on this ", ["provider"], " account."],
+  "dcf2cc19288227d6": "Keine primäre Umgebung",
+  "386c2b4abcfea62d": "Sandboxes werden in der primären Umgebung dieses Computers verwaltet, die derzeit nicht verfügbar ist.",
+  "c5521296f423d4c2": ["Konto bei ", ["provider"], " auf diesem Computer"],
+  "e724a2ac3132ebe4": "Sandboxes in der primären Umgebung. Das Erstellen einer Sandbox verbindet sie nicht mit Tess.",
+  "1444c1110ac1412d": "Diese Liste wiederholt eine Sandbox",
+  "96644d5347e58c75": "Das Entfernen ist deaktiviert, bis eine neue Liste jede Sandbox einmal zeigt.",
+  "a1ab6178d9e02a79": "Sandboxes konnten nicht geladen werden",
+  "a9878cef2732372c": "Sandboxes werden geladen…",
+  "36f0c55356c9bb2c": "Keine Sandboxes",
+  "e433c6a579414fb3": ["Es gibt keine Sandboxes auf diesem ", ["provider"], " Konto."],
   "ab33356c8b1c56de": [
     ["state"],
     " · ",
     ["provider"],
-    " · Account ",
+    " · Konto ",
     ["accountId"],
     " · ",
     ["boxId"]
   ],
   "795f6b613f378165": "Entfernen",
-  "6a50ebc1213b56c8": "Sandbox name",
-  "8c7782e604ded9f8": "I understand creating this sandbox may incur cost",
-  "9754a05005797367": "Create sandbox",
-  "3d82e47755a19e14": ["Remove ", ["name"], "?"],
-  "05d5b8e186165368": "Remove sandbox?",
+  "6a50ebc1213b56c8": "Sandbox-Name",
+  "8c7782e604ded9f8": "Ich verstehe, dass das Erstellen dieser Sandbox Kosten verursachen kann",
+  "9754a05005797367": "Sandbox erstellen",
+  "3d82e47755a19e14": ["Entfernen von ", ["name"], "?"],
+  "05d5b8e186165368": "Sandbox entfernen?",
   "ff6142236d6b01da": [
-    "This permanently deletes ",
+    "Dadurch wird ",
     ["name"],
-    " from your ",
+    " dauerhaft aus Ihrem ",
     ["provider"],
-    " account. All its files and data will be lost. No Tess connection is removed."
+    " Konto gelöscht. Alle Dateien und Daten gehen verloren. Es wird keine Tess-Verbindung entfernt."
   ],
-  "3d65e5f9852a76ef": ["Type ", ["name"], " to confirm"],
-  "7756ac188feba3c1": "Type the sandbox name to confirm",
-  "af1abb8d2a4ec326": "Remove permanently",
+  "3d65e5f9852a76ef": ["Geben Sie ", ["name"], " zur Bestätigung ein"],
+  "7756ac188feba3c1": "Geben Sie den Sandbox-Namen zur Bestätigung ein",
+  "af1abb8d2a4ec326": "Dauerhaft entfernen",
   "921e608e5fef7ef6": "Fehler",
-  "605ed96ad765e74e": "Show sandboxes",
-  "23a98d3f9b9adcd8": "Hide sandboxes",
-  "40d89cca524849fa": "Create a sandbox",
-  "c1e955de96831cf0": "The list could not be trusted for removal.",
-  "8fcd9cf23d2c00aa": "Listing failed.",
-  "456067b8efc83eb5": "Unknown state. Refresh to check again; removal is unavailable.",
+  "605ed96ad765e74e": "Sandboxes anzeigen",
+  "23a98d3f9b9adcd8": "Sandboxes ausblenden",
+  "40d89cca524849fa": "Sandbox erstellen",
+  "c1e955de96831cf0": "Der Liste kann für das Entfernen nicht vertraut werden.",
+  "8fcd9cf23d2c00aa": "Auflistung fehlgeschlagen.",
+  "456067b8efc83eb5": "Unbekannter Zustand. Aktualisieren Sie, um erneut zu prüfen; das Entfernen ist nicht verfügbar.",
   "b560e471d8534d46": [
-    "Create a cloud sandbox through ",
+    "Erstellen Sie eine Cloud-Sandbox über ",
     {
       "i": 1,
       "v": "v"
     },
-    " on this machine. It may incur cost, and it is not connected to Tess."
+    " auf diesem Computer. Sie kann Kosten verursachen und ist nicht mit Tess verbunden."
   ],
-  "882c36f1972999bc": "Sandbox name",
-  "057dda76737185f4": "Use 1 to 64 characters, starting with a letter or number, then letters, numbers, spaces, dots, hyphens or underscores.",
-  "12e594dba901825b": "I understand creating this sandbox may incur cost.",
-  "509cfed476ae41ab": "Your connection doesn't have permission to create sandboxes here.",
-  "c7dac84ac28e6935": "Remove this sandbox?",
-  "1e6c774705ab6378": "Type the sandbox name to confirm",
+  "882c36f1972999bc": "Sandbox-Name",
+  "057dda76737185f4": "Verwenden Sie 1 bis 64 Zeichen, beginnend mit einem Buchstaben oder einer Zahl, danach Buchstaben, Zahlen, Leerzeichen, Punkte, Bindestriche oder Unterstriche.",
+  "12e594dba901825b": "Ich verstehe, dass das Erstellen dieser Sandbox Kosten verursachen kann.",
+  "509cfed476ae41ab": "Ihre Verbindung hat keine Berechtigung, hier Sandboxes zu erstellen.",
+  "c7dac84ac28e6935": "Diese Sandbox entfernen?",
+  "1e6c774705ab6378": "Geben Sie den Sandbox-Namen zur Bestätigung ein",
   "7df42b68a7c35187": ["Verbindung wird wiederhergestellt: ", ["error"]],
   "03c0131f9b8891fe": ["Verbindung fehlgeschlagen: ", ["error"]],
   "217b8df0fc8e3f8c": "Die Zwischenablage-API ist beim Kopieren der MCP-URL nicht verfügbar.",
@@ -21853,9 +21885,9 @@
   "e782eebe65c6b644": "load guard cpu load average per core threshold queue wait",
   "d9691328d43afe16": "Disk space threshold for queueing",
   "8ec366f326aa497d": "load guard disk free space gib threshold queue wait",
-  "e3b051e15406ab80": "Helpers on this machine",
-  "3d9b5fa6de57465d": "helpers subagents delegated tasks placement other machine linked only when asked",
-  "10e7ffd34fe88e7c": "helpers subagents delegated limit maximum concurrent queue wait",
+  "e3b051e15406ab80": "Helfer auf diesem Computer",
+  "3d9b5fa6de57465d": "Helfer Subagenten delegierte Aufgaben Platzierung anderer Computer verknüpft nur wenn angefragt",
+  "10e7ffd34fe88e7c": "Helfer Subagenten delegierte Grenze Maximum gleichzeitig Warteschlange warten",
   "97da9f198299a802": "ausgewogen leistung akku sparen erweitert git fetch anbieter zustand aktualisieren host energie überwachen inaktiv richtlinie",
   "2daed4667c7dad3b": "standard arbeitsbereich modus entwurf lokal worktree",
   "bc2c491bd598d957": "Submodule",
@@ -22143,7 +22175,7 @@
   ],
   "5b43574dce682f85": "Fehler aufgetreten",
   "f923e3ed6cf7fd31": "Thread zurückstellen",
-  "9132026329ae25da": "Queued",
+  "9132026329ae25da": "In der Warteschlange",
   "9440a93941cd8f94": "Wird eingerichtet",
   "9d97a7f9e1151ede": "Ziel",
   "a64bf8a49e0b84ca": "Arbeitet",

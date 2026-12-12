@@ -3306,7 +3306,7 @@
     ]
   ],
   "f5655e9e3559a718": "Arbetar",
-  "5fd3e9d8430ef53c": "Queued",
+  "5fd3e9d8430ef53c": "Köad",
   "8f87dd57633cf866": "Behöver godkännande",
   "775c4a4f12684201": "Behöver din input",
   "0a85b907cb9dc873": "Klar",
@@ -10681,7 +10681,7 @@
   "4346b13b879dddc4": "T3 Code svarar långsamt. Det startar när belastningen sjunker.",
   "58b0fc94f12291c9": "Diskutrymmet börjar ta slut. Det startar när det finns mer utrymme.",
   "73c37ee5171d2989": ["Disk: ", ["reading"], " free. It starts when space frees up."],
-  "7780d276b7778d92": "This machine runs as many helpers as you allow. It starts when one finishes.",
+  "7780d276b7778d92": "Den här datorn kör så många hjälpare som du tillåter. En startar när en annan är klar.",
   "977cfc4547402d7d": "I kö: den här datorn är upptagen",
   "2eeb2777b4b59949": "Starta ändå nu",
   "07738a0c196148f6": ["Start now anyway. ", ["cause"]],
@@ -11581,7 +11581,7 @@
   "6e1d559a3856612e": "Indata",
   "9c1bd163f5d267d7": "Förfrågan",
   "a7c7e020c4e22e3b": "Konfigurerar",
-  "9132026329ae25da": "Queued",
+  "9132026329ae25da": "Köad",
   "a64bf8a49e0b84ca": "Arbetar",
   "9842880493c5d4b3": "Väntar",
   "f2c2d92538d121a6": "Misslyckades",
@@ -12826,5 +12826,5 @@
   "85e05be6a9ae3c23": "Zen",
   "9ef3a733ac26bb62": "Verktygsanrop i chatten",
   "8d545d54c0a9e950": "Dölj kommandon, redigeringar och sökningar som agenter kör. Dölj lyckade behåller misslyckanden. Zen visar bara slutliga svar. Godkännanden, frågor och fel visas alltid.",
-  "a4640fe53c8fb5c5": "Slow to answer. It may still be waking up; try again in a moment."
+  "a4640fe53c8fb5c5": "Långsam att svara. Den kanske fortfarande håller på att starta; försök igen om en stund."
 }

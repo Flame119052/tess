@@ -3352,7 +3352,7 @@
     ]
   ],
   "f5655e9e3559a718": "Arbeitet",
-  "5fd3e9d8430ef53c": "Queued",
+  "5fd3e9d8430ef53c": "In der Warteschlange",
   "8f87dd57633cf866": "Genehmigung nötig",
   "775c4a4f12684201": "Braucht deine Eingabe",
   "0a85b907cb9dc873": "Fertig",
@@ -10768,7 +10768,7 @@
   "4346b13b879dddc4": "T3 Code reagiert langsam. Es startet, sobald die Last sinkt.",
   "58b0fc94f12291c9": "Der Speicherplatz wird knapp. Es startet, sobald wieder Platz frei ist.",
   "73c37ee5171d2989": ["Disk: ", ["reading"], " free. It starts when space frees up."],
-  "7780d276b7778d92": "This machine runs as many helpers as you allow. It starts when one finishes.",
+  "7780d276b7778d92": "Dieser Computer führt so viele Helfer aus, wie Sie zulassen. Ein Helfer startet, wenn einer fertig ist.",
   "977cfc4547402d7d": "In der Warteschlange: Dieser Rechner ist ausgelastet",
   "2eeb2777b4b59949": "Trotzdem jetzt starten",
   "07738a0c196148f6": ["Start now anyway. ", ["cause"]],
@@ -11695,7 +11695,7 @@
   "6e1d559a3856612e": "Eingabe",
   "9c1bd163f5d267d7": "Anfrage",
   "a7c7e020c4e22e3b": "Wird eingerichtet",
-  "9132026329ae25da": "Queued",
+  "9132026329ae25da": "In der Warteschlange",
   "a64bf8a49e0b84ca": "Arbeitet",
   "9842880493c5d4b3": "Wartet",
   "f2c2d92538d121a6": "Fehlgeschlagen",
@@ -12956,5 +12956,5 @@
   "85e05be6a9ae3c23": "Zen",
   "9ef3a733ac26bb62": "Tool-Aufrufe im Chat",
   "8d545d54c0a9e950": "Die Befehle, Bearbeitungen und Suchen ausblenden, die Agenten ausführen. „Erfolgreiche ausblenden“ behält Fehler. „Zen“ zeigt nur endgültige Antworten. Genehmigungen, Fragen und Fehler werden immer angezeigt.",
-  "a4640fe53c8fb5c5": "Slow to answer. It may still be waking up; try again in a moment."
+  "a4640fe53c8fb5c5": "Langsame Antwort. Er wacht möglicherweise noch auf; versuchen Sie es gleich erneut."
 }

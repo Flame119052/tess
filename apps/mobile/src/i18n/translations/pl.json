@@ -3933,7 +3933,7 @@
     ]
   ],
   "f5655e9e3559a718": "Pracuje",
-  "5fd3e9d8430ef53c": "Queued",
+  "5fd3e9d8430ef53c": "W kolejce",
   "8f87dd57633cf866": "Wymaga zatwierdzenia",
   "775c4a4f12684201": "Wymaga Twojego wkładu",
   "0a85b907cb9dc873": "Dokończone",
@@ -11776,7 +11776,7 @@
   "4346b13b879dddc4": "T3 Code wolno odpowiada. Ruszy, gdy obciążenie spadnie.",
   "58b0fc94f12291c9": "Kończy się miejsce na dysku. Ruszy, gdy zwolni się miejsce.",
   "73c37ee5171d2989": ["Disk: ", ["reading"], " free. It starts when space frees up."],
-  "7780d276b7778d92": "This machine runs as many helpers as you allow. It starts when one finishes.",
+  "7780d276b7778d92": "Ten komputer uruchamia tylu pomocników, ilu zezwolisz. Nowy rozpoczyna się po zakończeniu poprzedniego.",
   "977cfc4547402d7d": "W kolejce: ten komputer jest zajęty",
   "2eeb2777b4b59949": "Uruchom mimo to teraz",
   "07738a0c196148f6": ["Start now anyway. ", ["cause"]],
@@ -12728,7 +12728,7 @@
   "6e1d559a3856612e": "Dane",
   "9c1bd163f5d267d7": "Żądanie",
   "a7c7e020c4e22e3b": "Konfigurowanie",
-  "9132026329ae25da": "Queued",
+  "9132026329ae25da": "W kolejce",
   "a64bf8a49e0b84ca": "Działające",
   "9842880493c5d4b3": "Oczekujące",
   "f2c2d92538d121a6": "Niepowodzenie",
@@ -14023,5 +14023,5 @@
   "85e05be6a9ae3c23": "Zen",
   "9ef3a733ac26bb62": "Wywołania narzędzi na czacie",
   "8d545d54c0a9e950": "Ukrywa polecenia, edycje i wyszukiwania uruchamiane przez agentów. Ukryj udane zachowuje niepowodzenia. Zen pokazuje tylko końcowe odpowiedzi. Zatwierdzenia, pytania i błędy są zawsze widoczne.",
-  "a4640fe53c8fb5c5": "Slow to answer. It may still be waking up; try again in a moment."
+  "a4640fe53c8fb5c5": "Wolno odpowiada. Może się jeszcze budzi; spróbuj ponownie za chwilę."
 }
