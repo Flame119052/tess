@@ -72,6 +72,43 @@ it.layer(NodeServices.layer)("ManagedPolicy.load", (it) => {
     }),
   );
 
+  it.effect("enforces a linked environments limit without enabling links when allowed", () =>
+    Effect.gen(function* () {
+      const load = (allowed: boolean, locked?: boolean) =>
+        loadFrom(
+          JSON.stringify({
+            schemaVersion: 1,
+            organization: "Example Corp",
+            limits: { linkedEnvironments: allowed },
+            ...(locked === undefined
+              ? {}
+              : {
+                  settings: { linkedEnvironmentsEnabled: { value: locked, locked: true } },
+                }),
+          }),
+        );
+      const enabled = { ...DEFAULT_SERVER_SETTINGS, linkedEnvironmentsEnabled: true };
+      const denied = yield* load(false, true);
+      assert.equal(ManagedPolicy.deniedBy(denied, "linkedEnvironments"), "Example Corp");
+      assert.equal(denied.summary?.limits?.linkedEnvironments, false);
+      assert.deepEqual(denied.summary?.lockedSettings, ["linkedEnvironmentsEnabled"]);
+      assert.isFalse(denied.settings.applyLocks(enabled).linkedEnvironmentsEnabled);
+      assert.equal(
+        denied.settings.vetWrite(DEFAULT_SERVER_SETTINGS, enabled, {
+          linkedEnvironmentsEnabled: true,
+        })._tag,
+        "Locked",
+      );
+      const allowed = yield* load(true);
+      assert.isFalse(
+        allowed.settings.applyLocks(DEFAULT_SERVER_SETTINGS).linkedEnvironmentsEnabled,
+      );
+      assert.isTrue(allowed.settings.applyLocks(enabled).linkedEnvironmentsEnabled);
+      const existingLock = yield* load(true, false);
+      assert.isFalse(existingLock.settings.applyLocks(enabled).linkedEnvironmentsEnabled);
+    }),
+  );
+
   it.effect("refuses files it cannot fully enforce", () =>
     Effect.gen(function* () {
       const base = { schemaVersion: 1, organization: "Example Corp" };

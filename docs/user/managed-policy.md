@@ -77,6 +77,7 @@ Observe these constraints when selecting fields.
     "browserCookieImport": false,
     "previewTunnel": false,
     "worktreeLayoutCommands": false,
+    "linkedEnvironments": false,
     "providers": {
       "allowedDrivers": ["claudeAgent", "codex"],
       "instances": {
@@ -108,6 +109,7 @@ Choose the permitted `clients` among `desktop`, `local-browser`, and `remote`. K
 - `webhookTasks: false`: Disables scheduled-task and workflow webhooks.
 - `browserCookieImport: false`: Disables importing cookies from other browsers.
 - `previewTunnel: false`: Disables remote `localhost` tunneling and port forwarding (streams tabs instead).
+- Set `linkedEnvironments` to `false` to block new links and suspend existing ones. Users can still remove links. Allowing links leaves the Labs switch and any existing lock on `linkedEnvironmentsEnabled` in control.
 - `worktreeLayoutCommands: false`: Disables `t3.json` `worktreeLayout` `create`/`remove` commands.
 - Legacy `telemetry` and `connect` values still parse for compatibility. Tess has no upstream telemetry client or hosted tunnel. [Data and privacy](../fork/data-and-privacy.md)
 
