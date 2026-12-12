@@ -1,7 +1,12 @@
 import { NodeHttpServer } from "@effect/platform-node";
-import { type ExecutionEnvironmentDescriptor, OrchestratorMcpFailure } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  type ExecutionEnvironmentDescriptor,
+  OrchestratorMcpFailure,
+} from "@t3tools/contracts";
 import { expect, it } from "@effect/vitest";
 import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -185,6 +190,66 @@ it.effect("links with a pairing code, and the peer holds its agents to the limit
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
+it.effect("records a per-machine provider login sync choice that survives relisting", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const b = yield* serveB(box);
+      const a = yield* makeA(laptop);
+      const pairing = yield* b.auth.issuePairingCredential({
+        access: "full-access",
+        purpose: "peer-link",
+      });
+      yield* a.links.link({ url: b.url, pairingCode: pairing.credential, access: "full-access" });
+      expect((yield* a.links.storedLinks)[0]?.providerLoginSync).toBe(true);
+
+      const off = yield* a.links.setProviderLoginSync(box.environmentId, false);
+      expect(off.providerLoginSync).toBe(false);
+      expect((yield* a.links.storedLinks)[0]?.providerLoginSync).toBe(false);
+      expect((yield* a.links.list)[0]?.providerLoginSync).toBe(false);
+
+      const on = yield* a.links.setProviderLoginSync(box.environmentId, true);
+      expect(on.providerLoginSync).toBe(true);
+
+      const unknown = yield* a.links
+        .setProviderLoginSync(EnvironmentId.make("environment-missing"), false)
+        .pipe(Effect.flip);
+      expect(unknown.reason).toBe("unknown_link");
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("starts a link another machine introduced with provider sign-ins off", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const b = yield* serveB(box);
+      const a = yield* makeA(laptop);
+      const pairing = yield* b.auth.issuePairingCredential({
+        access: "full-access",
+        purpose: "peer-link",
+      });
+      const introduced = yield* a.links.link(
+        { url: b.url, pairingCode: pairing.credential, access: "full-access" },
+        { autoViaEnvironmentId: EnvironmentId.make("environment-mac"), autoViaLabel: "Mac" },
+      );
+      expect(introduced.providerLoginSync).toBe(false);
+      expect((yield* a.links.storedLinks)[0]?.providerLoginSync).toBe(false);
+
+      yield* a.links.setProviderLoginSync(box.environmentId, true);
+      const again = yield* b.auth.issuePairingCredential({
+        access: "full-access",
+        purpose: "peer-link",
+      });
+      const relinked = yield* a.links.link({
+        url: b.url,
+        pairingCode: again.credential,
+        access: "full-access",
+      });
+      expect(relinked.providerLoginSync).toBe(true);
+      expect((yield* a.links.storedLinks)[0]?.providerLoginSync).toBe(true);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
 it.effect("unlinking a peer revokes its GitHub token grant", () =>
   Effect.scoped(
     Effect.gen(function* () {
@@ -309,33 +374,48 @@ it.effect("never sends a link's token to an address that stops answering as that
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
-it.effect("lists a peer asleep at every address as unreachable within one probe budget", () =>
-  Effect.scoped(
-    Effect.gen(function* () {
-      const b = yield* serveB(box);
-      // Another address of the same machine, asleep too.
-      const wake = yield* Deferred.make<void>();
-      const elsewhere = yield* serveRaw(() =>
-        Deferred.await(wake).pipe(Effect.as(HttpServerResponse.empty({ status: 503 }))),
-      );
-      yield* Effect.addFinalizer(() => Deferred.succeed(wake, undefined));
-      const a = yield* makeA(laptop);
-      const pairing = yield* b.auth.issuePairingCredential();
-      yield* a.links.link({
-        url: b.url,
-        alternateUrls: [elsewhere],
-        pairingCode: pairing.credential,
-        access: "auto",
-      });
+it.effect(
+  "lists a peer asleep at every address as unreachable, and slow only if it answered lately",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const b = yield* serveB(box);
+        // Another address of the same machine, asleep too.
+        const wake = yield* Deferred.make<void>();
+        const elsewhere = yield* serveRaw(() =>
+          Deferred.await(wake).pipe(Effect.as(HttpServerResponse.empty({ status: 503 }))),
+        );
+        yield* Effect.addFinalizer(() => Deferred.succeed(wake, undefined));
+        const a = yield* makeA(laptop);
+        const pairing = yield* b.auth.issuePairingCredential();
+        yield* a.links.link({
+          url: b.url,
+          alternateUrls: [elsewhere],
+          pairingCode: pairing.credential,
+          access: "auto",
+        });
 
-      yield* Ref.set(b.asleep, true);
-      const listing = yield* a.links.list.pipe(Effect.forkScoped);
-      yield* Queue.take(b.unanswered);
-      yield* TestClock.adjust(Duration.seconds(3));
-      const listed = yield* Fiber.join(listing);
-      expect(listed.map((link) => link.status)).toEqual(["unreachable"]);
-    }),
-  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+        yield* Ref.set(b.asleep, true);
+        const listing = yield* a.links.list.pipe(Effect.forkScoped);
+        yield* Queue.take(b.unanswered);
+        yield* TestClock.adjust(Duration.seconds(3));
+        const listed = yield* Fiber.join(listing);
+        expect(listed.map((link) => link.status)).toEqual(["unreachable"]);
+        // It answered when it was linked a moment ago, so it is only slow.
+        expect(listed.map((link) => link.slow)).toEqual([true]);
+
+        // A machine silent for an hour is switched off, not slow.
+        const anHourAgo = DateTime.subtract(yield* DateTime.now, { hours: 1 });
+        yield* a.sql`UPDATE peer_environment_links SET last_reached_at = ${DateTime.formatIso(anHourAgo)}`;
+        const relisting = yield* a.links.list.pipe(Effect.forkScoped);
+        yield* Queue.take(b.unanswered);
+        yield* TestClock.adjust(Duration.seconds(3));
+        const relisted = yield* Fiber.join(relisting);
+        expect(relisted.map((link) => [link.status, link.slow])).toEqual([
+          ["unreachable", undefined],
+        ]);
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
 it.effect("lists a tailnet peer that answers after 4 seconds as reachable", () =>
@@ -442,6 +522,31 @@ it.effect("resolves a link at its answering address without waiting out a sleepi
 
       // The clock no longer moves: a resolve that probes the sleeping address first never returns.
       expect((yield* a.links.resolve(box.environmentId)).url).toBe(elsewhere);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("a link the peer refuses as too old shows expired until it is linked again", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const b = yield* serveB(box);
+      const a = yield* makeA(laptop);
+      const link = () =>
+        b.auth
+          .issuePairingCredential()
+          .pipe(
+            Effect.flatMap((pairing) =>
+              a.links.link({ url: b.url, pairingCode: pairing.credential, access: "auto" }),
+            ),
+          );
+      const environmentId = (yield* link()).environmentId;
+      expect((yield* a.links.list).map((entry) => entry.status)).toEqual(["reachable"]);
+
+      yield* a.links.requireRelink(environmentId);
+      expect((yield* a.links.list).map((entry) => entry.status)).toEqual(["expired"]);
+
+      yield* link();
+      expect((yield* a.links.list).map((entry) => entry.status)).toEqual(["reachable"]);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

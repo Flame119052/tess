@@ -22,7 +22,7 @@ import { EnvironmentSupervisor } from "../connection/supervisor.ts";
 import type { LinkedThreadView } from "../linkedThread.ts";
 import type { RpcSession } from "../rpc/session.ts";
 import { v2MessageRow, v2Projection, v2ThreadId } from "./orchestrationV2TestFixtures.ts";
-import { createPeerLinkEnvironmentAtoms, linkThroughRoutes } from "./peerLinks.ts";
+import { createPeerLinkEnvironmentAtoms, linkThroughRoutes, peerLinkHealth } from "./peerLinks.ts";
 
 // regression: #40544 earlier messages vanished when a linked thread's view opened again
 it.effect(
@@ -158,6 +158,15 @@ const link = (target: string, overrides: Partial<PeerLinkSummary> = {}): PeerLin
   lastError: null,
   expiresAt: DateTime.makeUnsafe("2026-12-20T00:00:00.000Z"),
   ...overrides,
+});
+
+describe("peerLinkHealth", () => {
+  it("reports a peer that answered too slowly as slow, not unreachable", () => {
+    expect(peerLinkHealth(link("sleepy", { status: "unreachable", slow: true }), now).kind).toBe(
+      "slow",
+    );
+    expect(peerLinkHealth(link("down", { status: "unreachable" }), now).kind).toBe("unreachable");
+  });
 });
 
 describe("linkThroughRoutes", () => {

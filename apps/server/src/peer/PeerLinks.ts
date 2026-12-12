@@ -20,6 +20,7 @@ import {
 } from "@t3tools/contracts";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Cause from "effect/Cause";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -81,6 +82,8 @@ const listProbeTimeout = (urls: ReadonlyArray<string>) => {
   });
   return tailnet === undefined ? LIST_PROBE_TIMEOUT : probeTimeout(tailnet);
 };
+
+const RECENTLY_REACHED = Duration.minutes(15);
 
 /** Node's TLS verification code in a failed request's cause chain, if any. */
 export const certificateErrorCode = (error: unknown) => {
@@ -173,6 +176,13 @@ export class PeerLinks extends Context.Service<
       environmentId: EnvironmentId,
       outcome: { readonly error: string | null },
     ) => Effect.Effect<void>;
+    /** The peer refused this link's token as too old: it shows as expired until linked again. */
+    readonly requireRelink: (environmentId: EnvironmentId) => Effect.Effect<void>;
+    /** Whether provider sign-ins may be sent to this linked machine. Off still allows install tells. */
+    readonly setProviderLoginSync: (
+      environmentId: EnvironmentId,
+      enabled: boolean,
+    ) => Effect.Effect<PeerLink, PeerLinkError>;
     /** Records a later end the peer gives the link's session: using a link renews it there. */
     readonly recordExpiry: (
       environmentId: EnvironmentId,
@@ -222,6 +232,7 @@ interface PeerLinkRow {
   readonly fenced: number;
   readonly auto_via_environment_id: string | null;
   readonly auto_via_label: string | null;
+  readonly provider_login_sync?: number | null;
 }
 
 const decodeUrls = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Array(Schema.String)));
@@ -428,6 +439,7 @@ const make = Effect.gen(function* () {
             autoLinkedViaLabel: row.auto_via_label ?? "",
           }
         : {}),
+      providerLoginSync: row.provider_login_sync !== 0,
     } satisfies PeerLink;
   }, Effect.catch(failStorage));
 
@@ -773,13 +785,15 @@ const make = Effect.gen(function* () {
       yield* sql`
         INSERT INTO peer_environment_links (
           environment_id, secret_name, label, urls_json, access, linked_at, expires_at,
-          last_reached_at, last_error, fenced, auto_via_environment_id, auto_via_label
+          last_reached_at, last_error, fenced, auto_via_environment_id, auto_via_label,
+          provider_login_sync
         ) VALUES (
           ${linked.environmentId}, ${secretName}, ${linked.label}, ${urlsJson}, ${linked.access},
           ${DateTime.formatIso(linked.linkedAt)}, ${DateTime.formatIso(linked.expiresAt)},
           ${DateTime.formatIso(now)}, NULL, 1,
           ${autoVia === undefined ? null : autoVia.environmentId},
-          ${autoVia === undefined ? null : autoVia.label}
+          ${autoVia === undefined ? null : autoVia.label},
+          ${autoVia === undefined ? 1 : 0}
         )
         ON CONFLICT (environment_id) DO UPDATE SET
           secret_name = excluded.secret_name,
@@ -818,7 +832,11 @@ const make = Effect.gen(function* () {
         yield* Effect.forkDetach(autoLinkRef.introduce(linked.environmentId)).pipe(Effect.ignore);
       }
     }
-    return { link: linked, alreadyLinked: false };
+    // Linking again keeps the owner's sign-in choice; an introduced link starts with it off.
+    const providerLoginSync = Option.isSome(previous)
+      ? previous.value.provider_login_sync !== 0
+      : autoVia === undefined;
+    return { link: { ...linked, providerLoginSync }, alreadyLinked: false };
   });
 
   const link: PeerLinks["Service"]["link"] = (input, options) =>
@@ -868,12 +886,27 @@ const make = Effect.gen(function* () {
     if (DateTime.isLessThanOrEqualTo(link.expiresAt, now)) return { ...link, status: "expired" };
     // A race over no addresses never settles.
     if (link.urls.length === 0) return { ...link, status: "unreachable" };
+    const budget = listProbeTimeout(link.urls);
+    const startedAt = yield* Clock.currentTimeMillis;
     const answered = yield* Effect.raceAll(
       peerRoutes(link.urls).map((url) =>
         answersAs(url, link.environmentId).pipe(Effect.flatMap(Effect.fromOption)),
       ),
-    ).pipe(Effect.timeoutOption(listProbeTimeout(link.urls)), Effect.orElseSucceed(Option.none));
-    if (Option.isNone(answered)) return { ...link, status: "unreachable" };
+    ).pipe(Effect.timeoutOption(budget), Effect.orElseSucceed(Option.none));
+    if (Option.isNone(answered)) {
+      // Still waiting when the budget ran out, from a peer that answered a call
+      // lately, is slow rather than gone; a peer switched off stays unreachable.
+      const waitedOut = (yield* Clock.currentTimeMillis) - startedAt >= Duration.toMillis(budget);
+      const answeredLately =
+        link.lastReachedAt !== null &&
+        DateTime.isGreaterThan(
+          link.lastReachedAt,
+          DateTime.subtractDuration(now, RECENTLY_REACHED),
+        );
+      return waitedOut && answeredLately
+        ? { ...link, status: "unreachable", slow: true }
+        : { ...link, status: "unreachable" };
+    }
     return {
       ...(yield* withLabel(yield* healRoutes(link), answered.value.label)),
       status: "reachable",
@@ -1121,6 +1154,30 @@ const make = Effect.gen(function* () {
       Effect.ignoreCause({ log: true }),
     );
 
+  const requireRelink: PeerLinks["Service"]["requireRelink"] = (environmentId) =>
+    sql`
+      UPDATE peer_environment_links SET fenced = 0 WHERE environment_id = ${environmentId}
+    `.pipe(Effect.asVoid, Effect.ignoreCause({ log: true }));
+
+  const setProviderLoginSync = Effect.fn("PeerLinks.setProviderLoginSync")(
+    (environmentId: EnvironmentId, enabled: boolean) =>
+      Effect.gen(function* () {
+        yield* sql`
+        UPDATE peer_environment_links
+        SET provider_login_sync = ${enabled ? 1 : 0}
+        WHERE environment_id = ${environmentId}
+      `.pipe(Effect.catch(failStorage));
+        const row = yield* readRow(environmentId);
+        if (Option.isNone(row)) {
+          return yield* new PeerLinkError({
+            reason: "unknown_link",
+            message: "That linked machine is not linked here anymore.",
+          });
+        }
+        return yield* toLink(row.value);
+      }),
+  );
+
   const recordExpiry: PeerLinks["Service"]["recordExpiry"] = (environmentId, expiresAt) =>
     sql`
       UPDATE peer_environment_links SET expires_at = ${DateTime.formatIso(expiresAt)}
@@ -1143,6 +1200,8 @@ const make = Effect.gen(function* () {
     unlink,
     resolve,
     recordOutcome,
+    requireRelink,
+    setProviderLoginSync,
     recordExpiry,
     storedLinks,
     introduceAutoLinks: Effect.fn("PeerLinks.introduceAutoLinks")(

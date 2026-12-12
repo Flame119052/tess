@@ -5650,7 +5650,7 @@
     ["providers"],
     "."
   ],
-  "ae26cde57e70ff51": [["source"], ": inga konton rapporterades."],
+  "31b64d7c9c779760": "Inga konton rapporterade.",
   "b8b564f4038a8c82": [["days"], " d ", ["hours"], " h"],
   "f721d8b0131c9d36": [["label"], " · ", ["count"], " kvar · går ut om ", ["expires"]],
   "14ee7ef93475b6cf": [["label"], " · ", ["count"], " kvar"],
@@ -16820,6 +16820,9 @@
   "0b6c86f601844b68": "Inga länkade miljöer",
   "1182325437a0fd2b": "Länka en annan dator som kör Tess, till exempel en VPS, så att agenter här kan starta och styra trådar där.",
   "afd561149aa29e82": [" · Automatiskt länkad via ", ["label"]],
+  "d7f0c33e9e3c1c86": ["Skicka leverantörsinloggningar till ", ["label"]],
+  "b361e7e083707c0d": "Skicka leverantörsinloggningar hit",
+  "dca9569ac0ca9d8a": "Av: Den här maskinen får fortfarande installationsbesked, men aldrig dina leverantörsinloggningar.",
   "193ef0f7d070bed2": [["via"], " kunde inte hämta en parkopplingskod från ", ["target"]],
   "bd3cdefd7c725f7f": "Ange dess adress och en parkopplingskod därifrån i stället.",
   "0e731b3862330fb5": "Kunde inte länka miljön",
@@ -17328,6 +17331,8 @@
   "965f8441ae89f0ab": ["Uppdateringskommandot för ", ["provider"], " kopierades"],
   "f8629709823c09c4": "Kör det i en terminal när du är redo att uppdatera.",
   "1dab73615bc88ab3": ["Kunde inte kopiera uppdateringskommandot för ", ["provider"]],
+  "ff7afc361cca444d": ["Inloggningen synkroniserades senast från ", ["machine"], "."],
+  "44bf54bd165cf2cc": "Kopierar den här leverantörens inloggning till dina andra länkade maskiner med full åtkomst. Om du stänger av stoppas framtida synkroniseringar.",
   "d756b352c0ab8b98": "Inkompatibel",
   "cefb1c0307768675": "Stöds inte",
   "bd07ccc79ad985fc": "Begränsat stöd",
@@ -17344,6 +17349,11 @@
   "502e1de56ce98af5": "Instansetikett",
   "9cd256a649ccf009": "Användningsåtkomst",
   "8b47a54db7cec7b7": ["Användningsåtkomst för ", ["provider"]],
+  "6fcc2ce9c9fc066c": "Synkronisera med mina andra maskiner",
+  "9a2a217f0c7be423": ["Synkronisera inloggningen för ", ["provider"], " med länkade maskiner"],
+  "5be14c08b04fdf50": "Kopior på andra maskiner",
+  "36fcf318490b1769": "Ta bort den här leverantörens kopierade inloggning från dina länkade maskiner.",
+  "25ca4e4d477b4957": "Ta bort från andra maskiner",
   "35ec87449559ba42": "Konfiguration",
   "245c4473a9c5c88f": "Modeller",
   "e141c49816ed7a1f": "Åsidosatt för det här projektet",
@@ -21690,6 +21700,19 @@
   "a8a79aa2f38c0d46": "Segment",
   "6bbf019322d4310a": "Tak på 0 $",
   "809a44f7d19a7a67": "Hantera användning",
+  "453ddf52181a00e6": "Inloggningar är av för den här maskinen",
+  "5b8d2243b04e2763": "Synkronisera inloggning",
+  "5b68b7d55c9b6822": "Installera CLI",
+  "8a793773f92e8014": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Inte inställt på ", ["count"], " maskin"],
+        "other": ["Inte inställt på ", ["count"], " maskiner"]
+      }
+    ]
+  ],
   "a00e74aaa421c524": "kvar",
   "13dbd2758ed966d5": [
     {
@@ -22557,5 +22580,7 @@
   "8a7fde7c3ead39fc": "Granskningsguiden är klar",
   "6d7f7e9d1c304fbf": "Granskningsguiden misslyckades",
   "3c0251c48f1b09b1": "Öppna guiden",
-  "f105ebba00bd4f07": "Kunde inte starta en granskningsguide"
+  "f105ebba00bd4f07": "Kunde inte starta en granskningsguide",
+  "a9f1eb30b5560aae": "Slow to answer",
+  "a4640fe53c8fb5c5": "Slow to answer. It may still be waking up; try again in a moment."
 }

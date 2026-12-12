@@ -9,6 +9,8 @@ import {
   RunAttemptId,
   RunId,
   RuntimeRequestId,
+  EnvironmentId,
+  ThreadId,
   type OrchestrationV2RunStatus,
   type OrchestrationV2RuntimeRequest,
 } from "@t3tools/contracts";
@@ -24,6 +26,7 @@ import {
   deriveThreadActivityRun,
   deriveThreadRuntime,
   isBackgroundWorkStopPending,
+  notificationRemoteChild,
   presentRunStop,
   threadRuntimeHasInterruptibleRun,
 } from "./threadExecution.ts";
@@ -428,6 +431,24 @@ describe("presentRunStop", () => {
     },
   ])("presents $name", ({ runs, turnItems, state }) => {
     expect(presentRunStop({ runs, turnItems })?.state ?? null).toBe(state);
+  });
+});
+
+describe("notificationRemoteChild", () => {
+  it("carries the linked thread of a remote delegated task", () => {
+    const remoteChild = {
+      environmentId: EnvironmentId.make("env-box"),
+      threadId: ThreadId.make("thread-remote"),
+      label: "Box",
+    };
+    expect(
+      notificationRemoteChild({
+        kind: "delegated_task",
+        taskIds: [NodeId.make("task-1")],
+        remoteChild,
+      }),
+    ).toEqual(remoteChild);
+    expect(notificationRemoteChild({ kind: "command" })).toBeUndefined();
   });
 });
 

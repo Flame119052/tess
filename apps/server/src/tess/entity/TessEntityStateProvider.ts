@@ -1,5 +1,6 @@
 // @effect-diagnostics nodeBuiltinImport:off globalDateInEffect:off -- migration artifacts are byte-for-byte files, so their checksums use Node crypto.
 import {
+  resolveProviderInstanceSyncToLinkedMachines,
   TESS_ENTITY_HOME_TOTAL_LIMIT_BYTES,
   TESS_ENTITY_PERSONALITY_ARTIFACTS,
   TESS_ENTITY_VOICE_STORE_ARTIFACT_PREFIX,
@@ -27,6 +28,10 @@ import * as ServerConfig from "../../config.ts";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import * as ServerSecretStore from "../../auth/ServerSecretStore.ts";
 import { followHostProviders } from "../../provider/providerFollow.ts";
+import {
+  isProviderSecretSlot,
+  providerSecretSlotInstanceId,
+} from "../../provider/providerCredentialSync.ts";
 import * as ServerSettings from "../../serverSettings.ts";
 import {
   mapSettingsSecretValues,
@@ -861,11 +866,27 @@ export const layerRuntimeStateProvider = Layer.effect(
       ),
       exportConnectorSecrets: Effect.gen(function* () {
         const settings = yield* serverSettings.getSettings;
+        const instanceIds = Object.keys(settings.providerInstances);
+        const optedOutInstanceIds = new Set(
+          instanceIds.filter(
+            (instanceId) =>
+              !resolveProviderInstanceSyncToLinkedMachines(
+                settings.providerInstances[
+                  instanceId as keyof typeof settings.providerInstances
+                ] ?? { syncToLinkedMachines: true },
+              ),
+          ),
+        );
         const slots: Array<{ secretName: string; value: string }> = [];
         mapSettingsSecretValues(settings, (value, secretName) => {
+          const instanceId = providerSecretSlotInstanceId(secretName, instanceIds);
+          const providerSyncAllowed =
+            isProviderSecretSlot(secretName) &&
+            (instanceId === undefined || !optedOutInstanceIds.has(instanceId));
           if (
             (secretName.startsWith("tess-connector-") ||
-              secretName === tessRuntimeSecretName("apiKey")) &&
+              secretName === tessRuntimeSecretName("apiKey") ||
+              providerSyncAllowed) &&
             typeof value === "string" &&
             value.length > 0
           ) {
@@ -880,7 +901,8 @@ export const layerRuntimeStateProvider = Layer.effect(
               apiKey !== SECRET_REDACTED
                 ? Option.some(Buffer.from(apiKey, "utf8"))
                 : yield* secretStore.get(secretName);
-            return Option.isSome(value)
+            // An empty stored value is never exported: it would erase a good key on the peer.
+            return Option.isSome(value) && value.value.length > 0
               ? [{ secretName, valueBase64: Buffer.from(value.value).toString("base64") }]
               : [];
           }),
@@ -889,15 +911,40 @@ export const layerRuntimeStateProvider = Layer.effect(
       }).pipe(Effect.mapError((cause) => providerError("capture", cause))),
       importConnectorSecrets: Effect.fn("TessEntityStateProvider.importConnectorSecrets")(
         function* (secrets) {
+          const current = yield* serverSettings.getSettings.pipe(Effect.option);
+          const instanceIds = Option.isSome(current)
+            ? Object.keys(current.value.providerInstances)
+            : [];
+          const optedOutInstanceIds = new Set(
+            Option.isSome(current)
+              ? instanceIds.filter(
+                  (instanceId) =>
+                    !resolveProviderInstanceSyncToLinkedMachines(
+                      current.value.providerInstances[
+                        instanceId as keyof typeof current.value.providerInstances
+                      ] ?? { syncToLinkedMachines: true },
+                    ),
+                )
+              : [],
+          );
           yield* Effect.forEach(
             secrets,
-            (secret) =>
-              secret.secretName === tessRuntimeSecretName("apiKey") ||
-              secret.secretName.startsWith("tess-connector-")
+            (secret) => {
+              const instanceId = providerSecretSlotInstanceId(secret.secretName, instanceIds);
+              const allowed =
+                secret.secretName === tessRuntimeSecretName("apiKey") ||
+                secret.secretName.startsWith("tess-connector-") ||
+                (isProviderSecretSlot(secret.secretName) &&
+                  (instanceId === undefined || !optedOutInstanceIds.has(instanceId)));
+              const bytes = Buffer.from(secret.valueBase64, "base64");
+              // An empty incoming value never overwrites a stored credential.
+              if (bytes.length === 0) return Effect.void;
+              return allowed
                 ? secretStore
-                    .set(secret.secretName, Buffer.from(secret.valueBase64, "base64"))
+                    .set(secret.secretName, bytes)
                     .pipe(Effect.mapError((cause) => providerError("restore", cause)))
-                : providerError("restore", `Refused non-Tess secret slot ${secret.secretName}`),
+                : providerError("restore", `Refused non-Tess secret slot ${secret.secretName}`);
+            },
             { concurrency: 1 },
           );
           if (secrets.some((secret) => secret.secretName === tessRuntimeSecretName("apiKey"))) {

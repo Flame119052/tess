@@ -25,6 +25,7 @@ import {
   PROVIDER_DISPLAY_NAMES,
   ProviderDriverKind,
   type ProjectId,
+  type ProviderCredentialSyncStatusItem,
   type ProviderInstanceConfig,
   type ProviderInstanceId,
   type ServerProvider,
@@ -71,6 +72,7 @@ import {
 import { useEnvironmentSessionState } from "../../state/session";
 import { useProjects } from "../../state/entities";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { peerLinkEnvironment, useProviderCredentialSyncStatus } from "../../state/peerLinks";
 import { useRelativeTimeState } from "../../hooks/useRelativeTimeState";
 import {
   ConnectionStatusDot,
@@ -586,6 +588,17 @@ export function EnvironmentProviderSettings({
   const updateModelPreferences = useUpdateEnvironmentModelPreferences(environmentId);
   const toggleModelFavorite = useToggleEnvironmentModelFavorite(environmentId);
   const persistProviderInstance = usePersistEnvironmentProviderInstanceMutation(environmentId);
+  const credentialSyncStatus = useProviderCredentialSyncStatus(environmentId);
+  const credentialSyncByInstance = new Map(
+    credentialSyncStatus.map((item) => [item.instanceId, item]),
+  );
+  const syncProvidersNowCommand = useAtomCommand(peerLinkEnvironment.syncProvidersNow, {
+    label: "sync provider sign-ins to linked machines",
+  });
+  const removeProviderFromLinkedCommand = useAtomCommand(
+    peerLinkEnvironment.removeProviderFromLinkedMachines,
+    { label: "remove provider sign-in from linked machines" },
+  );
   const serverProviders = useAtomValue(providersIgnoringCheckedAtAtom(environmentId));
   // Hide overrides on older servers that silently ignore providerInstances patches.
   const supportsProjectProviderOverrides = useAtomValue(
@@ -978,6 +991,13 @@ export function EnvironmentProviderSettings({
     updateModelPreferences: stableUpdateModelPreferences,
     toggleModelFavorite: stableToggleModelFavorite,
     selectInstance: setSelectedInstanceId,
+    credentialSyncStatusFor: (id) => credentialSyncByInstance.get(id),
+    removeFromLinkedMachines: (id) => {
+      void removeProviderFromLinkedCommand({ environmentId, input: { instanceId: id } });
+    },
+    syncProvidersNow: () => {
+      void syncProvidersNowCommand({ environmentId, input: {} });
+    },
   };
   // resolveModelPreferences falls back to a fresh `[]`; keep it stable for the rows.
   const favorites = settings.favorites.length > 0 ? settings.favorites : NO_FAVORITES;
@@ -1279,6 +1299,11 @@ interface ProviderInstanceRowActions {
   readonly updateModelPreferences: ReturnType<typeof useUpdateEnvironmentModelPreferences>;
   readonly toggleModelFavorite: ReturnType<typeof useToggleEnvironmentModelFavorite>;
   readonly selectInstance: (instanceId: ProviderInstanceId) => void;
+  readonly credentialSyncStatusFor: (
+    instanceId: ProviderInstanceId,
+  ) => ProviderCredentialSyncStatusItem | undefined;
+  readonly removeFromLinkedMachines: (instanceId: ProviderInstanceId) => void;
+  readonly syncProvidersNow: () => void;
 }
 
 const NO_MODELS: ReadonlyArray<string> = [];
@@ -1503,6 +1528,11 @@ function ProviderInstanceRow({
             }
           : undefined
       }
+      credentialSyncStatus={actions.credentialSyncStatusFor(instanceId)}
+      onRemoveFromLinkedMachines={
+        readOnly ? undefined : () => actions.removeFromLinkedMachines(instanceId)
+      }
+      onSyncToLinkedMachinesEnabled={readOnly ? undefined : () => actions.syncProvidersNow()}
       onRunUpdate={
         !readOnly && updateCandidate
           ? () => {

@@ -49,6 +49,7 @@ export const accessLevel = (access: AuthMcpClientAccess) => ACCESS_LEVELS.indexO
 /** Colour says how a link is doing; a healthy one stays neutral so trouble stands out. */
 export function healthTone(health: PeerLinkHealth): string {
   if (health.kind === "expired" || health.kind === "failing") return "text-destructive";
+  if (health.kind === "slow") return "text-warning";
   if (health.kind === "unreachable") return "text-muted-foreground";
   return health.expiresInDays === null ? "text-foreground/70" : "text-warning";
 }
@@ -57,6 +58,8 @@ export function healthLabel(health: PeerLinkHealth, gt: GT): string {
   switch (health.kind) {
     case "expired":
       return gt({ context: "status of a link between two machines" })`Expired`;
+    case "slow":
+      return gt`Slow to answer`;
     case "unreachable":
       return gt`Not answering`;
     case "failing":
@@ -109,6 +112,9 @@ export function HealthGlyph({ health }: { health: PeerLinkHealth }) {
   }
   if (health.kind === "unreachable") {
     return <span aria-hidden className="size-2 rounded-full border border-muted-foreground" />;
+  }
+  if (health.kind === "slow") {
+    return <ClockAlertIcon aria-hidden className={cn("size-3", tone)} />;
   }
   return health.expiresInDays === null ? (
     <span aria-hidden className="size-2 rounded-full bg-success forced-colors:border-4" />

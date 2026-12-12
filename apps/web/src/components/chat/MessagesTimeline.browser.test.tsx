@@ -453,6 +453,65 @@ describe("MessagesTimeline work rows", () => {
     },
   );
 
+  it("renders a remote delegated completion as the subagent card", async () => {
+    setup();
+    const now = DateTime.makeUnsafe(CREATED_AT);
+    const remoteChild = {
+      environmentId: EnvironmentId.make("env-box"),
+      threadId: ThreadId.make("thread-remote"),
+      label: "Box",
+    };
+    const remoteTask: OrchestrationV2Subagent = {
+      id: NodeId.make("remote-task"),
+      threadId: ThreadId.make("thread-1"),
+      runId: null,
+      parentNodeId: NodeId.make("parent-root"),
+      origin: "app_owned",
+      createdBy: "agent",
+      driver: ProviderDriverKind.make("claudeAgent"),
+      providerInstanceId: ProviderInstanceId.make("claudeAgent"),
+      providerThreadId: null,
+      childThreadId: null,
+      remoteChild,
+      nativeTaskRef: null,
+      prompt: "Simplify delivery",
+      title: "Simplify delivery",
+      model: null,
+      status: "completed",
+      result: "Remote implementation report",
+      startedAt: now,
+      completedAt: now,
+      updatedAt: now,
+    };
+    using _threadAtom = vi.spyOn(environmentThreadDetails, "threadAtom").mockReturnValue(
+      Atom.make({
+        projection: { subagents: [remoteTask], turnItems: [], visibleTurnItems: [] },
+      }) as never,
+    );
+    await using screen = await renderTimeline(
+      [
+        work("notification-remote-task", {
+          label: "Notification fallback",
+          tone: "info",
+          itemType: "notification",
+          projectedItem: v2Item("notification", {
+            id: "notification-remote-task",
+            source: {
+              kind: "delegated_task",
+              taskIds: [NodeId.make("remote-task")],
+              remoteChild,
+            },
+            outcome: "completed",
+            summary: "Notification fallback",
+          }),
+        }),
+      ],
+      { onOpenThread: vi.fn() },
+    );
+    expect(screen.text()).toContain("Remote implementation report");
+    expect(screen.text()).not.toContain("Notification fallback");
+  });
+
   it("wraps fetched file reads and highlights more lines as they scroll into view", async () => {
     setup();
     const path = "/repo/src/a/long/path/to/worker.ts";

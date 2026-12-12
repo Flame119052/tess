@@ -472,6 +472,21 @@ describe("background work kinds from older or newer servers", () => {
         { kind: "delegated_task", taskIds: ["task-1"], childThreadId: "child" },
         { kind: "delegated_task", taskIds: ["task-1"] },
       ],
+      [
+        {
+          kind: "delegated_task",
+          taskIds: ["task-1"],
+          remoteChild: { environmentId: "env-box", threadId: "thread-remote", label: "Box" },
+        },
+        { kind: "delegated_task", taskIds: ["task-1"] },
+      ],
+      [
+        {
+          kind: "subagent",
+          remoteChild: { environmentId: "env-box", threadId: "thread-remote", label: "Box" },
+        },
+        { kind: "background_task" },
+      ],
     ] as const;
     for (const [source, preSpecificKindsSource] of cases) {
       const item = decodeOrchestrationV2TurnItemJson(storedNotification(source));

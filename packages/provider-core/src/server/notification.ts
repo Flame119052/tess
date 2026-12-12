@@ -2,6 +2,7 @@ import type {
   OrchestrationV2ConversationMessage,
   OrchestrationV2Notification,
   OrchestrationV2NotificationSource,
+  OrchestrationV2RemoteTaskChild,
   OrchestrationV2Subagent,
   OrchestrationV2TurnItem,
   ThreadId,
@@ -12,7 +13,11 @@ type NotificationOutcome = OrchestrationV2Notification["outcome"];
 export type BackgroundWork = {
   readonly label?: string | undefined;
 } & (
-  | { readonly kind: "subagent"; readonly childThreadId?: ThreadId | undefined }
+  | {
+      readonly kind: "subagent";
+      readonly childThreadId?: ThreadId | undefined;
+      readonly remoteChild?: OrchestrationV2RemoteTaskChild | undefined;
+    }
   | { readonly kind: "command"; readonly exitCode?: number | undefined }
   | { readonly kind: "monitor" }
   | { readonly kind: "background_task" }
@@ -140,8 +145,13 @@ function reportsSource(
   if (rest.some((report) => report.kind !== first.kind)) return { kind: "background_task" };
   switch (first.kind) {
     case "subagent":
-      return rest.length === 0 && first.childThreadId !== undefined
-        ? { kind: "subagent", childThreadId: first.childThreadId }
+      return rest.length === 0 &&
+        (first.childThreadId !== undefined || first.remoteChild !== undefined)
+        ? {
+            kind: "subagent",
+            ...(first.childThreadId === undefined ? {} : { childThreadId: first.childThreadId }),
+            ...(first.remoteChild === undefined ? {} : { remoteChild: first.remoteChild }),
+          }
         : { kind: "subagent" };
     case "command":
     case "monitor":
@@ -187,6 +197,7 @@ function delegatedTaskReport(
     label: task?.title?.trim() || task?.prompt,
     outcome,
     ...(task?.childThreadId == null ? {} : { childThreadId: task.childThreadId }),
+    ...(task?.remoteChild === undefined ? {} : { remoteChild: task.remoteChild }),
   };
 }
 
@@ -211,6 +222,7 @@ function delegatedCompletionNotification(
         kind: "delegated_task",
         taskIds,
         ...(only.childThreadId === undefined ? {} : { childThreadId: only.childThreadId }),
+        ...(only.remoteChild === undefined ? {} : { remoteChild: only.remoteChild }),
       },
       outcome,
       summary: `Delegated task${label === undefined ? "" : ` "${label}"`} ${verb}`,

@@ -15,6 +15,7 @@ import {
   type ProviderDriverKind,
   type ProviderInstanceId,
   type OrchestrationV2NotificationSource,
+  type OrchestrationV2RemoteTaskChild,
   type OrchestrationV2PendingBackgroundTask,
   type OrchestrationV2ProviderGoal,
   type OrchestrationV2ProviderSession,
@@ -1001,6 +1002,25 @@ export function notificationChildThreadId(
     case "subagent":
     case "delegated_task":
       return source.childThreadId;
+    case "command":
+    case "monitor":
+    case "background_task":
+    case "system":
+      return undefined;
+    default:
+      source satisfies never;
+      return undefined;
+  }
+}
+
+/** The linked-environment thread a remote delegated task finished on, when it ran there. */
+export function notificationRemoteChild(
+  source: OrchestrationV2NotificationSource,
+): OrchestrationV2RemoteTaskChild | undefined {
+  switch (source.kind) {
+    case "subagent":
+    case "delegated_task":
+      return source.remoteChild;
     case "command":
     case "monitor":
     case "background_task":

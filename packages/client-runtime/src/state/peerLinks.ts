@@ -53,6 +53,19 @@ export function createPeerLinkEnvironmentAtoms<R, E>(
     tag: WS_METHODS.peerLinksNames,
     staleTimeMs: 10_000,
   });
+  /** Which providers sync to this environment's linked full-access machines, and from where. */
+  const providerSyncStatus = createEnvironmentRpcQueryAtomFamily(runtime, {
+    label: "environment-data:provider-sync:status",
+    tag: WS_METHODS.providerCredentialSyncStatus,
+    staleTimeMs: 10_000,
+  });
+  const refreshProviderSyncStatus = (
+    registry: AtomRegistry.AtomRegistry,
+    environmentId: EnvironmentId,
+  ) =>
+    Effect.sync(() => {
+      registry.refresh(providerSyncStatus({ environmentId, input: {} }));
+    });
   const refreshLinks = (registry: AtomRegistry.AtomRegistry, environmentId: EnvironmentId) =>
     Effect.sync(() => {
       registry.refresh(list({ environmentId, input: {} }));
@@ -104,6 +117,25 @@ export function createPeerLinkEnvironmentAtoms<R, E>(
   return {
     list,
     names,
+    providerSyncStatus,
+    syncProvidersNow: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:provider-sync:sync-now",
+      tag: WS_METHODS.providerCredentialSyncNow,
+      onSuccess: ({ environmentId }, registry) =>
+        refreshProviderSyncStatus(registry, environmentId),
+    }),
+    syncSignInFromLinkedMachines: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:provider-sync:from-linked",
+      tag: WS_METHODS.providerCredentialSyncFromLinkedMachines,
+      onSuccess: ({ environmentId }, registry) =>
+        refreshProviderSyncStatus(registry, environmentId),
+    }),
+    removeProviderFromLinkedMachines: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:provider-sync:remove",
+      tag: WS_METHODS.providerCredentialSyncRemove,
+      onSuccess: ({ environmentId }, registry) =>
+        refreshProviderSyncStatus(registry, environmentId),
+    }),
     /**
      * Rereads `environmentId`'s link names when they lack one of `wanted`, however fresh they
      * are. Links made elsewhere (the CLI, another client, a batch) are not pushed, so a reader
@@ -134,6 +166,11 @@ export function createPeerLinkEnvironmentAtoms<R, E>(
     unlink: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:peer-links:unlink",
       tag: WS_METHODS.peerLinksUnlink,
+      onSuccess: ({ environmentId }, registry) => refreshLinks(registry, environmentId),
+    }),
+    setProviderLoginSync: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:peer-links:set-provider-login-sync",
+      tag: WS_METHODS.peerLinksSetProviderLoginSync,
       onSuccess: ({ environmentId }, registry) => refreshLinks(registry, environmentId),
     }),
     threadView: (target: LinkedThreadViewTarget) => threadView(threadViewKey(target)),
@@ -269,6 +306,7 @@ const EXPIRY_WARNING_DAYS = 5;
 
 export type PeerLinkHealth =
   | { readonly kind: "reachable"; readonly expiresInDays: number | null }
+  | { readonly kind: "slow"; readonly detail: string | null }
   | { readonly kind: "unreachable"; readonly detail: string | null }
   | { readonly kind: "failing"; readonly detail: string }
   | { readonly kind: "expired" };
@@ -281,6 +319,9 @@ export type PeerLinkHealth =
 export function peerLinkHealth(link: PeerLinkSummary, now: DateTime.Utc): PeerLinkHealth {
   if (link.status === "expired" || DateTime.isLessThanOrEqualTo(link.expiresAt, now)) {
     return { kind: "expired" };
+  }
+  if (link.status === "unreachable" && link.slow === true) {
+    return { kind: "slow", detail: link.lastError };
   }
   if (link.status === "unreachable") return { kind: "unreachable", detail: link.lastError };
   if (link.lastError !== null) return { kind: "failing", detail: link.lastError };

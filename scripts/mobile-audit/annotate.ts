@@ -6,7 +6,7 @@ import sharp from "sharp";
 
 import type { AuditViewport, OverlayBox } from "./diff.ts";
 
-class MobileAuditRenderError extends Schema.TaggedError<
+export class MobileAuditRenderError extends Schema.TaggedError<
   MobileAuditRenderError,
   { readonly brand: unique symbol }
 >()("MobileAuditRenderError", {

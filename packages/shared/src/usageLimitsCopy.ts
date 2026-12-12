@@ -1,5 +1,6 @@
 import type {
   ProviderConsumeResetCreditInput,
+  ProviderDriverKind,
   ServerProvider,
   ServerProviderResetCredits,
   ServerProviderUsageLimits,
@@ -100,17 +101,73 @@ function missingLimitsNotice(provider: ServerProvider, resolve: M): string {
   return resolve(msg("No subscription usage source is available."));
 }
 
+export type LimitNoticeKind =
+  | "failedToRun"
+  | "signedOut"
+  | "installMissing"
+  | "notSetUp"
+  | "informational";
+
+export interface LimitNoticeEntry {
+  readonly environmentId: string;
+  readonly environmentLabel: string;
+  readonly instanceId?: string;
+  readonly driver?: ProviderDriverKind;
+  readonly subject: string;
+  readonly message: string;
+  /** The exact line the old string-only collector produced. */
+  readonly text: string;
+  readonly kind: LimitNoticeKind;
+  readonly canInstall: boolean;
+  readonly syncCovered: boolean;
+}
+
+export const isVisibleLimitNoticeKind = (kind: LimitNoticeKind): boolean =>
+  kind === "failedToRun" || kind === "signedOut";
+
+// Mirrors the synced drivers in apps/server's provider credential map.
+const LOGIN_SYNC_DRIVERS: ReadonlySet<string> = new Set([
+  "codex",
+  "claudeAgent",
+  "cursor",
+  "opencode",
+  "opendesign",
+  "antigravity",
+  "pi",
+  "devin",
+  "mistral",
+]);
+
+function missingLimitsKind(provider: ServerProvider): LimitNoticeKind {
+  const available = provider.installed && isProviderAvailable(provider);
+  if (available && provider.auth.status === "unauthenticated") return "signedOut";
+  if (!provider.installed) return "installMissing";
+  if (!isProviderAvailable(provider)) return "notSetUp";
+  if (provider.status !== "ready") return "failedToRun";
+  return "informational";
+}
+
+function limitsNoticeKind(limits: ServerProviderUsageLimits): LimitNoticeKind {
+  return limits.unavailable?.reason === "probeFailed" ? "failedToRun" : "informational";
+}
+
 /** @public */
-export function collectLimitNotices(
+export function collectLimitNoticeEntries(
   presentations: LimitPresentations,
   resolve: M = mFallback,
-): readonly string[] {
+): readonly LimitNoticeEntry[] {
   const label = (environmentLabel: string, subject: string) =>
     presentations.size > 1 ? `${environmentLabel} · ${subject}` : subject;
-  const notices = new Set<string>();
+  const entries: Array<LimitNoticeEntry> = [];
+  const seen = new Set<string>();
+  const add = (entry: LimitNoticeEntry) => {
+    if (seen.has(entry.text)) return;
+    seen.add(entry.text);
+    entries.push(entry);
+  };
   // A failed hub read needs no notice when another report already shows the account's row.
   const failedAccounts = unshownFailedHubAccounts(presentations);
-  for (const presentation of presentations.values()) {
+  for (const [environmentId, presentation] of presentations.entries()) {
     const environmentLabel = presentation.entry.target.label;
     const providers = presentation.serverConfig?.providers ?? [];
     const configured = presentation.serverConfig?.settings?.providerInstances ?? {};
@@ -132,19 +189,40 @@ export function collectLimitNotices(
       const subject = label(environmentLabel, name);
       const limits =
         provider.installed && isProviderAvailable(provider) ? provider.usageLimits : undefined;
+      const identity = {
+        environmentId: String(environmentId),
+        environmentLabel,
+        instanceId: String(provider.instanceId),
+        driver: provider.driver,
+        subject: name,
+        canInstall: provider.setup?.canInstall ?? false,
+        syncCovered: LOGIN_SYNC_DRIVERS.has(provider.driver),
+      };
       if (!limits) {
-        notices.add(`${subject}: ${missingLimitsNotice(provider, resolve)}`);
+        const message = missingLimitsNotice(provider, resolve);
+        add({
+          ...identity,
+          message,
+          text: `${subject}: ${message}`,
+          kind: missingLimitsKind(provider),
+        });
         continue;
       }
       for (const note of limits.notes ?? []) {
-        notices.add(`${subject}: ${note}`);
+        add({ ...identity, message: note, text: `${subject}: ${note}`, kind: "informational" });
       }
       const pool = providerPoolAccounts(limits);
       if (pool.length > 0) {
         for (const account of pool) {
           const notice = limitsNotice(account.limits, resolve);
           if (notice)
-            notices.add(`${label(environmentLabel, `${name} · ${account.label}`)}: ${notice}`);
+            add({
+              ...identity,
+              subject: `${name} · ${account.label}`,
+              message: notice,
+              text: `${label(environmentLabel, `${name} · ${account.label}`)}: ${notice}`,
+              kind: limitsNoticeKind(account.limits),
+            });
         }
         continue;
       }
@@ -155,43 +233,105 @@ export function collectLimitNotices(
       )
         continue;
       const notice = limitsNotice(limits, resolve);
-      if (notice) notices.add(`${subject}: ${notice}`);
+      if (notice)
+        add({
+          ...identity,
+          message: notice,
+          text: `${subject}: ${notice}`,
+          kind: limitsNoticeKind(limits),
+        });
     }
     for (const [id, instance] of Object.entries(configured)) {
       if (snapshotIds.has(id) || !(instance.enabled ?? resolveProviderInstanceEnabled(instance))) {
         continue;
       }
       const name = instance.displayName ?? PROVIDER_DISPLAY_NAMES[instance.driver] ?? id;
-      notices.add(
-        `${label(environmentLabel, name)}: ${resolve(msg("Agent is unavailable on this environment."))}`,
-      );
+      const message = resolve(msg("Agent is unavailable on this environment."));
+      add({
+        environmentId: String(environmentId),
+        environmentLabel,
+        instanceId: id,
+        driver: instance.driver,
+        subject: name,
+        message,
+        text: `${label(environmentLabel, name)}: ${message}`,
+        kind: "notSetUp",
+        canInstall: false,
+        syncCovered: LOGIN_SYNC_DRIVERS.has(instance.driver),
+      });
     }
     for (const source of presentation.serverConfig?.usageLimitSources ?? []) {
       if (source.error) {
-        notices.add(`${label(environmentLabel, source.label)}: ${source.error}`);
+        const subject = label(environmentLabel, source.label);
+        add({
+          environmentId: String(environmentId),
+          environmentLabel,
+          subject: source.label,
+          message: source.error,
+          text: `${subject}: ${source.error}`,
+          kind: "failedToRun",
+          canInstall: false,
+          syncCovered: false,
+        });
       } else if (source.accounts.length === 0 && source.unreadProviders?.length) {
-        notices.add(
-          resolve(
-            msg`${{ source: label(environmentLabel, source.label) }}: No Codex, Claude, or Grok accounts. Skipped ${{ providers: source.unreadProviders.join(", ") }}.`,
-          ),
+        const text = resolve(
+          msg`${{ source: label(environmentLabel, source.label) }}: No Codex, Claude, or Grok accounts. Skipped ${{ providers: source.unreadProviders.join(", ") }}.`,
         );
+        add({
+          environmentId: String(environmentId),
+          environmentLabel,
+          subject: source.label,
+          message: text,
+          text,
+          kind: "informational",
+          canInstall: false,
+          syncCovered: false,
+        });
       } else if (
         (source.kind === "http" ? (source.quotaAccounts?.length ?? 0) : source.accounts.length) ===
         0
       ) {
-        notices.add(
-          resolve(msg`${{ source: label(environmentLabel, source.label) }}: No accounts reported.`),
-        );
+        const message = resolve(msg`No accounts reported.`);
+        const subject = label(environmentLabel, source.label);
+        add({
+          environmentId: String(environmentId),
+          environmentLabel,
+          subject: source.label,
+          message,
+          text: `${subject}: ${message}`,
+          kind: "informational",
+          canInstall: false,
+          syncCovered: false,
+        });
       }
       for (const account of source.accounts) {
         const name = failedAccounts.get(account);
         if (name === undefined) continue;
         const notice = limitsNotice(account.usageLimits, resolve);
-        notices.add(`${label(environmentLabel, source.label)} · ${name}: ${notice}`);
+        if (notice === null) continue;
+        add({
+          environmentId: String(environmentId),
+          environmentLabel,
+          subject: `${source.label} · ${name}`,
+          message: notice,
+          text: `${label(environmentLabel, source.label)} · ${name}: ${notice}`,
+          kind: limitsNoticeKind(account.usageLimits),
+          canInstall: false,
+          syncCovered: LOGIN_SYNC_DRIVERS.has(account.driver),
+          driver: account.driver,
+        });
       }
     }
   }
-  return [...notices];
+  return entries;
+}
+
+/** @public */
+export function collectLimitNotices(
+  presentations: LimitPresentations,
+  resolve: M = mFallback,
+): readonly string[] {
+  return collectLimitNoticeEntries(presentations, resolve).map((entry) => entry.text);
 }
 
 /** @public */

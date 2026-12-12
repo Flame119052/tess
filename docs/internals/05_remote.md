@@ -42,6 +42,30 @@ side lists and revokes it in Sharing & access like any other session, and owns i
   outside `/mcp`); the app key never leaves the host. Unlinking a peer revokes its grant, so
   relinking needs fresh approval, and an owner reset deletes the app record, its secrets, and all
   grants.
+- **Provider sign-ins sync between full-access links.** A provider instance's login
+  credentials cross only to linked environments at full access, over an encrypted
+  handoff the receiver prepares, and only when the instance has not opted out
+  (`syncToLinkedMachines`, default on), and a linked machine can be marked
+  never to receive them (`providerLoginSync` on the link). A link made by hand
+  starts on; a link another machine introduced starts off, because the owner may
+  have kept that machine from sign-ins on the introducing side. A machine with
+  sign-ins off still gets install tells. The receiver answers at once and installs
+  a missing CLI in the background (never over an existing one, never on removal).
+  The newest real change wins: a file's mtime, a Keychain item's own change date,
+  or, for bytes still equal to what a peer sent, that peer's time; written files
+  keep the sender's mtime and equal bytes are never rewritten, so two-way links
+  settle instead of bouncing. A signed-out or malformed credential never wins.
+  Each machine sends a link only what changed since that link last took it.
+  The receiver records what each sender wrote; removal (unlink, or the
+  provider's switch) deletes only those, and only while they still hold the
+  sender's bytes. A sender that unlinked while the receiver was off is
+  detected at start only when it has no link here and its link session here
+  has ended, so a one-way link keeps its sign-ins across restarts. Providers
+  whose login cannot be copied safely (device-bound or profile-scoped tokens)
+  are sign-in-on-this-machine instead; the map, and the reason, live in
+  [`providerCredentialMap.ts`](../../apps/server/src/provider/providerCredentialMap.ts).
+  API keys held as settings secrets ride the same handoff; the receiver adds
+  the instance's secret fields (as stored-secret markers) so its provider reads them.
 - **Mode ceilings always narrow.** Forwarded calls carry the calling agent's modes in
   `T3-Mode-Limit`, which the receiving `/mcp` can only intersect downward with the link's approved
   access.

@@ -83,6 +83,8 @@ const noLinks: PeerLinks.PeerLinks["Service"] = {
   unlink: () => Effect.succeed({ removed: false, endedThere: false }),
   resolve: () => Effect.die("this peer links nowhere"),
   recordOutcome: () => Effect.void,
+  requireRelink: () => Effect.void,
+  setProviderLoginSync: () => Effect.die("this peer links nowhere"),
   recordExpiry: () => Effect.void,
   storedLinks: Effect.succeed([]),
   introduceAutoLinks: () => Effect.void,

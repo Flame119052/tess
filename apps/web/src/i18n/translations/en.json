@@ -5587,7 +5587,7 @@
     ["providers"],
     "."
   ],
-  "ae26cde57e70ff51": [["source"], ": No accounts reported."],
+  "31b64d7c9c779760": "No accounts reported.",
   "b8b564f4038a8c82": [["days"], "d ", ["hours"], "h"],
   "f721d8b0131c9d36": [["label"], " · ", ["count"], " left · expires in ", ["expires"]],
   "14ee7ef93475b6cf": [["label"], " · ", ["count"], " left"],
@@ -16709,6 +16709,9 @@
   "0b6c86f601844b68": "No linked environments",
   "1182325437a0fd2b": "Link another machine running Tess, such as a VPS, so agents here can launch and drive threads there.",
   "afd561149aa29e82": [" · Linked automatically via ", ["label"]],
+  "d7f0c33e9e3c1c86": ["Send provider sign-ins to ", ["label"]],
+  "b361e7e083707c0d": "Send provider sign-ins here",
+  "dca9569ac0ca9d8a": "Off: this machine still gets install tells, but never your provider logins.",
   "193ef0f7d070bed2": [["via"], " could not get a pairing code from ", ["target"]],
   "bd3cdefd7c725f7f": "Enter its address and a pairing code from it instead.",
   "0e731b3862330fb5": "Could not link the environment",
@@ -17214,6 +17217,8 @@
   "965f8441ae89f0ab": [["provider"], " update command copied"],
   "f8629709823c09c4": "Run it in a terminal when you are ready to update.",
   "1dab73615bc88ab3": ["Could not copy ", ["provider"], " update command"],
+  "ff7afc361cca444d": ["Sign-in last synced from ", ["machine"], "."],
+  "44bf54bd165cf2cc": "Copies this provider's sign-in to your other linked machines at full access. Turning this off stops future syncs.",
   "d756b352c0ab8b98": "Incompatible",
   "cefb1c0307768675": "Unsupported",
   "bd07ccc79ad985fc": "Limited support",
@@ -17230,6 +17235,11 @@
   "502e1de56ce98af5": "Instance label",
   "9cd256a649ccf009": "Usage access",
   "8b47a54db7cec7b7": ["Usage access for ", ["provider"]],
+  "6fcc2ce9c9fc066c": "Sync to my other machines",
+  "9a2a217f0c7be423": ["Sync ", ["provider"], " sign-in to linked machines"],
+  "5be14c08b04fdf50": "Copies on other machines",
+  "36fcf318490b1769": "Remove this provider's copied sign-in from your linked machines.",
+  "25ca4e4d477b4957": "Remove from other machines",
   "35ec87449559ba42": "Setup",
   "245c4473a9c5c88f": "Models",
   "e141c49816ed7a1f": "Overridden for this project",
@@ -21532,6 +21542,19 @@
   "a8a79aa2f38c0d46": "Segment",
   "6bbf019322d4310a": "$0 cap",
   "809a44f7d19a7a67": "Manage usage",
+  "453ddf52181a00e6": "Logins are off for this machine",
+  "5b8d2243b04e2763": "Sync sign-in",
+  "5b68b7d55c9b6822": "Install CLI",
+  "8a793773f92e8014": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Not set up on ", ["count"], " machine"],
+        "other": ["Not set up on ", ["count"], " machines"]
+      }
+    ]
+  ],
   "a00e74aaa421c524": "left",
   "13dbd2758ed966d5": [
     {
@@ -22416,5 +22439,7 @@
   "8a7fde7c3ead39fc": "Review guide ready",
   "6d7f7e9d1c304fbf": "Review guide failed",
   "3c0251c48f1b09b1": "Open guide",
-  "f105ebba00bd4f07": "Could not start a review guide"
+  "f105ebba00bd4f07": "Could not start a review guide",
+  "a9f1eb30b5560aae": "Slow to answer",
+  "a4640fe53c8fb5c5": "Slow to answer. It may still be waking up; try again in a moment."
 }

@@ -134,6 +134,11 @@ import {
   TESS_ENTITY_PEER_DEACTIVATE_PATH,
   TESS_ENTITY_PEER_SECRET_HANDOFF_PATH,
   TESS_ENTITY_PEER_SECRET_HANDOFF_PREPARE_PATH,
+  PROVIDER_SYNC_PEER_APPLY_PATH,
+  PROVIDER_SYNC_PEER_PREPARE_PATH,
+  PROVIDER_SYNC_PEER_REQUEST_PATH,
+  ProviderSyncEnvelope,
+  ProviderDriverKind,
   TessRuntimeAbortRequest,
   TessIntentDecisionRequest,
   TessMemoryEditRequest,
@@ -255,6 +260,7 @@ import { ChildProcessSpawner } from "effect/process";
 
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
+import * as ProviderCredentialSyncService from "../provider/ProviderCredentialSyncService.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as DirectEndpoints from "../environment/DirectEndpoints.ts";
@@ -3691,6 +3697,9 @@ const entityPeerEnrollDeviceRoute = (
       if (!("sessionId" in session)) return session;
       const body = yield* readEntityBody(decodeEntityPeerEnrollDevice);
       if (body === undefined) return invalidBody("invalid_request");
+      // A link token minted before sessions named their machine cannot prove which
+      // machine is asking; only a new pairing gives it a name.
+      if (session.peerEnvironmentId === undefined) return refusal(403, "relink_required");
       if (session.peerEnvironmentId !== body.environmentId) {
         return refusal(403, "peer_environment_mismatch");
       }
@@ -3731,6 +3740,88 @@ const entityPeerEnrollDeviceRoute = (
     }).pipe(Effect.provide(hostServices)),
   );
 
+/** A linked full-access machine prepares an encrypted provider-credential handoff here. */
+const providerSyncPeerPrepareRoute = (
+  sync: ProviderCredentialSyncService.ProviderCredentialSync["Service"],
+) =>
+  HttpRouter.add(
+    "POST",
+    PROVIDER_SYNC_PEER_PREPARE_PATH,
+    Effect.gen(function* () {
+      const refused = yield* admitPeerFullAccess;
+      if (refused) return refused;
+      const body = yield* readJsonWithLimit(16_384);
+      if (body === undefined) return refusal(400, "invalid_request");
+      return yield* sync.peerPrepare.pipe(
+        Effect.map((prepared) => HttpServerResponse.jsonUnsafe(prepared, { headers: NO_STORE })),
+        Effect.catchTags({
+          ProviderCredentialSyncError: (error) =>
+            Effect.succeed(refusal(400, "provider_sync_refused", error.message)),
+        }),
+      );
+    }),
+  );
+
+/** Applies or removes provider credentials from a linked full-access machine. */
+const providerSyncPeerApplyRoute = (
+  sync: ProviderCredentialSyncService.ProviderCredentialSync["Service"],
+) =>
+  HttpRouter.add(
+    "POST",
+    PROVIDER_SYNC_PEER_APPLY_PATH,
+    Effect.gen(function* () {
+      const session = yield* fullAccessPeerSession;
+      if (!("sessionId" in session)) return session;
+      const body = yield* readJsonWithLimit(5_000_000).pipe(
+        Effect.flatMap(Schema.decodeUnknownEffect(Schema.fromJsonString(ProviderSyncEnvelope))),
+        Effect.option,
+      );
+      if (Option.isNone(body)) return refusal(400, "invalid_request");
+      if (session.peerEnvironmentId === undefined) return refusal(403, "peer_link_required");
+      return yield* sync
+        .peerReceive(body.value, {
+          environmentId: session.peerEnvironmentId,
+          sessionId: session.sessionId,
+        })
+        .pipe(
+          Effect.map((result) => HttpServerResponse.jsonUnsafe(result, { headers: NO_STORE })),
+          Effect.catchTags({
+            ProviderCredentialSyncError: (error) =>
+              Effect.succeed(refusal(400, "provider_sync_refused", error.message)),
+          }),
+        );
+    }),
+  );
+
+const decodeProviderSyncRequest = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(
+    Schema.Struct({
+      drivers: Schema.optionalKey(Schema.Array(ProviderDriverKind)),
+    }),
+  ),
+);
+
+/** A linked full-access machine asks this machine to push provider installs/sign-ins to it. */
+const providerSyncPeerRequestRoute = (
+  sync: ProviderCredentialSyncService.ProviderCredentialSync["Service"],
+) =>
+  HttpRouter.add(
+    "POST",
+    PROVIDER_SYNC_PEER_REQUEST_PATH,
+    Effect.gen(function* () {
+      const session = yield* fullAccessPeerSession;
+      if (!("sessionId" in session)) return session;
+      if (session.peerEnvironmentId === undefined) return refusal(403, "peer_link_required");
+      const body = yield* readJsonWithLimit(16_384).pipe(
+        Effect.flatMap(decodeProviderSyncRequest),
+        Effect.option,
+      );
+      const drivers = Option.isSome(body) ? (body.value.drivers ?? []) : [];
+      const result = yield* sync.handlePeerSyncRequest(session.peerEnvironmentId, drivers);
+      return HttpServerResponse.jsonUnsafe(result, { headers: NO_STORE });
+    }),
+  );
+
 const entityPeerCompletePairingRoute = (
   entity: TessEntityServiceModule.TessEntityService["Service"],
   hostServices: EntityRouteHostServices,
@@ -3743,10 +3834,8 @@ const entityPeerCompletePairingRoute = (
       if (!("sessionId" in session)) return session;
       const body = yield* readBody(decodeEntityPeerCompletePairing);
       if (body === undefined) return invalidBody("invalid_request");
-      if (
-        session.peerEnvironmentId === undefined ||
-        session.peerEnvironmentId !== body.expectedEnvironmentId
-      ) {
+      if (session.peerEnvironmentId === undefined) return refusal(403, "relink_required");
+      if (session.peerEnvironmentId !== body.expectedEnvironmentId) {
         return refusal(403, "peer_environment_mismatch");
       }
       if (
@@ -3840,6 +3929,9 @@ const entityRoutes = Layer.unwrap(
     const ttsService = yield* Effect.serviceOption(TtsService.TtsService);
     const settingsService = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
     const secretResolver = yield* Effect.serviceOption(SecretResolver.SecretResolver);
+    const providerSync = yield* Effect.serviceOption(
+      ProviderCredentialSyncService.ProviderCredentialSync,
+    );
     const withModelClient = Option.isSome(modelClient)
       ? Context.add(baseHostServices, TessModelClient.TessModelClient, modelClient.value)
       : baseHostServices;
@@ -3890,6 +3982,13 @@ const entityRoutes = Layer.unwrap(
       entityPeerEnrollDeviceRoute(entity, hostServices),
       entityPeerCompletePairingRoute(entity, hostServices),
       entityAuditRoute(hostServices),
+      ...(Option.isSome(providerSync)
+        ? [
+            providerSyncPeerPrepareRoute(providerSync.value),
+            providerSyncPeerApplyRoute(providerSync.value),
+            providerSyncPeerRequestRoute(providerSync.value),
+          ]
+        : []),
     );
   }),
 );

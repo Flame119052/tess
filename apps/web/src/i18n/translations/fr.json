@@ -5692,7 +5692,7 @@
     ["providers"],
     "."
   ],
-  "ae26cde57e70ff51": [["source"], " : aucun compte signalé."],
+  "31b64d7c9c779760": "Aucun compte signalé.",
   "b8b564f4038a8c82": [["days"], " j ", ["hours"], " h"],
   "f721d8b0131c9d36": [["label"], " · ", ["count"], " restants · expire dans ", ["expires"]],
   "14ee7ef93475b6cf": [["label"], " · ", ["count"], " restants"],
@@ -16952,6 +16952,9 @@
   "0b6c86f601844b68": "Aucun environnement associé",
   "1182325437a0fd2b": "Associez une autre machine qui exécute Tess, comme un VPS, pour que les agents d’ici puissent y lancer et piloter des fils.",
   "afd561149aa29e82": [" · Liée automatiquement via ", ["label"]],
+  "d7f0c33e9e3c1c86": ["Envoyer les connexions fournisseurs à ", ["label"]],
+  "b361e7e083707c0d": "Envoyer les connexions fournisseurs ici",
+  "dca9569ac0ca9d8a": "Désactivé : cette machine reçoit toujours les consignes d'installation, mais jamais vos connexions fournisseurs.",
   "193ef0f7d070bed2": [["via"], " n’a pas pu obtenir de code d’appairage auprès de ", ["target"]],
   "bd3cdefd7c725f7f": "Saisissez plutôt son adresse et un code d’appairage fourni par cette machine.",
   "0e731b3862330fb5": "Impossible d’associer l’environnement",
@@ -17466,6 +17469,8 @@
   "965f8441ae89f0ab": ["Commande de mise à jour de ", ["provider"], " copiée"],
   "f8629709823c09c4": "Lancez-la dans un terminal quand vous êtes prêt à mettre à jour.",
   "1dab73615bc88ab3": ["Impossible de copier la commande de mise à jour de ", ["provider"]],
+  "ff7afc361cca444d": ["Connexion synchronisée pour la dernière fois depuis ", ["machine"], "."],
+  "44bf54bd165cf2cc": "Copie la connexion de ce fournisseur sur vos autres machines liées en accès complet. La désactivation arrête les synchronisations futures.",
   "d756b352c0ab8b98": "Incompatible",
   "cefb1c0307768675": "Non pris en charge",
   "bd07ccc79ad985fc": "Prise en charge limitée",
@@ -17482,6 +17487,11 @@
   "502e1de56ce98af5": "Libellé de l’instance",
   "9cd256a649ccf009": "Accès à l'utilisation",
   "8b47a54db7cec7b7": ["Accès à l'utilisation pour ", ["provider"]],
+  "6fcc2ce9c9fc066c": "Synchroniser avec mes autres machines",
+  "9a2a217f0c7be423": ["Synchroniser la connexion de ", ["provider"], " avec les machines liées"],
+  "5be14c08b04fdf50": "Copies sur d'autres machines",
+  "36fcf318490b1769": "Supprimez la connexion copiée de ce fournisseur de vos machines liées.",
+  "25ca4e4d477b4957": "Supprimer des autres machines",
   "35ec87449559ba42": "Configuration",
   "245c4473a9c5c88f": "Modèles",
   "e141c49816ed7a1f": "Remplacé pour ce projet",
@@ -21868,6 +21878,19 @@
   "a8a79aa2f38c0d46": "Segment",
   "6bbf019322d4310a": "Plafond de 0 $",
   "809a44f7d19a7a67": "Gérer l’utilisation",
+  "453ddf52181a00e6": "Les connexions sont désactivées pour cette machine",
+  "5b8d2243b04e2763": "Synchroniser la connexion",
+  "5b68b7d55c9b6822": "Installer le CLI",
+  "8a793773f92e8014": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Non configuré sur ", ["count"], " machine"],
+        "other": ["Non configuré sur ", ["count"], " machines"]
+      }
+    ]
+  ],
   "a00e74aaa421c524": "restant",
   "13dbd2758ed966d5": [
     {
@@ -22767,5 +22790,7 @@
   "8a7fde7c3ead39fc": "Guide de revue prêt",
   "6d7f7e9d1c304fbf": "Échec du guide de revue",
   "3c0251c48f1b09b1": "Ouvrir le guide",
-  "f105ebba00bd4f07": "Impossible de démarrer un guide de revue"
+  "f105ebba00bd4f07": "Impossible de démarrer un guide de revue",
+  "a9f1eb30b5560aae": "Slow to answer",
+  "a4640fe53c8fb5c5": "Slow to answer. It may still be waking up; try again in a moment."
 }

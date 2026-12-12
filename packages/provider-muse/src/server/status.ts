@@ -129,7 +129,9 @@ export const checkMuseProviderStatus = Effect.fn("checkMuseProviderStatus")(func
       // (common after a mise upgrade) refuses to install it; a manual run completes setup.
       message: versionOutput.stderr.includes("installed binary is missing")
         ? "Muse Code has not finished installing. Run `muse --version` on this Tess server host, then refresh its status."
-        : "Muse Code CLI is installed but failed to run.",
+        : /mise/i.test(versionOutput.stderr)
+          ? "Muse Code is managed by mise but not installed here. Run `mise install muse` on this Tess server host, then refresh its status."
+          : "Muse Code CLI is installed but failed to run.",
     });
   }
 
