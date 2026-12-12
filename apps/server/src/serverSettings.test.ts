@@ -176,6 +176,20 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
     }).pipe(Effect.provide(layerServerSettings())),
   );
 
+  it.effect("persists helper placement and limits across separate settings writes", () =>
+    Effect.gen(function* () {
+      const service = yield* ServerSettingsModule.ServerSettingsService;
+      const config = yield* ServerConfig.ServerConfig;
+      const fs = yield* FileSystem.FileSystem;
+      yield* service.updateSettings({ loadGuard: { helpersHere: "whenAsked" } });
+      yield* service.updateSettings({ loadGuard: { maxHelpers: 3 } });
+      const stored = yield* decodeServerSettingsJson(yield* fs.readFileString(config.settingsPath));
+      assert.equal(stored.loadGuard.helpersHere, "whenAsked");
+      assert.equal(stored.loadGuard.maxHelpers, 3);
+      assert.isTrue(stored.loadGuard.enabled);
+    }).pipe(Effect.provide(layerServerSettings())),
+  );
+
   it.effect("persists and broadcasts model preferences to other connected clients", () =>
     Effect.scoped(
       Effect.gen(function* () {
