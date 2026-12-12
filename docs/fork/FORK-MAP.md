@@ -28,7 +28,11 @@ Keep the fork's security and installation guidance. Shared code and other guides
 upstream fixes. Preserve Tess names and distribution URLs when resolving those files. The
 Connect purge also removed the mobile environment-section and client relay registry tests,
 plus the hosted MCP connection dialog. The old wire-transfer report and its runner were
-removed after the benchmark workflow was retired.
+removed after the benchmark workflow was retired. Keep the existing mobile welcome flow.
+If a package export points only at the removed welcome animation, remove that export too.
+Tess owns the Nightly highlights, the Mac update manifest and the guides under `docs/fork/releases`.
+Preserve effort controls and per-model choices, personal dictation models, and local voice settings
+when adapting changes to shared files.
 
 <!-- sync-paths:start -->
 
@@ -72,6 +76,8 @@ infra/task-cache
 :(glob)apps/desktop/src/**/[Cc]lerk*
 :(glob)apps/desktop/src/**/DesktopClerk*
 apps/mobile/clerk-theme.json
+apps/mobile/src/components/ui/WelcomeIntro.tsx
+packages/client-runtime/src/welcomeMotion.ts
 :(glob)apps/mobile/src/features/agent-awareness/remoteRegistration*
 apps/mobile/src/features/cloud
 apps/mobile/src/lib/HostRequestsSection.tsx
@@ -139,6 +145,7 @@ packages/contracts/src/relayClient.ts
 scripts/npm-launcher
 :(glob)scripts/build-npm-launcher*
 :(glob)scripts/generate-release-notes*
+:(glob)scripts/write-fork-release-notes*
 :(glob)scripts/notify-discord-release*
 :(glob)scripts/resolve-previous-release-tag*
 scripts/aur-release.test.ts

@@ -55,6 +55,9 @@ finish_fixture() {
 
 fixture clean
 removed_paths=(
+  apps/mobile/src/components/ui/WelcomeIntro.tsx
+  packages/client-runtime/src/welcomeMotion.ts
+  scripts/write-fork-release-notes.ts
   apps/server/src/cli/connectRequest.ts
   apps/server/src/cli/up.connect.test.ts
   apps/server/src/cli/triage.test.ts
@@ -95,6 +98,7 @@ test "$(git rev-parse fork)" = "$base"
 git clone --quiet --no-local --single-branch --branch fork . "$test_dir/receiver"
 git -C "$test_dir/receiver" fetch "$sync_dir/candidate.bundle" refs/heads/sync/fixture
 test "$(git -C "$test_dir/receiver" show -s --format=%P FETCH_HEAD)" = "$base $upstream"
+jq -e '.files["portable.txt"] == "included" and .files["infra/relay/new"] == "excluded by fork map" and (.commits | length) == 1' "$sync_dir/upstream-report.json" >/dev/null
 echo "PASS: clean improvements merge while intentional removals stay out"
 
 # The receiver has the real candidate DAG, but every remote operation is a
@@ -222,7 +226,7 @@ grep -Fxq apps/web/src/shared.ts .sync-policy.txt
 printf 'merged fork and upstream edits\n' > shared.txt
 printf 'export const upstreamFix = true;\n' > apps/web/src/shared.ts
 printf 'this outside edit must be discarded\n' > portable.txt
-printf '{"status":"complete","delete":["apps/web/src/relayOnly.ts"],"blocked":[]}\n' > .sync-result.json
+printf '{"status":"complete","delete":["apps/web/src/relayOnly.ts"],"blocked":[],"omissions":[{"path":"apps/web/src/relayOnly.ts","reason":"hosted-connect"}]}\n' > .sync-result.json
 printf '{"type":"step_finish"}\n'
 MOCK
 test "$(cat shared.txt)" = 'merged fork and upstream edits'
@@ -230,6 +234,7 @@ test "$(cat apps/web/src/shared.ts)" = 'export const upstreamFix = true;'
 test ! -e apps/web/src/relayOnly.ts
 test "$(cat portable.txt)" = 'upstream improvement'
 bash "$tools/merge.sh" "$sync_dir" finish "$base" "$upstream" sync/fixture
+jq -e '.files["apps/web/src/shared.ts"] == "adapted" and .files["apps/web/src/relayOnly.ts"] == "hosted-connect"' "$sync_dir/upstream-report.json" >/dev/null
 echo "PASS: conflict resolution copies back only the allowlisted file"
 
 fixture shared-restore
@@ -335,3 +340,58 @@ test ! -e "$sync_dir/candidate.bundle"
 PATH="$sync_dir/bin:$PATH" bash "$tools/merge.sh" "$sync_dir" finish "$base" "$upstream" sync/fixture
 test "$(git show HEAD:pnpm-lock.yaml)" = 'reconciled lock'
 echo "PASS: pnpm resolves the lock from the fork, and a failed install cannot be published"
+
+fixture dropped
+finish_fixture
+bash "$tools/merge.sh" "$sync_dir" start "$base" "$upstream" sync/fixture
+git restore --staged --worktree --source="$base" -- portable.txt
+if bash "$tools/merge.sh" "$sync_dir" finish "$base" "$upstream" sync/fixture; then exit 1; fi
+test ! -e "$sync_dir/candidate.bundle"
+test "$(tr '\0' '\n' < "$sync_dir/blocked")" = portable.txt
+echo "PASS: silently dropping an upstream fix blocks publication"
+
+fixture refresh
+catalogs=apps/mobile/src/i18n/translations
+mkdir -p "$catalogs"
+printf '{"one":"Keep","two":"Stale"}\n' > "$catalogs/en.json"
+finish_fixture
+bash "$tools/merge.sh" "$sync_dir" start "$base" "$upstream" sync/fixture
+test "$(cat "$sync_dir/refresh-catalogs")" = apps/mobile
+mkdir -p "$sync_dir/bin" apps/mobile/node_modules/gt/bin
+cat > "$sync_dir/bin/vp" <<'MOCK'
+#!/usr/bin/env bash
+set -eu
+[[ "$*" == 'install --frozen-lockfile --ignore-scripts' || "$*" == 'fmt apps/mobile/src/i18n/translations/en.json' ]]
+MOCK
+chmod +x "$sync_dir/bin/vp"
+cat > apps/mobile/node_modules/gt/bin/main.js <<'MOCK'
+const fs = require("node:fs");
+const file = "src/i18n/translations/en.json";
+if (!process.argv.includes("--check")) {
+  fs.writeFileSync(file, JSON.stringify({one: process.env.CHANGE ? "Changed" : "Keep"}) + "\n");
+}
+MOCK
+if PATH="$sync_dir/bin:$PATH" CHANGE=yes bash "$tools/merge.sh" "$sync_dir" finish "$base" "$upstream" sync/fixture; then exit 1; fi
+test ! -e "$sync_dir/candidate.bundle"
+git restore --worktree -- "$catalogs/en.json"
+PATH="$sync_dir/bin:$PATH" bash "$tools/merge.sh" "$sync_dir" finish "$base" "$upstream" sync/fixture
+test "$(git show "HEAD:$catalogs/en.json")" = '{"one":"Keep"}'
+echo "PASS: refresh drops stale keys but refuses changes to existing translations"
+
+fixture history
+echo first > once.txt
+git add .
+git commit -qm first
+git commit -qm empty --allow-empty
+git switch -qc side
+echo side > side.txt
+git add side.txt
+git commit -qm side
+git switch -q upstream
+git merge --no-ff -qm join side
+rm once.txt
+finish_fixture
+bash "$tools/merge.sh" "$sync_dir" start "$base" "$upstream" sync/fixture
+bash "$tools/merge.sh" "$sync_dir" finish "$base" "$upstream" sync/fixture
+jq -e '(.commits | length) == 5 and any(.commits[].paths[]; .path == "once.txt" and .result == "superseded upstream")' "$sync_dir/upstream-report.json" >/dev/null
+echo "PASS: the report accounts for every commit including merges, reversals and empty commits"

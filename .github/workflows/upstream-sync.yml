@@ -66,8 +66,8 @@ jobs:
           branch="sync/upstream-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           echo "branch=$branch" >> "$GITHUB_OUTPUT"
           bash "$sync_dir/tools/merge.sh" "$sync_dir" start "$GITHUB_SHA" "$upstream" "$branch"
-          if [[ -f "$sync_dir/refresh-lockfile" ]]; then
-            echo "refresh_lockfile=true" >> "$GITHUB_OUTPUT"
+          if [[ -f "$sync_dir/refresh-lockfile" || -s "$sync_dir/refresh-catalogs" ]]; then
+            echo "needs_vp=true" >> "$GITHUB_OUTPUT"
           fi
           if [[ -s "$sync_dir/conflicts" || -s "$sync_dir/policy-paths" ]]; then
             echo "needs_agent=true" >> "$GITHUB_OUTPUT"
@@ -121,7 +121,7 @@ jobs:
           exit "$resolver_status"
 
       - name: Set up the package manager for the merged workspace
-        if: steps.merge.outputs.refresh_lockfile == 'true'
+        if: steps.merge.outputs.needs_vp == 'true'
         uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1.15.0
         with:
           node-version-file: package.json
@@ -140,6 +140,16 @@ jobs:
           git config user.email "github-actions[bot]@users.noreply.github.com"
           bash "$sync_dir/tools/merge.sh" "$sync_dir" finish "$GITHUB_SHA" "$UPSTREAM" "$SYNC_BRANCH"
           echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Save the commit and file report
+        if: steps.candidate.outputs.sha != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: upstream-report
+          path: ${{ runner.temp }}/upstream-sync/upstream-report.json
+          retention-days: 30
+          if-no-files-found: error
+          overwrite: true
 
       - name: Transfer the exact candidate
         if: steps.candidate.outputs.sha != ''
@@ -237,6 +247,13 @@ jobs:
           CHECK_CHANGED_CONCURRENCY: "2"
         run: vp run check:changed "$GITHUB_SHA"
 
+      - name: Show what changed in Tess
+        env:
+          CANDIDATE: ${{ needs.prepare.outputs.candidate }}
+        run: |
+          node scripts/write-fork-release-notes.ts --base "$GITHUB_SHA" --commit "$CANDIDATE" --output "$RUNNER_TEMP/highlights.md"
+          cat "$RUNNER_TEMP/highlights.md" >> "$GITHUB_STEP_SUMMARY"
+
   finish:
     needs: [prepare, verify]
     if: >-
@@ -244,7 +261,7 @@ jobs:
           needs.prepare.outputs.previous_blocker != 'true' &&
           (needs.prepare.result != 'success' || needs.prepare.outputs.branch != '') }}
     runs-on: ubuntu-latest
-    timeout-minutes: 12
+    timeout-minutes: 85
     permissions:
       contents: write
       issues: write
@@ -279,6 +296,13 @@ jobs:
         if: needs.verify.result == 'success' && inputs.dry_run != true
         run: bash scripts/fork/upstream-sync/publish.sh
 
+      - name: Ship the verified merge and confirm the Mac update
+        id: release
+        if: steps.push.outcome == 'success' && inputs.dry_run != true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/fork/upstream-sync/release.sh
+
       - name: Summarize dry run
         if: inputs.dry_run == true
         run: |
@@ -288,9 +312,11 @@ jobs:
       - name: File a blocked sync on the fork
         if: >-
           ${{ !cancelled() && inputs.dry_run != true &&
-              (needs.prepare.result != 'success' || needs.verify.result != 'success' || steps.push.outcome != 'success') }}
+              (needs.prepare.result != 'success' || needs.verify.result != 'success' || steps.push.outcome != 'success' || steps.release.outcome != 'success') }}
         env:
           GH_TOKEN: ${{ github.token }}
+          PUSH_RESULT: ${{ steps.push.outcome }}
+          VERSION: ${{ steps.release.outputs.version }}
         run: |
           reason="$PREPARE_REASON"
           if [[ -z "$reason" ]]; then
@@ -298,13 +324,19 @@ jobs:
               reason="The candidate could not be prepared."
             elif [[ "$VERIFY_RESULT" != success ]]; then
               reason="Installing dependencies or running the changed-file checks failed or timed out."
+            elif [[ "$PUSH_RESULT" == success ]]; then
+              reason="The merge landed. Check Fork Release and the tag for ${VERSION:-this version} before retrying the release. Do not replay the merge."
             else
               reason="The verified merge could not be published. Check for an updated main, branch rules, or workflow-write permission."
             fi
           fi
           body="$RUNNER_TEMP/upstream-sync-issue.md"
           {
-            echo "The sync could not confirm a verified merge on Tess main."
+            if [[ "$PUSH_RESULT" == success ]]; then
+              echo "Tess main includes $CANDIDATE, but its Nightly update needs attention."
+            else
+              echo "The sync could not confirm a verified merge on Tess main."
+            fi
             echo
             echo "$reason"
             echo

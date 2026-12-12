@@ -1,9 +1,11 @@
 name: Fork Release
 
-# Publish Nightly from the source commit selected by tess-ship. The Mac build is unsigned, so its
+# Publish Nightly from tess-ship or the exact merge verified by Daily Upstream Sync. The Mac build is unsigned, so its
 # update button reads this repository's release feed and tess-ship installs what it offers.
 
 on:
+  repository_dispatch:
+    types: [tess-upstream-release]
   workflow_dispatch:
     inputs:
       version:
@@ -24,11 +26,12 @@ permissions:
   contents: read
 
 concurrency:
-  group: fork-release-${{ inputs.version }}
+  group: fork-release-${{ inputs.version || github.event.client_payload.version }}
   cancel-in-progress: false
 
 jobs:
   typecheck:
+    if: github.repository == 'Flame119052/tess' && github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || (github.actor == 'github-actions[bot]' && github.event.client_payload.commit == github.sha))
     name: Typecheck
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -36,7 +39,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
-          ref: ${{ inputs.commit }}
+          ref: ${{ inputs.commit || github.sha }}
           sparse-checkout: |
             /*
             !/.repos/
@@ -55,25 +58,40 @@ jobs:
     if: github.repository == 'Flame119052/tess' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
+    outputs:
+      commit: ${{ steps.source.outputs.commit }}
+      version: ${{ steps.source.outputs.version }}
     steps:
       - name: Check version and release source
+        id: source
         env:
-          VERSION: ${{ inputs.version }}
-          SOURCE_COMMIT: ${{ inputs.commit }}
-          RENAME_GUARD: ${{ inputs.rename_guard }}
+          VERSION: ${{ inputs.version || github.event.client_payload.version }}
+          SOURCE_COMMIT: ${{ inputs.commit || github.event.client_payload.commit }}
+          RENAME_GUARD: ${{ inputs.rename_guard || github.event.client_payload.rename_guard }}
+          SYNC_BASE: ${{ github.event.client_payload.base }}
+          SYNC_UPSTREAM: ${{ github.event.client_payload.upstream }}
           GH_TOKEN: ${{ github.token }}
         run: |
           [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+-nightly\.[0-9]{8}\.[0-9]+$ ]] || { echo "Not a nightly version: $VERSION" >&2; exit 1; }
-          [[ "$RENAME_GUARD" == "$VERSION" ]] || { echo "Rename guard does not match the version; this release must be dispatched by tess-ship." >&2; exit 1; }
+          [[ "$RENAME_GUARD" == "$VERSION" ]] || { echo "The release guard does not match the version." >&2; exit 1; }
 
           [[ "$SOURCE_COMMIT" =~ ^[a-f0-9]{40}$ ]] || { echo "Expected a full source commit SHA." >&2; exit 1; }
+          if [[ "$GITHUB_EVENT_NAME" == repository_dispatch ]]; then
+            [[ "$GITHUB_ACTOR" == 'github-actions[bot]' && "$SOURCE_COMMIT" == "$GITHUB_SHA" ]]
+            [[ "$SYNC_BASE" =~ ^[a-f0-9]{40}$ && "$SYNC_UPSTREAM" =~ ^[a-f0-9]{40}$ ]]
+            parents=$(gh api "repos/$GITHUB_REPOSITORY/commits/$SOURCE_COMMIT" --jq '.parents | map(.sha) | join(" ")')
+            [[ "$parents" == "$SYNC_BASE $SYNC_UPSTREAM" ]]
+          fi
           ancestry=$(gh api "repos/$GITHUB_REPOSITORY/compare/$SOURCE_COMMIT...$GITHUB_SHA" --jq .status)
           [[ "$ancestry" == identical || "$ancestry" == ahead ]] || { echo "Source commit is outside main." >&2; exit 1; }
+
+          echo "commit=$SOURCE_COMMIT" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
-          ref: ${{ inputs.commit }}
+          ref: ${{ steps.source.outputs.commit }}
           sparse-checkout: |
             /*
             !/.repos/
@@ -85,7 +103,7 @@ jobs:
           install-args: --filter=t3... --filter=@t3tools/web... --filter=@t3tools/desktop... --filter=@t3tools/scripts...
 
       - name: Align package versions to release version
-        run: node scripts/update-release-package-versions.ts "${{ inputs.version }}"
+        run: node scripts/update-release-package-versions.ts "${{ steps.source.outputs.version }}"
 
       - name: Build JS bundle
         env:
@@ -113,8 +131,8 @@ jobs:
     needs: [build_bundle]
     uses: ./.github/workflows/release-desktop.yml
     with:
-      version: ${{ inputs.version }}
-      ref: ${{ inputs.commit }}
+      version: ${{ needs.build_bundle.outputs.version }}
+      ref: ${{ needs.build_bundle.outputs.commit }}
       release_channel: nightly
       label: Linux x64
       runner: ubuntu-24.04
@@ -132,13 +150,13 @@ jobs:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
     env:
-      VERSION: ${{ inputs.version }}
+      VERSION: ${{ needs.build_bundle.outputs.version }}
       T3CODE_TELEMETRY_CHANNEL: dev
     steps:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
-          ref: ${{ inputs.commit }}
+          ref: ${{ needs.build_bundle.outputs.commit }}
           sparse-checkout: |
             /*
             !/.repos/
@@ -189,7 +207,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: cli-linux-arm64
-          path: release-cli/*-${{ inputs.version }}-linux-arm64.tar.gz
+          path: release-cli/*-${{ needs.build_bundle.outputs.version }}-linux-arm64.tar.gz
           if-no-files-found: error
           compression-level: 0
 
@@ -199,8 +217,8 @@ jobs:
     needs: [build_bundle]
     uses: ./.github/workflows/release-desktop.yml
     with:
-      version: ${{ inputs.version }}
-      ref: ${{ inputs.commit }}
+      version: ${{ needs.build_bundle.outputs.version }}
+      ref: ${{ needs.build_bundle.outputs.commit }}
       release_channel: nightly
       label: macOS arm64
       runner: macos-26
@@ -216,7 +234,7 @@ jobs:
 
   publish:
     name: Publish GitHub release
-    needs: [typecheck, desktop_linux_x64, cli_linux_arm64, desktop_mac_arm64]
+    needs: [build_bundle, typecheck, desktop_linux_x64, cli_linux_arm64, desktop_mac_arm64]
     if: >-
       ${{ !cancelled() && needs.typecheck.result == 'success' &&
           needs.desktop_linux_x64.result == 'success' &&
@@ -231,7 +249,7 @@ jobs:
       - name: Checkout source history
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
-          ref: ${{ inputs.commit }}
+          ref: ${{ needs.build_bundle.outputs.commit }}
           fetch-depth: 0
           fetch-tags: true
           sparse-checkout: |
@@ -285,7 +303,7 @@ jobs:
       - name: Write CLI archive checksums
         working-directory: release-assets
         env:
-          VERSION: ${{ inputs.version }}
+          VERSION: ${{ needs.build_bundle.outputs.version }}
         run: |
           archives=()
           for platform in linux-x64 linux-arm64; do
@@ -306,14 +324,14 @@ jobs:
 
       - name: Write CLI database compatibility metadata
         env:
-          VERSION: ${{ inputs.version }}
+          VERSION: ${{ needs.build_bundle.outputs.version }}
         run: node scripts/write-cli-metadata.mjs
 
-      # The app's update hover shows these bullets, so the release carries the commits it adds.
+      # GitHub and the Mac updater use these same highlights.
       - name: Write release notes
         env:
-          VERSION: ${{ inputs.version }}
-          SOURCE_COMMIT: ${{ inputs.commit }}
+          VERSION: ${{ needs.build_bundle.outputs.version }}
+          SOURCE_COMMIT: ${{ needs.build_bundle.outputs.commit }}
         run: |
           node scripts/write-fork-release-notes.ts \
             --version "$VERSION" \
@@ -324,8 +342,8 @@ jobs:
       - name: Create release
         env:
           GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ inputs.version }}
-          SOURCE_COMMIT: ${{ inputs.commit }}
+          VERSION: ${{ needs.build_bundle.outputs.version }}
+          SOURCE_COMMIT: ${{ needs.build_bundle.outputs.commit }}
         run: |
           shopt -s nullglob extglob
           files=(release-assets/*.AppImage release-assets/*.dmg release-assets/*.zip release-assets/*.zip.sha256 release-assets/*.tar.gz release-assets/SHA256SUMS release-assets/cli-metadata.json release-assets/*.blockmap release-assets/!(builder-debug).yml)

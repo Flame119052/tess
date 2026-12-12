@@ -14,7 +14,7 @@ fail() {
 
 removed_packages='@clerk[/+]|@t3tools/(contracts|client-runtime|shared)/relay|@t3tools/shared/(connectAuth|hostRequest)'
 removed_imports='(\.\.?/)+((cli/)?connect(Request)?|cloud/(CliTokenManager|config|environmentKeys|publicConfig|HostEnrollment)|relay(HostRequests|Auth|Client|Jwt|Signing|Tracing|Url)|hostRequest)(\.([cm]?[jt]s|tsx|jsx))?([^[:alnum:]_/.-]|$)'
-removed_wiring="$removed_packages|$removed_imports|T3CODE_RELAY_URL|T3CODE_RELAY_CLIENT_OTLP_TRACES_TOKEN"
+removed_wiring="$removed_packages|$removed_imports|T3CODE_RELAY_URL|T3CODE_RELAY_CLIENT_OTLP_TRACES_TOKEN|src/welcomeMotion[.]ts|@t3tools/client-runtime/welcome-motion"
 policy_paths() {
   git diff --cached --no-ext-diff --name-only --no-renames --diff-filter=AM -G "$removed_wiring" -z "$base" \
     -- apps packages .github package.json pnpm-lock.yaml pnpm-workspace.yaml > "$sync_dir/policy-review"
@@ -82,6 +82,11 @@ if [[ "$operation" == start ]]; then
 
   node "$(dirname "${BASH_SOURCE[0]}")/merge-catalogs.mjs"
   prepare_lockfile
+  for app in apps/web apps/mobile apps/desktop; do
+    if ! git diff --cached --quiet "$base" -- "$app/src/i18n/translations"; then
+      echo "$app" >> "$sync_dir/refresh-catalogs"
+    fi
+  done
   git diff --name-only --diff-filter=U -z > "$sync_dir/conflicts"
   policy_paths > "$sync_dir/policy-paths"
   exit 0
@@ -99,6 +104,14 @@ if [[ -f "$sync_dir/refresh-lockfile" ]]; then
     fail "Could not regenerate pnpm-lock.yaml from the merged workspace."
   git add -- pnpm-lock.yaml
 fi
+if [[ -s "$sync_dir/refresh-catalogs" ]]; then
+  vp install --frozen-lockfile --ignore-scripts ||
+    fail "Could not install the translation tools from the merged lockfile."
+  while IFS= read -r app; do
+    node "$(dirname "${BASH_SOURCE[0]}")/refresh-catalogs.mjs" "$app" ||
+      fail "Regenerating $app translations failed. Check for missing or changed text."
+  done < "$sync_dir/refresh-catalogs"
+fi
 protected_paths > "$sync_dir/blocked"
 [[ ! -s "$sync_dir/blocked" ]] || fail "The candidate changed a path reserved for Tess."
 # Reject markers even in a clean addition or a conflict staged by mistake.
@@ -115,7 +128,9 @@ if [[ -s "$sync_dir/blocked" ]]; then
   fail "The diff reintroduces removed Connect, Clerk, or relay wiring."
 fi
 git diff --quiet || fail "The merge left unstaged changes."
-git commit -m "chore(sync): merge upstream T3 Code"
+node "$(dirname "${BASH_SOURCE[0]}")/account.mjs" "$sync_dir" "$base" "$upstream" ||
+  fail "The upstream report contains an unexplained omission or an unrelated edit. Check the blocked paths."
+git commit -m "chore(sync): merge upstream T3 Code" -m "T3-Upstream: $upstream"
 [[ "$(git show -s --format=%P HEAD)" == "$base $upstream" ]] ||
   fail "The candidate does not have the expected merge parents."
 git bundle create "$sync_dir/candidate.bundle" "refs/heads/$branch" "^$base"
