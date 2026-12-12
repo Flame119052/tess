@@ -219,6 +219,22 @@ describe("Tess release notes", () => {
     ]);
   });
 
+  it("explains optional device controls and readable sidebar names", () => {
+    const { commit, notes } = fixture();
+    commit(
+      "apps/web/src/dictation.ts",
+      "fix(voice): let users turn off dictation on this device (#54148)",
+    );
+    commit(
+      "apps/web/src/sidebar.ts",
+      "fix(web): a long right-to-left project name in sidebar rows keeps its start (#54247)",
+    );
+    expect(notes().body).toContain("**Dictation** You can now turn off dictation on this device.");
+    expect(notes().body).toContain(
+      "**Accessibility** The sidebar now shows the start of long project names in right-to-left languages.",
+    );
+  });
+
   it("does not publish build plumbing or unsanitized Markdown", () => {
     const { commit, notes } = fixture();
     commit("apps/web/src/chat.ts", "fix(web): chat now uses RPC hooks");

@@ -63,6 +63,11 @@ function automaticHighlight(subject: string, mobile: boolean) {
   let text = releaseNoteItemText(subject)
     .replace(/\s*\(#\d+\)\.?$/, "")
     .trim()
+    .replace(/^(?:Let (?:users|people)|Allow (?:users|people) to) ([a-z])/, "You can now $1")
+    .replace(
+      /^A long right-to-left ([a-z]+) name in sidebar rows keeps its start\.?$/i,
+      "The sidebar now shows the start of long $1 names in right-to-left languages.",
+    )
     .replace(
       /^Switching chats no longer discards composer undo history\.?$/i,
       "You can now undo edits to a draft after switching chats.",
