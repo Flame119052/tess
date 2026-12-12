@@ -40,6 +40,7 @@ const topics: ReadonlyArray<readonly [RegExp, string]> = [
   [/\b(?:scheduled tasks?|automations?)\b/i, "Scheduled tasks"],
   [/\b(?:right.to.left|high contrast|screen readers?|Arabic and Hebrew)\b/i, "Accessibility"],
   [/\b(?:pending approvals?|pull requests?|diffs?|reviews?)\b/i, "Review"],
+  [/\b(?:attachment|attached)\b/i, "Attachments"],
   [/\b(?:previews?|videos?|images?|attachments?|photos?)\b/i, "Previews"],
   [/\b(?:sidebar|pinned|archived|snoozed)\b/i, "Sidebar"],
   [/\b(?:threads?|chats?|replies|messages?|drafts?|composer)\b/i, "Chat"],
@@ -63,6 +64,11 @@ function automaticHighlight(subject: string, mobile: boolean) {
     .replace(/\s*\(#\d+\)\.?$/, "")
     .trim()
     .replace(
+      /^Switching chats no longer discards composer undo history\.?$/i,
+      "You can now undo edits to a draft after switching chats.",
+    )
+    .replace(/\bcomposer\b/g, "message box")
+    .replace(
       /^A partial \.git folder no longer turns a multi-repo project into one repository\.?$/,
       "Projects with several repositories now keep them separate even if Git setup is incomplete.",
     )
@@ -72,8 +78,7 @@ function automaticHighlight(subject: string, mobile: boolean) {
     );
   const rtl =
     /^A right-to-left ([a-z ]+) reads right to left( in [a-z ]+| when [a-z ]+)?\.?$/i.exec(text);
-  if (rtl)
-    text = `In Arabic and Hebrew, the ${rtl[1]} now reads in the correct direction${rtl[2] ?? ""}.`;
+  if (rtl) text = `A right-to-left ${rtl[1]} now displays correctly${rtl[2] ?? ""}.`;
   const download =
     /^Cancel (?:pending |unfinished )?(image|video) downloads when (the player closes|previews close)\.?$/i.exec(
       text,
@@ -95,7 +100,10 @@ function automaticHighlight(subject: string, mobile: boolean) {
         "In $1, icons now help you tell your machines apart when filtering threads.",
       )
       .replace(/^Show (.+) in (the .+)$/, "You can now see $1 in $2")
-      .replace(/\bcomposer\b/g, "message box")
+      .replace(
+        /^Add (?:a )?setting to (?:disable|turn off) ([a-z][a-z -]*)\.?$/i,
+        "You can now turn off $1 in Settings.",
+      )
       .replace(/^Take attachment photos inside /, "Take and attach photos from ")
       .replace(
         /^(Quote|Reorder|Rename|Pin|Unpin|Search|Find|Take|Drag|Drop|Save|Copy|Paste|Filter|Group) /,

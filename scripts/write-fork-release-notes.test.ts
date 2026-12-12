@@ -203,6 +203,22 @@ describe("Tess release notes", () => {
     );
   });
 
+  it("shows new attachment settings and explains undo across chats", () => {
+    const { commit, notes } = fixture();
+    commit(
+      "apps/web/src/settings.ts",
+      "feat(clients): add setting to disable image attachment resizing (#52130)",
+    );
+    commit(
+      "apps/web/src/drafts.ts",
+      "fix(web): switching chats no longer discards composer undo history (#54197)",
+    );
+    expect(notes().lines).toEqual([
+      "- **Attachments** You can now turn off image attachment resizing in Settings.",
+      "- **Chat** You can now undo edits to a draft after switching chats.",
+    ]);
+  });
+
   it("does not publish build plumbing or unsanitized Markdown", () => {
     const { commit, notes } = fixture();
     commit("apps/web/src/chat.ts", "fix(web): chat now uses RPC hooks");
