@@ -19,6 +19,7 @@ import {
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Effect from "effect/Effect";
+import * as Context from "effect/Context";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Layer from "effect/Layer";
@@ -36,6 +37,11 @@ import * as Project from "../../../project/ProjectService.ts";
 import * as ProjectCloneTracker from "../../../project/ProjectCloneTracker.ts";
 import * as ManagedProjectFolders from "../../../project/ManagedProjectFolders.ts";
 import * as HandoffImport from "../../../peer/handoff/HandoffImport.ts";
+import * as HandoffGit from "../../../peer/handoff/HandoffGit.ts";
+import * as ComputeService from "../../../peer/ComputeService.ts";
+import * as PendingUploadOwners from "../../../assets/PendingUploadOwners.ts";
+import { createPendingAttachmentId } from "../../../attachmentStore.ts";
+import { resolveAttachmentRelativePath } from "../../../attachmentPaths.ts";
 import * as PeerForwarding from "../../../peer/PeerForwarding.ts";
 import * as GitVcsDriver from "../../../vcs/GitVcsDriver.ts";
 import * as VcsProcess from "../../../vcs/VcsProcess.ts";
@@ -123,7 +129,9 @@ const clientLaunchHarness = (input: {
               sessionId: "session-1",
               label: "Claude Code",
               access: input.runtimeModeCeiling,
-              ...(input.linked ? { linked: true } : {}),
+              ...(input.linked
+                ? { linked: true, peerEnvironmentId: EnvironmentId.make("environment-box") }
+                : {}),
               hostedAppUrl: input.hostedAppUrl,
             }
           : undefined,
@@ -1196,4 +1204,520 @@ it.effect("an agent cannot delete the built-in scratch project, even with force"
       message: expect.stringMatching(/scratch|no project/i),
     });
   }),
+);
+
+it.effect("a linked compute fork launches in its own worktree at the exact base commit", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-compute-fork-" });
+      const repo = path.join(root, "repo");
+      const host = path.join(root, "host");
+      yield* fileSystem.makeDirectory(repo);
+      const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
+      const { projectId, dependencies } = clientLaunchHarness({
+        runtimeModeCeiling: "full-access",
+        launched,
+        workspaceRoot: repo,
+        linked: true,
+      });
+      const gitDriver = yield* GitVcsDriver.GitVcsDriver.pipe(Effect.provide(dependencies));
+      const run = (cwd: string, args: ReadonlyArray<string>) =>
+        gitDriver.execute({ operation: "test.setupRepo", cwd, args });
+      yield* run(repo, ["init", "-b", "main"]);
+      yield* fileSystem.writeFileString(path.join(repo, "app.ts"), "export const v = 1;\n");
+      yield* run(repo, ["add", "."]);
+      yield* run(repo, ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-m", "base"]);
+      yield* run(root, ["clone", "--quiet", repo, host]);
+      yield* fileSystem.writeFileString(path.join(host, "app.ts"), "export const v = 2;\n");
+      yield* run(host, ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qam", "fork me"]);
+      const baseCommit = (yield* run(host, ["rev-parse", "HEAD"])).stdout.trim();
+
+      const base = Layer.mergeAll(dependencies, NodeServices.layer, NodeCrypto.layer);
+      const withGit = Layer.mergeAll(base, HandoffGit.layer.pipe(Layer.provide(base)));
+      const layerAll = Layer.mergeAll(
+        withGit,
+        ComputeService.layer.pipe(Layer.provide(withGit)),
+        HandoffImport.layer.pipe(Layer.provide(withGit)),
+        PendingUploadOwners.layer,
+        VcsProcess.layer.pipe(Layer.provide(withGit)),
+      );
+      const ctx = yield* Layer.build(layerAll);
+      const handoffGit = Context.get(ctx, HandoffGit.HandoffGit);
+      const config = Context.get(ctx, ServerConfig.ServerConfig);
+      const packed = yield* handoffGit.packCommit({
+        cwd: host,
+        name: "compute-test",
+        outDir: root,
+      });
+      const scope = Context.get(ctx, McpInvocationContext.McpInvocationContext);
+      const attachmentId = createPendingAttachmentId(".bundle");
+      const bundlePath = resolveAttachmentRelativePath({
+        attachmentsDir: config.attachmentsDir,
+        relativePath: `${attachmentId}.bundle`,
+      });
+      expect(bundlePath).not.toBeNull();
+      yield* fileSystem.makeDirectory(path.dirname(bundlePath!), { recursive: true });
+      yield* fileSystem.writeFile(bundlePath!, yield* fileSystem.readFile(packed.bundlePath));
+      yield* Context.get(ctx, PendingUploadOwners.PendingUploadOwners).record(
+        attachmentId,
+        McpInvocationContext.pendingUploadOwner(scope),
+      );
+      const toolkit = yield* ProjectToolkit.pipe(
+        Effect.provide(
+          McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer).pipe(
+            Layer.provide(Layer.succeedContext(ctx)),
+          ),
+        ),
+      );
+      const result = (yield* toolkit
+        .handle("t3_thread_launch", {
+          title: "Forked task",
+          projectId,
+          message: "Do the work",
+          delegatedFrom: {
+            environmentId: EnvironmentId.make("environment-host"),
+            threadId: ThreadId.make("thread:host-parent"),
+            title: "Host parent",
+          },
+          computeFork: {
+            computeId: "compute-test-1",
+            attachmentId,
+            baseCommit,
+            baseBranch: "main",
+            resultBranch: "remote/host/compute-test-1",
+          },
+        })
+        .pipe(Stream.unwrap, Stream.runCollect, Effect.provideContext(ctx))).at(-1)?.result;
+      expect(result).toMatchObject({ projectId });
+      expect(launched).toHaveLength(1);
+      const strategy = launched[0]!.workspaceStrategy;
+      expect(strategy.type).toBe("existing_worktree");
+      if (strategy.type !== "existing_worktree") return;
+      expect(strategy.worktreePath).toContain("compute-compute-test-1");
+      expect(strategy.worktreePath).not.toBe(repo);
+      const head = (yield* run(strategy.worktreePath, ["rev-parse", "HEAD"])).stdout.trim();
+      expect(head).toBe(baseCommit);
+      const branch = (yield* run(strategy.worktreePath, [
+        "symbolic-ref",
+        "--short",
+        "HEAD",
+      ])).stdout.trim();
+      expect(branch).toBe("compute/compute-test-1");
+      expect(yield* fileSystem.readFileString(path.join(strategy.worktreePath, "app.ts"))).toBe(
+        "export const v = 2;\n",
+      );
+      const record = yield* Context.get(ctx, ComputeService.ComputeService).forkByThread(
+        launched[0]!.threadId!,
+      );
+      expect(Option.isSome(record)).toBe(true);
+      if (Option.isSome(record)) {
+        expect(record.value.baseCommit).toBe(baseCommit);
+        expect(record.value.resultBranch).toBe("remote/host/compute-test-1");
+        expect(record.value.worktreePath).toBe(strategy.worktreePath);
+      }
+    }),
+  ).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect("a linked environment lands its compute result on its branch, once", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-compute-land-" });
+      const repo = path.join(root, "repo");
+      const host = path.join(root, "host");
+      yield* fileSystem.makeDirectory(repo);
+      const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
+      const { projectId, dependencies } = clientLaunchHarness({
+        runtimeModeCeiling: "full-access",
+        launched,
+        workspaceRoot: repo,
+        linked: true,
+      });
+      const gitDriver = yield* GitVcsDriver.GitVcsDriver.pipe(Effect.provide(dependencies));
+      const run = (cwd: string, args: ReadonlyArray<string>) =>
+        gitDriver.execute({ operation: "test.setupRepo", cwd, args });
+      yield* run(repo, ["init", "-b", "main"]);
+      yield* fileSystem.writeFileString(path.join(repo, "app.ts"), "export const v = 1;\n");
+      yield* run(repo, ["add", "."]);
+      yield* run(repo, ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-m", "base"]);
+      yield* run(root, ["clone", "--quiet", repo, host]);
+      yield* fileSystem.writeFileString(path.join(host, "app.ts"), "export const v = 2;\n");
+      yield* run(host, [
+        "-c",
+        "user.email=t@t",
+        "-c",
+        "user.name=t",
+        "commit",
+        "-qam",
+        "worker done",
+      ]);
+
+      const layerProjects = Layer.mock(Project.ProjectService)({
+        getById: (id) =>
+          Effect.succeed(
+            id === projectId
+              ? Option.some({
+                  id,
+                  workspaceRoot: repo,
+                  repositoryIdentity: { canonicalKey: "github.com/acme/app" },
+                } as unknown as ProjectRecord)
+              : Option.none(),
+          ),
+        listPage: () =>
+          Effect.succeed({
+            projects: [
+              {
+                id: projectId,
+                workspaceRoot: repo,
+                repositoryIdentity: { canonicalKey: "github.com/acme/app" },
+              },
+            ],
+            nextCursor: null,
+          } as never),
+        workspaceScanDirectory: Effect.succeed,
+      });
+      const base = Layer.mergeAll(
+        dependencies,
+        layerProjects,
+        NodeServices.layer,
+        NodeCrypto.layer,
+      );
+      const withGit = Layer.mergeAll(base, HandoffGit.layer.pipe(Layer.provide(base)));
+      const layerAll = Layer.mergeAll(
+        withGit,
+        ComputeService.layer.pipe(Layer.provide(withGit)),
+        HandoffImport.layer.pipe(Layer.provide(withGit)),
+        PendingUploadOwners.layer,
+        VcsProcess.layer.pipe(Layer.provide(withGit)),
+      );
+      const ctx = yield* Layer.build(layerAll);
+      const handoffGit = Context.get(ctx, HandoffGit.HandoffGit);
+      const config = Context.get(ctx, ServerConfig.ServerConfig);
+      const packed = yield* handoffGit.pack({ cwd: host, handoffId: "land-1", outDir: root });
+      yield* Context.get(ctx, ComputeService.ComputeService).registerDelegation({
+        computeId: "land-1",
+        environmentId: "environment-box",
+        resultBranch: "remote/box/land-1",
+      });
+      const scope = Context.get(ctx, McpInvocationContext.McpInvocationContext);
+      const toolkit = yield* ProjectToolkit.pipe(
+        Effect.provide(
+          McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer).pipe(
+            Layer.provide(Layer.succeedContext(ctx)),
+          ),
+        ),
+      );
+      const landOnce = Effect.gen(function* () {
+        const attachmentId = createPendingAttachmentId(".bundle");
+        const bundlePath = resolveAttachmentRelativePath({
+          attachmentsDir: config.attachmentsDir,
+          relativePath: `${attachmentId}.bundle`,
+        });
+        yield* fileSystem.makeDirectory(path.dirname(bundlePath!), { recursive: true });
+        yield* fileSystem.writeFile(bundlePath!, yield* fileSystem.readFile(packed.bundlePath));
+        yield* Context.get(ctx, PendingUploadOwners.PendingUploadOwners).record(
+          attachmentId,
+          McpInvocationContext.pendingUploadOwner(scope),
+        );
+        return (yield* toolkit
+          .handle("t3_compute_land", {
+            resultId: "land-1",
+            sourceEnvironmentId: EnvironmentId.make("environment-box"),
+            sourceThreadId: ThreadId.make("thread:box-worker"),
+            sourceLabel: "Box",
+            repositoryKey: "github.com/acme/app",
+            resultBranch: "remote/box/land-1",
+            tip: packed.tip,
+            snapshot: packed.snapshot,
+            status: "completed",
+            summary: "Bumped the version.",
+            attachmentId,
+          })
+          .pipe(Stream.unwrap, Stream.runCollect, Effect.provideContext(ctx))).at(-1)?.result;
+      });
+      expect(yield* landOnce).toMatchObject({
+        resultId: "land-1",
+        branch: "remote/box/land-1",
+        alreadyLanded: false,
+      });
+      expect(yield* run(repo, ["rev-parse", "refs/heads/remote/box/land-1"])).toMatchObject({
+        stdout: `${packed.snapshot}\n`,
+      });
+      expect(yield* landOnce).toMatchObject({ alreadyLanded: true });
+      const landedRecord = yield* Context.get(ctx, ComputeService.ComputeService).landed("land-1");
+      expect(Option.isSome(landedRecord)).toBe(true);
+    }),
+  ).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect("pending compute results are listed and discardable, with their worktree", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-compute-discard-" });
+      const repo = path.join(root, "repo");
+      const host = path.join(root, "host");
+      yield* fileSystem.makeDirectory(repo);
+      const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
+      const { projectId, dependencies } = clientLaunchHarness({
+        runtimeModeCeiling: "full-access",
+        launched,
+        workspaceRoot: repo,
+        linked: true,
+      });
+      const gitDriver = yield* GitVcsDriver.GitVcsDriver.pipe(Effect.provide(dependencies));
+      const run = (cwd: string, args: ReadonlyArray<string>) =>
+        gitDriver.execute({ operation: "test.setupRepo", cwd, args });
+      yield* run(repo, ["init", "-b", "main"]);
+      yield* fileSystem.writeFileString(path.join(repo, "app.ts"), "export const v = 1;\n");
+      yield* run(repo, ["add", "."]);
+      yield* run(repo, ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-m", "base"]);
+      yield* run(root, ["clone", "--quiet", repo, host]);
+      yield* fileSystem.writeFileString(path.join(host, "app.ts"), "export const v = 2;\n");
+      yield* run(host, ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qam", "base v2"]);
+
+      const base = Layer.mergeAll(dependencies, NodeServices.layer, NodeCrypto.layer);
+      const withGit = Layer.mergeAll(base, HandoffGit.layer.pipe(Layer.provide(base)));
+      const layerAll = Layer.mergeAll(
+        withGit,
+        ComputeService.layer.pipe(Layer.provide(withGit)),
+        HandoffImport.layer.pipe(Layer.provide(withGit)),
+        PendingUploadOwners.layer,
+        VcsProcess.layer.pipe(Layer.provide(withGit)),
+      );
+      const ctx = yield* Layer.build(layerAll);
+      const git = Context.get(ctx, HandoffGit.HandoffGit);
+      const compute = Context.get(ctx, ComputeService.ComputeService);
+      const packedBase = yield* git.packCommit({ cwd: host, name: "base", outDir: root });
+      const worktreePath = path.join(root, "compute-wt");
+      yield* git.applyCommit({
+        repoRoot: repo,
+        worktreePath,
+        branch: "compute/d1",
+        bundlePath: packedBase.bundlePath,
+        tip: packedBase.tip,
+      });
+      yield* fileSystem.writeFileString(path.join(worktreePath, "app.ts"), "export const v = 3;\n");
+      yield* run(worktreePath, [
+        "-c",
+        "user.email=t@t",
+        "-c",
+        "user.name=t",
+        "commit",
+        "--quiet",
+        "-am",
+        "worker v3",
+      ]);
+      const record: ComputeService.ComputeForkRecord = {
+        computeId: "d1",
+        threadId: "thread:box-worker",
+        projectId,
+        repoRoot: repo,
+        worktreePath,
+        branch: "compute/d1",
+        baseCommit: packedBase.tip,
+        baseBranch: "main",
+        hostEnvironmentId: "environment-box",
+        hostThreadId: "thread:host-parent",
+        resultBranch: "remote/host/d1",
+        createdAt: "2026-01-01T00:00:00.000Z",
+      };
+      yield* compute.registerFork(record);
+      yield* compute.prepareResult(record, "completed", "worker summary");
+      // Another host's pending result on this machine: a linked peer must
+      // not see it in its list.
+      const otherRecord: ComputeService.ComputeForkRecord = {
+        ...record,
+        computeId: "d2",
+        branch: "compute/d2",
+        hostEnvironmentId: "environment-other",
+        resultBranch: "remote/other/d2",
+      };
+      yield* compute.registerFork(otherRecord);
+      yield* compute.prepareResult(otherRecord, "completed", "other summary");
+
+      const toolkit = yield* ProjectToolkit.pipe(
+        Effect.provide(
+          McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer).pipe(
+            Layer.provide(Layer.succeedContext(ctx)),
+          ),
+        ),
+      );
+      const listed = (yield* toolkit
+        .handle("t3_compute_outbox_list", {})
+        .pipe(Stream.unwrap, Stream.runCollect, Effect.provideContext(ctx))).at(-1)?.result;
+      expect(listed).toMatchObject({
+        entries: [
+          {
+            resultId: "d1",
+            resultBranch: "remote/host/d1",
+            status: "completed",
+            summary: "worker summary",
+            attempts: 0,
+          },
+        ],
+      });
+      const discarded = (yield* toolkit
+        .handle("t3_compute_outbox_discard", { resultId: "d1" })
+        .pipe(Stream.unwrap, Stream.runCollect, Effect.provideContext(ctx))).at(-1)?.result;
+      expect(discarded).toMatchObject({ resultId: "d1", discarded: true });
+      expect(yield* fileSystem.exists(worktreePath)).toBe(false);
+      expect(Option.isNone(yield* compute.forkById("d1"))).toBe(true);
+      const listedAfter = (yield* toolkit
+        .handle("t3_compute_outbox_list", {})
+        .pipe(Stream.unwrap, Stream.runCollect, Effect.provideContext(ctx))).at(-1)?.result;
+      expect(listedAfter).toMatchObject({ entries: [] });
+      const discardedAgain = (yield* toolkit
+        .handle("t3_compute_outbox_discard", { resultId: "d1" })
+        .pipe(Stream.unwrap, Stream.runCollect, Effect.provideContext(ctx))).at(-1)?.result;
+      expect(discardedAgain).toMatchObject({ resultId: "d1", discarded: false });
+    }),
+  ).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+const landRefusalFixture = (ceiling: "full-access" | "auto-accept-edits") =>
+  Effect.gen(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const root = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-compute-land-refuse-" });
+    const repo = path.join(root, "repo");
+    const host = path.join(root, "host");
+    yield* fileSystem.makeDirectory(repo);
+    const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
+    const { projectId, dependencies } = clientLaunchHarness({
+      runtimeModeCeiling: ceiling,
+      launched,
+      workspaceRoot: repo,
+      linked: true,
+    });
+    const gitDriver = yield* GitVcsDriver.GitVcsDriver.pipe(Effect.provide(dependencies));
+    const run = (cwd: string, args: ReadonlyArray<string>) =>
+      gitDriver.execute({ operation: "test.setupRepo", cwd, args });
+    yield* run(repo, ["init", "-b", "main"]);
+    yield* fileSystem.writeFileString(path.join(repo, "app.ts"), "export const v = 1;\n");
+    yield* run(repo, ["add", "."]);
+    yield* run(repo, ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-m", "base"]);
+    yield* run(root, ["clone", "--quiet", repo, host]);
+    yield* fileSystem.writeFileString(path.join(host, "app.ts"), "export const v = 2;\n");
+    yield* run(host, [
+      "-c",
+      "user.email=t@t",
+      "-c",
+      "user.name=t",
+      "commit",
+      "-qam",
+      "worker done",
+    ]);
+    const layerProjects = Layer.mock(Project.ProjectService)({
+      getById: (id) =>
+        Effect.succeed(
+          id === projectId
+            ? Option.some({
+                id,
+                workspaceRoot: repo,
+                repositoryIdentity: { canonicalKey: "github.com/acme/app" },
+              } as unknown as ProjectRecord)
+            : Option.none(),
+        ),
+      listPage: () =>
+        Effect.succeed({
+          projects: [
+            {
+              id: projectId,
+              workspaceRoot: repo,
+              repositoryIdentity: { canonicalKey: "github.com/acme/app" },
+            },
+          ],
+          nextCursor: null,
+        } as never),
+      workspaceScanDirectory: Effect.succeed,
+    });
+    const base = Layer.mergeAll(dependencies, layerProjects, NodeServices.layer, NodeCrypto.layer);
+    const withGit = Layer.mergeAll(base, HandoffGit.layer.pipe(Layer.provide(base)));
+    const layerAll = Layer.mergeAll(
+      withGit,
+      ComputeService.layer.pipe(Layer.provide(withGit)),
+      HandoffImport.layer.pipe(Layer.provide(withGit)),
+      PendingUploadOwners.layer,
+      VcsProcess.layer.pipe(Layer.provide(withGit)),
+    );
+    const ctx = yield* Layer.build(layerAll);
+    const handoffGit = Context.get(ctx, HandoffGit.HandoffGit);
+    const config = Context.get(ctx, ServerConfig.ServerConfig);
+    const packed = yield* handoffGit.pack({ cwd: host, handoffId: "land-2", outDir: root });
+    yield* Context.get(ctx, ComputeService.ComputeService).registerDelegation({
+      computeId: "land-2",
+      environmentId: "environment-box",
+      resultBranch: "remote/box/land-2",
+    });
+    const scope = Context.get(ctx, McpInvocationContext.McpInvocationContext);
+    const toolkit = yield* ProjectToolkit.pipe(
+      Effect.provide(
+        McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer).pipe(
+          Layer.provide(Layer.succeedContext(ctx)),
+        ),
+      ),
+    );
+    const land = (resultBranch: string) =>
+      Effect.gen(function* () {
+        const attachmentId = createPendingAttachmentId(".bundle");
+        const bundlePath = resolveAttachmentRelativePath({
+          attachmentsDir: config.attachmentsDir,
+          relativePath: `${attachmentId}.bundle`,
+        });
+        yield* fileSystem.makeDirectory(path.dirname(bundlePath!), { recursive: true });
+        yield* fileSystem.writeFile(bundlePath!, yield* fileSystem.readFile(packed.bundlePath));
+        yield* Context.get(ctx, PendingUploadOwners.PendingUploadOwners).record(
+          attachmentId,
+          McpInvocationContext.pendingUploadOwner(scope),
+        );
+        return (yield* toolkit
+          .handle("t3_compute_land", {
+            resultId: "land-2",
+            sourceEnvironmentId: EnvironmentId.make("environment-box"),
+            sourceThreadId: ThreadId.make("thread:box-worker"),
+            sourceLabel: "Box",
+            repositoryKey: "github.com/acme/app",
+            resultBranch,
+            tip: packed.tip,
+            snapshot: packed.snapshot,
+            status: "completed",
+            summary: "Bumped.",
+            attachmentId,
+          })
+          .pipe(Stream.unwrap, Stream.runCollect, Effect.provideContext(ctx))).at(-1)?.result;
+      });
+    return { land, run, repo };
+  });
+
+it.effect("land refuses a below-full-access peer", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { land, run, repo } = yield* landRefusalFixture("auto-accept-edits");
+      expect(yield* land("remote/box/land-2")).toMatchObject({ code: "capability_denied" });
+      const branch = yield* run(repo, [
+        "rev-parse",
+        "--verify",
+        "--quiet",
+        "refs/heads/remote/box/land-2",
+      ]).pipe(Effect.option);
+      expect(Option.isNone(branch)).toBe(true);
+    }),
+  ).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect("land refuses a hostile result branch and never touches main", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { land, run, repo } = yield* landRefusalFixture("full-access");
+      const mainBefore = (yield* run(repo, ["rev-parse", "main"])).stdout.trim();
+      expect(yield* land("main")).toMatchObject({ code: "invalid_request" });
+      expect((yield* run(repo, ["rev-parse", "main"])).stdout.trim()).toBe(mainBefore);
+    }),
+  ).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );

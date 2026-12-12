@@ -40,6 +40,23 @@ export class HandoffImport extends Context.Service<
         readonly snapshot: string;
       };
     }) => Effect.Effect<ThreadImportService.ImportedWorkspace, OrchestratorMcpFailure>;
+    /**
+     * The checkout a forked compute task works in here: its base commit's
+     * bundle, uploaded as a pending attachment, applied in a new worktree on
+     * the compute branch. The upload is spent either way, and the worktree is
+     * undone if the caller's launch fails.
+     */
+    readonly applyComputeBundle: (input: {
+      readonly projectId: ProjectId;
+      readonly repoRoot: string;
+      readonly computeId: string;
+      readonly uploadOwner: string;
+      readonly bundle: {
+        readonly attachmentId: string;
+        readonly baseCommit: string;
+        readonly baseRemoteUrl?: string | null | undefined;
+      };
+    }) => Effect.Effect<ThreadImportService.ImportedWorkspace, OrchestratorMcpFailure>;
   }
 >()("t3/peer/handoff/HandoffImport") {}
 
@@ -150,7 +167,99 @@ const make = Effect.gen(function* () {
     }).pipe(Effect.ensuring(cleanupPendingUpload));
   });
 
-  return HandoffImport.of({ applyBundle });
+  const applyComputeBundle: HandoffImport["Service"]["applyComputeBundle"] = Effect.fn(
+    "HandoffImport.applyComputeBundle",
+  )(function* (input) {
+    if (parseThreadSegmentFromAttachmentId(input.bundle.attachmentId) !== "pending") {
+      return yield* new OrchestratorMcpFailure({
+        code: "invalid_request",
+        message: "The bundle must be a pending upload from t3_attachment_prepare_upload.",
+      });
+    }
+    if (!uploadOwners.owns(input.bundle.attachmentId, input.uploadOwner)) {
+      return yield* new OrchestratorMcpFailure({
+        code: "invalid_request",
+        message: "Only the caller that prepared a pending upload can apply its bundle.",
+      });
+    }
+    const bundlePath = resolveAttachmentPathById({
+      attachmentsDir: config.attachmentsDir,
+      attachmentId: input.bundle.attachmentId,
+    });
+    if (bundlePath === null) {
+      return yield* new OrchestratorMcpFailure({
+        code: "invalid_request",
+        message: "The bundle upload was not found. Upload it again.",
+      });
+    }
+    const cleanupPendingUpload = deletePendingAttachment(input.bundle.attachmentId).pipe(
+      Effect.provideService(ServerConfig.ServerConfig, config),
+      Effect.provideService(FileSystem.FileSystem, fileSystem),
+      Effect.ignore,
+      Effect.andThen(uploadOwners.forget(input.bundle.attachmentId)),
+    );
+    return yield* Effect.gen(function* () {
+      const currentSettings = yield* settings.getSettings.pipe(
+        Effect.mapError(
+          () =>
+            new OrchestratorMcpFailure({
+              code: "invalid_request",
+              message: "Could not read server settings for this project. Try the task again.",
+            }),
+        ),
+      );
+      const parent = resolveWorktreesDirectory(
+        currentSettings.worktreesDirectory,
+        config.worktreesDir,
+        path,
+        yield* HostProcess.HomeDirectory,
+      );
+      if (parent === null) {
+        return yield* new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message:
+            "This environment's worktree location is not usable. Fix it in Settings → Storage.",
+        });
+      }
+      const stem = input.computeId.replace(/[^A-Za-z0-9._-]/g, "-").slice(0, 48);
+      const branch = `compute/${stem}`;
+      const preferred = path.join(parent, path.basename(input.repoRoot), `compute-${stem}`);
+      const worktreePath = (yield* fileSystem
+        .exists(preferred)
+        .pipe(Effect.orElseSucceed(() => true)))
+        ? `${preferred}-${input.bundle.baseCommit.slice(0, 8)}`
+        : preferred;
+      const applied = yield* git
+        .applyCommit({
+          repoRoot: input.repoRoot,
+          worktreePath,
+          branch,
+          bundlePath,
+          tip: input.bundle.baseCommit,
+          baseRemoteUrl: input.bundle.baseRemoteUrl,
+        })
+        .pipe(
+          Effect.mapError(
+            (error) =>
+              new OrchestratorMcpFailure({
+                code: "invalid_request",
+                message: error.message,
+              }),
+          ),
+        );
+      // Ours, marked: the janitor only ever removes worktrees carrying this.
+      yield* fileSystem
+        .writeFileString(path.join(worktreePath, ".tess-compute-worktree"), `${input.computeId}\n`)
+        .pipe(Effect.ignore);
+      return {
+        worktreePath,
+        branch: applied.branch,
+        undo: applied.undo,
+      } satisfies ThreadImportService.ImportedWorkspace;
+    }).pipe(Effect.ensuring(cleanupPendingUpload));
+  });
+
+  return HandoffImport.of({ applyBundle, applyComputeBundle });
 });
 
 export const layer = Layer.effect(HandoffImport, make).pipe(

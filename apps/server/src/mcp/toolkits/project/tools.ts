@@ -1,6 +1,14 @@
 import { McpAttachmentInput } from "../attachment/input.ts";
 import {
   clampedPositiveInt,
+  ComputeFork,
+  ComputeLandInput,
+  ComputeLandResult,
+  ComputeOutboxDiscardInput,
+  ComputeOutboxDiscardResult,
+  ComputeOutboxListResult,
+  ComputeOutboxRetryInput,
+  ComputeOutboxRetryResult,
   NonNegativeInt,
   ModelSelection,
   TrimmedNonEmptyString,
@@ -172,6 +180,13 @@ const ThreadLaunchTool = Tool.make("t3_thread_launch", {
     delegatedFrom: Schema.optional(OrchestrationV2DelegatedFrom),
     /** Set by a linked environment whose workflow run this thread is a step of; ignored otherwise. */
     workflowRun: Schema.optional(OrchestrationV2WorkflowOrigin),
+    /**
+     * Set by a linked environment delegating a compute task here: a bundle of
+     * the exact base commit to fork into this thread's own isolated worktree.
+     * Only a linked caller may use it; the thread then runs there, never in
+     * the project's shared checkout.
+     */
+    computeFork: Schema.optional(ComputeFork),
   }),
   success: Schema.Struct({
     threadId: ThreadId,
@@ -217,9 +232,57 @@ const ThreadImportTool = Tool.make("t3_thread_import", {
   // A linked environment's handoff calls this; nothing else is offered it.
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.linkedCallersOnly);
 
+const ComputeLandTool = Tool.make("t3_compute_land", {
+  ...shared,
+  description:
+    "Land a finished compute result from the peer this machine delegated it to, at full access only: its bundle becomes the exact recorded `remote/<machine>/<task>` branch in the project with its repository. The same result lands once; a retry reports `alreadyLanded`.",
+  parameters: ComputeLandInput,
+  success: ComputeLandResult,
+  dependencies: [
+    ...shared.dependencies,
+    ServerConfig.ServerConfig,
+    FileSystem.FileSystem,
+    HandoffImport.HandoffImport,
+  ],
+})
+  .annotate(Tool.Destructive, true)
+  .annotate(Tool.Idempotent, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.linkedCallersOnly);
+
+const ComputeOutboxRetryTool = Tool.make("t3_compute_outbox_retry", {
+  ...shared,
+  description:
+    "Try delivering one pending compute result from this machine's outbox to its delegating host now. Returns whether it landed; a result with no pending entry is reported, not an error.",
+  parameters: ComputeOutboxRetryInput,
+  success: ComputeOutboxRetryResult,
+})
+  .annotate(Tool.Destructive, true)
+  .annotate(Tool.Idempotent, true);
+
+const ComputeOutboxListTool = Tool.make("t3_compute_outbox_list", {
+  ...shared,
+  description:
+    "List compute results pending in this machine's outbox: finished work waiting to land on its delegating host, with retry counts and last errors. Nothing here is deleted until the host acknowledges it or you discard it.",
+  parameters: Schema.Struct({ environmentId: OrchestratorMcpEnvironmentTarget }),
+  success: ComputeOutboxListResult,
+})
+  .annotate(Tool.Readonly, true)
+  .annotate(Tool.Destructive, false);
+const ComputeOutboxDiscardTool = Tool.make("t3_compute_outbox_discard", {
+  ...shared,
+  description:
+    "Discard one pending compute result from this machine's outbox, removing its worktree with it and leaving a tombstone, so the delegating host is told it was discarded instead of waiting for a result that will never land. Only discard what should never land.",
+  parameters: ComputeOutboxDiscardInput,
+  success: ComputeOutboxDiscardResult,
+}).annotate(Tool.Destructive, true);
+
 export const ProjectToolkit = Toolkit.make(
   ThreadLaunchTool,
   ThreadImportTool,
+  ComputeLandTool,
+  ComputeOutboxRetryTool,
+  ComputeOutboxListTool,
+  ComputeOutboxDiscardTool,
   ProjectListTool,
   ProjectReadTool,
   ProjectCreateTool,

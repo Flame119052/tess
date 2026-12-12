@@ -1519,4 +1519,175 @@ it.layer(layer)("handing a thread's git work to another checkout", (it) => {
       }),
     ),
   );
+
+  it.effect("forks exactly one commit into a new worktree on a new branch", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const handoff = yield* HandoffGit.HandoffGit;
+        const { laptop, box, outDir, root } = yield* repos;
+        yield* workOnLaptop(laptop);
+        // The laptop's uncommitted edits (version 3) stay behind: the fork is
+        // the committed tip (version 2) on its branch.
+        const packed = yield* handoff.packCommit({ cwd: laptop, name: "c1", outDir });
+        assert.equal(packed.branch, "fix/login");
+        assert.equal(packed.tip, yield* sh(laptop, ["rev-parse", "HEAD"]));
+
+        const worktree = path.join(root, "compute-wt");
+        const applied = yield* handoff.applyCommit({
+          repoRoot: box,
+          worktreePath: worktree,
+          branch: "compute/c1",
+          bundlePath: packed.bundlePath,
+          tip: packed.tip,
+        });
+        assert.equal(applied.branch, "compute/c1");
+        assert.equal(yield* sh(worktree, ["rev-parse", "HEAD"]), packed.tip);
+        assert.equal(yield* sh(worktree, ["symbolic-ref", "--short", "HEAD"]), "compute/c1");
+        assert.equal(
+          yield* fileSystem.readFileString(path.join(worktree, "app.ts")),
+          "export const version = 2;\n",
+        );
+        assert.deepEqual(yield* status(worktree), []);
+        assert.equal(yield* sh(box, ["for-each-ref", "refs/t3code"]), "");
+
+        // A commit already on the remote this side has still forks: the bundle
+        // carries it alone when nothing is unpushed.
+        yield* sh(laptop, ["checkout", "--quiet", "--force", "main"]);
+        const pushed = yield* handoff.packCommit({ cwd: laptop, name: "c2", outDir });
+        const pushedWorktree = path.join(root, "compute-wt-2");
+        yield* handoff.applyCommit({
+          repoRoot: box,
+          worktreePath: pushedWorktree,
+          branch: "compute/c2",
+          bundlePath: pushed.bundlePath,
+          tip: pushed.tip,
+        });
+        assert.equal(yield* sh(pushedWorktree, ["rev-parse", "HEAD"]), pushed.tip);
+
+        // No commit to fork from reads as not a repository, for the caller's
+        // shared-checkout fallback.
+        const plain = path.join(root, "plain");
+        yield* fileSystem.makeDirectory(plain);
+        const refused = yield* handoff
+          .packCommit({ cwd: plain, name: "c3", outDir })
+          .pipe(Effect.result);
+        assert.isTrue(refused._tag === "Failure");
+      }),
+    ),
+  );
+
+  it.effect("lands a result bundle on its branch once, forward only", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const handoff = yield* HandoffGit.HandoffGit;
+        const { laptop, box, outDir } = yield* repos;
+        yield* workOnLaptop(laptop);
+        // The laptop's worker commits its work, then packs the result: tip is
+        // that commit, snapshot the working tree on top of it.
+        yield* sh(laptop, ["commit", "--quiet", "-am", "worker: version 3"]);
+        const packed = yield* handoff.pack({ cwd: laptop, handoffId: "r1", outDir });
+
+        const landed = yield* handoff.landBundle({
+          repoRoot: box,
+          bundlePath: packed.bundlePath,
+          branch: "remote/laptop/r1",
+          tip: packed.tip,
+          snapshot: packed.snapshot,
+        });
+        assert.equal(landed.branch, "remote/laptop/r1");
+        assert.isFalse(landed.alreadyLanded);
+        assert.equal(yield* sh(box, ["rev-parse", "refs/heads/remote/laptop/r1"]), packed.snapshot);
+        assert.equal(
+          yield* sh(box, ["log", "-1", "--format=%s", "refs/heads/remote/laptop/r1"]),
+          "Tess handoff r1",
+        );
+        assert.equal(yield* sh(box, ["for-each-ref", "refs/t3code"]), "");
+
+        // The same result again lands once: reported, nothing moved.
+        const again = yield* handoff.landBundle({
+          repoRoot: box,
+          bundlePath: packed.bundlePath,
+          branch: "remote/laptop/r1",
+          tip: packed.tip,
+          snapshot: packed.snapshot,
+        });
+        assert.isTrue(again.alreadyLanded);
+        assert.equal(yield* sh(box, ["rev-parse", "refs/heads/remote/laptop/r1"]), packed.snapshot);
+
+        // A branch that moved elsewhere refuses instead of being overwritten.
+        yield* sh(box, ["checkout", "--quiet", "-B", "remote/laptop/r1", "main"]);
+        yield* fileSystem.writeFileString(path.join(box, "app.ts"), "export const version = 9;\n");
+        yield* sh(box, ["commit", "--quiet", "-am", "someone else"]);
+        const moved = yield* sh(box, ["rev-parse", "HEAD"]);
+        const refused = yield* handoff
+          .landBundle({
+            repoRoot: box,
+            bundlePath: packed.bundlePath,
+            branch: "remote/laptop/r1",
+            tip: packed.tip,
+            snapshot: packed.snapshot,
+          })
+          .pipe(Effect.result);
+        assert.isTrue(refused._tag === "Failure");
+        assert.equal(yield* sh(box, ["rev-parse", "refs/heads/remote/laptop/r1"]), moved);
+        assert.equal(yield* sh(box, ["for-each-ref", "refs/t3code"]), "");
+      }),
+    ),
+  );
+
+  it.effect("creates the clone once and forks the exact unpushed commit into it", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const handoff = yield* HandoffGit.HandoffGit;
+        const { laptop, origin, outDir, root } = yield* repos;
+        yield* workOnLaptop(laptop);
+        const packed = yield* handoff.packCommit({ cwd: laptop, name: "sync1", outDir });
+        assert.equal(packed.baseRemoteUrl, origin);
+
+        const countWorktrees = (repo: string) =>
+          sh(repo, ["worktree", "list", "--porcelain"]).pipe(
+            Effect.map(
+              (out) => out.split("\n").filter((line) => line.startsWith("worktree ")).length,
+            ),
+          );
+        const repoRoot = path.join(root, "fresh-clone");
+        const first = path.join(root, "sync-wt-1");
+        yield* handoff.applyCommit({
+          repoRoot,
+          worktreePath: first,
+          branch: "compute/sync1",
+          bundlePath: packed.bundlePath,
+          tip: packed.tip,
+          baseRemoteUrl: packed.baseRemoteUrl,
+        });
+        assert.equal(yield* sh(first, ["rev-parse", "HEAD"]), packed.tip);
+        assert.equal(
+          yield* fileSystem.readFileString(path.join(first, "app.ts")),
+          "export const version = 2;\n",
+        );
+        assert.equal(yield* countWorktrees(repoRoot), 2);
+
+        // The clone is reused, not recreated: a sentinel survives job two.
+        yield* fileSystem.writeFileString(path.join(repoRoot, "SENTINEL"), "clone once\n");
+        const second = path.join(root, "sync-wt-2");
+        yield* handoff.applyCommit({
+          repoRoot,
+          worktreePath: second,
+          branch: "compute/sync2",
+          bundlePath: packed.bundlePath,
+          tip: packed.tip,
+          baseRemoteUrl: packed.baseRemoteUrl,
+        });
+        assert.isTrue(yield* fileSystem.exists(path.join(repoRoot, "SENTINEL")));
+        assert.equal(yield* sh(second, ["rev-parse", "HEAD"]), packed.tip);
+        assert.equal(yield* countWorktrees(repoRoot), 3);
+      }),
+    ),
+  );
 });

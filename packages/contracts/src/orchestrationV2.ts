@@ -1128,6 +1128,10 @@ export const OrchestrationV2RemoteTaskChild = Schema.Struct({
    * one owed, so each reaches the thread there once however often it is sent.
    */
   stopCount: Schema.optional(NonNegativeInt),
+  /** The compute fork this task runs in there; absent on a shared-checkout task. */
+  computeId: Schema.optional(Schema.String),
+  /** The branch the result lands on here, when the task was forked. */
+  resultBranch: Schema.optional(Schema.String),
 });
 export type OrchestrationV2RemoteTaskChild = typeof OrchestrationV2RemoteTaskChild.Type;
 

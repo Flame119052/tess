@@ -1,6 +1,6 @@
 import {
   CommandId,
-  type EnvironmentId,
+  EnvironmentId,
   NodeId,
   OrchestratorMcpCapabilitiesInput,
   OrchestratorMcpCapabilitiesResult,
@@ -12,6 +12,7 @@ import {
   type OrchestratorMcpThreadSendResult,
   type OrchestratorMcpThreadTimelineItem,
   type OrchestrationV2RemoteTaskChild,
+  type ComputeLandedResult,
   type OrchestrationV2Subagent,
   type ProjectId,
   type ProviderInstanceId,
@@ -56,6 +57,20 @@ import {
 } from "../mcp/helperPlacement.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as PeerForwarding from "./PeerForwarding.ts";
+import * as ComputeService from "./ComputeService.ts";
+import * as CloudBuildService from "./CloudBuildService.ts";
+import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import * as Digest from "effect/crypto/Digest";
+import * as Hex from "effect/encoding/Hex";
+import { pickComputeEnvironment, type ComputeCandidate } from "./ComputePlacement.ts";
+import { EnvironmentToolkit } from "../mcp/toolkits/environment/tools.ts";
+import * as HandoffGit from "./handoff/HandoffGit.ts";
+import { AttachmentToolkit } from "../mcp/toolkits/attachment/tools.ts";
+import * as FileSystem from "effect/FileSystem";
+import * as Fiber from "effect/Fiber";
+import * as HttpBody from "effect/http/HttpBody";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as PeerLinks from "./PeerLinks.ts";
 
 /** How long one follow of a remote task waits on its thread there before checking again. */
@@ -111,6 +126,25 @@ export class RemoteDelegation extends Context.Service<
           readonly environmentId: EnvironmentId;
         };
       },
+    ) => Effect.Effect<{ readonly taskId: NodeId }, OrchestratorMcpFailure>;
+    /**
+     * Picks a linked environment for a task that asked for automatic
+     * placement: reachable, with a usable provider, scored by free CPU,
+     * RAM and disk and by tasks already open there.
+     */
+    readonly place: (
+      scope: ThreadScope,
+      input: OrchestratorMcpDelegateTaskInput,
+    ) => Effect.Effect<{ readonly environmentId: EnvironmentId }, OrchestratorMcpFailure>;
+    /**
+     * `delegate_task` with placement "cloud": dispatch a GitHub Actions
+     * build/test run at this thread's exact base commit and complete the
+     * task here with its verified result, waking the parent as a linked
+     * task's finish does.
+     */
+    readonly delegateCloud: (
+      scope: ThreadScope,
+      input: OrchestratorMcpDelegateTaskInput,
     ) => Effect.Effect<{ readonly taskId: NodeId }, OrchestratorMcpFailure>;
     /**
      * A `t3_thread_send` there that started or queued a run on the thread of
@@ -183,11 +217,21 @@ const make = Effect.gen(function* () {
   const projects = yield* ProjectService.ProjectService;
   const repositoryIdentities = yield* RepositoryIdentityResolver.RepositoryIdentityResolver;
   const random = yield* SecureRandom.SecureRandom;
+  // Optional so a composition without the compute pieces keeps the shared
+  // checkout for a task (and its tests); the server layer provides all three.
+  const handoffGit = yield* Effect.serviceOption(HandoffGit.HandoffGit);
+  const computeHttp = yield* Effect.serviceOption(HttpClient.HttpClient);
+  const computeFs = yield* Effect.serviceOption(FileSystem.FileSystem);
+  const computeSvc = yield* Effect.serviceOption(ComputeService.ComputeService);
+  const cloudSvc = yield* Effect.serviceOption(CloudBuildService.CloudBuildService);
+  const gitDriverSvc = yield* Effect.serviceOption(GitVcsDriver.GitVcsDriver);
+  const digestSvc = yield* Effect.serviceOption(Digest.Digest);
   const hereId = yield* ServerEnvironment.ServerEnvironment.pipe(
     Effect.flatMap((environment) => environment.getEnvironmentId),
   );
   // Followers live as long as this service, so shutting down stops them.
   const followers = yield* Scope.Scope;
+  const cloudWaiters = new Map<NodeId, Effect.Effect<void>>();
 
   // One follower runs per open task and holds what it read across a wait of
   // up to FOLLOW_WAIT_MS, so it reads its own task, never the parent's whole
@@ -284,6 +328,277 @@ const make = Effect.gen(function* () {
     return chosen.providerInstanceId;
   });
 
+  const place: RemoteDelegation["Service"]["place"] = Effect.fn("RemoteDelegation.place")(
+    function* (scope, input) {
+      yield* threads.getThreadRecords(scope.thread.threadId, []).pipe(
+        Effect.mapError(
+          () =>
+            new OrchestratorMcpFailure({
+              code: "thread_not_found",
+              message: "The calling thread was not found.",
+            }),
+        ),
+      );
+      const target = input.target ?? {};
+      const requestedInstance = target.providerInstanceId;
+      const listed = yield* links.list.pipe(
+        Effect.mapError(
+          (error) =>
+            new OrchestratorMcpFailure({
+              code: "orchestration_error",
+              message: error.message,
+            }),
+        ),
+      );
+      const open = yield* projections.getOpenRemoteDelegatedTasks.pipe(
+        Effect.orElseSucceed(() => []),
+      );
+      const openByEnvironment = new Map<string, number>();
+      for (const task of open.slice(0, 200)) {
+        const { task: read } = yield* readTask(task.parentThreadId, task.taskId).pipe(
+          Effect.orElseSucceed(() => ({ task: undefined })),
+        );
+        const env = read?.remoteChild?.environmentId;
+        if (env !== undefined) openByEnvironment.set(env, (openByEnvironment.get(env) ?? 0) + 1);
+      }
+      const candidates: Array<ComputeCandidate> = [];
+      for (const link of listed) {
+        const environmentId = link.environmentId;
+        const openTasks = openByEnvironment.get(environmentId) ?? 0;
+        const machine = yield* forwarding
+          .call(scope, EnvironmentToolkit.tools.t3_environment_read, environmentId, {})
+          .pipe(Effect.option);
+        const { providers } = yield* forwarding
+          .call(scope, RemoteCapabilitiesTool, environmentId, {})
+          .pipe(Effect.orElseSucceed(() => ({ providers: [] as never })));
+        const hasProvider = providers.some(
+          (provider) =>
+            provider.canRunChildTask &&
+            (requestedInstance !== undefined
+              ? provider.providerInstanceId === requestedInstance
+              : target.driverKind !== undefined
+                ? provider.driverKind === target.driverKind &&
+                  (target.model === undefined ||
+                    provider.models.some((model) => model.id === target.model))
+                : // No driver or instance named: delegation inherits as-is and
+                  // the remote validates, so any child-capable provider there
+                  // makes the machine placeable.
+                  true),
+        );
+        const read = Option.isSome(machine) ? machine.value.machine : undefined;
+        candidates.push({
+          environmentId,
+          label: link.label,
+          reachable: link.status === "reachable",
+          cpuUsedPercent: read?.cpuUsedPercent ?? null,
+          // Unknown machine load (an older peer) excludes nothing.
+          memoryAvailableGb: read?.memoryAvailableGb ?? 1,
+          memoryTotalGb: read?.memoryTotalGb ?? 0,
+          diskFreeGb: read?.diskFreeGb ?? null,
+          severePressure:
+            read?.pressure.memory === "severe" ||
+            read?.pressure.cpu === "severe" ||
+            read?.pressure.io === "severe" ||
+            read?.pressure.disk === "severe",
+          openTasks,
+          hasProvider,
+          readOnly: link.access === "read-only",
+          // The label is this machine's own PeerLinks record, never a
+          // peer-sent descriptor label.
+          protectedHost: /imac/i.test(link.label),
+          loadGuardState: read?.loadGuard?.state,
+          queuedCount: read?.loadGuard?.queuedCount,
+        });
+      }
+      const picked = pickComputeEnvironment(candidates);
+      if (picked === null) {
+        return yield* new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message: `No linked machine can take this task now. Linked: ${
+            candidates
+              .map(
+                (candidate) =>
+                  `${candidate.label} (${candidate.reachable ? "reachable" : "not answering"}${candidate.hasProvider ? "" : ", no usable provider"})`,
+              )
+              .join(", ") || "none"
+          }. Link a machine with t3_environment_link, or name target.environmentId.`,
+        });
+      }
+      return { environmentId: picked.environmentId };
+    },
+  );
+
+  const CLOUD_ENVIRONMENT_ID = EnvironmentId.make("environment-cloud");
+
+  const delegateCloud: RemoteDelegation["Service"]["delegateCloud"] = Effect.fn(
+    "RemoteDelegation.delegateCloud",
+  )(function* (scope, input) {
+    const fail = (message: string) =>
+      new OrchestratorMcpFailure({ code: "orchestration_error", message });
+    if (Option.isNone(cloudSvc) || Option.isNone(gitDriverSvc) || Option.isNone(computeFs)) {
+      return yield* fail("The cloud lane is not wired on this machine.");
+    }
+    const cloud = cloudSvc.value;
+    const parent = yield* threads.getThreadRecords(scope.thread.threadId, ["runs"]).pipe(
+      Effect.mapError(
+        () =>
+          new OrchestratorMcpFailure({
+            code: "thread_not_found",
+            message: "The calling thread was not found.",
+          }),
+      ),
+    );
+    const parentRun = parent.runs
+      .filter(ThreadManagement.isActiveRun)
+      .toSorted((left, right) => right.ordinal - left.ordinal)[0];
+    if (
+      parentRun === undefined ||
+      parentRun.rootNodeId === null ||
+      parentRun.providerInstanceId !== scope.thread.providerInstanceId
+    ) {
+      return yield* new OrchestratorMcpFailure({
+        code: "parent_not_active",
+        message: "Delegated tasks require an active run owned by this MCP provider session.",
+      });
+    }
+    const localProject = yield* projects.getById(parent.thread.projectId).pipe(
+      Effect.map(Option.getOrUndefined),
+      Effect.orElseSucceed(() => undefined),
+    );
+    if (localProject === undefined) {
+      return yield* fail("This thread's project was not found for a cloud run.");
+    }
+    const cwd = parent.thread.worktreePath ?? localProject.workspaceRoot;
+    const base = yield* gitDriverSvc.value.resolveCommit({ cwd, revision: "HEAD" }).pipe(
+      Effect.mapError(
+        () =>
+          new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message:
+              "A cloud run needs a committed base: this checkout has no commit to build. Commit first, then delegate with placement 'cloud'.",
+          }),
+      ),
+    );
+    const fs = computeFs.value;
+    const workflowPath = `${localProject.workspaceRoot}/.github/workflows/${CloudBuildService.CLOUD_WORKFLOW}`;
+    const workflowBytes = yield* fs.readFile(workflowPath).pipe(Effect.orElseSucceed(() => null));
+    if (workflowBytes === null) {
+      return yield* new OrchestratorMcpFailure({
+        code: "invalid_request",
+        message: `This project has no ${CloudBuildService.CLOUD_WORKFLOW} for the cloud lane to run.`,
+      });
+    }
+    const workflowSha256 = Option.isSome(digestSvc)
+      ? yield* digestSvc.value.digest(Digest.sha256, workflowBytes).pipe(
+          Effect.map((digest) => Hex.encode(digest)),
+          Effect.orElseSucceed(() => ""),
+        )
+      : "";
+    if (workflowSha256 === "") {
+      return yield* fail("The cloud workflow digest could not be computed here.");
+    }
+    const task = taskPrompt(input);
+    const profile = CloudBuildService.cloudProfileForTask(task);
+    const dispatched = yield* cloud
+      .dispatch({
+        repoDir: localProject.workspaceRoot,
+        commit: base.commitSha,
+        profile,
+        workflowSha256,
+      })
+      .pipe(
+        Effect.mapError(
+          (error) =>
+            new OrchestratorMcpFailure({ code: "orchestration_error", message: error.message }),
+        ),
+      );
+    const key = input.clientRequestId ?? (yield* random.uuidV4());
+    const commandId = CommandId.make(
+      `command:mcp:${encodeURIComponent(scope.requestNamespace)}:cloud-delegate:${encodeURIComponent(key)}`,
+    );
+    const recorded = yield* threads
+      .dispatch({
+        type: "delegated_task.remote.request",
+        commandId,
+        parentThreadId: scope.thread.threadId,
+        parentRunId: parentRun.id,
+        parentNodeId: parentRun.rootNodeId,
+        task,
+        ...(input.title === undefined ? {} : { title: input.title }),
+        driver: ProviderDriverKind.make("remote"),
+        modelSelection: parent.thread.modelSelection,
+        remoteChild: {
+          environmentId: CLOUD_ENVIRONMENT_ID,
+          threadId: parent.thread.id,
+          label: CloudBuildService.CLOUD_ENVIRONMENT_LABEL,
+          title: input.title ?? parent.thread.title,
+          computeId: `cloud:${dispatched.runId}`,
+        },
+        completionWake: input.mode === "wait" ? "settled_only" : "always",
+      })
+      .pipe(
+        Effect.mapError(
+          () =>
+            new OrchestratorMcpFailure({
+              code: "orchestration_error",
+              message: "Unable to record the cloud task.",
+            }),
+        ),
+      );
+    const taskEvent = recorded.storedEvents.find(
+      (stored) => stored.event.type === "subagent.updated",
+    );
+    const taskId =
+      taskEvent?.event.type === "subagent.updated"
+        ? taskEvent.event.payload.id
+        : yield* threads.getThreadRecords(scope.thread.threadId, ["subagents"]).pipe(
+            Effect.map(
+              ({ subagents }) =>
+                subagents
+                  .filter(
+                    (candidate) => candidate.remoteChild?.environmentId === CLOUD_ENVIRONMENT_ID,
+                  )
+                  .at(-1)?.id,
+            ),
+            Effect.orElseSucceed(() => undefined),
+          );
+    if (taskId === undefined) {
+      return yield* fail("The cloud task was not recorded.");
+    }
+    yield* Effect.gen(function* () {
+      const result = yield* cloud
+        .awaitResult(dispatched.runId, {
+          timeoutMs: 30 * 60_000,
+          repoDir: localProject.workspaceRoot,
+        })
+        .pipe(Effect.orElseSucceed(() => null));
+      const text =
+        result === null
+          ? `The cloud run failed to report (run ${dispatched.runId}: ${dispatched.url}).`
+          : `${result.summary}\nRun: ${result.url}`;
+      yield* complete(
+        scope.thread.threadId,
+        taskId,
+        result?.conclusion === "success" ? "completed" : "failed",
+        text,
+        "ran-out",
+      );
+    }).pipe(
+      Effect.forkIn(followers),
+      Effect.tap((fiber) =>
+        Effect.sync(() => {
+          cloudWaiters.set(taskId, Fiber.interrupt(fiber).pipe(Effect.asVoid));
+        }),
+      ),
+      Effect.ensuring(
+        Effect.sync(() => {
+          cloudWaiters.delete(taskId);
+        }),
+      ),
+    );
+    return { taskId };
+  });
+
   const delegate: RemoteDelegation["Service"]["delegate"] = Effect.fn("RemoteDelegation.delegate")(
     function* (scope, input) {
       const parent = yield* threads.getThreadRecords(scope.thread.threadId, ["runs"]).pipe(
@@ -310,15 +625,6 @@ const make = Effect.gen(function* () {
       }
       const parentNodeId = parentRun.rootNodeId;
       const { target } = input;
-      // A worktree there would branch from a commit this checkout has and the
-      // other may not, so a remote task runs in that project's checkout.
-      if (input.isolation === "worktree") {
-        return yield* new OrchestratorMcpFailure({
-          code: "invalid_request",
-          message:
-            'A task in a linked environment runs in that project\'s checkout; isolation "worktree" is not supported there. Omit isolation, or use t3_thread_launch with environmentId and a worktree workspaceStrategy.',
-        });
-      }
       // The provider and model inherit as they do for a task here. Another
       // provider there has no model to inherit, so the caller names one.
       const inherited = parent.thread.modelSelection;
@@ -384,6 +690,131 @@ const make = Effect.gen(function* () {
       const key = input.clientRequestId ?? (yield* random.uuidV4());
       const task = taskPrompt(input);
       const title = input.title ?? parent.thread.title;
+      // Fork out: bundle the exact base commit there; no commit (or unwired
+      // compute pieces) keeps the shared checkout, as before.
+      const computeFork = yield* Effect.gen(function* () {
+        if (Option.isNone(handoffGit) || Option.isNone(computeHttp) || Option.isNone(computeFs)) {
+          return undefined;
+        }
+        const git = handoffGit.value;
+        const httpClient = computeHttp.value;
+        const fs = computeFs.value;
+        const localProject = yield* projects.getById(parent.thread.projectId).pipe(
+          Effect.map(Option.getOrUndefined),
+          Effect.orElseSucceed(() => undefined),
+        );
+        const cwd = parent.thread.worktreePath ?? localProject?.workspaceRoot;
+        if (cwd === null || cwd === undefined) return undefined;
+        const computeId = key.replace(/[^A-Za-z0-9._-]/g, "-").slice(0, 64);
+        const tmpDir = yield* fs.makeTempDirectory({ prefix: "t3-compute-fork-" }).pipe(
+          Effect.mapError(
+            () =>
+              new OrchestratorMcpFailure({
+                code: "orchestration_error",
+                message: "No temp space to fork the task into the linked environment.",
+              }),
+          ),
+        );
+        const cleanupTmp = fs.remove(tmpDir, { recursive: true, force: true }).pipe(Effect.ignore);
+        const packed = yield* git.packCommit({ cwd, name: computeId, outDir: tmpDir }).pipe(
+          Effect.catchTags({ HandoffNotARepositoryError: () => Effect.succeed(null) }),
+          Effect.mapError(
+            (error) =>
+              new OrchestratorMcpFailure({
+                code: "orchestration_error",
+                message: `Could not fork the task into ${target.environmentId}: ${error.message}`,
+              }),
+          ),
+          Effect.ensuring(cleanupTmp),
+        );
+        if (packed === null) {
+          yield* cleanupTmp;
+          return undefined;
+        }
+        const uploaded = yield* Effect.gen(function* () {
+          const prepared = yield* forwarding.call(
+            scope,
+            AttachmentToolkit.tools.t3_attachment_prepare_upload,
+            target.environmentId,
+            {
+              upload: {
+                type: "file",
+                name: `${computeId}.bundle`,
+                mimeType: "application/x-git-bundle",
+                sizeBytes: packed.bundleBytes,
+              },
+            },
+          );
+          const resolved = yield* links.resolve(target.environmentId).pipe(
+            Effect.mapError(
+              (error) =>
+                new OrchestratorMcpFailure({
+                  code: "orchestration_error",
+                  message: error.message,
+                }),
+            ),
+          );
+          const bytes = yield* fs.readFile(packed.bundlePath).pipe(
+            Effect.mapError(
+              () =>
+                new OrchestratorMcpFailure({
+                  code: "orchestration_error",
+                  message: "The fork bundle could not be read.",
+                }),
+            ),
+          );
+          const response = yield* httpClient
+            .execute(
+              HttpClientRequest.post(`${resolved.url}${prepared.relativeUrl}`).pipe(
+                HttpClientRequest.setBody(HttpBody.uint8Array(bytes, "application/x-git-bundle")),
+              ),
+            )
+            .pipe(
+              Effect.mapError(
+                () =>
+                  new OrchestratorMcpFailure({
+                    code: "orchestration_error",
+                    message: "The linked environment stopped answering mid-fork.",
+                  }),
+              ),
+            );
+          if (response.status !== 204) {
+            const detail = (yield* response.text.pipe(Effect.orElseSucceed(() => ""))).trim();
+            return yield* new OrchestratorMcpFailure({
+              code: "orchestration_error",
+              message: `The linked environment refused the fork bundle (HTTP ${response.status})${
+                detail === "" ? "." : `: ${detail.slice(0, 300)}`
+              }`,
+            });
+          }
+          return prepared.attachmentId;
+        }).pipe(Effect.ensuring(cleanupTmp));
+        const slug =
+          (yield* links.get(target.environmentId).pipe(
+            Effect.map((link) => Option.getOrUndefined(link)?.label),
+            Effect.orElseSucceed(() => undefined),
+          ))
+            ?.toLowerCase()
+            .replace(/[^a-z0-9]+/g, "-")
+            .replace(/^-+|-+$/g, "") || "remote";
+        return {
+          computeId,
+          attachmentId: uploaded,
+          baseCommit: packed.tip,
+          baseBranch: packed.branch,
+          resultBranch: `remote/${slug}/${computeId.slice(0, 12)}`,
+          baseRemoteUrl: packed.baseRemoteUrl,
+        };
+      });
+      if (computeFork !== undefined && Option.isSome(computeSvc)) {
+        yield* computeSvc.value
+          .registerDelegation({
+            computeId: computeFork.computeId,
+            environmentId: target.environmentId,
+            resultBranch: computeFork.resultBranch,
+          })
+          .pipe(Effect.ignore);
+      }
       const launched = yield* forwarding.call(
         scope,
         ProjectToolkit.tools.t3_thread_launch,
@@ -402,6 +833,7 @@ const make = Effect.gen(function* () {
             threadId: parent.thread.id,
             title: parent.thread.title,
           },
+          ...(computeFork === undefined ? {} : { computeFork }),
         },
       );
       const link = yield* links.get(target.environmentId).pipe(
@@ -415,6 +847,9 @@ const make = Effect.gen(function* () {
         label: link?.label ?? target.environmentId,
         title,
         ...(launched.runId === null ? {} : { runId: launched.runId }),
+        ...(computeFork === undefined
+          ? {}
+          : { computeId: computeFork.computeId, resultBranch: computeFork.resultBranch }),
       };
       const recorded = yield* threads
         .dispatch({
@@ -855,6 +1290,82 @@ const make = Effect.gen(function* () {
    * A task completed here first (cancelled, or its parent stopped) is
    * stopped there, and done once that stop is recorded here.
    */
+  /**
+   * A forked task's result text, once it has landed here. Nudges the remote
+   * outbox (its watcher may already be delivering); a result still pending
+   * there fails transiently so the follower backs off and tries again, and
+   * a discarded one completes the task with that said.
+   */
+  const computeLandNote = Effect.fn("RemoteDelegation.computeLandNote")(function* (
+    scope: ThreadScope,
+    remote: OrchestrationV2RemoteTaskChild,
+    text: string,
+    startedAt: DateTime.DateTime | null,
+  ) {
+    if (remote.computeId === undefined || Option.isNone(computeSvc)) {
+      return { text, expired: false };
+    }
+    const resultId = remote.computeId;
+    const landedNow = () =>
+      computeSvc.value.landed(resultId).pipe(Effect.orElseSucceed(() => null));
+    const note = (branch: string) =>
+      `${text}\n\nLanded on this machine as ${branch} (from ${remote.label}).`;
+    const valid = (record: Option.Option<ComputeLandedResult> | null) =>
+      record !== null &&
+      Option.isSome(record) &&
+      record.value.branch === remote.resultBranch &&
+      record.value.senderEnvironmentId === remote.environmentId
+        ? record.value
+        : null;
+    const first = valid(yield* landedNow());
+    if (first !== null) {
+      yield* computeSvc.value.deleteLanded(resultId).pipe(Effect.ignore);
+      return { text: note(first.branch), expired: false };
+    }
+    const nudged = yield* forwarding
+      .call(scope, ProjectToolkit.tools.t3_compute_outbox_retry, remote.environmentId, {
+        resultId,
+      })
+      .pipe(Effect.option);
+    const second = valid(yield* landedNow());
+    if (second !== null) {
+      yield* computeSvc.value.deleteLanded(resultId).pipe(Effect.ignore);
+      return { text: note(second.branch), expired: false };
+    }
+    if (Option.isSome(nudged)) {
+      if (nudged.value.delivered && nudged.value.branch === remote.resultBranch) {
+        yield* computeSvc.value.deleteLanded(resultId).pipe(Effect.ignore);
+        return { text: note(nudged.value.branch), expired: false };
+      }
+      if (nudged.value.error?.startsWith("Discarded result")) {
+        return {
+          text: `${text}\n\nThe result in ${remote.label} was discarded before it could land here.`,
+          expired: false,
+        };
+      }
+      if (nudged.value.error?.startsWith("Expired result")) {
+        return {
+          text: `${text}\n\nThe result in ${remote.label} expired in its outbox before it could land here.`,
+          expired: false,
+        };
+      }
+    }
+    const ageMs =
+      startedAt === null
+        ? 0
+        : DateTime.toEpochMillis(yield* DateTime.now) - DateTime.toEpochMillis(startedAt);
+    if (ageMs > 24 * 60 * 60 * 1000) {
+      return {
+        text: `${text}\n\nThe result from ${remote.label} did not land within a day; it remains pending in that machine's outbox (t3_compute_outbox_list there) until it lands or is discarded.`,
+        expired: true,
+      };
+    }
+    return yield* new OrchestratorMcpFailure({
+      code: "orchestration_error",
+      message: `The compute result ${resultId} has not landed yet; still waiting for ${remote.label}.`,
+    });
+  });
+
   const followOnce = Effect.fn("RemoteDelegation.followOnce")(function* (
     parentThreadId: ThreadId,
     taskId: NodeId,
@@ -937,11 +1448,17 @@ const make = Effect.gen(function* () {
     // thread there with none has nothing left to wait for.
     if (waited.runId === null) {
       const reply = yield* lastReply(scope, remote, null);
+      const landedNote = yield* computeLandNote(
+        scope,
+        remote,
+        reply.text ?? "The thread in the linked environment has no run to follow.",
+        task.startedAt,
+      );
       yield* complete(
         parentThreadId,
         taskId,
-        reply.text === undefined ? "failed" : "completed",
-        reply.text ?? "The thread in the linked environment has no run to follow.",
+        landedNote.expired ? "failed" : reply.text === undefined ? "failed" : "completed",
+        landedNote.text,
         "ran-out",
       );
       return yield* settled(parentThreadId, taskId);
@@ -992,11 +1509,17 @@ const make = Effect.gen(function* () {
       resultRun.status === "failed",
       resultRun.status === "completed",
     );
+    const landedNote = yield* computeLandNote(
+      scope,
+      remote,
+      result.text ?? noReply,
+      task.startedAt,
+    );
     yield* complete(
       parentThreadId,
       taskId,
-      terminalStatus(resultRun.status),
-      result.text ?? noReply,
+      landedNote.expired ? "failed" : terminalStatus(resultRun.status),
+      landedNote.text,
       "ran-out",
       undefined,
       result.executedModel,
@@ -1051,6 +1574,64 @@ const make = Effect.gen(function* () {
       );
     });
 
+  const cancelCloud = Effect.fn("RemoteDelegation.cancelCloud")(function* (
+    scope: ThreadScope,
+    task: OrchestrationV2Subagent,
+    reason: string | undefined,
+  ) {
+    const remote = task.remoteChild!;
+    if (task.result !== null) {
+      return {
+        taskId: task.id,
+        status:
+          task.status === "completed" || task.status === "failed" || task.status === "interrupted"
+            ? task.status
+            : "cancelled",
+      } satisfies OrchestratorMcpTaskCancelResult;
+    }
+    const interrupt = cloudWaiters.get(task.id);
+    cloudWaiters.delete(task.id);
+    if (interrupt !== undefined) yield* interrupt.pipe(Effect.ignore);
+    let note = "";
+    const runIdText = remote.computeId?.startsWith("cloud:")
+      ? remote.computeId.slice("cloud:".length)
+      : undefined;
+    const runId = runIdText === undefined ? null : Number(runIdText);
+    if (runId !== null && Number.isFinite(runId) && Option.isSome(cloudSvc)) {
+      const parentThread = yield* threads
+        .getThreadRecords(task.threadId, [])
+        .pipe(Effect.orElseSucceed(() => null));
+      const project =
+        parentThread === null
+          ? undefined
+          : Option.getOrUndefined(
+              yield* projects
+                .getById(parentThread.thread.projectId)
+                .pipe(Effect.orElseSucceed(() => Option.none())),
+            );
+      const cancelledOnCloud = yield* cloudSvc.value
+        .cancel(runId, project?.workspaceRoot ?? "")
+        .pipe(Effect.option);
+      if (Option.isNone(cancelledOnCloud)) {
+        note = ` The cloud cancel for run ${runId} could not be sent; the run may still finish there.`;
+      }
+    }
+    const cancelled = reason === undefined ? "Cancelled." : `Cancelled: ${reason}`;
+    yield* complete(task.threadId, task.id, "cancelled", `${cancelled}${note}`, "stopped").pipe(
+      Effect.mapError(
+        () =>
+          new OrchestratorMcpFailure({
+            code: "orchestration_error",
+            message: "Unable to record the cancellation.",
+          }),
+      ),
+    );
+    return {
+      taskId: task.id,
+      status: "cancel_requested",
+    } satisfies OrchestratorMcpTaskCancelResult;
+  });
+
   const cancel: RemoteDelegation["Service"]["cancel"] = Effect.fn("RemoteDelegation.cancel")(
     function* (scope, task, input) {
       const remote = task.remoteChild;
@@ -1061,6 +1642,9 @@ const make = Effect.gen(function* () {
         });
       }
       const { reason } = input;
+      if (remote.environmentId === CLOUD_ENVIRONMENT_ID) {
+        return yield* cancelCloud(scope, task, reason);
+      }
       const there = followScope(scope.thread, remote);
       // A later cancel stops what started there since; a retry of this one, nothing new.
       const key = `cancel:${encodeURIComponent(scope.requestNamespace)}:${
@@ -1185,7 +1769,16 @@ const make = Effect.gen(function* () {
     );
   });
 
-  return RemoteDelegation.of({ delegate, followUp, cancel, runStatus, start, linkedMachines });
+  return RemoteDelegation.of({
+    delegate,
+    linkedMachines,
+    delegateCloud,
+    place,
+    followUp,
+    cancel,
+    runStatus,
+    start,
+  });
 });
 
 /** A defect, logged, as a failure, so a retry covers it. */

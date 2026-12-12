@@ -164,6 +164,8 @@ import * as TessKernel from "./tess/TessKernelService.ts";
 import * as OrchestratorMcpService from "./mcp/OrchestratorMcpService.ts";
 import * as PeerForwarding from "./peer/PeerForwarding.ts";
 import * as RemoteDelegation from "./peer/RemoteDelegation.ts";
+import * as ComputeService from "./peer/ComputeService.ts";
+import * as CloudBuildService from "./peer/CloudBuildService.ts";
 import * as PeerClientPairing from "./peer/PeerClientPairing.ts";
 import * as PeerClientPairingHttp from "./peer/http.ts";
 import * as PeerLinkRequests from "./peer/PeerLinkRequests.ts";
@@ -920,6 +922,9 @@ const layerTessOrchestrator = OrchestratorMcpService.layer.pipe(
     RemoteDelegation.layer.pipe(
       Layer.provide(ProjectionStoreV2.layer),
       Layer.provide(layerTessPeerServices),
+      Layer.provideMerge(ComputeService.layer),
+      Layer.provideMerge(CloudBuildService.layer),
+      Layer.provideMerge(HandoffGit.layer),
     ),
   ),
 );
@@ -1231,19 +1236,31 @@ const layerMakeRoutes = Layer.mergeAll(
       );
     }),
   ),
+  // Prepares and delivers compute results from this machine's outbox.
+  Layer.effectDiscard(
+    ComputeService.ComputeService.pipe(Effect.flatMap((compute) => compute.start_())),
+  ),
 )
   .pipe(
     Layer.provide(
       PullRequestReviewGuideService.layer.pipe(Layer.provide(PullRequestReviewGuides.layer)),
     ),
     // delegate_task to a linked environment, from /mcp and the follower above.
-    Layer.provide(RemoteDelegation.layer.pipe(Layer.provide(ProjectionStoreV2.layer))),
+    Layer.provide(
+      RemoteDelegation.layer.pipe(
+        Layer.provide(ProjectionStoreV2.layer),
+        Layer.provideMerge(ComputeService.layer),
+        Layer.provideMerge(CloudBuildService.layer),
+        Layer.provideMerge(HandoffGit.layer),
+      ),
+    ),
     // Links agents ask for: shown in a thread from /mcp, answered over WebSocket.
     Layer.provide(PeerLinkRequests.layer),
     Layer.provide(
-      Layer.merge(
+      Layer.mergeAll(
         ThreadHandoff.layer.pipe(Layer.provide(ProjectionStoreV2.layer)),
         HandoffImport.layer,
+        ComputeService.layer,
       ).pipe(Layer.provideMerge(HandoffGit.layer)),
     ),
     // Share the service so HTTP/WS clients single-flight reads and invalidate each other's cached patches.
