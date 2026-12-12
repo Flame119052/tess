@@ -13,7 +13,7 @@ Mention a model such as `@opus` or `@opus:opencode` in the prompt to suggest a m
 
 ## Follow and manage subagents
 
-- Select a card or open **Agents** to inspect the child timeline.
+- Expand the work duration and select a subagent to see its timeline, or open **Agents**. Use **Show more** to reveal the remaining agents in place and **Show less** to shorten the list. On mobile, tap the agent count beside the collapsed duration to open **Agents**.
 - On web or desktop, children open in the right panel. Open one in the main view with `Cmd` or `Ctrl`-click or middle-click. Change the default under **Settings → Chat → Open subagents and side chats in**.
 - **Stop** on the parent also stops delegated work. Finish or cancel active tasks before archiving the parent.
 - The parent's [permission mode](./permission-modes.md) is the ceiling on a delegated task.
