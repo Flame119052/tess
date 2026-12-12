@@ -404,13 +404,16 @@ The sync refreshes the lockfile from the merged workspace with scripts disabled,
 starting from the fork lockfile when the two copies conflict. If catalogs changed, regenerate
 them from the merged sources. Only reordering and removal of stale keys are automatic.
 New or altered text from regeneration blocks the run. Verification installs the frozen
-lockfile and runs `vp run check:changed` on the exact candidate before a fast-forward. The fork
-must still be at the checked base. If a write loses its reply, the job checks whether the exact
+lockfile and runs `vp run check:changed` on the exact candidate before a fast-forward.
+The sync and release tests run from the trusted fork base. Before moving `main`, the job
+requires that same base and confirms GitHub can run **Fork Release** for an update. If GitHub
+cannot confirm that the workflow is active, the run stops and reports the problem. It never
+changes workflow settings. If a write loses its reply, the job checks whether the exact
 candidate is already on `main` before reporting failure.
 
 A verified merge with a changed tree triggers the existing **Fork Release** workflow.
 The release must match the bot request, current `main` and both checked parents. The version
-uses the merge time in India. The sync confirms the tag, published prerelease, Mac zip,
+uses the merge time in India. If a Nightly on the checked base already used that number,\nit takes the next number for that day. A retry keeps the same number. The sync confirms the tag, published prerelease, Mac zip,
 checksum and update feed. A lost dispatch reply is checked without sending another request.
 Dry runs, failed checks, a moved branch and batches with no net change do not start builds.
 Only the verified upstream merge ships through this path. Independent Tess changes still use

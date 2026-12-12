@@ -129,7 +129,15 @@ else
   exec "$REAL_GIT" "$@"
 fi
 MOCK
-  chmod +x "$test_dir/bin/git"
+  cat > "$test_dir/bin/curl" <<'MOCK'
+#!/usr/bin/env bash
+set -eu
+[[ "${!#}" == "https://api.github.com/repos/Flame119052/tess/actions/workflows/fork-release.yml" ]]
+if [[ "${UNREACHABLE:-}" == true ]]; then exit 22; fi
+printf '{"state":"%s"}\n' "${WORKFLOW_STATE:-active}"
+MOCK
+  export GITHUB_OUTPUT="$test_dir/output"
+  chmod +x "$test_dir/bin/git" "$test_dir/bin/curl"
   run_publish() { env PATH="$test_dir/bin:$PATH" "$@" bash "$tools/publish.sh"; }
   refuse() {
     if run_publish "$@"; then
@@ -147,6 +155,11 @@ MOCK
   refuse
   test ! -e "$RUNNER_TEMP/attempts"
   git update-ref refs/heads/main "$base"
+  refuse WORKFLOW_STATE=disabled_manually
+  refuse UNREACHABLE=true
+  grep -q 'Fork Release is active' "$GITHUB_OUTPUT"
+  test ! -e "$RUNNER_TEMP/attempts"
+  echo "PASS: disabled or unreachable release workflows leave main unchanged"
   refuse REJECT=true
   test "$(git rev-parse main)" = "$base"
   run_publish

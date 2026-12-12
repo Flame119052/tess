@@ -19,7 +19,16 @@ fi
 base=$(git show "$CANDIDATE:apps/desktop/package.json" | jq -er .version)
 [[ "$base" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
 stamp=$(TZ=Asia/Kolkata git show -s --date=format-local:%Y%m%d.%H%M --format=%cd "$CANDIDATE")
-version="$base-nightly.${stamp%.*}.$((10#${stamp#*.}))"
+prefix="$base-nightly.${stamp%.*}"
+serial=$((10#${stamp#*.}))
+# Only the checked first parent's tags count. Retrying the same merge keeps its version.
+previous=$(git tag --merged "$GITHUB_SHA" --list "v$prefix.*" --sort=-v:refname | sed -n '1p')
+if [[ -n "$previous" ]]; then
+  last=${previous##*.}
+  [[ "$last" =~ ^[0-9]{1,8}$ ]]
+  if (( serial <= 10#$last )); then serial=$((10#$last + 1)); fi
+fi
+version="$prefix.$serial"
 tag="v$version"
 repo="repos/$GITHUB_REPOSITORY"
 echo "version=$version" >> "$GITHUB_OUTPUT"

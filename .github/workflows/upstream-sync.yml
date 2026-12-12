@@ -218,6 +218,12 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      - name: Test sync and release safeguards from the trusted fork base
+        run: |
+          node --test --test-concurrency=1 scripts/fork/upstream-sync/*.test.mjs
+          bash scripts/fork/upstream-sync/merge.test.sh
+          bash scripts/fork/upstream-sync/release.test.sh
+
       - name: Download the candidate
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -316,6 +322,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PUSH_RESULT: ${{ steps.push.outcome }}
+          PUSH_REASON: ${{ steps.push.outputs.reason }}
           VERSION: ${{ steps.release.outputs.version }}
         run: |
           reason="$PREPARE_REASON"
@@ -327,7 +334,7 @@ jobs:
             elif [[ "$PUSH_RESULT" == success ]]; then
               reason="The merge landed. Check Fork Release and the tag for ${VERSION:-this version} before retrying the release. Do not replay the merge."
             else
-              reason="The verified merge could not be published. Check for an updated main, branch rules, or workflow-write permission."
+              reason="${PUSH_REASON:-The verified merge could not be published. Check for an updated main, branch rules, or workflow-write permission.}"
             fi
           fi
           body="$RUNNER_TEMP/upstream-sync-issue.md"

@@ -29,7 +29,7 @@ export PATH="$work/bin:$PATH"
 cat > bin/gh <<'MOCK'
 #!/usr/bin/env bash
 set -eu
-version=0.1.14-nightly.20261212.941
+version=0.1.14-nightly.20261212.${SERIAL:-941}
 if [[ "$*" == 'api -X POST repos/Flame119052/tess/dispatches --input - --silent' ]]; then
   cat > sent
   jq -e --arg v "$version" --arg commit "$CANDIDATE" --arg base "$GITHUB_SHA" --arg upstream "$UPSTREAM" '
@@ -62,7 +62,7 @@ refuse_ship UPSTREAM="$GITHUB_SHA"
 git update-ref refs/heads/main "$GITHUB_SHA"
 refuse_ship
 git update-ref refs/heads/main "$CANDIDATE"
-git tag v0.1.14-nightly.20261212.941 "$GITHUB_SHA"
+git tag v0.1.14-nightly.20261212.941 "$UPSTREAM"
 refuse_ship
 git tag -d v0.1.14-nightly.20261212.941 >/dev/null
 test ! -e sent
@@ -76,3 +76,10 @@ refuse_ship WRONG_TAG="$UPSTREAM"
 refuse_ship MISSING='Tess-0.1.14-nightly.20261212.941-arm64.zip'
 refuse_ship MISSING=nightly-mac.yml
 echo "PASS: a wrong tag or missing Mac download or update feed cannot pass as shipped"
+git tag v0.1.14-nightly.20261212.941 "$GITHUB_SHA"
+mv requests first-version
+run_ship SERIAL=942
+git tag v0.1.14-nightly.20261212.942 "$CANDIDATE"
+run_ship SERIAL=942
+test "$(wc -l < requests | tr -d ' ')" = 1
+echo "PASS: a same-minute Tess release gets its own number and a retry reuses the right version"
