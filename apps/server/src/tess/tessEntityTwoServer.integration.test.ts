@@ -185,6 +185,7 @@ printf '%s\n' '__T3CODE_ENV_PATH_END__'
   await NodeFSP.writeFile(
     dnsShimPath,
     `import dns from "node:dns";
+import { syncBuiltinESMExports } from "node:module";
 const originalLookup = dns.lookup;
 const hosts = new Map(Object.entries(JSON.parse(process.env.T3_FIXTURE_DNS_MAP ?? "{}")));
 dns.lookup = function lookup(hostname, options, callback) {
@@ -199,6 +200,7 @@ dns.lookup = function lookup(hostname, options, callback) {
   if (options?.all === true) callback(null, [{ address, family }]);
   else callback(null, address, family);
 };
+syncBuiltinESMExports();
 `,
   );
 
