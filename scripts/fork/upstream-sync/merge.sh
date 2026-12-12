@@ -14,7 +14,8 @@ fail() {
 
 removed_packages='@clerk[/+]|@t3tools/(contracts|client-runtime|shared)/relay|@t3tools/shared/(connectAuth|hostRequest)'
 removed_imports='(\.\.?/)+((cli/)?connect(Request)?|cloud/(CliTokenManager|config|environmentKeys|publicConfig|HostEnrollment)|relay(HostRequests|Auth|Client|Jwt|Signing|Tracing|Url)|hostRequest)(\.([cm]?[jt]s|tsx|jsx))?([^[:alnum:]_/.-]|$)'
-removed_wiring="$removed_packages|$removed_imports|T3CODE_RELAY_URL|T3CODE_RELAY_CLIENT_OTLP_TRACES_TOKEN|src/welcomeMotion[.]ts|@t3tools/client-runtime/welcome-motion"
+removed_config='__T3CODE_BUILD_CONNECT_CONFIG__|clerkPublishableKey|clerkJwtTemplate|T3CODE_RELAY_URL|T3CODE_RELAY_CLIENT_OTLP_TRACES_TOKEN'
+removed_wiring="$removed_packages|$removed_imports|$removed_config|src/welcomeMotion[.]ts|@t3tools/client-runtime/welcome-motion"
 policy_paths() {
   git diff --cached --no-ext-diff --name-only --no-renames --diff-filter=AM -G "$removed_wiring" -z "$base" \
     -- apps packages .github package.json pnpm-lock.yaml pnpm-workspace.yaml > "$sync_dir/policy-review"
