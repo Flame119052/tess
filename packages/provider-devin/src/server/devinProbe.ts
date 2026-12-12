@@ -118,7 +118,11 @@ export const probeDevinLiveConfiguration = Effect.fn("probeDevinLiveConfiguratio
     const modelsAdvertised = yield* Deferred.make<void>();
     yield* runtime.handleSessionUpdate((notification) => {
       const update = notification.update;
-      if (update.sessionUpdate !== "config_option_update") return Effect.void;
+      if (
+        update.sessionUpdate !== "config_option_update" ||
+        findModelConfigOption(update.configOptions) === undefined
+      )
+        return Effect.void;
       return Ref.set(updatedConfigOptions, update.configOptions).pipe(
         Effect.andThen(Deferred.succeed(modelsAdvertised, undefined)),
         Effect.asVoid,
