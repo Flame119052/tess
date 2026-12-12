@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 import * as Schema from "effect/Schema";
 
+import { DEFAULT_READ_ALOUD_SETTINGS } from "./readAloud.ts";
 import { type CommandId, ProjectId } from "./baseSchemas.ts";
 import {
   ProviderDriverKind,
@@ -12,6 +13,7 @@ import {
   ClaudeSettings,
   DEFAULT_SERVER_SETTINGS,
   requiredScopesForProjectMutation,
+  requiredScopesForServerSettingsPatch,
   resolveIdleCompaction,
   resolveProjectProviderInstanceEnabled,
   resolveProviderInstanceEnabled,
@@ -418,5 +420,55 @@ describe("home environment enrollment", () => {
     const duplicate = { homeEnvironmentIds: ["environment-laptop", "environment-laptop"] };
     expect(() => decodeServerSettingsPatch(duplicate)).toThrow();
     expect(() => decodeServerSettings(duplicate)).toThrow();
+  });
+
+  it("requires settings, access, and provider scopes to change enrollment", () => {
+    const required = ["settings:write", "providers:manage", "access:write"];
+    expect(
+      requiredScopesForServerSettingsPatch(
+        decodeServerSettingsPatch({ homeEnvironmentIds: ["environment-laptop"] }),
+      ),
+    ).toEqual(required);
+    // Clearing enrollment counts too: it rewrites who may sync sign-ins here.
+    expect(
+      requiredScopesForServerSettingsPatch(decodeServerSettingsPatch({ homeEnvironmentIds: [] })),
+    ).toEqual(required);
+    expect(requiredScopesForServerSettingsPatch(decodeServerSettingsPatch({}))).toEqual([
+      "settings:write",
+    ]);
+  });
+});
+
+it.each(["chatgpt", "openai"])(
+  "disables retired %s read aloud without resetting other preferences",
+  (provider) => {
+    const settings = decodeClientSettings({
+      speechCorrectionWord: "correct",
+      readAloud: {
+        ...DEFAULT_READ_ALOUD_SETTINGS,
+        provider,
+        speed: 1.25,
+        backgroundPlayback: false,
+      },
+    });
+    expect(settings.readAloud).toEqual({
+      ...DEFAULT_READ_ALOUD_SETTINGS,
+      provider: "off",
+      speed: 1.25,
+      backgroundPlayback: false,
+    });
+    expect(settings.speechCorrectionWord).toBe("correct");
+  },
+);
+
+describe("thread groups", () => {
+  it("defaults off and applies through a sparse patch", () => {
+    expect(decodeServerSettings({}).threadGroupsEnabled).toBe(false);
+    expect(DEFAULT_SERVER_SETTINGS.threadGroupsEnabled).toBe(false);
+    const patch = { threadGroupsEnabled: true };
+    expect(decodeServerSettingsPatch(patch)).toEqual(patch);
+    // Unset stays unset: a patch without the key leaves the stored value alone.
+    expect(decodeServerSettingsPatch({})).toEqual({});
+    expect(decodeServerSettings(patch).threadGroupsEnabled).toBe(true);
   });
 });

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- This platform boundary talks to macOS capture and OCR helpers through Node.
+// oxlint-disable effecttsgo/node-builtin-import -- This platform boundary talks to macOS capture and OCR helpers through Node.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
@@ -129,6 +129,7 @@ const macAppOnlySample = Effect.gen(function* () {
   const decoded = yield* decodeMacFrontmostResult(output).pipe(
     Effect.mapError(
       () =>
+        // oxlint-disable-next-line t3code/require-error-cause -- A decode failure can contain the frontmost window title.
         new TessActivityCaptureError({
           code: "capture_failed",
           detail: "macOS returned an unreadable foreground application response.",

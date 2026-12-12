@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:skip-file globalDate:skip-file
+// oxlint-disable effecttsgo/global-date, effecttsgo/node-builtin-import -- The native workspace helper shares wall-clock timestamps and paths with the host.
 import * as NodeCrypto from "node:crypto";
 
 import {

@@ -2,6 +2,7 @@ import { assert, describe, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -11,22 +12,28 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import { renderBootServicePlist, renderBootServiceUnit } from "./cloud/bootService.ts";
 import { ServiceLauncherHostProcess } from "./cloud/serviceLauncherClient.ts";
-import { SERVICE_LAUNCHER_CONTEXT_ENV } from "./cloud/serviceProtocol.ts";
+import {
+  SERVICE_LAUNCHER_CONTEXT_ENV,
+  SERVICE_LAUNCHER_PROTOCOL,
+  type SupportedLauncherProtocol,
+} from "./cloud/serviceProtocol.ts";
 import * as ProcessRunner from "./processRunner.ts";
 import * as ServerOwnership from "./serverOwnership.ts";
 import * as ServerRuntimeState from "./serverRuntimeState.ts";
 import * as Logger from "effect/Logger";
 import * as NodeSqlite from "node:sqlite";
 import { vi } from "vite-plus/test";
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Replaces the lock synchronously from inside the process identity callback.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Replaces the lock synchronously from inside the process identity callback.
 import * as NodeFS from "node:fs";
 import * as TestClock from "effect/testing/TestClock";
 
 const startBesideBootService = Effect.fn("test.startBesideBootService")(function* (input: {
   readonly platform: "darwin" | "linux";
   readonly outputs: Readonly<Record<string, { readonly code: number; readonly stdout?: string }>>;
+  readonly launchdLabel?: string;
   readonly unitServesOtherHome?: boolean;
   readonly restartPending?: boolean;
+  readonly pendingUpdateProtocol?: SupportedLauncherProtocol;
   readonly activeVersion?: string;
   readonly npmRuntime?: boolean;
   readonly missingServiceState?: boolean;
@@ -46,7 +53,20 @@ const startBesideBootService = Effect.fn("test.startBesideBootService")(function
   if (!input.missingServiceState) {
     yield* fs.writeFileString(
       path.join(serviceHome, "runtime", "service-state.json"),
-      JSON.stringify({ protocol: input.npmRuntime ? 2 : 3, activeVersion }),
+      JSON.stringify({
+        protocol: input.pendingUpdateProtocol ?? (input.npmRuntime ? 2 : 3),
+        activeVersion,
+        update:
+          input.pendingUpdateProtocol !== undefined
+            ? {
+                id: "handoff",
+                fromVersion: activeVersion,
+                targetVersion: "0.1.15",
+                dbPath: path.join(serviceHome, "userdata", "statev2.sqlite"),
+                status: "pending",
+              }
+            : undefined,
+      }),
     );
   }
   if (input.npmRuntime) {
@@ -70,11 +90,12 @@ const startBesideBootService = Effect.fn("test.startBesideBootService")(function
     logPath: "",
     unitPath: "",
   };
+  const label = input.launchdLabel ?? "com.t3tools.t3code.service";
   const [unitPath, unit] =
     input.platform === "darwin"
       ? [
-          path.join(root, "Library", "LaunchAgents", "com.t3tools.t3code.service.plist"),
-          renderBootServicePlist(plan, { homeDir: root, environmentPath: "" }),
+          path.join(root, "Library", "LaunchAgents", `${label}.plist`),
+          renderBootServicePlist(plan, { homeDir: root, environmentPath: "", label }),
         ]
       : [
           path.join(root, ".config", "systemd", "user", "t3code.service"),
@@ -87,6 +108,9 @@ const startBesideBootService = Effect.fn("test.startBesideBootService")(function
   const runner = ProcessRunner.ProcessRunner.of({
     run: (run) =>
       Effect.gen(function* () {
+        if (run.command === "launchctl" && run.args[0] === "print") {
+          assert.equal(run.args[1], `gui/501/${label}`);
+        }
         const probe = `${path.basename(run.command)} ${run.args.find((arg) => !arg.startsWith("--"))}`;
         probes.push(probe);
         const output = input.outputs[probe];
@@ -206,9 +230,12 @@ describe("server ownership", () => {
     ] as const)("monitors ownership after %s", (operation) => {
       const messages: unknown[] = [];
       const warnings: unknown[] = [];
-      const logger = Logger.make(({ message, logLevel }) =>
-        (logLevel === "Warn" ? warnings : messages).push(message),
-      );
+      const warned = Deferred.makeUnsafe<void>();
+      const lost = Deferred.makeUnsafe<void>();
+      const logger = Logger.make(({ message, logLevel }) => {
+        (logLevel === "Warn" ? warnings : messages).push(message);
+        Deferred.doneUnsafe(logLevel === "Warn" ? warned : lost, Effect.void);
+      });
       return Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
         const path = yield* Path.Path;
@@ -243,6 +270,7 @@ describe("server ownership", () => {
         if (operation === "stat error") {
           yield* fs.chmod(root, 0);
           yield* TestClock.adjust("15 seconds").pipe(
+            Effect.andThen(Deferred.await(warned)),
             Effect.ensuring(fs.chmod(root, 0o700).pipe(Effect.orDie)),
           );
           assert.deepEqual(warnings, [
@@ -253,6 +281,8 @@ describe("server ownership", () => {
           yield* fs.remove(lockPath);
         }
         yield* TestClock.adjust("5 seconds");
+        // Advancing the clock starts the stat. Its filesystem callback runs on the host.
+        if (operation !== "unchanged") yield* Deferred.await(lost);
         const expected =
           operation === "unchanged"
             ? []
@@ -302,9 +332,29 @@ describe("server ownership", () => {
   );
 
   describe("beside an installed boot service", () => {
+    it.effect("keeps an updating service's home reserved between server processes", () =>
+      Effect.gen(function* () {
+        const { result } = yield* startBesideBootService({
+          platform: "linux",
+          activeVersion: "0.1.14",
+          pendingUpdateProtocol: 3,
+          outputs: { "systemctl is-active": { code: 0, stdout: "active\n" } },
+        });
+        assert.equal(result._tag, "Failure");
+        if (result._tag !== "Failure") return;
+        assert.equal(Runtime.getErrorExitCode(result.failure), 78);
+        assert.equal(result.failure._tag, "BootServiceUpdatingError");
+      }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+    );
+
     it.effect("refuses an old active or scheduled service even without its runtime record", () =>
       Effect.gen(function* () {
         for (const fixture of [
+          {
+            platform: "darwin",
+            launchdLabel: "codes.tess.app.service",
+            outputs: { "launchctl print": { code: 0 } },
+          },
           {
             platform: "darwin",
             outputs: { "launchctl print": { code: 0 } },
@@ -346,8 +396,8 @@ describe("server ownership", () => {
           assert.equal(result.failure._tag, "OlderBootServiceError");
           assert.equal(Runtime.getErrorExitCode(result.failure), 78);
           assert.include(result.failure.message, t3Home);
-          assert.include(result.failure.message, "t3 update");
-          assert.include(result.failure.message, "t3 service restart");
+          assert.include(result.failure.message, "tess update");
+          assert.include(result.failure.message, "tess service restart");
           assert.include(result.failure.message, "No server was stopped");
         }
       }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
@@ -356,6 +406,11 @@ describe("server ownership", () => {
     it.effect("allows lock-aware stable services that are loaded or stopped and enabled", () =>
       Effect.gen(function* () {
         for (const fixture of [
+          {
+            platform: "linux",
+            pendingUpdateProtocol: SERVICE_LAUNCHER_PROTOCOL,
+            outputs: { "systemctl is-active": { code: 0, stdout: "active\n" } },
+          },
           {
             platform: "darwin",
             outputs: {
@@ -388,6 +443,7 @@ describe("server ownership", () => {
             outputs,
             environment: { [SERVICE_LAUNCHER_CONTEXT_ENV]: "{}" },
             connected: true,
+            pendingUpdateProtocol: 3,
           },
           {
             platform: "darwin",

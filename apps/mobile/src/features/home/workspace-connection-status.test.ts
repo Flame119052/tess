@@ -39,6 +39,7 @@ describe("workspace connection status", () => {
                 {
                   environmentId: "environment-2" as never,
                   environmentLabel: "Sleeping laptop",
+                  isPinned: false,
                   displayUrl: "",
                   isEnabled: true,
                   connectionState,
@@ -62,6 +63,7 @@ describe("workspace connection status", () => {
         {
           environmentId: "environment-2" as never,
           environmentLabel: "Sleeping laptop",
+          isPinned: false,
           displayUrl: "",
           isEnabled: true,
           connectionState: "reconnecting",
@@ -74,6 +76,7 @@ describe("workspace connection status", () => {
     expect(workspaceConnectionStatusPresentation(state)).toEqual({
       label: "Syncing threads...",
       showsProgress: true,
+      syncing: false,
     });
   });
 });

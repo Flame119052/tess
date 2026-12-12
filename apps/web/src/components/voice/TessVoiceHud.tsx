@@ -25,7 +25,7 @@ import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
-import { PortalContainerProvider } from "../ui/portal-container";
+import { PortalContainerContext } from "../ui/portal-container";
 import { TessModelPicker } from "./TessModelPicker";
 import { canPopOutTess, openTessPopout } from "./tessPopoutWindow";
 
@@ -400,7 +400,7 @@ export function TessVoiceHud({ hidden = false }: { readonly hidden?: boolean }) 
 
   if (popout) {
     return createPortal(
-      <PortalContainerProvider container={popout.document.body}>
+      <PortalContainerContext value={popout.document.body}>
         <div
           data-slot="tess-voice-popout"
           className="flex h-dvh flex-col gap-2 overflow-y-auto bg-popover p-3 text-foreground"
@@ -410,7 +410,7 @@ export function TessVoiceHud({ hidden = false }: { readonly hidden?: boolean }) 
             {controlBar}
           </div>
         </div>
-      </PortalContainerProvider>,
+      </PortalContainerContext>,
       popout.document.body,
     );
   }

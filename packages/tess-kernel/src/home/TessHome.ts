@@ -1,6 +1,6 @@
-// @effect-diagnostics extendsNativeError:off - this standalone kernel package has no Effect runtime.
-// @effect-diagnostics nodeBuiltinImport:off - standalone kernel storage runs outside Effect services.
-// @effect-diagnostics globalDate:off - formats journal timestamps from the injected clock.
+// oxlint-disable effecttsgo/extends-native-error -- this standalone kernel package has no Effect runtime.
+// oxlint-disable effecttsgo/node-builtin-import -- standalone kernel storage runs outside Effect services.
+// oxlint-disable effecttsgo/global-date -- formats journal timestamps from the injected clock.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";

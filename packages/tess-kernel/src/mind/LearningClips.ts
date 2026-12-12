@@ -1,4 +1,3 @@
-// @effect-diagnostics extendsNativeError:off nodeBuiltinImport:off - standalone node:sqlite store has no Effect runtime.
 import * as NodeCrypto from "node:crypto";
 
 import type { TessDatabase } from "../storage/TessDatabase.ts";

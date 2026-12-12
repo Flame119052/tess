@@ -112,6 +112,7 @@ export const layer = Layer.effect(
         .pipe(
           Effect.mapError(
             () =>
+              // oxlint-disable-next-line t3code/require-error-cause -- Device transport errors can include signed requests and owner proofs.
               new TessCallerDeviceError({
                 refusal: "execution_failed",
                 detail: "This host could not sign the device request with its device key.",
@@ -121,6 +122,7 @@ export const layer = Layer.effect(
       const body = yield* encodeRequest({ ...unsigned, hostSignature }).pipe(
         Effect.mapError(
           () =>
+            // oxlint-disable-next-line t3code/require-error-cause -- Device transport errors can include signed requests and owner proofs.
             new TessCallerDeviceError({
               refusal: "invalid_request",
               detail: "The device request could not be encoded.",
@@ -158,6 +160,7 @@ export const layer = Layer.effect(
       return yield* decodeResult(text).pipe(
         Effect.mapError(
           () =>
+            // oxlint-disable-next-line t3code/require-error-cause -- Decode errors can include the private device response.
             new TessCallerDeviceError({
               refusal: "execution_failed",
               detail: "The calling computer's answer could not be read.",

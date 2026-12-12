@@ -126,6 +126,12 @@ const policies = (): ReadonlyArray<Policy> => [
     toggle: "WorktreeLayoutCommands",
   },
   {
+    id: "LinkedEnvironments",
+    title: "Allow linked environments",
+    help: "Disabled prevents new links and stops existing links from working. Users can still remove links. Allowing links leaves the Labs setting in control.",
+    toggle: "LinkedEnvironments",
+  },
+  {
     id: "AllowedDrivers",
     title: "Allowed providers",
     help: "Only the checked providers may run. Threads on other providers stay, marked unavailable.\n\nDisabled or Not Configured: no restriction.",

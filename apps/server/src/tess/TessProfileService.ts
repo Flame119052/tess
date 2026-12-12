@@ -137,6 +137,7 @@ export const layer = Layer.effect(
       kernel.run(operation).pipe(
         Effect.mapError(
           () =>
+            // oxlint-disable-next-line t3code/require-error-cause -- A kernel failure can contain private profile fields.
             new TessProfileError({
               code: "kernel_unavailable",
               detail: "Tess's local owner profile is unavailable.",

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - a directory junction needs no privilege on Windows.
+// oxlint-disable effecttsgo/node-builtin-import -- a directory junction needs no privilege on Windows.
 import * as NodeFSP from "node:fs/promises";
 import { type ProviderBlock, ProviderBlocks } from "../../../provider/ProviderBlocks.ts";
 import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
@@ -61,6 +61,7 @@ const clientLaunchHarness = (input: {
   /** Where Settings saves a project's model; the legacy project field stays null. */
   readonly overrideModel?: ModelSelection;
   readonly overrideScripts?: readonly ProjectScript[];
+  readonly defaultAutoPull?: boolean;
   readonly launched: Array<ThreadLaunch.ThreadLaunchInput>;
   readonly workspaceRoot?: string;
   readonly checkWorktreeBase?: ThreadLaunch.ThreadLaunchService["Service"]["checkWorktreeBase"];
@@ -89,6 +90,7 @@ const clientLaunchHarness = (input: {
     }),
     ServerSettings.layerTest({
       fallbackModelSelection: input.fallbackModel ?? null,
+      ...(input.defaultAutoPull === undefined ? {} : { defaultAutoPull: input.defaultAutoPull }),
       ...(input.defaultRuntimeMode === undefined
         ? {}
         : { defaultRuntimeMode: input.defaultRuntimeMode }),
@@ -1720,4 +1722,36 @@ it.effect("land refuses a hostile result branch and never touches main", () =>
       expect((yield* run(repo, ["rev-parse", "main"])).stdout.trim()).toBe(mainBefore);
     }),
   ).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect("a project read reports the automatic pull that Settings applies", () =>
+  Effect.gen(function* () {
+    const harness = clientLaunchHarness({
+      runtimeModeCeiling: "full-access",
+      defaultAutoPull: true,
+      launched: [],
+    });
+    const dependencies = Layer.merge(
+      harness.dependencies,
+      Layer.mock(Project.ProjectService)({
+        // The record keeps its legacy `autoPull: false`; Settings decides whether pulls run.
+        getById: (id) =>
+          Effect.succeedSome({
+            ...deletedProject(id),
+            deletedAt: null,
+          } as unknown as ProjectRecord),
+      }),
+    );
+    const toolkit = yield* ProjectToolkit.pipe(
+      Effect.provide(
+        McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer).pipe(Layer.provide(dependencies)),
+      ),
+    );
+
+    const result = yield* toolkit
+      .handle("t3_project_read", { projectId: harness.projectId })
+      .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(dependencies));
+
+    expect(result.at(-1)?.result).toMatchObject({ id: harness.projectId, autoPull: true });
+  }),
 );

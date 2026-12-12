@@ -1,4 +1,4 @@
-/** @effect-diagnostics globalDate:skip-file */
+// oxlint-disable effecttsgo/global-date -- Local activity hours must use the host time zone.
 import type { WorkerRecord, WorkerTransition } from "./WorkerCoordinator.ts";
 
 export type Announcement = { text: string; urgent: boolean; handles: string[]; at: number };

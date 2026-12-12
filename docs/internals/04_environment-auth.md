@@ -32,7 +32,9 @@ See [SECURITY.md](../../SECURITY.md) for the overall threat model.
   the method's scope. Clients hide the secret provider picker from sessions without it.
 - **Project scripts need `orchestration:operate`.** The host runs a saved project script itself,
   on worktree creation and on settle, so saving one needs `orchestration:operate` on top of
-  `settings:write`, whether it arrives in a settings patch or a project update.
+  `settings:write`, whether it arrives in a settings patch or a project update. A scheduled
+  task's gate script is the same kind of host command and rides on the task's
+  `orchestration:operate` save; agents cannot set one because MCP `schedule_task` omits it.
 - **Backward-compatible scope evolution.** Token exchange intersects requested scopes with the
   pairing grant, dropping retired/unknown names and failing before consuming a link if none remain.
   Stored grants are never expanded when scopes split. Auth responses preserve legacy `scopes`
@@ -154,6 +156,12 @@ See [SECURITY.md](../../SECURITY.md) for the overall threat model.
   per-machine allow/revoke grants—a grants file that cannot be read fails closed—and the app key
   never leaves the host. Unlinking a peer revokes its grant, and an owner reset deletes the app
   record, its secrets, and all grants.
+
+### Desktop frontend selection
+
+The [native picker](../../apps/desktop/src/window/DesktopFrontendPicker.ts) authorizes code and future edits to run with the desktop bridge and the existing app origin. Keep this decision outside renderer IPC, synced settings, deep links and agent tools. The desktop preference pins a canonical build folder or a development server origin and worktree public key. A URL alone cannot establish which checkout now owns a port.
+
+The [Vite plugin](../../apps/web/vite/desktopFrontend.ts) keeps its signing key outside the served tree. The [desktop proxy](../../apps/desktop/src/electron/FrontendServer.ts) verifies fresh proofs for the connection and assets before serving them on the desktop origin. Vite hot reload notifications use the normal WebSocket, so use a trusted network. After a disconnect, the desktop keeps the override and reconnects only to the same pinned key. Once it installs the new instance, new requests reject the old one; per-request challenges already stop replayed proofs. The renderer can check whether an override is active and restore the bundled frontend. Only the native picker can select a new source.
 
 ### Reusable dev credential
 

@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import * as NodeChildProcess from "node:child_process";
 
 const [seconds, command, ...args] = process.argv.slice(2);
 const delay = Number(seconds) * 1000;
@@ -6,7 +6,7 @@ if (!Number.isSafeInteger(delay) || delay < 1 || delay > 2_147_483_647 || !comma
   throw new Error("Expected a valid timeout in seconds and a command.");
 }
 
-const child = spawn(command, args, { detached: true, stdio: "inherit" });
+const child = NodeChildProcess.spawn(command, args, { detached: true, stdio: "inherit" });
 
 function killGroup() {
   if (!child.pid) return;

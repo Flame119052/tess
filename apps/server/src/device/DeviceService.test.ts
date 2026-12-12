@@ -182,7 +182,9 @@ it.effect.each([
 
 const fixture = Effect.fn("fixture")(function* (
   onBoot: Effect.Effect<void> = Effect.void,
-  bootError?: string | { error?: string; errors?: Array<{ message: string; error?: string }> },
+  bootError?:
+    | string
+    | { error?: string; serial?: string; errors?: Array<{ message: string; error?: string }> },
   failListAfterShutdown = false,
   runtimeFailure?:
     | NodeRuntimeUnavailableError
@@ -209,7 +211,11 @@ const fixture = Effect.fn("fixture")(function* (
   const iosAvailable = yield* Ref.make(true);
   const encoderResult = yield* Ref.make({ code: 0, stdout: " V....D libx264", stderr: "" });
   const screenshotBody = yield* Ref.make(minimalPng);
-  const listing = { hangs: false, requested: yield* Deferred.make<void>() };
+  const listing = {
+    hangs: false,
+    requested: yield* Deferred.make<void>(),
+    afterNextResult: undefined as Effect.Effect<void> | undefined,
+  };
   let booted = false;
   let shutDown = false;
   const connection = {
@@ -333,18 +339,25 @@ const fixture = Effect.fn("fixture")(function* (
         : command === "adb" && args.includes("sys.boot_completed")
           ? Effect.succeed({ code: 0, stdout: "1\n", stderr: "" })
           : Ref.get(encoderResult);
+  const hubDevices = makeDeviceHubOperations({
+    hostId: LOCAL_DEVICE_HOST_ID,
+    origin: "http://device.test",
+    http,
+    run,
+    platformAvailable: (platform) => Ref.get(platform === "ios" ? iosAvailable : androidAvailable),
+  });
   const ready: DeviceHost.DeviceHostReady = {
     nodePath: process.execPath,
     hub: { origin: "http://device.test" },
     devices: {
-      ...makeDeviceHubOperations({
-        hostId: LOCAL_DEVICE_HOST_ID,
-        origin: "http://device.test",
-        http,
-        run,
-        platformAvailable: (platform) =>
-          Ref.get(platform === "ios" ? iosAvailable : androidAvailable),
-      }),
+      ...hubDevices,
+      list: hubDevices.list.pipe(
+        Effect.tap(() => {
+          const afterResult = listing.afterNextResult;
+          listing.afterNextResult = undefined;
+          return afterResult ?? Effect.void;
+        }),
+      ),
       ...(options.endsDevices ? { endsDevices: true } : {}),
     },
     helpers: { serveSimAxSettings: null, serveSimCli: null },
@@ -636,8 +649,15 @@ describe("device setup consent", () => {
 
   it.effect("boots a stopped Android AVD and uses its emulator serial without duplicating it", () =>
     Effect.gen(function* () {
-      const { service, requests } = yield* fixture();
+      const { service, listing, requests } = yield* fixture();
       yield* service.configure({ enabled: true });
+      const oldListingReady = yield* Deferred.make<void>();
+      const releaseOldListing = yield* Deferred.make<void>();
+      listing.afterNextResult = Deferred.succeed(oldListingReady, undefined).pipe(
+        Effect.andThen(Deferred.await(releaseOldListing)),
+      );
+      const oldList = yield* Effect.forkChild(service.list);
+      yield* Deferred.await(oldListingReady);
       const session = yield* service.open({
         threadId: ThreadId.make("thread-1"),
         deviceId: "Pixel_API_35",
@@ -645,6 +665,8 @@ describe("device setup consent", () => {
       });
       expect(session.deviceId).toBe("emulator-5554");
       expect(requests.filter((url) => url.endsWith("/boot"))).toHaveLength(1);
+      yield* Deferred.succeed(releaseOldListing, undefined);
+      yield* Fiber.join(oldList);
       const state = yield* service.state;
       expect(state.devices.map((device) => device.id)).toEqual(["emulator-5554"]);
       expect(state.bootingDevices).toEqual([]);
@@ -1251,6 +1273,27 @@ it.effect("keeps shutdown successful when subsequent discovery fails", () =>
     const state = yield* service.state;
     expect(state.sessions).toEqual([]);
     expect(state.devices.find((device) => device.id === session.deviceId)?.booted).toBe(false);
+  }),
+);
+
+it.effect("stops the emulator its failed boot left running", () =>
+  Effect.gen(function* () {
+    // The hub reports this when its wait for adb fails while the emulator it spawned keeps running.
+    const { service, requests } = yield* fixture(Effect.void, {
+      error: "Failed while waiting for Pixel_API_35 to come online",
+      serial: "emulator-5554",
+      errors: [{ message: "[android-utils] Failed to run `avdmanager list avd`:" }],
+    });
+    yield* service.configure({ enabled: true });
+    const error = yield* service
+      .open({
+        threadId: ThreadId.make("boot-left-running"),
+        deviceId: "Pixel_API_35",
+        platform: "android",
+      })
+      .pipe(Effect.flip);
+    expect(error._tag).toBe("DeviceBootError");
+    expect(requests.some((url) => url.endsWith("/shutdown"))).toBe(true);
   }),
 );
 
@@ -2480,5 +2523,184 @@ describe("locating a device id across hosts", () => {
         ).toEqual(Option.none());
       }),
     ),
+  );
+});
+
+describe("Android boot and stream readiness", () => {
+  const avd = {
+    id: "Medium_Phone_API_37.0",
+    name: "Medium_Phone_API_37.0",
+    version: "Android",
+    platform: "android" as const,
+    booted: false,
+    physical: false,
+  };
+  const makeOps = (http: HttpClient.HttpClient, run: DeviceHost.DeviceHostReady["run"]) =>
+    makeDeviceHubOperations({
+      hostId: LOCAL_DEVICE_HOST_ID,
+      origin: "http://device.test",
+      http,
+      run,
+      platformAvailable: () => Effect.succeed(true),
+    });
+
+  it.effect("waits for sys.boot_completed=1 beyond the hub boot window and warms serve-emu", () =>
+    Effect.gen(function* () {
+      let bootCompletedPolls = 0;
+      let healthCalls = 0;
+      let warmed = false;
+      const bootStarted = yield* Deferred.make<void>();
+      const bootPollReady = yield* Deferred.make<void>();
+      const healthStarted = yield* Deferred.make<void>();
+
+      const operations = makeOps(
+        HttpClient.make((request) =>
+          Effect.gen(function* () {
+            const url = new URL(request.url);
+            if (url.pathname === "/api/devices/boot") {
+              yield* Deferred.succeed(bootStarted, undefined);
+              // 178 s boot + 3 s getprop polling crosses 180 s, proving post-boot gets its own budget.
+              yield* Effect.sleep(Duration.seconds(178));
+              return HttpClientResponse.fromWeb(
+                request,
+                Response.json({ ok: true, serial: "emulator-5554" }),
+              );
+            }
+            if (url.pathname === "/vendor/serve-emu/health") {
+              expect(url.searchParams.get("device")).toBe("emulator-5554");
+              healthCalls++;
+              if (healthCalls === 1) {
+                yield* Deferred.succeed(healthStarted, undefined);
+                // Cold serve-emu init can outlast the client's 15 s first-frame timer.
+                yield* Effect.sleep(Duration.seconds(20));
+                return HttpClientResponse.fromWeb(
+                  request,
+                  Response.json({ ok: false, error: "transient scrcpy error" }, { status: 503 }),
+                );
+              }
+              warmed = true;
+              return HttpClientResponse.fromWeb(
+                request,
+                Response.json({ ok: true, status: "streaming" }),
+              );
+            }
+            throw new Error(`Unexpected hub request: ${request.url}`);
+          }),
+        ),
+        (command, args) =>
+          Effect.gen(function* () {
+            if (command === "adb" && args.includes("sys.boot_completed")) {
+              bootCompletedPolls++;
+              if (bootCompletedPolls === 1) yield* Deferred.succeed(bootPollReady, undefined);
+              return { code: 0, stdout: bootCompletedPolls >= 3 ? "1\r\n" : "\n", stderr: "" };
+            }
+            return {
+              code: 0,
+              stdout: "List of devices attached\nemulator-5554\tdevice\n",
+              stderr: "",
+            };
+          }),
+      );
+
+      const booting = yield* Effect.forkChild(operations.boot(avd));
+      yield* Deferred.await(bootStarted);
+      yield* TestClock.adjust(Duration.seconds(178));
+      yield* Deferred.await(bootPollReady);
+      expect(healthCalls).toBe(0);
+
+      yield* TestClock.adjust(Duration.millis(1_500));
+      expect(healthCalls).toBe(0);
+      yield* TestClock.adjust(Duration.millis(1_500));
+      yield* Deferred.await(healthStarted);
+
+      yield* TestClock.adjust(Duration.seconds(20));
+      yield* TestClock.adjust(Duration.seconds(2));
+
+      expect(yield* Fiber.join(booting)).toBe("emulator-5554");
+      expect(warmed).toBe(true);
+    }),
+  );
+
+  it.effect("stops a failed boot's emulator only once adb lists it", () =>
+    Effect.gen(function* () {
+      let registered = false;
+      const shutdowns: string[] = [];
+      const firstListing = yield* Deferred.make<void>();
+      const operations = makeOps(
+        HttpClient.make((request) =>
+          // oxlint-disable-next-line eslint/require-yield -- a fake HTTP handler: the generator turns its thrown "Missing shutdown body" into a defect and needs no effect to yield
+          Effect.gen(function* () {
+            if (new URL(request.url).pathname === "/api/devices/shutdown") {
+              if (request.body._tag !== "Uint8Array") throw new Error("Missing shutdown body");
+              shutdowns.push(new TextDecoder().decode(request.body.body));
+              return HttpClientResponse.fromWeb(request, Response.json({ ok: true }));
+            }
+            return HttpClientResponse.fromWeb(
+              request,
+              Response.json({
+                ok: false,
+                id: "emulator-5554",
+                serial: "emulator-5554",
+                error: `Failed while waiting for ${avd.id} to come online`,
+              }),
+            );
+          }),
+        ),
+        () =>
+          Effect.gen(function* () {
+            yield* Deferred.succeed(firstListing, undefined);
+            return {
+              code: 0,
+              stdout: `List of devices attached\n${registered ? "emulator-5554\toffline\n" : ""}`,
+              stderr: "",
+            };
+          }),
+      );
+      const booting = yield* Effect.forkChild(operations.boot(avd));
+      yield* Deferred.await(firstListing);
+      yield* TestClock.adjust(Duration.millis(1_500));
+      expect(shutdowns).toEqual([]);
+
+      registered = true;
+      yield* TestClock.adjust(Duration.millis(1_500));
+      const error = yield* Effect.flip(Fiber.join(booting));
+      expect(error._tag).toBe("DeviceBootError");
+      expect(shutdowns.map((body) => decodeJson(body))).toEqual([
+        { platform: "android", id: "emulator-5554" },
+      ]);
+    }),
+  );
+
+  it.effect("fails with launch_failed after a confirmed emulator exit", () =>
+    Effect.gen(function* () {
+      const firstOmission = yield* Deferred.make<void>();
+      const operations = makeOps(
+        HttpClient.make((request) =>
+          Effect.succeed(
+            HttpClientResponse.fromWeb(
+              request,
+              Response.json({ ok: true, serial: "emulator-5554" }),
+            ),
+          ),
+        ),
+        (command, args) =>
+          Effect.gen(function* () {
+            if (command === "adb" && args.includes("sys.boot_completed")) {
+              return { code: 1, stdout: "", stderr: "adb: device 'emulator-5554' not found" };
+            }
+            yield* Deferred.succeed(firstOmission, undefined);
+            return { code: 0, stdout: "List of devices attached\n", stderr: "" };
+          }),
+      );
+      const booting = yield* Effect.forkChild(operations.boot(avd));
+      yield* Deferred.await(firstOmission);
+      yield* TestClock.adjust(Duration.millis(1_500));
+      const error = yield* Effect.flip(Fiber.join(booting));
+      expect(error).toMatchObject({
+        _tag: "DeviceBootError",
+        deviceId: avd.id,
+        reason: "launch_failed",
+      });
+    }),
   );
 });

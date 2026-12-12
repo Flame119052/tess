@@ -323,6 +323,7 @@ describe("ProviderAutoUpdater service", () => {
 
     const antigravityLayer = Layer.mock(AntigravityInstallation.AntigravityInstallation)({
       managedDirectory: "/tmp/managed-antigravity",
+      supported: true,
       checkForUpdate: Effect.void,
       state: Effect.succeed({
         driver: ANTIGRAVITY_DRIVER,

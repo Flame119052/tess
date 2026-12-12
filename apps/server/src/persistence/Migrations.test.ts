@@ -38,6 +38,64 @@ const v2TableCount = Effect.gen(function* () {
   return rows.length;
 });
 
+// A preview-history database: real migrations through 135, the old login-sync
+// column and row, and the preview's own history rows under the ids upstream took.
+const seedLoginSyncPreview = (recordsConsent: boolean) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* runMigrations({ toMigrationInclusive: 135 });
+    // Minimal peer table: this seeds history and one inherited-sharing row, not link storage.
+    yield* sql`ALTER TABLE peer_environment_links RENAME TO peer_environment_links_at_135`;
+    yield* sql`CREATE TABLE peer_environment_links (
+      environment_id TEXT PRIMARY KEY,
+      provider_login_sync INTEGER NOT NULL DEFAULT 1
+    )`;
+    yield* sql`
+      INSERT INTO peer_environment_links (environment_id, provider_login_sync)
+      VALUES ('environment-inherited', 1)
+    `;
+    yield* sql`
+      INSERT INTO effect_sql_migrations (migration_id, name) VALUES (136, 'PeerLinkLoginSync')
+    `;
+    if (recordsConsent) {
+      yield* sql`
+        INSERT INTO effect_sql_migrations (migration_id, name)
+        VALUES (137, 'RequireLoginSyncConsent')
+      `;
+    }
+  });
+
+const assertLoginSyncPreviewUpgrades = (recordsConsent: boolean) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* seedLoginSyncPreview(recordsConsent);
+
+    assert.deepStrictEqual(yield* runMigrations(), [
+      [136, "RefreshLinkLabelSearchText"],
+      [137, "ScheduledTaskGateScript"],
+      [138, "PeerLinkLoginSync"],
+      [139, "RequireLoginSyncConsent"],
+    ]);
+    assert.deepStrictEqual(yield* history, migrationManifest);
+    const taskColumns = yield* sql<{ readonly name: string }>`
+      PRAGMA table_info(scheduled_tasks)
+    `;
+    assert.isTrue(taskColumns.some((column) => column.name === "gate_script"));
+    const peerColumns = yield* sql<{ readonly name: string }>`
+      PRAGMA table_info(peer_environment_links)
+    `;
+    assert.isTrue(peerColumns.some((column) => column.name === "provider_login_sync"));
+    const rows = yield* sql<{ readonly provider_login_sync: number }>`
+      SELECT provider_login_sync FROM peer_environment_links
+    `;
+    assert.deepStrictEqual(
+      rows.map((row) => row.provider_login_sync),
+      [0],
+    );
+    assert.deepStrictEqual(yield* runMigrations(), []);
+    assert.deepStrictEqual(yield* history, migrationManifest);
+  });
+
 describe("runMigrations", () => {
   it.effect("refuses to start when another migration took a V2 id", () =>
     Effect.gen(function* () {
@@ -197,6 +255,64 @@ describe("runMigrations", () => {
         SELECT payload_json FROM orchestration_events WHERE event_id = 'event-read'
       `;
       assert.deepStrictEqual(JSON.parse(event!.payload_json), JSON.parse(row!.payload_json));
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it.effect("repairs a one-record PeerLinkLoginSync preview", () =>
+    assertLoginSyncPreviewUpgrades(false).pipe(
+      Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" })),
+    ),
+  );
+
+  it.effect("repairs a two-record login-sync preview", () =>
+    assertLoginSyncPreviewUpgrades(true).pipe(
+      Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" })),
+    ),
+  );
+
+  it.effect("refuses a 136 collision that is not the known login-sync preview", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* runMigrations({ toMigrationInclusive: 135 });
+      yield* sql`
+        ALTER TABLE peer_environment_links
+        ADD COLUMN provider_login_sync INTEGER NOT NULL DEFAULT 0
+      `;
+      yield* sql`
+        INSERT INTO effect_sql_migrations (migration_id, name) VALUES (136, 'FutureMainMigration')
+      `;
+      const before = yield* history;
+      const exit = yield* Effect.exit(runMigrations());
+
+      assert.isTrue(Exit.isFailure(exit));
+      assert.include(
+        String(exit),
+        "136_RefreshLinkLabelSearchText (recorded: FutureMainMigration)",
+      );
+      assert.deepStrictEqual(yield* history, before);
+      const taskColumns = yield* sql<{ readonly name: string }>`
+        PRAGMA table_info(scheduled_tasks)
+      `;
+      assert.isFalse(taskColumns.some((column) => column.name === "gate_script"));
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it.effect("refuses the preview history shape without the provider_login_sync column", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* runMigrations({ toMigrationInclusive: 135 });
+      yield* sql`
+        INSERT INTO effect_sql_migrations (migration_id, name) VALUES (136, 'PeerLinkLoginSync')
+      `;
+      const before = yield* history;
+      const exit = yield* Effect.exit(runMigrations());
+
+      assert.isTrue(Exit.isFailure(exit));
+      assert.include(
+        String(exit),
+        "136_RefreshLinkLabelSearchText (recorded: PeerLinkLoginSync)",
+      );
+      assert.deepStrictEqual(yield* history, before);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 });

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - standalone kernel tests use node:fs temp dirs.
+// oxlint-disable effecttsgo/node-builtin-import -- standalone kernel tests use node:fs temp dirs.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

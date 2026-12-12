@@ -14,13 +14,13 @@ Search for MCP from the command palette (`Cmd/Ctrl+K`) or use **Settings → Sha
 
 - **Claude Code**:
   ```sh
-  claude mcp add --transport http t3 https://<environment-address>/mcp
-  claude mcp login t3   # add --no-browser on headless hosts
+  claude mcp add --transport http tess https://<environment-address>/mcp
+  claude mcp login tess   # add --no-browser on headless hosts
   ```
 - **Codex**:
   ```sh
-  codex mcp add t3 --url https://<environment-address>/mcp
-  codex mcp login t3    # add --no-browser on headless hosts
+  codex mcp add tess --url https://<environment-address>/mcp
+  codex mcp login tess    # add --no-browser on headless hosts
   ```
 - For ChatGPT or another OAuth client, add `https://<environment-address>/mcp` as a remote MCP server and select OAuth. Leave client ID and secret empty.
 
@@ -48,8 +48,11 @@ For a script running on the host, use `tess thread` directly without OAuth.
 id=$(tess thread start . "Find why the tests are slow")
 tess thread send "$id" "Now fix it" --wait
 tess thread show "$id"
+tess thread configure "$id" --provider codex --model gpt-5.5
 tess thread list
 ```
 
-- Choose a base with `--worktree <base-branch>`, use `--title` or `--generate-title`, and select `--provider <id> --model <slug>` or `--option id=value`. For example, `reasoningEffort=high` sets Codex effort and `effort=high` sets Claude effort. Use `-` to read the prompt from stdin.
-- With `--wait` the command prints the reply. Status `1` means failure or stop, and `2` means it needs user input. Add `--json` for structured output with the thread ID.
+- Pass `--worktree <base-branch>`, `--title` / `--generate-title`, `--provider <id> --model <slug>`, `--option id=value` (e.g. `reasoningEffort=high` for Codex, `effort=high` for Claude), or `-` to read the prompt from stdin.
+- `--wait` prints the reply and exits `1` on failure/stop or `2` when waiting for user input. Add `--json` for structured output including the thread ID.
+- `tess thread configure` prints a thread's provider and model. With `--provider` and `--model` (and `--option`), it saves them right away, as the `t3_thread_configure` tool does. A running turn keeps its model, and the next turn uses the new one. A running turn blocks a provider change.
+- `tess thread list` shows a thread that asked a question as `needs input`. `tess thread send` answers that question instead of queuing a new turn.

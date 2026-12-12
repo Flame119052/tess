@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalJsonInEffect:off - hashes and owner-only files of plain id arrays.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-json-in-effect -- hashes and owner-only files of plain id arrays.
 import * as NodeCrypto from "node:crypto";
 import type {
   TessRsiCycleState,
@@ -91,17 +91,18 @@ export const runMindCycle = Effect.fn("TessRsiMindCycle.run")(function* (input: 
   );
   const readSealed = (path: string) =>
     fs.readFileString(path).pipe(Effect.mapError(fail("Could not read the sealed mind probes.")));
+  const readStored = Effect.gen(function* () {
+    const body = yield* readSealed(file);
+    const parsed = yield* Effect.try({
+      try: () => JSON.parse(body) as SealedProbes,
+      catch: fail("The sealed mind probes are not valid JSON."),
+    });
+    if (sealHash(parsed) !== (yield* readSealed(hashFile)).trim())
+      return yield* fail("The sealed mind probes changed since they were sealed.")();
+    return parsed;
+  });
   const stored = (yield* fs.exists(file).pipe(Effect.orElseSucceed(() => false)))
-    ? yield* Effect.gen(function* () {
-        const body = yield* readSealed(file);
-        const parsed = yield* Effect.try({
-          try: () => JSON.parse(body) as SealedProbes,
-          catch: fail("The sealed mind probes are not valid JSON."),
-        });
-        if (sealHash(parsed) !== (yield* readSealed(hashFile)).trim())
-          return yield* fail("The sealed mind probes changed since they were sealed.")();
-        return parsed;
-      })
+    ? yield* readStored
     : null;
   const live = (ids: ReadonlyArray<string>) => ids.filter((id) => available.has(id));
   const needsSeal =

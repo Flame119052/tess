@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off - synchronous kernel hashing cannot yield Effect values.
 import * as NodeCrypto from "node:crypto";
 
 import { containsSecretLike, redact } from "../memory/redact.ts";

@@ -4075,10 +4075,8 @@ const connectorMutationResponse = Effect.fn("http.tess.connectorMutationResponse
 ) {
   const connectors = yield* TessConnectorService.TessConnectorService;
   return yield* mutate.pipe(
-    Effect.flatMap((connector) =>
-      Effect.map(connectors.list, (all) =>
-        HttpServerResponse.jsonUnsafe({ connector, connectors: all }, { headers: NO_STORE }),
-      ),
+    Effect.zipWith(connectors.list, (connector, all) =>
+      HttpServerResponse.jsonUnsafe({ connector, connectors: all }, { headers: NO_STORE }),
     ),
     Effect.catch((error) => Effect.succeed(connectorRefusal(error))),
   );

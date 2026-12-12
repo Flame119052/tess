@@ -20,6 +20,10 @@ fixture() {
   printf 'original CI\n' > .github/workflows/ci.yml
   printf 'original Windows CI\n' > .github/workflows/windows-tests.yml
   printf 'original CI setup\n' > .github/actions/setup-ci-deps/action.yml
+  if [[ "$1" == version ]]; then
+    mkdir -p apps/server
+    printf '%s\n' '{"name":"t3","version":"0.1.15","bin":{"t3":"./dist/bin.mjs"}}' > apps/server/package.json
+  fi
   git add .
   git commit -qm ancestor
   git switch -qc upstream
@@ -55,7 +59,20 @@ finish_fixture() {
 
 fixture clean
 removed_paths=(
+  apps/mobile/src/components/ui/WelcomeIntro.tsx
+  packages/client-runtime/src/welcomeMotion.ts
+  scripts/write-fork-release-notes.ts
   apps/server/src/cli/connectRequest.ts
+  apps/server/src/cli/up.connect.test.ts
+  apps/server/src/cli/triage.test.ts
+  apps/server/src/cloud/CliTokenManager.ts
+  apps/server/src/mcp/ToolFailures.ts
+  apps/server/src/triage/triagePrompt.test.ts
+  apps/web/src/components/chat/FeedbackRequestCard.tsx
+  apps/web/src/components/mcp/useInAnotherAppDialogStore.ts
+  apps/web/src/components/onboarding/DesktopSignInStep.tsx
+  docs/operations/03_release.md
+  docs/operations/05_relay-observability.md
   apps/server/src/cloud/HostEnrollment.ts
   apps/server/src/cloud/environmentKeys.ts
   apps/server/src/cloud/publicConfig.test.ts
@@ -85,7 +102,121 @@ test "$(git rev-parse fork)" = "$base"
 git clone --quiet --no-local --single-branch --branch fork . "$test_dir/receiver"
 git -C "$test_dir/receiver" fetch "$sync_dir/candidate.bundle" refs/heads/sync/fixture
 test "$(git -C "$test_dir/receiver" show -s --format=%P FETCH_HEAD)" = "$base $upstream"
+jq -e '.files["portable.txt"] == "included" and .files["infra/relay/new"] == "excluded by fork map" and (.commits | length) == 1' "$sync_dir/upstream-report.json" >/dev/null
 echo "PASS: clean improvements merge while intentional removals stay out"
+
+# The receiver has the real candidate DAG, but every remote operation is a
+# local ref in this disposable clone. No push command reaches a network remote.
+(
+  cd "$test_dir/receiver"
+  export GITHUB_SHA="$base" UPSTREAM="$upstream" CANDIDATE
+  CANDIDATE="$(git rev-parse FETCH_HEAD)"
+  export GITHUB_REF=refs/heads/main GITHUB_REPOSITORY=Flame119052/tess GITHUB_EVENT_NAME=schedule
+  export VERIFY_RESULT=success PREPARE_RESULT=success DRY_RUN="" SYNC_BRANCH=sync/fixture
+  export RUNNER_TEMP="$test_dir" GITHUB_STEP_SUMMARY="$test_dir/summary" REAL_GIT
+  REAL_GIT="$(command -v git)"
+  mkdir -p "$test_dir/bin" "$RUNNER_TEMP/upstream-sync"
+  cp "$sync_dir/candidate.bundle" "$RUNNER_TEMP/upstream-sync/"
+  git update-ref refs/heads/main "$base"
+  cat > "$test_dir/bin/git" <<'MOCK'
+#!/usr/bin/env bash
+set -eu
+if [[ "$1" == fetch && "$2" == origin ]]; then
+  "$REAL_GIT" rev-parse refs/heads/main > .git/FETCH_HEAD
+elif [[ "$1" == push ]]; then
+  [[ "$*" == "push --force-with-lease=refs/heads/main:$GITHUB_SHA origin $CANDIDATE:refs/heads/main" ]]
+  echo attempt >> "$RUNNER_TEMP/attempts"
+  if [[ "${REJECT:-}" == true ]]; then exit 1; fi
+  "$REAL_GIT" update-ref refs/heads/main "$CANDIDATE" "$GITHUB_SHA"
+  exit 1 # The write succeeded, but the acknowledgement was lost.
+else
+  exec "$REAL_GIT" "$@"
+fi
+MOCK
+  cat > "$test_dir/bin/curl" <<'MOCK'
+#!/usr/bin/env bash
+set -eu
+[[ "${!#}" == "https://api.github.com/repos/Flame119052/tess/actions/workflows/fork-release.yml" ]]
+if [[ "${UNREACHABLE:-}" == true ]]; then exit 22; fi
+printf '{"state":"%s"}\n' "${WORKFLOW_STATE:-active}"
+MOCK
+  export GITHUB_OUTPUT="$test_dir/output"
+  chmod +x "$test_dir/bin/git" "$test_dir/bin/curl"
+  run_publish() { env PATH="$test_dir/bin:$PATH" "$@" bash "$tools/publish.sh"; }
+  refuse() {
+    if run_publish "$@"; then
+      echo "Unsafe publication accepted" >&2
+      exit 1
+    fi
+  }
+  refuse DRY_RUN=true GITHUB_EVENT_NAME=workflow_dispatch
+  refuse VERIFY_RESULT=failure
+  refuse PREPARE_RESULT=cancelled
+  refuse GITHUB_REF=refs/heads/other
+  refuse CANDIDATE="$base"
+  refuse UPSTREAM="$base"
+  git update-ref refs/heads/main "$upstream"
+  refuse
+  test ! -e "$RUNNER_TEMP/attempts"
+  git update-ref refs/heads/main "$base"
+  refuse WORKFLOW_STATE=disabled_manually
+  refuse UNREACHABLE=true
+  grep -q 'Fork Release is active' "$GITHUB_OUTPUT"
+  test ! -e "$RUNNER_TEMP/attempts"
+  echo "PASS: disabled or unreachable release workflows leave main unchanged"
+  refuse REJECT=true
+  test "$(git rev-parse main)" = "$base"
+  run_publish
+  test "$(git rev-parse main)" = "$CANDIDATE"
+  run_publish
+  test "$(wc -l < "$RUNNER_TEMP/attempts")" -eq 2
+  echo "PASS: failed checks, stale base, wrong parents, lease rejection and lost replies are safe"
+)
+
+fixture catalogs
+catalogs=apps/mobile/src/i18n/translations
+mkdir -p "$catalogs"
+cat > "$catalogs/en.json" <<'JSON'
+{
+  "0000000000000001": "Shared",
+  "0000000000000002": "Removed from Tess",
+  "0000000000000003": "Removed upstream"
+}
+JSON
+cp "$catalogs/en.json" "$catalogs/de.json"
+git add "$catalogs"
+git commit -qm catalogs -- "$catalogs"
+git branch -f fork HEAD
+cat > "$catalogs/en.json" <<'JSON'
+{
+  "0000000000000001": "Shared",
+  "0000000000000002": "Removed from Tess",
+  "0000000000000004": ["Upstream ", ["label"]]
+}
+JSON
+printf '{\n  "0000000000000001": "Upstream"\n}\n' > "$catalogs/de.json"
+finish_fixture
+cat > "$catalogs/en.json" <<'JSON'
+{
+  "0000000000000001": "Shared",
+  "0000000000000003": "Removed upstream",
+  "0000000000000005": "Tess"
+}
+JSON
+printf '{\n  "0000000000000001": "Tess"\n}\n' > "$catalogs/de.json"
+git commit -qam 'adapt Tess catalogs'
+base="$(git rev-parse HEAD)"
+bash "$tools/merge.sh" "$sync_dir" start "$base" "$upstream" sync/fixture
+test "$(tr '\0' '\n' < "$sync_dir/conflicts")" = "$catalogs/de.json"
+git show ":$catalogs/en.json" > "$sync_dir/staged"
+diff -u "$sync_dir/staged" - <<'JSON'
+{
+  "0000000000000001": "Shared",
+  "0000000000000005": "Tess",
+  "0000000000000004": ["Upstream ", ["label"]]
+}
+JSON
+echo "PASS: catalog keys merge independently, keeping removals and handing off competing edits"
 
 fixture conflict
 printf 'upstream edit\n' > shared.txt
@@ -112,7 +243,7 @@ grep -Fxq apps/web/src/shared.ts .sync-policy.txt
 printf 'merged fork and upstream edits\n' > shared.txt
 printf 'export const upstreamFix = true;\n' > apps/web/src/shared.ts
 printf 'this outside edit must be discarded\n' > portable.txt
-printf '{"status":"complete","delete":["apps/web/src/relayOnly.ts"],"blocked":[]}\n' > .sync-result.json
+printf '{"status":"complete","delete":["apps/web/src/relayOnly.ts"],"blocked":[],"omissions":[{"path":"apps/web/src/relayOnly.ts","reason":"hosted-connect"}]}\n' > .sync-result.json
 printf '{"type":"step_finish"}\n'
 MOCK
 test "$(cat shared.txt)" = 'merged fork and upstream edits'
@@ -120,6 +251,7 @@ test "$(cat apps/web/src/shared.ts)" = 'export const upstreamFix = true;'
 test ! -e apps/web/src/relayOnly.ts
 test "$(cat portable.txt)" = 'upstream improvement'
 bash "$tools/merge.sh" "$sync_dir" finish "$base" "$upstream" sync/fixture
+jq -e '.files["apps/web/src/shared.ts"] == "adapted" and .files["apps/web/src/relayOnly.ts"] == "hosted-connect"' "$sync_dir/upstream-report.json" >/dev/null
 echo "PASS: conflict resolution copies back only the allowlisted file"
 
 fixture shared-restore
@@ -182,3 +314,188 @@ test "$(tr '\000' '\n' < "$sync_dir/blocked")" = \
   "$(printf '%s\n' .github/actions/setup-ci-deps/action.yml .github/workflows/{ci,windows-tests}.yml)"
 test ! -e "$sync_dir/candidate.bundle"
 echo "PASS: the GitHub guard rejects new content, deletions, and file modes"
+
+fixture final-guard
+finish_fixture
+bash "$tools/merge.sh" "$sync_dir" start "$base" "$upstream" sync/fixture
+mkdir -p infra/relay
+printf "resurrected\n" > infra/relay/removed
+git add infra/relay/removed
+if bash "$tools/merge.sh" "$sync_dir" finish "$base" "$upstream" sync/fixture; then exit 1; fi
+test "$(tr '\000' '\n' < "$sync_dir/blocked")" = infra/relay/removed
+git rm -qf infra/relay/removed
+printf '%s\n' '<<<<<<< HEAD' 'ours' '=======' 'theirs' '>>>>>>> upstream' > portable.txt
+git add portable.txt
+if bash "$tools/merge.sh" "$sync_dir" finish "$base" "$upstream" sync/fixture; then exit 1; fi
+grep -q 'conflict marker' "$sync_dir/reason"
+test ! -e "$sync_dir/candidate.bundle"
+echo "PASS: final validation rejects protected files and staged conflict markers"
+
+fixture lock
+printf 'upstream lock\n' > pnpm-lock.yaml
+finish_fixture
+printf 'fork lock\n' > pnpm-lock.yaml
+git add pnpm-lock.yaml
+git commit -qm 'fork dependencies'
+base="$(git rev-parse HEAD)"
+bash "$tools/merge.sh" "$sync_dir" start "$base" "$upstream" sync/fixture
+test -f "$sync_dir/refresh-lockfile"
+test ! -s "$sync_dir/conflicts"
+test ! -s "$sync_dir/policy-paths"
+test "$(cat pnpm-lock.yaml)" = 'fork lock'
+mkdir -p "$sync_dir/bin"
+cat > "$sync_dir/bin/vp" <<'MOCK'
+#!/usr/bin/env bash
+set -eu
+[[ "$*" == 'install --lockfile-only --ignore-scripts --no-frozen-lockfile' ]]
+if [[ "${FAIL_INSTALL:-}" == true ]]; then exit 1; fi
+printf 'reconciled lock\n' > pnpm-lock.yaml
+MOCK
+chmod +x "$sync_dir/bin/vp"
+if PATH="$sync_dir/bin:$PATH" FAIL_INSTALL=true bash "$tools/merge.sh" "$sync_dir" finish "$base" "$upstream" sync/fixture; then exit 1; fi
+test ! -e "$sync_dir/candidate.bundle"
+PATH="$sync_dir/bin:$PATH" bash "$tools/merge.sh" "$sync_dir" finish "$base" "$upstream" sync/fixture
+test "$(git show HEAD:pnpm-lock.yaml)" = 'reconciled lock'
+echo "PASS: pnpm resolves the lock from the fork, and a failed install cannot be published"
+
+fixture dropped
+finish_fixture
+bash "$tools/merge.sh" "$sync_dir" start "$base" "$upstream" sync/fixture
+git restore --staged --worktree --source="$base" -- portable.txt
+if bash "$tools/merge.sh" "$sync_dir" finish "$base" "$upstream" sync/fixture; then exit 1; fi
+test ! -e "$sync_dir/candidate.bundle"
+test "$(tr '\0' '\n' < "$sync_dir/blocked")" = portable.txt
+echo "PASS: silently dropping an upstream fix blocks publication"
+
+fixture version
+manifest=apps/server/package.json
+printf '%s\n' '{"name":"t3","version":"0.1.16","bin":{"t3":"./dist/bin.mjs"}}' > "$manifest"
+finish_fixture
+printf '%s\n' '{"name":"t3","version":"0.1.15","private":true,"bin":{"tess":"./dist/bin.mjs"}}' > "$manifest"
+git commit -qam 'keep the Tess CLI private'
+base=$(git rev-parse HEAD)
+bash "$tools/merge.sh" "$sync_dir" start "$base" "$upstream" sync/fixture
+test ! -s "$sync_dir/conflicts"
+jq -e '.version=="0.1.16" and .private and .bin.tess=="./dist/bin.mjs"' "$manifest" >/dev/null
+cp "$manifest" "$sync_dir/resolved"
+git restore --staged --worktree --source="$upstream" -- "$manifest"
+if bash "$tools/merge.sh" "$sync_dir" finish "$base" "$upstream" sync/fixture; then exit 1; fi
+test ! -e "$sync_dir/candidate.bundle"
+cp "$sync_dir/resolved" "$manifest"
+git add "$manifest"
+bash "$tools/merge.sh" "$sync_dir" finish "$base" "$upstream" sync/fixture
+echo "PASS: a server version bump keeps the private Tess CLI and a discarded identity blocks publication"
+
+fixture refresh
+catalogs=apps/mobile/src/i18n/translations
+mkdir -p "$catalogs"
+printf '{"one":"Keep","two":"Stale","shared":"Questions"}\n' > "$catalogs/en.json"
+printf '{"one":"Behalten","two":"Alt","shared":"Fragen"}\n' > "$catalogs/de.json"
+finish_fixture
+bash "$tools/merge.sh" "$sync_dir" start "$base" "$upstream" sync/fixture
+test "$(cat "$sync_dir/refresh-catalogs")" = apps/mobile
+# Tess removed the only screen using this key. A new upstream screen now needs it.
+for catalog in "$catalogs"/*.json; do
+  jq 'del(.shared)' "$catalog" > "$sync_dir/partial"
+  cp "$sync_dir/partial" "$catalog"
+done
+git add "$catalogs"
+mkdir -p "$sync_dir/bin" apps/mobile/node_modules/gt/bin
+cat > "$sync_dir/bin/vp" <<'MOCK'
+#!/usr/bin/env bash
+set -eu
+[[ "$*" == 'install --frozen-lockfile --ignore-scripts' || "$*" == 'fmt apps/mobile/src/i18n/translations/de.json apps/mobile/src/i18n/translations/en.json' ]]
+MOCK
+chmod +x "$sync_dir/bin/vp"
+cat > apps/mobile/node_modules/gt/bin/main.js <<'MOCK'
+const fs = require("node:fs");
+const file = "src/i18n/translations/en.json";
+if (!process.argv.includes("--check")) {
+  const shared = process.env.MISMATCH ? "Answers" : "Questions";
+  fs.writeFileSync(file, JSON.stringify({one: process.env.CHANGE ? "Changed" : "Keep", shared}) + "\n");
+  fs.writeFileSync("src/i18n/translations/de.json", JSON.stringify({one: "Behalten", shared}) + "\n");
+}
+MOCK
+if PATH="$sync_dir/bin:$PATH" CHANGE=yes bash "$tools/merge.sh" "$sync_dir" finish "$base" "$upstream" sync/fixture; then exit 1; fi
+test ! -e "$sync_dir/candidate.bundle"
+git restore --worktree -- "$catalogs"
+if PATH="$sync_dir/bin:$PATH" MISMATCH=yes bash "$tools/merge.sh" "$sync_dir" finish "$base" "$upstream" sync/fixture; then exit 1; fi
+test ! -e "$sync_dir/candidate.bundle"
+git restore --worktree -- "$catalogs"
+PATH="$sync_dir/bin:$PATH" bash "$tools/merge.sh" "$sync_dir" finish "$base" "$upstream" sync/fixture
+git show "HEAD:$catalogs/en.json" | jq -e '. == {"one":"Keep","shared":"Questions"}' >/dev/null
+git show "HEAD:$catalogs/de.json" | jq -e '. == {"one":"Behalten","shared":"Fragen"}' >/dev/null
+echo "PASS: refresh drops stale keys and restores exact upstream translations only for matching messages"
+
+fixture history
+echo first > once.txt
+git add .
+git commit -qm first
+git commit -qm empty --allow-empty
+git switch -qc side
+echo side > side.txt
+git add side.txt
+git commit -qm side
+git switch -q upstream
+git merge --no-ff -qm join side
+rm once.txt
+finish_fixture
+bash "$tools/merge.sh" "$sync_dir" start "$base" "$upstream" sync/fixture
+bash "$tools/merge.sh" "$sync_dir" finish "$base" "$upstream" sync/fixture
+jq -e '(.commits | length) == 5 and any(.commits[].paths[]; .path == "once.txt" and .result == "superseded upstream")' "$sync_dir/upstream-report.json" >/dev/null
+echo "PASS: the report accounts for every commit including merges, reversals and empty commits"
+
+fixture missing-file
+printf 'upstream keeps the mixed file\n' > shared.txt
+finish_fixture
+bash "$tools/merge.sh" "$sync_dir" start "$base" "$upstream" sync/fixture
+git rm -fq shared.txt
+if bash "$tools/merge.sh" "$sync_dir" finish "$base" "$upstream" sync/fixture; then
+  echo "FAIL: deleting a mixed file counted as an adaptation" >&2
+  exit 1
+fi
+test ! -e "$sync_dir/candidate.bundle"
+test "$(tr '\0' '\n' < "$sync_dir/blocked")" = shared.txt
+echo "PASS: a mixed file cannot be deleted to resolve a conflict"
+
+fixture ci-privilege
+printf 'permissions:\n  contents: write\n' >> .github/workflows/ci.yml
+finish_fixture
+bash "$tools/merge.sh" "$sync_dir" start "$base" "$upstream" sync/fixture
+if bash "$tools/merge.sh" "$sync_dir" finish "$base" "$upstream" sync/fixture; then
+  echo "FAIL: a clean merge changed workflow privileges" >&2
+  exit 1
+fi
+test ! -e "$sync_dir/candidate.bundle"
+test "$(tr '\0' '\n' < "$sync_dir/blocked")" = .github/workflows/ci.yml
+echo "PASS: even a clean upstream change cannot grant new workflow permissions"
+
+fixture migration-collision
+registry=apps/server/src/persistence/Migrations.ts
+mkdir -p "$(dirname "$registry")"
+printf 'const migrationEntries = [\n  [1, "Upstream", Migration0001],\n] as const;\n' > "$registry"
+finish_fixture
+mkdir -p "$(dirname "$registry")"
+printf 'const migrationEntries = [\n  [1, "Tess", Migration0001],\n] as const;\n' > "$registry"
+git add "$registry"
+git commit -qm 'existing migration'
+base="$(git rev-parse HEAD)"
+bash "$tools/merge.sh" "$sync_dir" start "$base" "$upstream" sync/fixture
+git restore --source="$upstream" --staged --worktree -- "$registry"
+if bash "$tools/merge.sh" "$sync_dir" finish "$base" "$upstream" sync/fixture; then
+  echo "FAIL: a migration number was reused" >&2
+  exit 1
+fi
+test ! -e "$sync_dir/candidate.bundle"
+test "$(tr '\0' '\n' < "$sync_dir/blocked")" = "$registry"
+printf 'const migrationEntries = [\n  [1, "Tess", Migration0001],\n  [2, "WrongName", Migration0002],\n] as const;\n' > "$registry"
+git add "$registry"
+if bash "$tools/merge.sh" "$sync_dir" finish "$base" "$upstream" sync/fixture; then
+  echo "FAIL: the new migration got lost" >&2
+  exit 1
+fi
+printf 'const migrationEntries = [\n  [1, "Tess", Migration0001],\n  [2, "Upstream", Migration0002],\n] as const;\n' > "$registry"
+git add "$registry"
+bash "$tools/merge.sh" "$sync_dir" finish "$base" "$upstream" sync/fixture
+test -s "$sync_dir/candidate.bundle"
+echo "PASS: migrations keep the original history and append new upstream entries"

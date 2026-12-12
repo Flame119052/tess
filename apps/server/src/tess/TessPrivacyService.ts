@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - confirmation tokens and at-rest quarantine encryption use synchronous crypto primitives.
+// oxlint-disable effecttsgo/node-builtin-import -- confirmation tokens and at-rest quarantine encryption use synchronous crypto primitives.
 import * as NodeCrypto from "node:crypto";
 import {
   TessEraseRequest,

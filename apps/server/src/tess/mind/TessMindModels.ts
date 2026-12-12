@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- a stable hash for per-role session ids; no Effect API is needed for it.
+// oxlint-disable effecttsgo/node-builtin-import -- a stable hash for per-role session ids; no Effect API is needed for it.
 import * as NodeCrypto from "node:crypto";
 
 import {

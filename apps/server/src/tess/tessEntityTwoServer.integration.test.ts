@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalFetch:off globalTimers:off globalDate:off globalConsole:off -- this integration test owns two real server processes and loopback HTTP clients.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-fetch, effecttsgo/global-timers, effecttsgo/global-date, effecttsgo/global-console -- this integration test owns two real server processes and loopback HTTP clients.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeHttp from "node:http";
@@ -185,6 +185,7 @@ printf '%s\n' '__T3CODE_ENV_PATH_END__'
     fixtureShimPath,
     `import dns from "node:dns";
 import { ChildProcess } from "node:child_process";
+import { syncBuiltinESMExports } from "node:module";
 const originalSpawn = ChildProcess.prototype.spawn;
 ChildProcess.prototype.spawn = function spawn(options) {
   if (options.file === "/usr/bin/security" || options.file === "security") {
@@ -206,6 +207,7 @@ dns.lookup = function lookup(hostname, options, callback) {
   if (options?.all === true) callback(null, [{ address, family }]);
   else callback(null, address, family);
 };
+syncBuiltinESMExports();
 `,
   );
 

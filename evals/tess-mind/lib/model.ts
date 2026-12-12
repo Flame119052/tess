@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalConsole:off globalTimers:off globalFetch:off - synchronous local eval code runs outside Effect.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-console, effecttsgo/global-timers, effecttsgo/global-fetch -- synchronous local eval code runs outside Effect.
 // OpenAI-compatible chat client for the Tess mind evals. Responses are cached by prompt hash so
 // reruns are free, and every call's tokens and latency are logged for cost accounting.
 import * as NodeCrypto from "node:crypto";

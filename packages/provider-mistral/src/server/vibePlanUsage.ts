@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off -- The probe needs a working directory no project claims.
 import * as NodeOS from "node:os";
 import { providerProbeEnvironment } from "@t3tools/provider-core/server/snapshotProbe";
 import { clampPercent } from "@t3tools/provider-core/server/usageLimits";

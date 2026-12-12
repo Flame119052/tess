@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - notification ids use random bytes because no cryptographic identity is required.
+// oxlint-disable effecttsgo/node-builtin-import -- notification ids use random bytes because no cryptographic identity is required.
 import * as NodeCrypto from "node:crypto";
 import {
   type TessDelegatedNotification,

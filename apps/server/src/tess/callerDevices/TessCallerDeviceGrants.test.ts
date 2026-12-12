@@ -1,5 +1,5 @@
 import { describe, expect, it } from "@effect/vitest";
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- the host key must be a real P-256 key.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- the host key must be a real P-256 key.
 import * as NodeCrypto from "node:crypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {

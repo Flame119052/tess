@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDateInEffect:off -- migration artifacts are byte-for-byte files, so their checksums use Node crypto.
+// oxlint-disable effecttsgo/node-builtin-import -- migration artifacts are byte-for-byte files, so their checksums use Node crypto.
 import {
   resolveProviderInstanceSyncToLinkedMachines,
   TESS_ENTITY_HOME_TOTAL_LIMIT_BYTES,

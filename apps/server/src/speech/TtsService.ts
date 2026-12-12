@@ -168,7 +168,7 @@ const make = Effect.gen(function* () {
   let activeOperation: Promise<unknown> | undefined;
   let closing = false;
   let unloadTimeout: SpeechModelUnloadTimeout = "min_2";
-  // @effect-diagnostics-next-line abortControllerInEffect:off - Isolated worker must abort on service shutdown.
+  // oxlint-disable-next-line effecttsgo/abort-controller-in-effect -- Isolated worker must abort on service shutdown.
   const lifetime = new AbortController();
 
   let downloading:
@@ -984,7 +984,7 @@ const make = Effect.gen(function* () {
   });
 
   const synthesize: TtsService["Service"]["synthesize"] = Effect.fn("TtsService.synthesize")(
-    function* (request, options: { readonly disableOffload?: boolean } | undefined = undefined) {
+    function* (request, options?: { readonly disableOffload?: boolean } | undefined) {
       if (options?.disableOffload === true) return yield* synthesizeLocal(request);
       const settings = yield* readSettings("synthesis");
       const tierId = request.tierId ?? settings.ttsOutputTier;

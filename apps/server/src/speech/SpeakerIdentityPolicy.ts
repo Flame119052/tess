@@ -1,4 +1,4 @@
-// @effect-diagnostics globalDate:off - Verification results timestamp the host-side check at this pure module boundary.
+// oxlint-disable effecttsgo/global-date -- Verification results timestamp the host-side check at this pure module boundary.
 export interface SpeakerProfile {
   readonly model: string;
   readonly threshold: number;

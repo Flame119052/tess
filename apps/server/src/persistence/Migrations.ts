@@ -146,8 +146,10 @@ import Migration0132 from "./Migrations/132_DropCommandReceiptSequenceIndex.ts";
 import Migration0133 from "./Migrations/133_StripStoredToolOutputImageBytes.ts";
 import Migration0134 from "./Migrations/134_PeerAutoLink.ts";
 import Migration0135 from "./Migrations/135_PeerAutoLinkRevocation.ts";
-import Migration0136 from "./Migrations/136_PeerLinkLoginSync.ts";
-import Migration0137 from "./Migrations/137_RequireLoginSyncConsent.ts";
+import Migration0136 from "./Migrations/136_RefreshLinkLabelSearchText.ts";
+import Migration0137 from "./Migrations/137_ScheduledTaskGateScript.ts";
+import Migration0138 from "./Migrations/138_PeerLinkLoginSync.ts";
+import Migration0139 from "./Migrations/139_RequireLoginSyncConsent.ts";
 
 const migrationEntries = [
   [1, "OrchestrationEvents", Migration0001],
@@ -286,8 +288,10 @@ const migrationEntries = [
   [133, "StripStoredToolOutputImageBytes", Migration0133],
   [134, "PeerAutoLink", Migration0134],
   [135, "PeerAutoLinkRevocation", Migration0135],
-  [136, "PeerLinkLoginSync", Migration0136],
-  [137, "RequireLoginSyncConsent", Migration0137],
+  [136, "RefreshLinkLabelSearchText", Migration0136],
+  [137, "ScheduledTaskGateScript", Migration0137],
+  [138, "PeerLinkLoginSync", Migration0138],
+  [139, "RequireLoginSyncConsent", Migration0139],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);
@@ -346,6 +350,43 @@ const assertV2MigrationsCanRun = Effect.fn("assertV2MigrationsCanRun")(function*
   });
 });
 
+// Preview builds recorded PeerLinkLoginSync as 136 (and RequireLoginSyncConsent as 137) before
+// upstream took those ids. Peel only that exact suffix — predecessor 135 intact, nothing above it,
+// provider_login_sync present, upstream gate_script absent — so the real 136/137 then 138/139 run
+// normally instead of the history being refused. Anything else fails closed there.
+const repairPeerLinkLoginSyncPreview = Effect.fn("repairPeerLinkLoginSyncPreview")(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const tables = yield* sql`
+    SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'effect_sql_migrations'
+  `;
+  if (tables.length === 0) return;
+  const recorded = yield* sql<{
+    readonly migration_id: number;
+    readonly name: string;
+  }>`SELECT migration_id, name FROM effect_sql_migrations`;
+  const byId = new Map(recorded.map((row) => [row.migration_id, row.name]));
+  const hasOneRecord = byId.get(136) === "PeerLinkLoginSync" && !byId.has(137);
+  const hasTwoRecords =
+    byId.get(136) === "PeerLinkLoginSync" && byId.get(137) === "RequireLoginSyncConsent";
+  const latestRecordedId = Math.max(0, ...recorded.map((row) => row.migration_id));
+  if (recorded.length !== byId.size || byId.get(135) !== "PeerAutoLinkRevocation") return;
+  if (!hasOneRecord && !hasTwoRecords) return;
+  if (latestRecordedId !== (hasTwoRecords ? 137 : 136)) return;
+  const peerColumns = yield* sql<{ readonly name: string }>`
+    PRAGMA table_info(peer_environment_links)
+  `;
+  if (!peerColumns.some((column) => column.name === "provider_login_sync")) return;
+  const taskColumns = yield* sql<{ readonly name: string }>`
+    PRAGMA table_info(scheduled_tasks)
+  `;
+  if (taskColumns.some((column) => column.name === "gate_script")) return;
+  yield* sql`
+    DELETE FROM effect_sql_migrations
+    WHERE (migration_id = 136 AND name = 'PeerLinkLoginSync')
+       OR (migration_id = 137 AND name = 'RequireLoginSyncConsent')
+  `;
+});
+
 const latestMigrationId = Math.max(...migrationEntries.map(([id]) => id));
 
 // Mirrors the Migrator, which runs only ids above the highest recorded, plus the V2-preview reconciliation.
@@ -382,6 +423,10 @@ export const runMigrations = Effect.fn("runMigrations")(function* ({
     toMigrationInclusive === undefined || toMigrationInclusive >= FIRST_V2_MIGRATION_ID;
   // The reconcile takes the write lock; CLI startup must not contend with the server for a no-op.
   const previewMigrations = includesV2 && hasPending ? yield* reconcileV2PreviewMigration() : [];
+  // Real upgrades only: a capped run must not rewrite history to serve a different target.
+  if (includesV2 && toMigrationInclusive === undefined) {
+    yield* repairPeerLinkLoginSyncPreview();
+  }
   if (includesV2) {
     yield* assertV2MigrationsCanRun(toMigrationInclusive);
   }

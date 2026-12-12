@@ -37,6 +37,9 @@ export class DesktopAppLinks extends Context.Service<
   }
 >()("@t3tools/desktop/app/DesktopAppLinks") {}
 
+// Matches devSupervisedLaunchFlag in apps/desktop/scripts/dev-electron.mjs.
+const DEV_SUPERVISED_LAUNCH_FLAG = "--t3code-dev-supervised";
+
 /** @public */
 export const make = Effect.gen(function* () {
   const environment = yield* DesktopEnvironment.DesktopEnvironment;
@@ -154,11 +157,16 @@ export const make = Effect.gen(function* () {
       });
       // Windows and Linux hand a launch link to the running instance as argv.
       handleSecondInstance = (argv) => {
-        const delivered = argv?.some(
-          (value) =>
-            startProviderAuthHandoff(value) || resumeProviderAuth(value) || openAppLink(value),
-        );
-        if (delivered) return;
+        // dev-electron.mjs tags its launches. One that lost the single-instance lock to a
+        // window still running must not pull that window forward.
+        if (argv?.includes(DEV_SUPERVISED_LAUNCH_FLAG)) return;
+        if (
+          argv?.some(
+            (value) =>
+              startProviderAuthHandoff(value) || resumeProviderAuth(value) || openAppLink(value),
+          )
+        )
+          return;
         void runPromise(
           Effect.gen(function* () {
             const mainWindow = yield* electronWindow.currentMainOrFirst;

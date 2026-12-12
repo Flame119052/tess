@@ -1,4 +1,4 @@
-/** @effect-diagnostics nodeBuiltinImport:skip-file extendsNativeError:skip-file */
+// oxlint-disable effecttsgo/extends-native-error, effecttsgo/node-builtin-import -- The standalone coordinator exposes Node errors across its promise API.
 import * as NodeCrypto from "node:crypto";
 
 import { formatTessDelegationPrompt } from "../TessDelegationPrompt.ts";

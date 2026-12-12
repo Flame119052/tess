@@ -1471,7 +1471,11 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
         const quota = UsageLimitSourceId.make("quota");
         const router = ProviderInstanceId.make("openrouter");
         const withUsage = yield* serverSettings.updateSettings({
-          cloudSpeechCredentials: { openai: usageReference, xai: "literal-fixture" },
+          cloudSpeechCredentials: {
+            openai: usageReference,
+            xai: "literal-fixture",
+            elevenlabs: usageReference,
+          },
           tessRuntime: { apiKey: usageReference },
           tessEnvironmentOverrides: {
             tessRuntime: { ...DEFAULT_SERVER_SETTINGS.tessRuntime, apiKey: usageReference },
@@ -1542,6 +1546,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
           eleven: "",
           cartesia: "",
           inworld: "",
+          elevenlabs: SECRET_REDACTED,
         });
         assert.equal(legacy.sourceControlHosts.bitbucket?.accessToken, SECRET_REDACTED);
         assert.equal(legacy.usageLimitSources[hub]?.managementKey, SECRET_REDACTED);
@@ -1595,6 +1600,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
           eleven: "",
           cartesia: "",
           inworld: "",
+          elevenlabs: usageReference,
         });
         assert.deepEqual(echoed.easDeviceHosts[0]?.accessToken, easReference);
         assert.deepEqual(echoed.simlockDeviceHosts[0]?.agentToken, simlockReference);
@@ -1837,6 +1843,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
         xai: work,
         openrouter: "",
         eleven: "",
+        elevenlabs: "",
         cartesia: "",
         inworld: "",
       });
@@ -1855,6 +1862,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
         "cloudSpeechCredentials.eleven",
         "cloudSpeechCredentials.cartesia",
         "cloudSpeechCredentials.inworld",
+        "cloudSpeechCredentials.elevenlabs",
         "tessRuntime.apiKey",
         "tessEnvironmentOverrides.tessRuntime.apiKey",
         "tessConnectors.[].env.*",
@@ -2400,6 +2408,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
       assert.equal(settings.usageHistoryRetentionDays, "unlimited");
       assert.isFalse(settings.enablePreviewTunnel);
       assert.isFalse(settings.enableAgentBrowserAccess);
+      assert.isFalse(settings.promptSuggestionsEnabled);
       assert.equal(settings.defaultRuntimeMode, "approval-required");
       assert.deepEqual(settings.projectSettingsOverrides, {});
 

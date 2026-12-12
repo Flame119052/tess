@@ -512,7 +512,7 @@ release_commit() { # $1=version
 }
 
 release_asset_bytes() { # $1=version; zip asset size from the releases feed, 0 when unknown
-  api_releases | /usr/bin/python3 -c '
+  /usr/bin/python3 -c '
 import json, sys
 version = sys.argv[1]
 for release in json.load(sys.stdin):
@@ -576,8 +576,9 @@ check_for_update() {
     notify "Tess could not find the installed app. Run tess-ship status for details."
     die "neither Tess nor T3 Code was found in ${APP:h}."
   fi
-  local candidate
-  candidate=$(api_releases | newest_release) || return 0
+  local candidate feed
+  feed=$(api_releases) || return 0
+  candidate=$(print -r -- "$feed" | newest_release) || return 0
   [[ -n "$candidate" ]] || return 0
   newer "$candidate" "$installed" || return 0
   if [[ "$(refused_version)" == "$candidate" ]]; then
@@ -587,7 +588,7 @@ check_for_update() {
   local staged_version; staged_version=$(kv "$STAGED/info" version)
   if [[ -n "$staged_version" ]] && ! newer "$candidate" "$staged_version"; then return 0; fi
   require_local_stage_root
-  require_stage_capacity "$(release_asset_bytes "$candidate")" || return 0
+  require_stage_capacity "$(print -r -- "$feed" | release_asset_bytes "$candidate")" || return 0
 
   local dir; dir=$(mktemp -d "$STAGE_ROOT/download.XXXXXXXX")
   RELEASE_DIR="$dir"
@@ -615,7 +616,7 @@ check_for_update() {
     rm -rf "$dir"; RELEASE_DIR=""
     die "could not read the commit for $candidate; nothing was staged."
   fi
-  if ! stage_zip "$dir/$asset" "$candidate" "$commit"; then
+  if ! stage_zip "$dir/$asset" "$candidate" "$commit" "$feed"; then
     rm -rf "$dir"; RELEASE_DIR=""
     die "refused $candidate; nothing was staged."
   fi
@@ -654,47 +655,76 @@ ensure_note_commit() {
     git_main fetch --quiet --no-tags --no-write-fetch-head origin "$1" >>"$LOG" 2>&1
 }
 
-write_stage_manifest() { # $1=version $2=commit $3=installed bundle
-  local version="$1" commit="$2" installed_version base previous previous_version previous_notes subjects history=""
+# Accept only the highlights from the exact release used to choose the verified zip.
+release_highlights() { # $1=version, release JSON on stdin
+  /usr/bin/python3 -c '
+import json, re, sys
+for release in json.load(sys.stdin):
+    if release.get("draft") or release.get("tag_name") != "v" + sys.argv[1]:
+        continue
+    body = (release.get("body") or "").replace("\r\n", "\n").split("<details>", 1)[0]
+    if not body.startswith("## What\x27s new in Tess\n"):
+        break
+    seen = set()
+    heading = None
+    for line in body.splitlines():
+        if line in ("### T3 upstream updates", "### Tess updates"):
+            heading = line[4:]
+            continue
+        if not re.fullmatch(r"- \*\*[^*]{1,42}\*\* [^*]+[.!?]", line):
+            continue
+        item = line[2:]
+        if len(item) > 210 or item in seen or not item.isprintable() or re.search(r"[<>`@\[\]]|https?:", item):
+            continue
+        if heading:
+            print("note=" + heading)
+            heading = None
+        print("note=" + item)
+        seen.add(item)
+        if len(seen) == 8:
+            break
+    break
+' "$1"
+}
+
+write_stage_manifest() { # $1=version $2=commit $3=installed bundle $4=release feed
+  local version="$1" commit="$2" installed_version base previous previous_version notes history=""
   installed_version=$(plist "$3" CFBundleShortVersionString)
   base=$(kv "$STATE/installed" commit)
   if [[ -z "$base" || "$(kv "$STATE/installed" version)" != "$installed_version" ]]; then
     base=$(release_commit "$installed_version" 2>/dev/null || true)
   fi
-  if ensure_note_commit "$base" && ensure_note_commit "$commit"; then
-    previous=$(kv "$STAGED/info" commit)
-    local lower="$base"
-    if [[ -n "$previous" && "$(kv "$STAGED/info" baseCommit)" == "$base" &&
-          "$(kv "$STAGED/info" buildCommit)" == "$previous" ]] &&
-        git_main merge-base --is-ancestor "$previous" "$commit" 2>/dev/null; then
-      lower="$previous"
-      history=$(/usr/bin/sed -n '/^build=/,$p' "$STAGED/info")
-    elif [[ -z "$(kv "$STAGED/info" baseCommit)" && "$previous" != "$base" ]] &&
-        ensure_note_commit "$previous" &&
-        git_main merge-base --is-ancestor "$base" "$previous" &&
-        git_main merge-base --is-ancestor "$previous" "$commit"; then
-      previous_version=$(kv "$STAGED/info" version)
-      if newer "$version" "$previous_version" &&
-          previous_notes=$(git_main log --no-merges --format=note=%s "$base..$previous" 2>>"$LOG"); then
-        lower="$previous"
+  notes=$(print -r -- "$4" | release_highlights "$version") || notes=""
+  previous=$(kv "$STAGED/info" commit)
+  previous_version=$(kv "$STAGED/info" version)
+  local old_base; old_base=$(kv "$STAGED/info" baseCommit)
+  if [[ -n "$previous_version" && "$previous" != "$base" && "$previous" != "$commit" &&
+        ( -z "$old_base" || "$old_base" == "$base" ) ]] &&
+      newer "$version" "$previous_version" && newer "$previous_version" "$installed_version" &&
+      ensure_note_commit "$base" && ensure_note_commit "$previous" && ensure_note_commit "$commit" &&
+      git_main merge-base --is-ancestor "$base" "$previous" &&
+      git_main merge-base --is-ancestor "$previous" "$commit"; then
+    if [[ "$(kv "$STAGED/info" notesFormat)" == highlights-v1 &&
+          "$(kv "$STAGED/info" buildCommit)" == "$previous" && "$old_base" == "$base" ]]; then
+      history=$(/usr/bin/awk '/^build=/{if (++groups > 5) exit} groups' "$STAGED/info")
+    else
+      # Older stages can contain thousands of commit titles. Recover only published highlights.
+      local older; older=$(print -r -- "$4" | release_highlights "$previous_version") || older=""
+      if [[ -n "$older" ]]; then
         history="build=$previous_version
-buildCommit=$previous"
-        [[ -z "$previous_notes" ]] || history+=$'\n'"$previous_notes"
+buildCommit=$previous
+$older"
       fi
     fi
-    subjects=$(git_main log --no-merges --format=note=%s "$lower..$commit" 2>>"$LOG") ||
-      { say "could not read the commit subjects for $version." >>"$LOG"; history="" subjects=""; }
-  else
-    say "could not resolve the commits for $version's changelog." >>"$LOG"
-    base="" subjects=""
   fi
   local manifest="commit=$commit
 version=$version
 built=$(date '+%Y-%m-%d %H:%M')
+notesFormat=highlights-v1
 baseCommit=$base
 build=$version
 buildCommit=$commit"
-  [[ -z "$subjects" ]] || manifest+=$'\n'"$subjects"
+  [[ -z "$notes" ]] || manifest+=$'\n'"$notes"
   [[ -z "$history" ]] || manifest+=$'\n'"$history"
   print -r -- "$manifest"
 }
@@ -751,7 +781,7 @@ stage_zip() {
   verify_bundle "$app" "$version" ||
     { rm -rf "$STAGED.new"; say "the staged app failed verification."; return 1; }
   if ! prepare_staged_copy "$version" "$STAGED.new" ||
-      ! write_stage_manifest "$version" "$commit" "$installed_bundle" >"$STAGED.new/info" ||
+      ! write_stage_manifest "$version" "$commit" "$installed_bundle" "${4:-[]}" >"$STAGED.new/info" ||
       ! publish_directory "$STAGED.new" "$STAGED"; then
     rm -rf "$STAGED.new"
     say "could not stage $version."

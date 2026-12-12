@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- only a synchronous existence probe of the local embedder directory at layer build.
+// oxlint-disable effecttsgo/node-builtin-import -- only a synchronous existence probe of the local embedder directory at layer build.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
@@ -1124,10 +1124,10 @@ export const layer = Layer.effect(
         const baseUrls = [
           ...new Set(roleList.roles.map((role) => role.localBaseUrl.trim()).filter(Boolean)),
         ];
-        const endpoints: Array<TessMindLocalModelsResponse["endpoints"][number]> = [];
-        for (const baseUrl of baseUrls.slice(0, 8)) {
-          endpoints.push(
-            yield* Effect.gen(function* () {
+        const endpoints = yield* Effect.forEach(
+          baseUrls.slice(0, 8),
+          (baseUrl) =>
+            Effect.gen(function* () {
               const unreachable = (detail: string) => ({
                 baseUrl,
                 reachable: false as const,
@@ -1173,8 +1173,8 @@ export const layer = Layer.effect(
                 .slice(0, 100);
               return { baseUrl, reachable: true as const, models, detail: null };
             }),
-          );
-        }
+          { concurrency: 1 },
+        );
         return { endpoints };
       },
     );
@@ -1781,6 +1781,7 @@ export const layer = Layer.effect(
         yield* run((mind) => mind.kv.set(KV_ROLES, JSON.stringify(list), expectedRevision)).pipe(
           Effect.mapError(
             () =>
+              // oxlint-disable-next-line t3code/require-error-cause -- Kernel errors may include private role settings.
               new TessMindError({
                 code: "conflict",
                 detail: "Roles changed since they were read.",

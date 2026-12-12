@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalTimers:off globalDate:off globalRandom:off cryptoRandomUUID:off - isolated ONNX TTS worker and system fallback need killable child process boundaries.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/crypto-random-uuid -- isolated ONNX TTS worker and system fallback need killable child process boundaries.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";

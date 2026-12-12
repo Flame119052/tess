@@ -59,6 +59,37 @@ function ReleaseLink({
   );
 }
 
+function ReleaseItems({
+  items,
+  title,
+}: {
+  readonly items: ReadonlyArray<string>;
+  readonly title?: string;
+}) {
+  if (!items.length) return null;
+  return (
+    <div className="not-first:mt-3">
+      {title ? <h3 className="mb-1.5 text-xs font-semibold text-foreground">{title}</h3> : null}
+      <ul className="space-y-1.5 pl-4 text-xs leading-5 text-popover-foreground/90">
+        {keyReleaseNoteItems(items).map(({ item, key }) => {
+          const highlight = /^\*\*([^*]+)\*\* (.+)$/.exec(item);
+          return (
+            <li className="list-disc break-words" key={key}>
+              {highlight ? (
+                <>
+                  <strong>{highlight[1]}</strong> {highlight[2]}
+                </>
+              ) : (
+                item
+              )}
+            </li>
+          );
+        })}
+      </ul>
+    </div>
+  );
+}
+
 export function SidebarUpdateReleaseNotes({
   shell,
   state,
@@ -99,7 +130,10 @@ export function SidebarUpdateReleaseNotes({
                   },
                 )}`);
 
-          const generated = releaseNote.stats !== undefined || releaseNote.intro !== undefined;
+          const generated =
+            releaseNote.stats !== undefined ||
+            releaseNote.intro !== undefined ||
+            releaseNote.upstreamItemCount !== undefined;
           return (
             <section className={index > 0 ? "mt-4" : undefined} key={releaseNote.version}>
               {generated ? (
@@ -126,22 +160,20 @@ export function SidebarUpdateReleaseNotes({
                   {releaseNote.intro}
                 </p>
               ) : releaseNote.items.length > 0 ? (
-                <ul className="space-y-1.5 pl-4 text-xs leading-5 text-popover-foreground/90">
-                  {keyReleaseNoteItems(releaseNote.items).map(({ item, key }) => {
-                    const highlight = /^\*\*([^*]+)\*\* (.+)$/.exec(item);
-                    return (
-                      <li className="list-disc break-words" key={key}>
-                        {highlight ? (
-                          <>
-                            <strong>{highlight[1]}</strong> {highlight[2]}
-                          </>
-                        ) : (
-                          item
-                        )}
-                      </li>
-                    );
-                  })}
-                </ul>
+                releaseNote.upstreamItemCount === undefined ? (
+                  <ReleaseItems items={releaseNote.items} />
+                ) : (
+                  <>
+                    <ReleaseItems
+                      title={gt`T3 upstream updates`}
+                      items={releaseNote.items.slice(0, releaseNote.upstreamItemCount)}
+                    />
+                    <ReleaseItems
+                      title={gt`Tess updates`}
+                      items={releaseNote.items.slice(releaseNote.upstreamItemCount)}
+                    />
+                  </>
+                )
               ) : null}
               {releaseNote.footer && (
                 <p className="mt-2 text-xs leading-5 font-semibold">{releaseNote.footer}</p>

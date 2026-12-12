@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Vibe's native files need POSIX open flags and its exact SHA-256 cache identity.
+// oxlint-disable effecttsgo/node-builtin-import -- Vibe's native files need POSIX open flags and its exact SHA-256 cache identity.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";

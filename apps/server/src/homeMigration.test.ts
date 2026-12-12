@@ -3,9 +3,9 @@ import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- The migration test proves POSIX rename semantics for an open descriptor.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- The migration test proves POSIX rename semantics for an open descriptor.
 import * as NodeChildProcess from "node:child_process";
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- The migration test proves POSIX rename semantics for an open descriptor.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- The migration test proves POSIX rename semantics for an open descriptor.
 import * as NodeFS from "node:fs";
 
 import { migrateDefaultHome } from "./homeMigration.ts";

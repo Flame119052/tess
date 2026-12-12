@@ -2,7 +2,7 @@ import {
   buildTraitsTriggerDisplay,
   getDescriptorStringValue,
   getTraitSelectChange,
-  replaceDescriptorCurrentValue,
+  resetProviderOptions,
   selectableProviderOptionChoices,
   isReasoningSelect,
 } from "@t3tools/client-runtime/model-traits";
@@ -16,21 +16,26 @@ import {
   type ServerProviderModel,
 } from "@t3tools/contracts";
 import {
-  buildProviderOptionSelectionsFromDescriptors,
+  changeProviderOption,
+  getProviderOptionCurrentValue,
   getProviderOptionCurrentLabel,
   getProviderOptionDescriptors,
   isClaudeUltrathinkPrompt,
   resolveSelectableModel,
 } from "@t3tools/shared/model";
-import { msg, T, useMessages, type Msg } from "gt-react";
-import { memo } from "react";
-import { GaugeIcon } from "lucide-react";
+import { msg, T, useGT, useMessages, type Msg } from "gt-react";
+import { memo, useRef, type ReactNode } from "react";
+import { GaugeIcon, RotateCcwIcon } from "lucide-react";
 import {
   Menu,
   MenuGroup,
+  MenuGroupLabel,
+  MenuCheckboxItem,
+  MenuItem,
   MenuPopup,
   MenuRadioGroup,
   MenuRadioItem,
+  MenuRadioItemIndicator,
   MenuSeparator as MenuDivider,
   MenuTrigger,
 } from "../ui/menu";
@@ -38,8 +43,8 @@ import { useComposerDraftStore, DraftId } from "../../composerDraftStore";
 import { getProviderModelCapabilities, keepsUnavailableModelOptions } from "../../providerModels";
 import { m, type MessageResolver } from "~/i18n/messages";
 import { cn } from "~/lib/utils";
-import { Badge } from "../ui/badge";
 import { ComposerControl, ComposerControlIcon, type ComposerControlSize } from "./ComposerControl";
+import { takeOpenTarget, useComposerMenuProps } from "./composerEventScope";
 import { useComposerMenuState } from "./useComposerMenuState";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
@@ -108,14 +113,6 @@ type TraitsPersistence =
       onModelOptionsChange: (nextOptions: ProviderOptions | undefined) => void;
     };
 
-function DefaultBadge() {
-  return (
-    <Badge variant="outline" size="sm" className="min-w-0">
-      <T context="the default option in a list">Default</T>
-    </Badge>
-  );
-}
-
 function getSelectedTraits(
   provider: ProviderDriverKind,
   models: ReadonlyArray<ServerProviderModel>,
@@ -177,6 +174,7 @@ function getSelectedTraits(
 
   return {
     caps,
+    modelOptions,
     descriptors,
     selectDescriptors,
     booleanDescriptors,
@@ -231,12 +229,10 @@ export function getTraitsSectionVisibility(input: {
     showContextWindow,
     showAgent,
     hasAnyControls:
-      showEffort ||
-      showThinking ||
-      showFastMode ||
-      showContextWindow ||
-      showAgent ||
-      (selected.modelIsUnavailable && selected.descriptors.length > 0),
+      selected.booleanDescriptors.length > 0 ||
+      selected.selectDescriptors.some(
+        (descriptor) => selectableProviderOptionChoices(descriptor).length > 0,
+      ),
   };
 }
 
@@ -374,11 +370,18 @@ export function useTraitsSelection({
       );
       updateModelOptions(change.modelOptions);
     },
-    changeBoolean: (descriptorId: string, value: boolean) => {
+    booleanValue: (descriptor: Extract<ProviderOptionDescriptor, { type: "boolean" }>) =>
+      getProviderOptionCurrentValue(descriptor, modelSelection, reportedModelSelection) === true,
+    changeBoolean: (id: string, value: boolean) => {
+      const next = changeProviderOption(selected.descriptors, modelOptions, { id, value });
+      if (next) updateModelOptions(next);
+    },
+    reset: () => {
+      if (selected.ultrathinkPromptControlled && !selected.ultrathinkInBodyText) {
+        onPromptEdit?.((prompt) => prompt.replace(/^Ultrathink:\s*/i, ""));
+      }
       updateModelOptions(
-        buildProviderOptionSelectionsFromDescriptors(
-          replaceDescriptorCurrentValue(selected.descriptors, descriptorId, value),
-        ),
+        resetProviderOptions(selected.caps, modelSelection, reportedModelSelection),
       );
     },
   };
@@ -388,7 +391,10 @@ export const ULTRATHINK_IN_BODY_NOTE = msg(
   'Your prompt contains "ultrathink" in the text. Remove it to change this option.',
 );
 
-const TraitsMenuContent = memo(function TraitsMenuContentImpl(props: TraitsSelectionInput) {
+const TraitsMenuContent = memo(function TraitsMenuContentImpl({
+  compact,
+  ...props
+}: TraitsSelectionInput & { compact: boolean }) {
   const traits = useTraitsSelection(props);
   const resolve = useMessages();
   const {
@@ -429,75 +435,72 @@ const TraitsMenuContent = memo(function TraitsMenuContentImpl(props: TraitsSelec
 
   return (
     <>
-      {selectDescriptors.map((descriptor, index) => (
-        <div key={descriptor.id}>
-          {index > 0 ? <MenuDivider /> : null}
-          <MenuGroup>
-            <div className="px-2 pt-1.5 pb-1 font-medium text-muted-foreground text-xs">
-              {descriptor.label}
-            </div>
-            {ultrathinkInBodyText && descriptor.id === primarySelectDescriptor?.id ? (
-              <div className="px-2 pb-1.5 text-muted-foreground/80 text-xs">
-                {resolve(ULTRATHINK_IN_BODY_NOTE)}
-              </div>
-            ) : null}
-            <MenuRadioGroup
-              value={traits.selectValue(descriptor)}
-              onValueChange={(value) => traits.changeSelect(descriptor, value)}
-            >
-              {selectableProviderOptionChoices(descriptor).map((option) => (
-                <MenuRadioItem
-                  key={option.id}
-                  value={option.id}
-                  hideIndicator
-                  closeOnClick
-                  disabled={ultrathinkInBodyText && descriptor.id === primarySelectDescriptor?.id}
-                >
-                  <span className="flex w-full min-w-0 flex-col">
-                    <span className="flex min-w-0 items-center gap-1">
-                      <span className="min-w-0 truncate">{option.label}</span>
-                      {option.isDefault ? <DefaultBadge /> : null}
-                    </span>
-                    {option.description ? (
-                      <span className="max-w-56 text-pretty text-muted-foreground/80 text-xs">
-                        {option.description}
+      {selectDescriptors
+        .filter((descriptor) => selectableProviderOptionChoices(descriptor).length > 0)
+        .map((descriptor, index) => (
+          <div key={descriptor.id}>
+            {index > 0 ? <MenuDivider /> : null}
+            <MenuGroup>
+              <MenuGroupLabel>{descriptor.label}</MenuGroupLabel>
+              {ultrathinkInBodyText && descriptor.id === primarySelectDescriptor?.id ? (
+                <div className="px-2 pb-1.5 text-muted-foreground/80 text-xs">
+                  {resolve(ULTRATHINK_IN_BODY_NOTE)}
+                </div>
+              ) : null}
+              <MenuRadioGroup
+                aria-label={descriptor.label}
+                data-harness-reasoning={isReasoningSelect(descriptor) || undefined}
+                value={traits.selectValue(descriptor)}
+                onValueChange={(value) => traits.changeSelect(descriptor, value)}
+              >
+                {selectableProviderOptionChoices(descriptor).map((option) => (
+                  <MenuRadioItem
+                    key={option.id}
+                    value={option.id}
+                    closeOnClick
+                    title={compact ? option.description : undefined}
+                    aria-description={compact ? option.description : undefined}
+                    disabled={ultrathinkInBodyText && descriptor.id === primarySelectDescriptor?.id}
+                  >
+                    <span className="flex min-w-0 items-center gap-3">
+                      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                        <span className="truncate">{option.label}</span>
+                        {!compact && option.description ? (
+                          <span className="max-w-56 text-pretty text-xs text-muted-foreground">
+                            {option.description}
+                          </span>
+                        ) : null}
                       </span>
-                    ) : null}
-                  </span>
-                </MenuRadioItem>
-              ))}
-            </MenuRadioGroup>
-          </MenuGroup>
-        </div>
-      ))}
-      {booleanDescriptors.map((descriptor, index) => (
-        <div key={descriptor.id}>
-          {index > 0 || selectDescriptors.length > 0 ? <MenuDivider /> : null}
-          <MenuGroup>
-            <div className="px-2 py-1.5 font-medium text-muted-foreground text-xs">
-              {descriptor.label}
-            </div>
-            <MenuRadioGroup
-              value={descriptor.currentValue === true ? "on" : "off"}
-              onValueChange={(value) => traits.changeBoolean(descriptor.id, value === "on")}
-            >
-              {(["on", "off"] as const).map((value) => (
-                <MenuRadioItem key={value} value={value} hideIndicator closeOnClick>
-                  <span className="flex w-full min-w-0 items-center justify-between gap-3">
-                    <span>
-                      {value === "on" ? (
-                        <T context="toggle state">On</T>
-                      ) : (
-                        <T context="toggle state">Off</T>
-                      )}
+                      {option.isDefault && traits.selectValue(descriptor) !== option.id ? (
+                        <span className="text-xs text-muted-foreground">
+                          <T context="the default option in a list">Default</T>
+                        </span>
+                      ) : null}
+                      <MenuRadioItemIndicator />
                     </span>
-                  </span>
-                </MenuRadioItem>
-              ))}
-            </MenuRadioGroup>
-          </MenuGroup>
-        </div>
+                  </MenuRadioItem>
+                ))}
+              </MenuRadioGroup>
+            </MenuGroup>
+          </div>
+        ))}
+      {booleanDescriptors.length > 0 && selectDescriptors.length > 0 ? <MenuDivider /> : null}
+      {booleanDescriptors.map((descriptor) => (
+        <MenuCheckboxItem
+          key={descriptor.id}
+          checked={traits.booleanValue(descriptor)}
+          onCheckedChange={(value) => traits.changeBoolean(descriptor.id, value)}
+          variant="switch"
+          closeOnClick={false}
+        >
+          {descriptor.label}
+        </MenuCheckboxItem>
       ))}
+      <MenuDivider />
+      <MenuItem onClick={traits.reset}>
+        <RotateCcwIcon aria-hidden />
+        <T>Reset to defaults</T>
+      </MenuItem>
     </>
   );
 });
@@ -506,15 +509,20 @@ export const TraitsPicker = memo(function TraitsPicker({
   size = "sm",
   hidden = false,
   disabled = false,
+  composer,
   ...props
 }: TraitsSelectionInput & {
   size?: ComposerControlSize;
   hidden?: boolean;
   disabled?: boolean;
+  composer?: { readonly summary: ReactNode };
 }) {
+  const trigger = useRef<HTMLButtonElement>(null);
+  const menuProps = useComposerMenuProps();
   const [isMenuOpen, setIsMenuOpen] = useComposerMenuState(hidden || disabled);
   const traits = useTraitsSelection(props);
   const resolve = useMessages();
+  const gt = useGT();
   if (!traits.hasAnyControls) {
     return null;
   }
@@ -531,11 +539,23 @@ export const TraitsPicker = memo(function TraitsPicker({
     },
     resolve,
   );
-  const isCodexStyle = props.provider === "codex";
+  const title = gt`Harness settings`;
+  const accessibleLabel = [title, triggerLabel].filter(Boolean).join(", ");
 
   return (
     <Menu
       open={isMenuOpen}
+      onOpenChangeComplete={(open) => {
+        if (takeOpenTarget(trigger.current) !== "effort" || !open) return;
+        const id = trigger.current?.getAttribute("aria-controls");
+        const menu = id ? document.getElementById(id) : null;
+        const selected =
+          menu?.querySelector<HTMLElement>("[data-harness-reasoning] [aria-checked=true]") ??
+          menu?.querySelector<HTMLElement>(
+            "[aria-checked=true], [role=menuitemradio], [role=menuitemcheckbox]",
+          );
+        selected?.focus();
+      }}
       onOpenChange={(open) => {
         setIsMenuOpen(open && !disabled);
       }}
@@ -545,39 +565,38 @@ export const TraitsPicker = memo(function TraitsPicker({
           <MenuTrigger
             render={
               <ComposerControl
+                ref={trigger}
                 disabled={disabled}
-                aria-label={triggerLabel}
+                aria-label={accessibleLabel}
+                data-composer-shortcut={composer ? "composer.effort" : undefined}
                 size={size}
                 className={cn(
-                  isCodexStyle
-                    ? "min-w-0 max-w-40 shrink justify-start overflow-hidden whitespace-nowrap sm:max-w-48"
-                    : "shrink-0 whitespace-nowrap",
+                  "min-w-0 max-w-40 shrink justify-start overflow-hidden whitespace-nowrap data-popup-open:bg-accent data-popup-open:text-foreground sm:max-w-48",
+                  composer &&
+                    "group/harness -ms-1 shrink-0 px-1.5 text-muted-foreground hover:text-foreground",
                   props.triggerClassName,
                 )}
               />
             }
           />
         }
-        label={triggerLabel}
+        label={accessibleLabel}
       >
-        {isCodexStyle ? (
-          <span
-            className={cn("flex min-w-0 w-full items-center", size === "xs" ? "gap-1" : "gap-1.5")}
-          >
-            <ComposerControlIcon icon={GaugeIcon} size={size} />
-            <span data-composer-control-label className="min-w-0 truncate">
-              {triggerLabel}
-            </span>
+        {composer ? null : <ComposerControlIcon icon={GaugeIcon} size={size} />}
+        {composer?.summary ?? (
+          <span data-composer-control-label className="min-w-0 truncate">
+            {triggerLabel || title}
           </span>
-        ) : (
-          <>
-            <ComposerControlIcon icon={GaugeIcon} size={size} />
-            <span data-composer-control-label>{triggerLabel}</span>
-          </>
         )}
       </SharedTooltipTrigger>
-      <MenuPopup align="start">
-        <TraitsMenuContent {...props} />
+      <MenuPopup
+        {...(composer ? menuProps : {})}
+        align="start"
+        side={composer ? "top" : "bottom"}
+        aria-label={title}
+        className={composer ? "w-48" : undefined}
+      >
+        <TraitsMenuContent {...props} compact={Boolean(composer)} />
       </MenuPopup>
     </Menu>
   );

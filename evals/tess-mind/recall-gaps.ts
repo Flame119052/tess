@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalConsole:off globalDate:off - synchronous local eval code runs outside Effect.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-console, effecttsgo/global-date -- synchronous local eval code runs outside Effect.
 // Fast regression eval for the measured recall gaps: unseen preference wordings and details buried
 // in Tess's own long replies. Exits nonzero while any case fails; model-free, so it runs locally.
 import * as NodeFS from "node:fs";
@@ -291,7 +291,7 @@ const summary = {
   ownReplyPassing: rows.filter((r) => r.kind === "own-reply" && r.pass === true).length,
 };
 NodeFS.mkdirSync(values.out!, { recursive: true });
-// @effect-diagnostics-next-line globalDate:off -- a CLI script names its output file once.
+// oxlint-disable-next-line effecttsgo/global-date -- a CLI script names its output file once.
 const file = NodePath.join(values.out!, `recall-gaps-${Date.now()}.json`);
 NodeFS.writeFileSync(file, JSON.stringify({ summary, rows }, null, 2));
 console.log(JSON.stringify({ summary, rows }, null, 2));

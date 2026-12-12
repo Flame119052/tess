@@ -1,4 +1,4 @@
-// @effect-diagnostics globalDate:off - Formats persisted memory timestamps without reading the clock.
+// oxlint-disable effecttsgo/global-date -- Formats persisted memory timestamps without reading the clock.
 import type { MemorySubject } from "../memory/MemoryStore.ts";
 import type { PersonalMemoryStore } from "../memory/PersonalMemoryStore.ts";
 import type { TessDatabase } from "../storage/TessDatabase.ts";

@@ -7,6 +7,7 @@ import {
   createModelCapabilities,
   createModelSelection,
   getProviderOptionDescriptors,
+  getProviderOptionCurrentValue,
   readCustomModelEntries,
   modelSelectionsEqual,
   pickModelSelection,
@@ -48,6 +49,22 @@ describe("descriptor helpers", () => {
         { id: "fastMode", value: true },
       ]),
     ).toEqual([{ id: "fastMode", value: true }]);
+  });
+
+  it("omits stale, mistyped and removed harness options when capabilities change", () => {
+    const stale = [
+      { id: "reasoningEffort", value: "persistent" },
+      { id: "fastMode", value: "true" },
+      { id: "retired", value: true },
+    ];
+    const descriptors = getProviderOptionDescriptors({ caps: codexCaps, selections: stale });
+    const model = { instanceId: ProviderInstanceId.make("codex"), model: "standard" };
+    expect(
+      buildExplicitProviderOptionSelectionsFromDescriptors(descriptors, stale),
+    ).toBeUndefined();
+    expect(getProviderOptionCurrentValue(descriptors[0], model, { ...model, options: stale })).toBe(
+      "high",
+    );
   });
 
   it("dispatches an old Ultracode effort as Extra High with the Ultracode toggle", () => {
@@ -139,6 +156,17 @@ describe("applyClaudePromptEffortPrefix", () => {
     expect(applyClaudePromptEffortPrefix("/deploy.prod to staging", "ultrathink")).toBe(
       "/deploy.prod to staging",
     );
+  });
+
+  it("keeps the first line's indentation when more lines follow", () => {
+    const fragment = '    if ready:\n        print("go")';
+    expect(applyClaudePromptEffortPrefix(`\n${fragment}\n\n`, null)).toBe(fragment);
+    expect(applyClaudePromptEffortPrefix(fragment, "ultrathink")).toBe(`Ultrathink:\n${fragment}`);
+    expect(applyClaudePromptEffortPrefix("  /compact\n  keep errors", "ultrathink")).toBe(
+      "/compact\n  keep errors",
+    );
+    expect(applyClaudePromptEffortPrefix("\r\n  a:\r\n    b\r\n", null)).toBe("  a:\r\n    b");
+    expect(applyClaudePromptEffortPrefix("  one line  ", null)).toBe("one line");
   });
 
   it("still adds the ultrathink prefix to ordinary prompts", () => {

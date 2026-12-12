@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Probes for a system python3 before spawning the sidecar.
+// oxlint-disable effecttsgo/node-builtin-import -- Probes for a system python3 before spawning the sidecar.
 import * as NodeChildProcess from "node:child_process";
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
