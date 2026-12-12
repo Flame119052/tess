@@ -13,6 +13,7 @@ const GEMINI_RATES = {
 export function routeFor(env) {
   const provider = env.SYNC_PROVIDER || "openai";
   const gemini = provider === "gemini";
+  const responses = provider === "openai";
   const model =
     env.SYNC_MODEL || ({ openai: "gpt-6.2-sol", gemini: "gemini-4-neon" }[provider] ?? "");
   const modelId = gemini ? /^[\w-]+$/ : /^[\w.-]+(?:\/[\w.-]+)*$/;
@@ -21,7 +22,7 @@ export function routeFor(env) {
   let url;
   switch (provider) {
     case "openai":
-      url = new URL("https://api.openai.com/v1/chat/completions");
+      url = new URL("https://api.openai.com/v1/responses");
       break;
     case "gemini":
       url = new URL(
@@ -50,7 +51,7 @@ export function routeFor(env) {
   }
 
   const rates = gemini && Object.hasOwn(GEMINI_RATES, model) ? GEMINI_RATES[model] : undefined;
-  const sol = provider === "openai" && model === "gpt-6.2-sol";
+  const sol = responses && model === "gpt-6.2-sol";
   // Reserve long-context Standard rates, including the 30-minute cache write surcharge.
   const inputRate = Number(env.SYNC_INPUT_USD_PER_MILLION || (sol ? 9 : rates?.[0]));
   const outputRate = Number(env.SYNC_OUTPUT_USD_PER_MILLION || (sol ? 15 : rates?.[1]));
@@ -68,6 +69,7 @@ export function routeFor(env) {
 
   return {
     gemini,
+    responses,
     model,
     url,
     inputRate,
@@ -75,7 +77,11 @@ export function routeFor(env) {
     context,
     outputLimit: Math.min(16_384, Math.floor(context / 2)),
     reservedOutput: gemini ? context : Math.min(16_384, Math.floor(context / 2)),
-    path: gemini ? `/v1/models/${model}:streamGenerateContent?alt=sse` : "/v1/chat/completions",
+    path: gemini
+      ? `/v1/models/${model}:streamGenerateContent?alt=sse`
+      : responses
+        ? "/v1/responses"
+        : "/v1/chat/completions",
   };
 }
 
@@ -104,12 +110,27 @@ function providerRequest(route, payload) {
       },
     };
   }
-  const { model, messages, tools, tool_choice, reasoning_effort } = payload;
-  if (
-    model !== route.model ||
-    !Array.isArray(messages) ||
-    tools?.some((tool) => tool.type !== "function")
-  ) {
+  const { model, tools, tool_choice } = payload;
+  if (model !== route.model || tools?.some((tool) => tool.type !== "function")) {
+    throw new Error("Unsupported model or tools.");
+  }
+  if (route.responses) {
+    if (!Array.isArray(payload.input)) throw new Error("Unsupported Responses request.");
+    return {
+      model,
+      input: payload.input,
+      tools,
+      tool_choice,
+      reasoning: model === "gpt-6.2-sol" ? { effort: "medium" } : undefined,
+      store: false,
+      include: ["reasoning.encrypted_content"],
+      service_tier: "default",
+      max_output_tokens: route.outputLimit,
+      stream: true,
+    };
+  }
+  const { messages, reasoning_effort } = payload;
+  if (!Array.isArray(messages)) {
     throw new Error("Unsupported Chat Completions request.");
   }
   const maxTokensField =
@@ -134,8 +155,13 @@ export function measuredCost(route, events) {
   for (const line of events.split("\n")) {
     if (!line.startsWith("data:") || line.trim() === "data: [DONE]") continue;
     const event = JSON.parse(line.slice(5));
-    if (event.error) return null;
-    if (route.gemini && event.usageMetadata) {
+    if (event.error || event.type === "error") return null;
+    if (route.responses) {
+      if (event.type === "response.failed" || event.type === "response.incomplete") return null;
+      if (event.type !== "response.completed") continue;
+      input = event.response?.usage?.input_tokens;
+      output = event.response?.usage?.output_tokens;
+    } else if (route.gemini && event.usageMetadata) {
       input = event.usageMetadata.promptTokenCount;
       output = event.usageMetadata.totalTokenCount - input;
     } else if (!route.gemini && event.usage) {
@@ -152,6 +178,36 @@ export function measuredCost(route, events) {
     return null;
   }
   return (input * route.inputRate + output * route.outputRate) / 1e6;
+}
+
+function providerDiagnostic(error) {
+  // Provider messages can echo credentials and source text into public failure reports.
+  const known = [
+    "model_not_found",
+    "insufficient_quota",
+    "unsupported_parameter",
+    "unsupported_value",
+    "invalid_value",
+    "invalid_api_key",
+    "context_length_exceeded",
+    "invalid_request_error",
+    "rate_limit_exceeded",
+    "invalid_function_parameters",
+    "string_above_max_length",
+    "organization_restricted",
+    "access_denied",
+    "billing_hard_limit_reached",
+  ];
+  const code = [error?.code, error?.type].find((value) => known.includes(value));
+  const field =
+    typeof error?.param === "string" &&
+    /^(?:model|reasoning(?:\.effort)?|store|include|stream|max_output_tokens|max_completion_tokens|service_tier|tool_choice|(?:tools|input|messages)(?:\[\d{1,5}\](?:\.(?:function|name|description|parameters|content|type|role)){0,2})?)$/.test(
+      error.param,
+    )
+      ? error.param
+      : null;
+  const details = [code, field].filter(Boolean).join(", ");
+  return details ? ` (${details})` : "";
 }
 
 export function createProxy({ route, key, save, fetchUpstream = fetch, cap = CAP_USD }) {
@@ -198,11 +254,11 @@ export function createProxy({ route, key, save, fetchUpstream = fetch, cap = CAP
         signal: AbortSignal.timeout(300_000),
       });
       if (!upstream.ok || !upstream.headers.get("content-type")?.includes("text/event-stream")) {
+        const body = await upstream.json().catch(() => null);
         state.spend += reservation;
         stop(
-          `Inference provider returned HTTP ${upstream.status} without a usage stream. Check the selected model and API key.`,
+          `Inference provider returned HTTP ${upstream.status}${providerDiagnostic(body?.error)} without a usage stream. Check the selected model and API key.`,
         );
-        await upstream.body?.cancel();
         return reject(400, state.failure);
       }
 
@@ -248,7 +304,11 @@ async function main(dir) {
       permission: { "*": "deny", read: "allow", glob: "allow", grep: "allow", edit: "allow" },
       provider: {
         sync: {
-          npm: route.gemini ? "@ai-sdk/google" : "@ai-sdk/openai-compatible",
+          npm: route.gemini
+            ? "@ai-sdk/google"
+            : route.responses
+              ? "@ai-sdk/openai"
+              : "@ai-sdk/openai-compatible",
           name: "Upstream sync",
           options: {
             baseURL: `http://127.0.0.1:${server.address().port}/v1`,
