@@ -1,6 +1,7 @@
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
+import * as NodeUtil from "node:util";
 
 const [, , dir, base, upstream] = process.argv;
 function git(...args) {
@@ -49,6 +50,15 @@ const regenerated = (path) =>
       .split("\n")
       .some((app) => app && path.startsWith(`${app}/src/i18n/translations/`)));
 const blocked = [];
+for (const app of ["server", "desktop", "mobile", "web"]) {
+  const path = `apps/${app}/package.json`;
+  if (!incoming.has(path) || !git("ls-tree", base, "--", path)) continue;
+  const previous = JSON.parse(git("show", `${base}:${path}`));
+  const merged = JSON.parse(git("show", `${tree}:${path}`));
+  const identity = ["private", "name", "bin", "repository", "productName"];
+  if (identity.some((key) => !NodeUtil.isDeepStrictEqual(previous[key], merged[key])))
+    throw new Error(`Review the Tess package identity in ${path} before publishing.`);
+}
 const registry = "apps/server/src/persistence/Migrations.ts";
 function migrationHistory(ref) {
   if (!git("ls-tree", ref, "--", registry)) return [];

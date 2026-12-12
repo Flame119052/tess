@@ -40,10 +40,26 @@ function merge(ancestor, fork, upstream) {
   return lines.length ? `{\n${lines.join(",\n")}\n}\n` : "{}\n";
 }
 
+// T3 regularly changes the version beside Tess's private flag. Only copy a pure version bump.
+function mergeVersion(stages) {
+  const [ancestor, fork, upstream] = ["1", "2", "3"].map((stage) =>
+    JSON.parse(git("cat-file", "blob", stages.get(stage))),
+  );
+  const { version } = upstream;
+  if (
+    typeof version !== "string" ||
+    fork.version !== ancestor.version ||
+    !/^\d+\.\d+\.\d+$/.test(version) ||
+    !NodeUtil.isDeepStrictEqual({ ...ancestor, version }, upstream)
+  )
+    return;
+  return JSON.stringify({ ...fork, version }, null, 2) + "\n";
+}
+
 const files = new Map();
 for (const record of git("ls-files", "--unmerged", "-z", "--", "apps").split("\0")) {
   const match =
-    /^100644 ([0-9a-f]+) ([123])\t(apps\/(?:web|mobile|desktop)\/src\/i18n\/translations\/[a-zA-Z-]+\.json)$/.exec(
+    /^100644 ([0-9a-f]+) ([123])\t(apps\/server\/package\.json|apps\/(?:web|mobile|desktop)\/src\/i18n\/translations\/[a-zA-Z-]+\.json)$/.exec(
       record,
     );
   if (!match) continue;
@@ -53,11 +69,10 @@ for (const record of git("ls-files", "--unmerged", "-z", "--", "apps").split("\0
 }
 for (const [path, stages] of files) {
   if (stages.size !== 3 || !NodeFS.lstatSync(path).isFile()) continue;
-  const merged = merge(
-    catalog(stages.get("1")),
-    catalog(stages.get("2")),
-    catalog(stages.get("3")),
-  );
+  const merged =
+    path === "apps/server/package.json"
+      ? mergeVersion(stages)
+      : merge(catalog(stages.get("1")), catalog(stages.get("2")), catalog(stages.get("3")));
   if (merged === undefined) continue;
   NodeFS.writeFileSync(path, merged);
   git("add", "--", path);

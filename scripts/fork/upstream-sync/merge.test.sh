@@ -20,6 +20,10 @@ fixture() {
   printf 'original CI\n' > .github/workflows/ci.yml
   printf 'original Windows CI\n' > .github/workflows/windows-tests.yml
   printf 'original CI setup\n' > .github/actions/setup-ci-deps/action.yml
+  if [[ "$1" == version ]]; then
+    mkdir -p apps/server
+    printf '%s\n' '{"name":"t3","version":"0.1.15","bin":{"t3":"./dist/bin.mjs"}}' > apps/server/package.json
+  fi
   git add .
   git commit -qm ancestor
   git switch -qc upstream
@@ -362,6 +366,25 @@ if bash "$tools/merge.sh" "$sync_dir" finish "$base" "$upstream" sync/fixture; t
 test ! -e "$sync_dir/candidate.bundle"
 test "$(tr '\0' '\n' < "$sync_dir/blocked")" = portable.txt
 echo "PASS: silently dropping an upstream fix blocks publication"
+
+fixture version
+manifest=apps/server/package.json
+printf '%s\n' '{"name":"t3","version":"0.1.16","bin":{"t3":"./dist/bin.mjs"}}' > "$manifest"
+finish_fixture
+printf '%s\n' '{"name":"t3","version":"0.1.15","private":true,"bin":{"tess":"./dist/bin.mjs"}}' > "$manifest"
+git commit -qam 'keep the Tess CLI private'
+base=$(git rev-parse HEAD)
+bash "$tools/merge.sh" "$sync_dir" start "$base" "$upstream" sync/fixture
+test ! -s "$sync_dir/conflicts"
+jq -e '.version=="0.1.16" and .private and .bin.tess=="./dist/bin.mjs"' "$manifest" >/dev/null
+cp "$manifest" "$sync_dir/resolved"
+git restore --staged --worktree --source="$upstream" -- "$manifest"
+if bash "$tools/merge.sh" "$sync_dir" finish "$base" "$upstream" sync/fixture; then exit 1; fi
+test ! -e "$sync_dir/candidate.bundle"
+cp "$sync_dir/resolved" "$manifest"
+git add "$manifest"
+bash "$tools/merge.sh" "$sync_dir" finish "$base" "$upstream" sync/fixture
+echo "PASS: a server version bump keeps the private Tess CLI and a discarded identity blocks publication"
 
 fixture refresh
 catalogs=apps/mobile/src/i18n/translations

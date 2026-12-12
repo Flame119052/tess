@@ -10,10 +10,12 @@ Stop if the right resolution is unclear.
   local pairing, peer links, MCP OAuth, and self-update. Keep decoding and cleanup for old saved
   state and credentials. See [the Connect removal notes](README.md#t3-connect-is-deleted-not-switched-off).
 - **Distribution and CI** belong to Tess. Keep the fork's Nightly release, update feed, package
-  identities, brand assets, CLI name `tess`, and local `tess-ship` setup. The fork uses regular CI
-  and Windows tests. Upstream deployments, release trains, previews, store builds, marketing and
-  hosted docs, the separate Nitro mobile app, the shared task cache, and contribution bots
-  were removed. Tess still carries the existing mobile app and its shared client code.
+  identities, brand assets, CLI name `tess`, and local `tess-ship` setup. Carry over version
+  bumps while keeping the app packages private and their Tess commands and repository intact.
+  The fork uses regular CI and Windows tests. Upstream deployments, release trains, previews,
+  store builds, marketing and hosted docs, the separate Nitro mobile app, the shared task cache,
+  and contribution bots were removed. Tess still carries the existing mobile app and its shared
+  client code.
 - **Upstream feedback and npm publishing** were removed. Keep the fork's support guidance,
   launcher, service commands, and release-based updates.
 
