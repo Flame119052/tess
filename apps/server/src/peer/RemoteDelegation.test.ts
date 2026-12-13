@@ -73,6 +73,7 @@ import * as PeerForwarding from "./PeerForwarding.ts";
 import * as PeerLinks from "./PeerLinks.ts";
 import { descriptorOf, layerLinkingEnvironment, linkTo, servePeer } from "./PeerLinks.testkit.ts";
 import * as RemoteDelegation from "./RemoteDelegation.ts";
+import { placementModelForProvider } from "../mcp/helperPlacement.ts";
 import * as PeerLinkRequests from "./PeerLinkRequests.ts";
 import * as ThreadImportService from "../orchestration-v2/ThreadImportService.ts";
 
@@ -712,6 +713,7 @@ const boxToolkitLayer = (
     Layer.provide(
       Layer.mock(ProviderRegistry.ProviderRegistry)({
         getProviders: Effect.succeed([...providers]),
+        refreshInstance: () => Effect.succeed([...providers]),
       }),
     ),
     Layer.provide(
@@ -912,7 +914,11 @@ const makeLaptop = (
       threads: Context.get(here, ThreadManagement.ThreadManagementService),
       projections: Context.get(here, ProjectionStore.ProjectionStoreV2),
       sink: Context.get(here, EventSink.EventSinkV2),
-      call: (name: string, args: Record<string, unknown>, scope = parentScope) =>
+      call: (
+        name: string,
+        args: Record<string, unknown>,
+        scope: McpInvocationContext.McpInvocationScope = parentScope,
+      ) =>
         server
           .callTool({ name, arguments: args })
           .pipe(
@@ -925,7 +931,7 @@ const makeLaptop = (
 const parentThreadId = ThreadId.make("thread:laptop-parent");
 const parentRunId = RunId.make("run:laptop-parent");
 const parentRootNode = NodeId.make("node:laptop-parent:root");
-const parentScope: McpInvocationContext.McpInvocationScope = {
+const parentScope: McpInvocationContext.McpThreadInvocationScope = {
   environmentId: laptop.environmentId,
   requestNamespace: "provider-session:laptop-parent",
   thread: {
@@ -1769,6 +1775,156 @@ it.effect("a driver-only task naming a model there tries instances until one can
       expect(yield* Ref.get(thread.launchedWith)).toMatchObject({
         modelSelection: { instanceId: boxClaudeAlt.instanceId, model: "claude-opus-4-7" },
       });
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect.each(["auto", "named"] as const)(
+  "%s placement skips a truncated instance and finds the exact model on its sibling",
+  (selection) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const thread = yield* makeBoxThread;
+        const preview = Array.from({ length: 20 }, (_, index) => ({
+          slug: `vendor/mini-${index}`,
+          name: `Mini ${index}`,
+          isCustom: false,
+          capabilities: null,
+        }));
+        const first = {
+          ...boxClaude,
+          driver: ProviderDriverKind.make("opencode"),
+          models: preview,
+        };
+        const second = {
+          ...first,
+          instanceId: boxClaudeAlt.instanceId,
+          models: [
+            ...preview,
+            { slug: "vendor/mini", name: "Mini", isCustom: false, capabilities: null },
+          ],
+        };
+        const b = yield* serveBox(thread, "always", [first, second]);
+        const offers = yield* SubscriptionRef.make<
+          ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+        >([]);
+        const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+        const a = yield* makeLaptop(database, offers);
+        yield* linkTo(a.links, b, "full-access");
+        yield* seedParent(a);
+        const result = yield* a.call("delegate_task", {
+          task: "Run the suite on the box.",
+          target: {
+            ...(selection === "auto"
+              ? { placement: "auto" }
+              : { environmentId: box.environmentId }),
+            driverKind: "opencode",
+            model: "vendor/mini",
+          },
+        });
+        expect(result.isError, JSON.stringify(result.content)).toBe(false);
+        expect(yield* Ref.get(thread.launchedWith)).toMatchObject({
+          modelSelection: { instanceId: second.instanceId, model: "vendor/mini" },
+        });
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect.each(["auto", "named"] as const)(
+  "%s driver placement verifies an inherited model beyond the short list",
+  (selection) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const thread = yield* makeBoxThread;
+        const inheritedId = ProviderInstanceId.make("opencode-parent");
+        const first = { ...boxClaude, driver: ProviderDriverKind.make("opencode") };
+        const own = {
+          ...first,
+          instanceId: inheritedId,
+          models: Array.from({ length: 20 }, (_, i) => ({
+            slug: `vendor/model-${i}`,
+            name: `Model ${i}`,
+            isCustom: false,
+            capabilities: null,
+          })),
+        };
+        const b = yield* serveBox(thread, "always", [first, own]);
+        const offers = yield* SubscriptionRef.make<
+          ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+        >([]);
+        const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+        const a = yield* makeLaptop(database, offers);
+        yield* linkTo(a.links, b, "full-access");
+        yield* seedParent(a, { instanceId: inheritedId, model: "vendor/model-17" });
+        const result = yield* a.call(
+          "delegate_task",
+          {
+            task: "Use the same account if possible.",
+            target: {
+              ...(selection === "auto"
+                ? { placement: "auto" }
+                : { environmentId: box.environmentId }),
+              driverKind: "opencode",
+            },
+          },
+          scopedAs(inheritedId),
+        );
+        expect(result.isError, JSON.stringify(result.content)).toBe(false);
+        expect(yield* Ref.get(thread.launchedWith)).toMatchObject({
+          modelSelection: { instanceId: inheritedId, model: "vendor/model-17" },
+        });
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("skips a read-only link before selecting a machine for a helper", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const thread = yield* makeBoxThread;
+      const b = yield* serveBox(thread, "always", [boxClaude]);
+      const offers = yield* SubscriptionRef.make<
+        ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+      >([]);
+      const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+      const a = yield* makeLaptop(database, offers);
+      yield* linkTo(a.links, b, "read-only");
+      yield* seedParent(a);
+      const machines = yield* a.remote.linkedMachines(parentScope);
+      expect(machines).toHaveLength(1);
+      expect(machines[0]?.unreachable).toMatch(/read-only/);
+      expect(machines[0]?.providers).toEqual([]);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect.each([
+  {
+    issue: "signed out",
+    provider: { ...boxClaude, auth: { status: "unauthenticated" as const } },
+    reason: /sign.in|not authenticated/i,
+  },
+  { issue: "no models", provider: { ...boxClaude, models: [] }, reason: /no (available )?models/i },
+  { issue: "missing requested model", provider: boxClaude, reason: /claude-opus-4-7/ },
+  { issue: "account disabled", provider: { ...boxClaude, enabled: false }, reason: /disabled/i },
+])("automatic placement explains a refusal for $issue", ({ provider, reason }) =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const thread = yield* makeBoxThread;
+      const b = yield* serveBox(thread, "always", [provider]);
+      const offers = yield* SubscriptionRef.make<
+        ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+      >([]);
+      const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+      const a = yield* makeLaptop(database, offers);
+      yield* linkTo(a.links, b, "full-access");
+      yield* seedParent(a);
+      const refused = yield* a.call("delegate_task", {
+        task: "Use the requested model.",
+        target: { placement: "auto", driverKind: "claudeAgent", model: "claude-opus-4-7" },
+      });
+      expect(refused.isError).toBe(true);
+      expect(JSON.stringify(refused.content)).toMatch(reason);
+      expect(yield* Ref.get(thread.launched)).toBeNull();
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
@@ -3153,35 +3309,25 @@ it.effect(
       const quota = "2027-01-01T00:00:00.000Z";
 
       // An explicit model is honored on any instance, quota permitting.
+      expect(placementModelForProvider(provider(other, [{ id: "asked" }]), wanted("asked"))).toBe(
+        "asked",
+      );
       expect(
-        RemoteDelegation.placementModelForProvider(
-          provider(other, [{ id: "asked" }]),
-          wanted("asked"),
-        ),
-      ).toBe("asked");
-      expect(
-        RemoteDelegation.placementModelForProvider(
+        placementModelForProvider(
           provider(other, [{ id: "asked", outOfQuotaUntil: quota }]),
           wanted("asked"),
         ),
       ).toBeUndefined();
-      expect(
-        RemoteDelegation.placementModelForProvider(provider(other, [], 3), wanted("asked")),
-      ).toBe("asked");
-      expect(
-        RemoteDelegation.placementModelForProvider(provider(other, [], 0), wanted("asked")),
-      ).toBeUndefined();
+      expect(placementModelForProvider(provider(other, [], 3), wanted("asked"))).toBeUndefined();
+      expect(placementModelForProvider(provider(other, [], 0), wanted("asked"))).toBeUndefined();
 
       // Without an explicit model, the parent's model applies on its own
       // instance only — and is not silently swapped for a default there.
       expect(
-        RemoteDelegation.placementModelForProvider(
-          provider(parent, [{ id: "parent-model" }]),
-          wanted(undefined),
-        ),
+        placementModelForProvider(provider(parent, [{ id: "parent-model" }]), wanted(undefined)),
       ).toBe("parent-model");
       expect(
-        RemoteDelegation.placementModelForProvider(
+        placementModelForProvider(
           provider(parent, [
             { id: "parent-model", outOfQuotaUntil: quota },
             { id: "shiny-default" },
@@ -3194,26 +3340,24 @@ it.effect(
       // advertised default wins: a usable favorite, else its first usable
       // listed model — never a quota-blocked one, never an invented one.
       expect(
-        RemoteDelegation.placementModelForProvider(
+        placementModelForProvider(
           provider(other, [{ id: "first" }, { id: "fav", favorite: true }]),
           wanted(undefined),
         ),
       ).toBe("fav");
       expect(
-        RemoteDelegation.placementModelForProvider(
+        placementModelForProvider(
           provider(other, [{ id: "fav", favorite: true, outOfQuotaUntil: quota }, { id: "first" }]),
           wanted(undefined),
         ),
       ).toBe("first");
       expect(
-        RemoteDelegation.placementModelForProvider(
+        placementModelForProvider(
           provider(other, [{ id: "blocked", outOfQuotaUntil: quota }]),
           wanted(undefined),
         ),
       ).toBeUndefined();
-      expect(
-        RemoteDelegation.placementModelForProvider(provider(other, [], 5), wanted(undefined)),
-      ).toBeUndefined();
+      expect(placementModelForProvider(provider(other, [], 5), wanted(undefined))).toBeUndefined();
     }),
 );
 

@@ -11148,6 +11148,7 @@
   "f78afb774a96163b": "Resource checks are still running. You can choose a machine in the composer.",
   "07d96b279f79c972": "Choose a machine to continue",
   "bab76e798ed2c746": "No machine can read every attached thread. Choose a machine in the composer or remove the threads.",
+  "1dab9390fccaf0b1": "No machine in Auto balance is ready for your model selection. Check sign-ins and quota, choose a different model, or pick a machine.",
   "9c1ce0ddc95aba57": "No eligible machine has available resources. Choose a machine in the composer to override.",
   "82421569f3db4125": "Approval declined. Your message changed, so it wasn't sent.",
   "7ffdc90d566b326e": "Your message changed, so it wasn't sent.",

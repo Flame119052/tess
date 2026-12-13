@@ -36,6 +36,7 @@ import * as ServerConfig from "./config.ts";
 import * as SqlitePersistence from "./persistence/Sqlite.ts";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import { redactConfiguredUrl } from "@t3tools/shared/httpObservability";
+import { followHostProviders } from "./provider/providerFollow.ts";
 import * as ServerSettingsModule from "./serverSettings.ts";
 import { SECRET_REDACTED } from "./settingsSecrets.ts";
 import * as ManagedPolicy from "./policy/ManagedPolicy.ts";
@@ -812,6 +813,116 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
       );
       assert.deepEqual(persisted.providerInstances, settings.providerInstances);
     }).pipe(Effect.provide(layerServerSettings())),
+  );
+
+  it.effect(
+    "portable restore preserves this machine's launch settings and sign-in on restart",
+    () =>
+      Effect.gen(function* () {
+        const service = yield* ServerSettingsModule.ServerSettingsService;
+        const replay = ProviderInstanceId.make("devReplay");
+        const custom = ProviderInstanceId.make("antigravity_work");
+        const saved = yield* service.updateSettings({
+          providerInstances: {
+            [replay]: {
+              driver: ProviderDriverKind.make("acpRegistry"),
+              displayName: "Replay (dev)",
+              config: { source: "local", commandPath: "/opt/replay", commandArgs: ["serve"] },
+            },
+            [custom]: {
+              driver: ProviderDriverKind.make("antigravity"),
+              config: { apiKey: "fixture-login", binaryPath: "/opt/agent" },
+              environment: [{ name: "API_TOKEN", value: "fixture-session", sensitive: true }],
+              syncToLinkedMachines: false,
+            },
+          },
+        });
+        const snapshot = followHostProviders(saved.providerInstances).instances;
+        assert.isUndefined(snapshot[replay]?.config);
+        assert.isUndefined(snapshot[custom]?.config);
+        const restored = yield* service.updateSettings(
+          { providerInstances: snapshot },
+          { restoreReplayReceipts: {} },
+        );
+        assert.deepEqual(restored.providerInstances[replay], saved.providerInstances[replay]);
+        assert.deepEqual(restored.providerInstances[custom], saved.providerInstances[custom]);
+        const reloaded = yield* Effect.flatMap(
+          ServerSettingsModule.ServerSettingsService,
+          (s) => s.getSettings,
+        ).pipe(
+          Effect.provide(
+            Layer.fresh(ServerSettingsModule.layer).pipe(
+              Layer.provide(Layer.merge(ServerSecretStore.layer, ManagedPolicy.layerTest())),
+            ),
+          ),
+        );
+        assert.deepEqual(reloaded.providerInstances, saved.providerInstances);
+      }).pipe(Effect.provide(layerServerSettingsWithSecrets())),
+  );
+
+  it.effect("restores all portable accounts on a new machine without copying launch commands", () =>
+    Effect.gen(function* () {
+      const service = yield* ServerSettingsModule.ServerSettingsService;
+      assert.deepEqual((yield* service.getSettings).providerInstances, {});
+      const one = ProviderInstanceId.make("first");
+      const two = ProviderInstanceId.make("second");
+      const snapshot = followHostProviders({
+        [one]: {
+          driver: ProviderDriverKind.make("codex"),
+          enabled: true,
+          config: { commandPath: "/other/bin/codex" },
+        },
+        [two]: { driver: ProviderDriverKind.make("claude"), enabled: true, displayName: "Work" },
+      }).instances;
+      const restored = yield* service.updateSettings(
+        { providerInstances: snapshot },
+        { restoreReplayReceipts: {} },
+      );
+      assert.deepEqual(Object.keys(restored.providerInstances).sort(), [one, two]);
+      assert.deepEqual(restored.providerInstances, snapshot);
+      assert.isUndefined(restored.providerInstances[one]?.config);
+    }).pipe(Effect.provide(layerServerSettings())),
+  );
+
+  it.effect(
+    "portable restore adds only missing providers without reverting local edits or removals",
+    () =>
+      Effect.gen(function* () {
+        const service = yield* ServerSettingsModule.ServerSettingsService;
+        const local = ProviderInstanceId.make("local");
+        const edited = ProviderInstanceId.make("work");
+        const removed = ProviderInstanceId.make("removed");
+        const fresh = ProviderInstanceId.make("new");
+        const host = { driver: ProviderDriverKind.make("codex"), enabled: true };
+        const here = {
+          driver: ProviderDriverKind.make("claude"),
+          enabled: false,
+          displayName: "Local",
+        };
+        yield* service.updateSettings({
+          providerInstances: { [local]: host, [edited]: here, [removed]: host },
+        });
+        yield* service.updateProviderInstance({ operation: "remove", instanceId: removed });
+        const restored = yield* service.updateSettings(
+          {
+            providerInstances: { [edited]: host, [removed]: host, [fresh]: host },
+          },
+          { restoreReplayReceipts: {} },
+        );
+        assert.deepEqual(restored.providerInstances, {
+          [local]: host,
+          [edited]: here,
+          [fresh]: host,
+        });
+        assert.include(restored.removedProviderInstanceIds, removed);
+        const empty = yield* service.updateSettings(
+          { providerInstances: {} },
+          { restoreReplayReceipts: {} },
+        );
+        assert.deepEqual(empty.providerInstances, restored.providerInstances);
+        const direct = yield* service.updateSettings({ providerInstances: {} });
+        assert.deepEqual(direct.providerInstances, {});
+      }).pipe(Effect.provide(layerServerSettings())),
   );
 
   it.effect("persists removal before a queued provider sync and permits explicit recreation", () =>

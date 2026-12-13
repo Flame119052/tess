@@ -3,6 +3,8 @@ import type {
   LoadGuardLevel,
   LoadGuardSettings,
   OrchestratorMcpCapabilitiesResult,
+  ProviderInstanceId,
+  ProviderDriverKind,
 } from "@t3tools/contracts";
 
 /** A machine that could run a helper, as its own `orchestrator_capabilities` describes it. */
@@ -21,6 +23,7 @@ export interface PlacementMachine {
 
 /** One provider and model the helper may run on; a request lists them best first. */
 export interface PlacementChoice {
+  readonly providerInstanceId?: string;
   readonly driverKind: string;
   readonly model: string;
 }
@@ -76,44 +79,145 @@ export function machineWeight(
   return preferences.weights[environmentId ?? preferences.localEnvironmentId] ?? 50;
 }
 
+// The capabilities endpoint limits searches to 200 characters. Longer ids must
+// still be confirmed in the advertised list.
+export const placementModelQuery = (model?: string) =>
+  model?.trim() && model.length <= 200 ? { search: model } : {};
+
 const LOAD_RANK: Record<LoadGuardLevel, number> = { calm: 0, elevated: 1, severe: 2 };
 
 const hasRoom = (machine: PlacementMachine) =>
   (machine.maxHelpers === null || machine.runningHelpers < machine.maxHelpers) &&
   machine.load !== "severe";
 
-/** Why this machine cannot run the choice at all, or undefined with the instance that can. */
-function providerFor(
-  machine: PlacementMachine,
-  choice: PlacementChoice,
-): { readonly instanceId: string } | { readonly problem: string } {
-  const matching = machine.providers.filter(
-    (provider) => provider.driverKind === choice.driverKind,
+export type RequestedProvider = {
+  readonly driverKind: ProviderDriverKind | undefined;
+  readonly providerInstanceId: ProviderInstanceId | undefined;
+  readonly model: string | undefined;
+  readonly inheritedInstanceId: ProviderInstanceId;
+  readonly inheritedModel: string;
+};
+
+const inheritedFirst = <T extends { readonly providerInstanceId: ProviderInstanceId }>(
+  providers: ReadonlyArray<T>,
+  inheritedInstanceId: ProviderInstanceId,
+): ReadonlyArray<T> => {
+  const inherited = providers.find(
+    (provider) => provider.providerInstanceId === inheritedInstanceId,
   );
-  if (matching.length === 0) return { problem: `no ${choice.driverKind} provider` };
+  return inherited === undefined
+    ? providers
+    : [inherited, ...providers.filter((provider) => provider !== inherited)];
+};
+
+/** An inherited model must be confirmed on its own account. Other accounts use their own defaults. */
+export const placementModelForProvider = (
+  provider: {
+    readonly providerInstanceId: ProviderInstanceId;
+    readonly models: ReadonlyArray<{
+      readonly id: string;
+      readonly outOfQuotaUntil?: string | null | undefined;
+      readonly favorite?: boolean | undefined;
+    }>;
+    readonly omittedModels?: number | undefined;
+  },
+  wanted: {
+    readonly model: string | undefined;
+    readonly inheritedInstanceId: ProviderInstanceId;
+    readonly inheritedModel: string;
+  },
+): string | undefined => {
+  const usableNamed = (name: string) =>
+    provider.models.some(
+      (candidate) => candidate.id === name && candidate.outOfQuotaUntil === undefined,
+    );
+  if (wanted.model !== undefined) return usableNamed(wanted.model) ? wanted.model : undefined;
+  if (provider.providerInstanceId === wanted.inheritedInstanceId) {
+    return usableNamed(wanted.inheritedModel) ? wanted.inheritedModel : undefined;
+  }
+  const usable = provider.models.filter((model) => model.outOfQuotaUntil === undefined);
+  return usable.find((model) => model.favorite)?.id ?? usable[0]?.id;
+};
+
+type ListedProvider = PlacementMachine["providers"][number];
+
+function unavailableReason(provider: ListedProvider): string {
+  const conditions = new Set(provider.constraints);
+  if (conditions.has("Provider instance is disabled.")) return "is disabled";
+  if (conditions.has("Provider executable is not installed.")) return "is not installed";
+  if (conditions.has("Provider is not authenticated.")) return "needs sign-in";
+  if (
+    provider.models.length === 0 &&
+    provider.constraints.some((message) => message.startsWith("No available models."))
+  )
+    return "has no available models";
+  return "cannot run helpers";
+}
+
+export function selectPlacementProvider(
+  providers: PlacementMachine["providers"],
+  choice: PlacementChoice | RequestedProvider,
+):
+  | { readonly instanceId: ProviderInstanceId; readonly choice: PlacementChoice }
+  | { readonly problem: string; readonly hasRunnableAccount: boolean } {
+  const matching = providers.filter(
+    (provider) =>
+      (choice.driverKind === undefined || provider.driverKind === choice.driverKind) &&
+      (choice.providerInstanceId === undefined ||
+        choice.providerInstanceId === provider.providerInstanceId),
+  );
+  if (matching.length === 0)
+    return {
+      problem: choice.providerInstanceId
+        ? `no account ${choice.providerInstanceId}`
+        : `no ${choice.driverKind} provider`,
+      hasRunnableAccount: false,
+    };
   const problems: Array<string> = [];
-  for (const provider of matching) {
+  const ordered =
+    "inheritedInstanceId" in choice
+      ? inheritedFirst(matching, choice.inheritedInstanceId)
+      : matching;
+  let hasRunnableAccount = false;
+  for (const provider of ordered) {
     const name = provider.displayName ?? provider.providerInstanceId;
     if (!provider.canRunChildTask) {
-      problems.push(provider.constraints.join(" ") || `${name} cannot run helpers`);
+      problems.push(`${name} ${unavailableReason(provider)}`);
       continue;
     }
-    const model = provider.models.find((candidate) => candidate.id === choice.model);
-    if (model === undefined && (provider.omittedModels ?? 0) === 0) {
-      problems.push(`${name} has no model ${choice.model}`);
-      continue;
-    }
-    if (model?.outOfQuotaUntil !== undefined) {
+    hasRunnableAccount = true;
+    const model =
+      "inheritedInstanceId" in choice
+        ? (choice.model ??
+          (provider.providerInstanceId === choice.inheritedInstanceId
+            ? choice.inheritedModel
+            : placementModelForProvider(provider, choice)))
+        : choice.model;
+    const advertised = provider.models.find((candidate) => candidate.id === model);
+    if (advertised === undefined) {
       problems.push(
-        model.outOfQuotaUntil === null
-          ? `${name} is out of quota for ${choice.model}`
-          : `${name} is out of quota for ${choice.model} until ${model.outOfQuotaUntil}`,
+        model !== undefined
+          ? `${name} has no model ${model}`
+          : provider.models.length === 0
+            ? `${name} has no available models`
+            : `${name} has no models with quota left`,
       );
       continue;
     }
-    return { instanceId: provider.providerInstanceId };
+    if (advertised.outOfQuotaUntil !== undefined) {
+      problems.push(
+        advertised.outOfQuotaUntil === null
+          ? `${name} is out of quota for ${advertised.id}`
+          : `${name} is out of quota for ${advertised.id} until ${advertised.outOfQuotaUntil}`,
+      );
+      continue;
+    }
+    return {
+      instanceId: provider.providerInstanceId,
+      choice: { driverKind: provider.driverKind, model: advertised.id },
+    };
   }
-  return { problem: problems.join("; ") };
+  return { problem: [...new Set(problems)].join("; "), hasRunnableAccount };
 }
 
 /**
@@ -123,7 +227,7 @@ function providerFor(
 export function placeHelper(input: {
   readonly preferences?: PlacementPreferences;
   readonly named: EnvironmentId | null | undefined;
-  readonly choices: ReadonlyArray<PlacementChoice>;
+  readonly choices: ReadonlyArray<PlacementChoice | RequestedProvider>;
   readonly machines: ReadonlyArray<PlacementMachine>;
 }): Placement {
   const isNamed = (machine: PlacementMachine) =>
@@ -154,13 +258,13 @@ export function placeHelper(input: {
     for (const choice of input.choices) {
       for (const machine of ordered) {
         if (!queued && !hasRoom(machine)) continue;
-        const provider = providerFor(machine, choice);
+        const provider = selectPlacementProvider(machine.providers, choice);
         if ("instanceId" in provider) {
           return {
             type: "start",
             machine,
             providerInstanceId: provider.instanceId,
-            choice,
+            choice: provider.choice,
             queued: !hasRoom(machine),
           };
         }
@@ -175,7 +279,7 @@ export function placeHelper(input: {
         return `${machine.label}: takes helpers only when a task names it`;
       }
       const problems = input.choices.map((choice) => {
-        const provider = providerFor(machine, choice);
+        const provider = selectPlacementProvider(machine.providers, choice);
         return "problem" in provider ? provider.problem : "";
       });
       return `${machine.label}: ${[...new Set(problems)].join("; ")}`;
