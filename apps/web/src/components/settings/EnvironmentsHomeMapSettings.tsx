@@ -646,7 +646,7 @@ export function HomeEnvironmentsDialog({
             </ul>
           )}
           {section === "homes" && draftHomes.length > 0 ? (
-            <div className="mt-2 flex justify-between gap-2">
+            <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
               <Button
                 variant="ghost-muted"
                 size="xs"
