@@ -793,11 +793,12 @@ const make = Effect.gen(function* () {
           );
         }
         // Discovery can run at the volume's current numeric spelling. Restore the project's
-        // stored spelling before the plan is persisted through creation.
-        const storedPath = restoreStoredPathSpelling(
-          resolution.status === "relocated" ? resolution.storedPath : resolution.path,
-          projectRootResolution,
-        );
+        // stored spelling before the plan is persisted through creation; folders someone added
+        // keep the spelling already recorded or chosen for them.
+        const storedPath =
+          folder.discovered === true
+            ? restoreStoredPathSpelling(resolution.path, projectRootResolution)
+            : inputPath;
         return Effect.all([isRepository(resolution.path), isSubmodule(resolution.path)]).pipe(
           Effect.map(([git, submodule]) => ({
             name: folder.name,
@@ -1156,7 +1157,7 @@ const make = Effect.gen(function* () {
     /** Repositories whose `deleteBranch` is not this folder's to delete. */
     keepBranchIn: ReadonlySet<string> = new Set(),
     /** False when the folder's layout command never started: nothing to tear down. */
-    laidOut = !neverLaidOut.has(storedTaskFolder.root),
+    laidOut = !neverLaidOut.has(volumeAwareProjectPathKeySync(storedTaskFolder.root)),
   ) {
     const taskFolder = yield* requireOperationalTaskFolder(storedTaskFolder);
     const removed: string[] = [];
@@ -1307,7 +1308,7 @@ const make = Effect.gen(function* () {
         kept.push({ path: taskFolder.root, reason: "has files that exist only in this folder" });
       } else if (input.forget) {
         yield* store.remove(storedTaskFolder.root);
-        neverLaidOut.delete(storedTaskFolder.root);
+        neverLaidOut.delete(volumeAwareProjectPathKeySync(storedTaskFolder.root));
       }
     }
     return { removed, kept } satisfies TaskFolderRemoval;
@@ -1699,7 +1700,7 @@ const make = Effect.gen(function* () {
           // Recorded first: a checkout the rollback cannot remove must still be known afterwards.
           Effect.sync(() => {
             // So is whether the layout command started, for whoever removes what stays recorded.
-            if (!layoutStarted) neverLaidOut.add(root);
+            if (!layoutStarted) neverLaidOut.add(volumeAwareProjectPathKeySync(root));
           }).pipe(
             Effect.andThen(store.put(storedCurrent())),
             Effect.ignoreCause({ log: true }),
@@ -1779,6 +1780,7 @@ const make = Effect.gen(function* () {
     const exact = yield* projects
       .findActiveByWorkspaceRoot(input.cwd)
       .pipe(Effect.mapError(fail("plan", "Could not read the project")));
+    if (Option.isNone(exact) && !cwdKey.startsWith("volume:")) return null;
     const project = yield* Option.isSome(exact)
       ? Effect.succeed(exact)
       : projects.list().pipe(
@@ -1843,6 +1845,7 @@ const make = Effect.gen(function* () {
           return yield* refuse(volumeRelocationBlockMessage(repositoryResolution));
         }
         const repositoryPath = repositoryResolution.path;
+        const storedProjectRoot = path.resolve(project.workspaceRoot);
         const projectWorkspaceRoot = yield* requireOperationalPath(
           project.workspaceRoot,
           "add-repository",
@@ -1950,12 +1953,27 @@ const make = Effect.gen(function* () {
             ? worktreePath
             : path.join(storedTaskFolder.root, relative);
         })();
+        const storedRepositoryPath = (() => {
+          const recorded = project.trackedFolders.find(
+            (candidate) =>
+              volumeAwareProjectPathKeySync(path.resolve(candidate.path)) ===
+              volumeAwareProjectPathKeySync(repositoryPath),
+          );
+          if (recorded !== undefined) return path.resolve(recorded.path);
+          if (isWithinRoot(path, repositoryPath, projectWorkspaceRoot)) {
+            return path.join(
+              storedProjectRoot,
+              path.relative(projectWorkspaceRoot, repositoryPath),
+            );
+          }
+          return path.resolve(input.repositoryPath);
+        })();
         const storedUpdated: TaskFolder = {
           ...storedTaskFolder,
           repositories: [
             ...storedTaskFolder.repositories,
             {
-              repositoryPath: path.resolve(folder.path),
+              repositoryPath: storedRepositoryPath,
               worktreePath: storedWorktreePath,
               name: folder.name,
             },

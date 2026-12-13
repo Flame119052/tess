@@ -3,7 +3,6 @@ import {
   type OrchestrationV2ThreadShell,
   type ProjectId,
 } from "@t3tools/contracts";
-import { workspaceRelativeFilePath } from "@t3tools/shared/path";
 import * as Effect from "effect/Effect";
 
 import * as GitWorkflowService from "./GitWorkflowService.ts";
@@ -11,18 +10,23 @@ import * as ThreadManagementService from "../orchestration-v2/ThreadManagementSe
 import * as ProjectService from "../project/ProjectService.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
 import { projectFolders } from "../workspace/WorkspaceFolders.ts";
+import {
+  isSameOrInsideVolumeAwarePathSync,
+  resolveStoredPathSync,
+  volumeAwareProjectPathKeySync,
+  volumeRelocationBlockMessage,
+} from "../workspace/volumeRelocation.ts";
 
 type CheckoutThread = Pick<
   OrchestrationV2ThreadShell,
   "id" | "title" | "projectId" | "worktreePath" | "activityRunStatus"
 >;
 
-const samePath = (left: string, right: string) => workspaceRelativeFilePath(left, right) === ".";
+const samePath = (left: string, right: string) =>
+  volumeAwareProjectPathKeySync(left) === volumeAwareProjectPathKeySync(right);
 
-const isStrictlyInside = (candidate: string, parent: string) => {
-  const relative = workspaceRelativeFilePath(candidate, parent);
-  return relative !== null && relative !== ".";
-};
+const isStrictlyInside = (candidate: string, parent: string) =>
+  !samePath(candidate, parent) && isSameOrInsideVolumeAwarePathSync(parent, candidate);
 
 /** Threads with an active run whose working directory is one of `checkoutPaths`. */
 export function busyThreadsInCheckout<T extends CheckoutThread>(input: {
@@ -57,9 +61,21 @@ export const assertCheckoutIdle = Effect.fn("sharedCheckoutGuard.assertCheckoutI
   const projectService = yield* ProjectService.ProjectService;
   const threadManagement = yield* ThreadManagementService.ThreadManagementService;
   const taskFolders = yield* TaskFolders.TaskFolders;
+  const cwdResolution = resolveStoredPathSync(cwd);
+  if (cwdResolution.status === "blocked") {
+    return yield* new GitCommandError({
+      operation,
+      command: "git checkout",
+      cwd,
+      detail: volumeRelocationBlockMessage(cwdResolution),
+    });
+  }
+  const operationalCwd = cwdResolution.path;
   // `git checkout` from a subdirectory moves the whole checkout; records may hold either spelling.
-  const root = yield* gitWorkflow.repositoryRoot(cwd).pipe(Effect.orElseSucceed(() => null));
-  const checkoutPaths = [...new Set([cwd, ...(root === null ? [] : [root])])];
+  const root = yield* gitWorkflow
+    .repositoryRoot(operationalCwd)
+    .pipe(Effect.orElseSucceed(() => null));
+  const checkoutPaths = [...new Set([cwd, operationalCwd, ...(root === null ? [] : [root])])];
   // A thread in a task folder records its project folder, which sits beside or above each checkout.
   const taskProjectPaths = yield* Effect.forEach(
     checkoutPaths,
@@ -112,6 +128,17 @@ export const assertCheckoutIdle = Effect.fn("sharedCheckoutGuard.assertCheckoutI
     (snapshot) => snapshot.pipe(Effect.orElseSucceed(() => ({ threads: [], archivedThreads: [] }))),
     { concurrency: "unbounded" },
   );
+  // Exact path lookups cannot see a durable record written before macOS renamed the mount.
+  if (
+    threadPaths.some((checkoutPath) =>
+      volumeAwareProjectPathKeySync(checkoutPath).startsWith("volume:"),
+    )
+  ) {
+    const all = yield* threadManagement
+      .getShellSnapshot()
+      .pipe(Effect.orElseSucceed(() => ({ threads: [], archivedThreads: [] })));
+    snapshots.push(all);
+  }
   const busy = busyThreadsInCheckout({
     checkoutPaths: threadPaths,
     projectIds,

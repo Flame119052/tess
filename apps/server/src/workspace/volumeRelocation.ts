@@ -247,7 +247,13 @@ export function resolveVolumeRelocatedPath(
   const target = sameMount ? storedPath : `${mountPoint}${split.rest}`;
   const blocked = targetBlockReason(target, mountPoint, input.probe, input.kind ?? "directory");
   if (blocked !== null) return { status: "blocked", path: storedPath, reason: blocked };
-  if (input.probe.mountDevice(mountPoint) !== info.device) {
+  let mountDevice: number;
+  try {
+    mountDevice = input.probe.mountDevice(mountPoint);
+  } catch {
+    return { status: "blocked", path: storedPath, reason: "resolution-error" };
+  }
+  if (mountDevice !== info.device) {
     return { status: "blocked", path: storedPath, reason: "wrong-volume" };
   }
   return sameMount
@@ -336,10 +342,6 @@ function loadVolumeRelocationConfigSync(
 const VOLUME_INFO_CACHE_TTL_MS = 60_000;
 const VOLUME_RETRY_MS = 5_000;
 const VOLUME_INFO_CACHE_MAX = 32;
-const volumeInfoCache = new Map<
-  string,
-  { readonly at: number; readonly info: VolumeInfo | null }
->();
 
 const decodeXmlEntities = (value: string) =>
   value.replace(/&(#x[0-9a-fA-F]+|#\d+|amp|lt|gt|quot|apos);/g, (entity, body: string) => {
@@ -359,60 +361,94 @@ const plistString = (plist: string, key: string) => {
   return match?.[1] === undefined ? null : decodeXmlEntities(match[1]);
 };
 
-const cacheVolumeInfo = (volumeUuid: string, info: VolumeInfo | null) => {
-  volumeInfoCache.delete(volumeUuid);
-  volumeInfoCache.set(volumeUuid, { at: performance.now(), info });
-  if (volumeInfoCache.size > VOLUME_INFO_CACHE_MAX) {
-    const oldest = volumeInfoCache.keys().next().value;
-    if (oldest !== undefined) volumeInfoCache.delete(oldest);
-  }
-};
-
-function diskutilVolumeInfo(volumeUuid: string): VolumeInfo | null {
-  const key = volumeUuid.toLowerCase();
-  const cached = volumeInfoCache.get(key);
-  if (cached !== undefined) {
-    const age = performance.now() - cached.at;
-    const point = cached.info?.mountPoint;
-    if (point == null) {
-      if (age < VOLUME_RETRY_MS) return cached.info;
-    } else if (age < VOLUME_INFO_CACHE_TTL_MS) {
-      // A changed device or a new mount name invalidates the cached mapping immediately.
-      const mount = NodeFS.lstatSync(point, { throwIfNoEntry: false });
-      if (mount?.isDirectory() && mount.dev === cached.info?.device) return cached.info;
-    }
-  }
-  let info: VolumeInfo | null = null;
-  try {
-    const output = NodeChildProcess.execFileSync(
-      "/usr/sbin/diskutil",
-      ["info", "-plist", volumeUuid],
-      {
-        timeout: 2_000,
-        encoding: "utf8",
-        stdio: ["ignore", "pipe", "ignore"],
-      },
-    );
-    const reportedUuid = plistString(output, "VolumeUUID");
-    const deviceId = plistString(output, "DeviceIdentifier");
-    if (
-      reportedUuid?.toLowerCase() === key &&
-      deviceId !== null &&
-      /^disk[0-9]+(?:s[0-9]+)*$/.test(deviceId)
-    ) {
-      const mountPoint = plistString(output, "MountPoint");
-      info = {
-        mountPoint: mountPoint === null || mountPoint.length === 0 ? null : mountPoint,
-        device: NodeFS.statSync(`/dev/${deviceId}`).rdev,
-        volumeUuid: reportedUuid,
-      };
-    }
-  } catch {
-    info = null;
-  }
-  cacheVolumeInfo(key, info);
-  return info;
+interface DiskutilVolumeInfoDependencies {
+  readonly readPlist: (volumeUuid: string) => string;
+  readonly deviceNumber: (devicePath: string) => number;
+  readonly mountStats: (
+    mountPoint: string,
+  ) => { readonly device: number; readonly directory: boolean } | null;
+  readonly now?: () => number;
 }
+
+/** Split for focused tests: production wires diskutil and the host filesystem once. */
+export function makeDiskutilVolumeInfoLookup(
+  dependencies: DiskutilVolumeInfoDependencies,
+): (volumeUuid: string) => VolumeInfo | null {
+  const volumeInfoCache = new Map<
+    string,
+    { readonly at: number; readonly info: VolumeInfo | null }
+  >();
+  const now = dependencies.now ?? (() => performance.now());
+  const cacheVolumeInfo = (volumeUuid: string, info: VolumeInfo | null) => {
+    volumeInfoCache.delete(volumeUuid);
+    volumeInfoCache.set(volumeUuid, { at: now(), info });
+    if (volumeInfoCache.size > VOLUME_INFO_CACHE_MAX) {
+      const oldest = volumeInfoCache.keys().next().value;
+      if (oldest !== undefined) volumeInfoCache.delete(oldest);
+    }
+  };
+
+  return (volumeUuid) => {
+    const key = volumeUuid.toLowerCase();
+    const cached = volumeInfoCache.get(key);
+    if (cached !== undefined) {
+      const age = now() - cached.at;
+      const point = cached.info?.mountPoint;
+      if (point == null) {
+        if (age < VOLUME_RETRY_MS) return cached.info;
+      } else if (age < VOLUME_INFO_CACHE_TTL_MS) {
+        // A changed device or a new mount name invalidates the cached mapping immediately.
+        let mount: ReturnType<DiskutilVolumeInfoDependencies["mountStats"]> = null;
+        try {
+          mount = dependencies.mountStats(point);
+        } catch {
+          mount = null;
+        }
+        if (mount?.directory && mount.device === cached.info?.device) return cached.info;
+      }
+    }
+    let info: VolumeInfo | null = null;
+    try {
+      const output = dependencies.readPlist(volumeUuid);
+      const reportedUuid = plistString(output, "VolumeUUID");
+      const deviceId = plistString(output, "DeviceIdentifier");
+      if (
+        reportedUuid?.toLowerCase() === key &&
+        deviceId !== null &&
+        /^disk[0-9]+(?:s[0-9]+)*$/.test(deviceId)
+      ) {
+        const mountPoint = plistString(output, "MountPoint");
+        info = {
+          mountPoint: mountPoint === null || mountPoint.length === 0 ? null : mountPoint,
+          device: dependencies.deviceNumber(`/dev/${deviceId}`),
+          volumeUuid: reportedUuid,
+        };
+      }
+    } catch {
+      info = null;
+    }
+    cacheVolumeInfo(key, info);
+    return info;
+  };
+}
+
+const diskutilVolumeInfo = makeDiskutilVolumeInfoLookup({
+  readPlist: (volumeUuid) =>
+    NodeChildProcess.execFileSync("/usr/sbin/diskutil", ["info", "-plist", volumeUuid], {
+      timeout: 2_000,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    }),
+  deviceNumber: (devicePath) => NodeFS.statSync(devicePath).rdev,
+  mountStats: (mountPoint) => {
+    try {
+      const stats = NodeFS.lstatSync(mountPoint, { throwIfNoEntry: false });
+      return stats === undefined ? null : { device: stats.dev, directory: stats.isDirectory() };
+    } catch {
+      return null;
+    }
+  },
+});
 
 const realLocationSync = (target: string): string => {
   try {

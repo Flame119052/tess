@@ -1402,15 +1402,24 @@ const make = Effect.gen(function* () {
           path,
           yield* HostProcess.HomeDirectory,
         )) {
-      const root = yield* fs.exists(directory).pipe(
-        Effect.flatMap((exists) => (exists ? fs.realPath(directory) : Effect.succeed(null))),
+      const directoryResolution = resolveStoredPathSync(path.resolve(directory));
+      if (directoryResolution.status === "blocked") continue;
+      const operationalDirectory = directoryResolution.path;
+      const root = yield* fs.exists(operationalDirectory).pipe(
+        Effect.flatMap((exists) =>
+          exists ? fs.realPath(operationalDirectory) : Effect.succeed(null),
+        ),
         Effect.orElseSucceed(() => null),
       );
       if (root !== null && !isFilesystemRoot(root, path)) roots.push(root);
     }
-    const scratchRoot = yield* fs
-      .realPath(scratchFolderRoot(config.baseDir, path))
-      .pipe(Effect.orElseSucceed(() => null));
+    const scratchRootResolution = resolveStoredPathSync(
+      path.resolve(scratchFolderRoot(config.baseDir, path)),
+    );
+    const scratchRoot =
+      scratchRootResolution.status === "blocked"
+        ? null
+        : yield* fs.realPath(scratchRootResolution.path).pipe(Effect.orElseSucceed(() => null));
     // Nothing can bring a scratch folder's files back, so these hold whatever the retention says.
     const scratchKeepReason = Effect.fn("StorageCleanup.scratchKeepReason")(function* (
       folder: string,
@@ -2707,8 +2716,8 @@ const make = Effect.gen(function* () {
         else if (!deletedWorktreeWaits && deletions === sweptDeletions) {
           const cwd = pathKey(event.payload.cwd);
           if (
-            !keptDeletedWorktrees.some(
-              (worktreePath) => pathKey(worktreePath) === cwd || inside(worktreePath, cwd),
+            !keptDeletedWorktrees.some((worktreePath) =>
+              isSameOrInsideVolumeAwarePathSync(worktreePath, cwd),
             )
           )
             return Effect.void;

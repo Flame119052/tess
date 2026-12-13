@@ -265,6 +265,18 @@ export const layer: Layer.Layer<
         });
       }
 
+      const scopeResolution = resolveStoredPathSync(path.resolve(scope.cwd));
+      if (scopeResolution.status === "blocked") {
+        return yield* new CheckpointRollbackExecutionError({
+          reason: "unexpected-failure",
+          threadId: input.threadId,
+          providerThreadId: input.providerThreadId,
+          checkpointId: input.checkpointId,
+          cause: volumeRelocationBlockMessage(scopeResolution),
+        });
+      }
+      const operationalScope = { ...scope, cwd: scopeResolution.path };
+
       const intermediateBaseline = isIntermediateCheckpointBaseline(checkpoint);
       const rewindHandoff = context.rewindHandoff;
       if (intermediateBaseline && (restoreFiles || rewindHandoff?.delivery?.status !== "inline")) {
@@ -312,12 +324,17 @@ export const layer: Layer.Layer<
         };
       }
 
-      const isolated = isCheckpointRestoreIsolated(operationalThread, scope, taskFolder, {
-        fileSystem,
-        projections,
-        projects,
-        path,
-      });
+      const isolated = isCheckpointRestoreIsolated(
+        operationalThread,
+        operationalScope,
+        taskFolder,
+        {
+          fileSystem,
+          projections,
+          projects,
+          path,
+        },
+      );
       const sharedWorkspace = () =>
         new CheckpointRollbackExecutionError({
           reason: "shared-workspace",
@@ -415,7 +432,7 @@ export const layer: Layer.Layer<
       const readable =
         restoreFiles && taskFolder !== null
           ? yield* checkpoints.repositoryScopesIfReadable({
-              rootScope: scope,
+              rootScope: operationalScope,
               projectId: context.thread.projectId,
               worktreePath,
             })
@@ -460,7 +477,7 @@ export const layer: Layer.Layer<
         });
       }
       const restoreTargets = [
-        ...(checkpoint.status === "ready" ? [{ scope, checkpoint }] : []),
+        ...(checkpoint.status === "ready" ? [{ scope: operationalScope, checkpoint }] : []),
         ...repositoryTargets,
       ];
       if (restoreFiles && restoreTargets.length === 0) return yield* invalidTarget();
@@ -525,7 +542,10 @@ export const layer: Layer.Layer<
               providerThreadTurns,
             });
       if (restoreFiles) {
-        yield* checkpoints.restore({ targets: restoreTargets, scopes: [scope, ...repositories] });
+        yield* checkpoints.restore({
+          targets: restoreTargets,
+          scopes: [operationalScope, ...repositories],
+        });
       }
       // Lock against full-row thread writes that could restore the old native session after rollback.
       yield* threadCommands.withLock(
@@ -669,17 +689,19 @@ export const layer: Layer.Layer<
       // is taken after them.
       const staleScopeCheckpoints = staleCheckpoints.filter((stale) => stale.scopeId === scope.id);
       if (staleScopeCheckpoints.length > 0) {
-        yield* checkpoints.deleteStaleRefs({ scope, checkpoints: staleScopeCheckpoints }).pipe(
-          Effect.catch((cause) =>
-            Effect.logWarning("Edit from here kept stale checkpoint refs", {
-              threadId: input.threadId,
-              cause,
-            }),
-          ),
-        );
+        yield* checkpoints
+          .deleteStaleRefs({ scope: operationalScope, checkpoints: staleScopeCheckpoints })
+          .pipe(
+            Effect.catch((cause) =>
+              Effect.logWarning("Edit from here kept stale checkpoint refs", {
+                threadId: input.threadId,
+                cause,
+              }),
+            ),
+          );
       }
       yield* checkpoints.discardRepositorySnapshots({
-        rootScope: scope,
+        rootScope: operationalScope,
         thread: operationalThread,
         ordinals: runsToRollback.map((run) => run.ordinal),
       });

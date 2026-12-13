@@ -140,6 +140,10 @@ import * as Stream from "effect/Stream";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as TaskFolderStore from "../workspace/TaskFolderStore.ts";
 import {
+  resolveStoredPathSync,
+  volumeRelocationBlockMessage,
+} from "../workspace/volumeRelocation.ts";
+import {
   isCheckpointRestoreIsolated,
   SHARED_WORKSPACE_RESTORE_MESSAGE,
 } from "./CheckpointRestoreSafety.ts";
@@ -5233,7 +5237,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ) {
         return yield* reject("The destination project is unavailable.");
       }
-      const cwd = command.worktreePath ?? target.value.workspaceRoot;
+      const storedCwd = command.worktreePath ?? target.value.workspaceRoot;
+      const cwdResolution = resolveStoredPathSync(path.resolve(storedCwd));
+      if (cwdResolution.status === "blocked") {
+        return yield* reject(volumeRelocationBlockMessage(cwdResolution));
+      }
+      const cwd = cwdResolution.path;
       if (
         !(yield* fileSystem.stat(cwd).pipe(
           Effect.map((stat) => stat.type === "Directory"),

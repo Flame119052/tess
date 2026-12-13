@@ -27,6 +27,10 @@ import type { OrchestratorV2Error } from "./Orchestrator.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import { forkInheritedRunOrdinals, ProjectionStoreThreadNotFoundError } from "./ProjectionStore.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
+import {
+  resolveStoredPathSync,
+  volumeRelocationBlockMessage,
+} from "../workspace/volumeRelocation.ts";
 
 import { formatThreadTitleContext } from "@t3tools/provider-core/server/threadTitleContext";
 
@@ -220,12 +224,28 @@ const make = Effect.gen(function* () {
         projection.thread.projectId,
       ).settings;
       // Storage cleanup removes worktrees but keeps the path; CLIs cannot spawn in a missing cwd.
-      const worktreePath = projection.thread.worktreePath;
+      const storedWorktreePath = projection.thread.worktreePath;
+      const worktreeResolution =
+        storedWorktreePath === null ? null : resolveStoredPathSync(storedWorktreePath);
+      if (worktreeResolution?.status === "blocked") {
+        return {
+          status: "failed" as const,
+          message: volumeRelocationBlockMessage(worktreeResolution),
+        };
+      }
+      const worktreePath = worktreeResolution?.path ?? null;
+      const projectRootResolution = resolveStoredPathSync(project.value.workspaceRoot);
+      if (projectRootResolution.status === "blocked") {
+        return {
+          status: "failed" as const,
+          message: volumeRelocationBlockMessage(projectRootResolution),
+        };
+      }
       const worktreeExists =
         worktreePath !== null &&
         (yield* fileSystem.exists(worktreePath).pipe(Effect.orElseSucceed(() => false)));
       const result = yield* textGeneration.generateThreadTitle({
-        cwd: worktreeExists ? worktreePath : project.value.workspaceRoot,
+        cwd: worktreeExists ? worktreePath : projectRootResolution.path,
         message: context.message,
         projectTitle: project.value.title,
         attachments: context.attachments,

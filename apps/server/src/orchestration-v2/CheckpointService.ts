@@ -34,6 +34,11 @@ import * as CheckpointStore from "../checkpointing/CheckpointStore.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import { CHECKPOINT_REFS_PREFIX } from "../vcs/VcsDriver.ts";
 import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
+import {
+  resolveStoredPathSync,
+  volumeAwareProjectPathKeySync,
+  volumeRelocationBlockMessage,
+} from "../workspace/volumeRelocation.ts";
 
 const ROOT_CHECKPOINT_SCOPE_NAME = "root";
 // The provider turn waits on the baseline, so a workspace too slow for this starts without one.
@@ -134,13 +139,18 @@ export const nestedScopePaths = Effect.fn("CheckpointService.nestedScopePaths")(
   const path = yield* Path.Path;
   const resolved = yield* Effect.forEach(
     scopes,
-    (scope) =>
-      fileSystem.realPath(scope.cwd).pipe(
-        Effect.orElseSucceed(() => path.resolve(scope.cwd)),
+    (scope) => {
+      const storedCwd = path.resolve(scope.cwd);
+      const resolution = resolveStoredPathSync(storedCwd);
+      if (resolution.status === "blocked") return Effect.succeed(null);
+      const operationalCwd = resolution.path;
+      return fileSystem.realPath(operationalCwd).pipe(
+        Effect.orElseSucceed(() => operationalCwd),
         Effect.map((cwd) => ({ id: scope.id, cwd })),
-      ),
+      );
+    },
     { concurrency: REPOSITORY_SCOPE_CONCURRENCY },
-  );
+  ).pipe(Effect.map((entries) => entries.filter((entry) => entry !== null)));
   const nested = new Map<CheckpointScopeId, ReadonlyArray<string>>();
   for (const outer of resolved) {
     const inside = resolved.flatMap((inner) => {
@@ -390,8 +400,15 @@ export const layer: Layer.Layer<
       checkpointRefForScopeOrdinal(input).pipe(Effect.provideService(Digest.Digest, crypto));
     const idAllocator = yield* IdAllocator.IdAllocatorV2;
     const workspaceLocks = yield* KeyedLock.make<string>();
+    const workspaceKey = (cwd: string) => volumeAwareProjectPathKeySync(cwd);
     const withWorkspaceLock = <A, E, R>(cwd: string, effect: Effect.Effect<A, E, R>) =>
-      workspaceLocks.withLock(cwd, effect);
+      workspaceLocks.withLock(workspaceKey(cwd), effect);
+    const operationalScope = <Scope extends { readonly cwd: string }>(scope: Scope) => {
+      const resolution = resolveStoredPathSync(path.resolve(scope.cwd));
+      return resolution.status === "blocked"
+        ? ({ status: "blocked" as const, resolution } as const)
+        : ({ status: "ok" as const, scope: { ...scope, cwd: resolution.path } } as const);
+    };
 
     const captureTimeouts = yield* Cache.make<string, number>({
       capacity: 128,
@@ -402,9 +419,10 @@ export const layer: Layer.Layer<
     const lastCaptures = new Map<string, { readonly count: number; readonly timedOut: boolean }>();
     const noteCapture = (cwd: string, timedOut: boolean) =>
       Effect.sync(() => {
-        lastCaptures.set(cwd, { count: (lastCaptures.get(cwd)?.count ?? 0) + 1, timedOut });
+        const key = workspaceKey(cwd);
+        lastCaptures.set(key, { count: (lastCaptures.get(key)?.count ?? 0) + 1, timedOut });
       });
-    const capturesSoFar = (cwd: string) => lastCaptures.get(cwd)?.count ?? 0;
+    const capturesSoFar = (cwd: string) => lastCaptures.get(workspaceKey(cwd))?.count ?? 0;
     const withCaptureLock = Effect.fn("CheckpointService.withCaptureLock")(function* <A, E, R>(
       cwd: string,
       capturesBeforeLock: number | undefined,
@@ -423,19 +441,19 @@ export const layer: Layer.Layer<
         return yield* bounded.pipe(
           Effect.tap(() =>
             Effect.andThen(
-              Cache.invalidate(captureTimeouts, input.cwd),
+              Cache.invalidate(captureTimeouts, workspaceKey(input.cwd)),
               noteCapture(input.cwd, false),
             ),
           ),
           Effect.tapError((error) =>
             error._tag === "VcsProcessTimeoutError" || error._tag === "TimeoutError"
               ? Effect.gen(function* () {
-                  const previous = yield* Cache.get(captureTimeouts, input.cwd);
-                  yield* Cache.set(captureTimeouts, input.cwd, previous + 1);
+                  const previous = yield* Cache.get(captureTimeouts, workspaceKey(input.cwd));
+                  yield* Cache.set(captureTimeouts, workspaceKey(input.cwd), previous + 1);
                   yield* noteCapture(input.cwd, !baseline);
                 })
               : Effect.andThen(
-                  Cache.invalidate(captureTimeouts, input.cwd),
+                  Cache.invalidate(captureTimeouts, workspaceKey(input.cwd)),
                   noteCapture(input.cwd, false),
                 ),
           ),
@@ -481,7 +499,7 @@ export const layer: Layer.Layer<
       readonly scope: OrchestrationV2CheckpointScope;
       readonly ordinalWithinScope: number;
     }) {
-      const timeouts = yield* Cache.getOption(captureTimeouts, input.scope.cwd);
+      const timeouts = yield* Cache.getOption(captureTimeouts, workspaceKey(input.scope.cwd));
       if (Option.isNone(timeouts) || timeouts.value < 2) return false;
       yield* Effect.logWarning(
         "orchestration V2 checkpoint baseline skipped after repeated capture timeouts",
@@ -603,32 +621,42 @@ export const layer: Layer.Layer<
       );
 
     const materializeBaselineCheckpoint: CheckpointServiceV2Shape["materializeBaselineCheckpoint"] =
-      (input) =>
-        withWorkspaceLock(
-          input.scope.cwd,
+      (input) => {
+        const resolvedScope = operationalScope(input.scope);
+        if (resolvedScope.status === "blocked") {
+          return Effect.fail(
+            new CheckpointCaptureError({
+              scopeId: input.scope.id,
+              cause: volumeRelocationBlockMessage(resolvedScope.resolution),
+            }),
+          );
+        }
+        const scope = resolvedScope.scope;
+        return withWorkspaceLock(
+          scope.cwd,
           Effect.gen(function* () {
             const checkpointRef = yield* checkpointRefFor({
-              scopeId: input.scope.id,
+              scopeId: scope.id,
               ordinalWithinScope: input.ordinalWithinScope,
             });
             const checkpointId = yield* checkpointIdForScopeOrdinal(idAllocator, {
-              scopeId: input.scope.id,
+              scopeId: scope.id,
               ordinalWithinScope: input.ordinalWithinScope,
             });
             const repository =
-              input.forceMissing === true ? "missing" : yield* probeRepository(input.scope);
+              input.forceMissing === true ? "missing" : yield* probeRepository(scope);
             const status =
               repository === "repository"
                 ? yield* checkpointStore
                     .hasCheckpointRef({
-                      cwd: input.scope.cwd,
+                      cwd: scope.cwd,
                       checkpointRef,
                     })
                     .pipe(
                       Effect.map((exists) => (exists ? ("ready" as const) : ("missing" as const))),
                       Effect.catch((cause) =>
                         Effect.logWarning("orchestration V2 baseline ref lookup failed", {
-                          scopeId: input.scope.id,
+                          scopeId: scope.id,
                           checkpointRef,
                           cause: String(cause),
                         }).pipe(Effect.as("error" as const)),
@@ -637,7 +665,7 @@ export const layer: Layer.Layer<
                 : repository;
             return makeCheckpoint({
               id: checkpointId,
-              scope: input.scope,
+              scope,
               runId: null,
               nodeId: input.nodeId,
               parentCheckpointId: null,
@@ -658,6 +686,7 @@ export const layer: Layer.Layer<
               }),
           ),
         );
+      };
 
     const captureSummarized = (
       input: Parameters<CheckpointServiceV2Shape["capture"]>[0] & {
@@ -869,8 +898,20 @@ export const layer: Layer.Layer<
         ),
       );
 
-    const capture = (input: Parameters<typeof captureSummarized>[0]) =>
-      captureSummarized(input).pipe(Effect.map((captured) => captured.checkpoint));
+    const capture = (input: Parameters<typeof captureSummarized>[0]) => {
+      const resolvedScope = operationalScope(input.scope);
+      if (resolvedScope.status === "blocked") {
+        return Effect.fail(
+          new CheckpointCaptureError({
+            scopeId: input.scope.id,
+            cause: volumeRelocationBlockMessage(resolvedScope.resolution),
+          }),
+        );
+      }
+      return captureSummarized({ ...input, scope: resolvedScope.scope }).pipe(
+        Effect.map((captured) => captured.checkpoint),
+      );
+    };
 
     const resolveNestedScopePaths: CheckpointServiceV2Shape["nestedScopePaths"] = (scopes) =>
       nestedScopePaths(scopes).pipe(
@@ -892,7 +933,31 @@ export const layer: Layer.Layer<
                 (checkpointId) =>
                   new CheckpointRestoreError({ scopeId: target.scope.id, checkpointId, cause }),
               );
+        const operationalTargets: Target[] = [];
         for (const target of input.targets) {
+          const resolvedScope = operationalScope(target.scope);
+          if (resolvedScope.status === "blocked") {
+            return yield* Effect.flip(
+              failed(target, volumeRelocationBlockMessage(resolvedScope.resolution)),
+            );
+          }
+          operationalTargets.push({ ...target, scope: resolvedScope.scope });
+        }
+        const operationalScopes: Array<(typeof input.scopes)[number]> = [];
+        for (const scope of input.scopes) {
+          const resolvedScope = operationalScope(scope);
+          if (resolvedScope.status === "blocked") {
+            const target = operationalTargets[0];
+            if (target !== undefined) {
+              return yield* Effect.flip(
+                failed(target, volumeRelocationBlockMessage(resolvedScope.resolution)),
+              );
+            }
+            continue;
+          }
+          operationalScopes.push(resolvedScope.scope);
+        }
+        for (const target of operationalTargets) {
           if (target.checkpoint.status !== "ready") {
             return yield* Effect.flip(
               failed(target, `Checkpoint status is ${target.checkpoint.status}.`),
@@ -903,12 +968,12 @@ export const layer: Layer.Layer<
             .pipe(Effect.catch((cause) => Effect.flip(failed(target, cause))));
           if (!exists) return yield* Effect.flip(failed(target, "Checkpoint ref is unavailable."));
         }
-        const nested = yield* resolveNestedScopePaths(input.scopes);
+        const nested = yield* resolveNestedScopePaths(operationalScopes);
         const snapshots: Array<Omit<CheckpointStore.RestoreCheckpointInput, "fallbackToHead">> = [];
         // A snapshot that could not be put back is the only copy of the folder's pre-rewind state.
         const unrecovered = new Set<string>();
         yield* Effect.forEach(
-          input.targets,
+          operationalTargets,
           (target) =>
             withWorkspaceLock(
               target.scope.cwd,
@@ -1052,8 +1117,16 @@ export const layer: Layer.Layer<
       }) {
         const captured = yield* Effect.forEach(
           input.scopes,
-          (scope) =>
-            noteRepositoryBaseline({
+          (repositoryScope) => {
+            const resolvedScope = operationalScope(repositoryScope);
+            if (resolvedScope.status === "blocked") {
+              return Effect.logWarning("orchestration V2 repository baseline capture failed", {
+                scopeId: repositoryScope.id,
+                cause: volumeRelocationBlockMessage(resolvedScope.resolution),
+              });
+            }
+            const scope = resolvedScope.scope;
+            return noteRepositoryBaseline({
               scope,
               ordinalWithinScope: input.ordinalWithinScope,
               excludePaths: input.nested.get(scope.id),
@@ -1067,7 +1140,8 @@ export const layer: Layer.Layer<
                   cause,
                 }),
               ),
-            ),
+            );
+          },
           { concurrency: REPOSITORY_SCOPE_CONCURRENCY, discard: true },
         ).pipe(Effect.timeoutOption(BASELINE_CAPTURE_BUDGET));
         if (Option.isNone(captured)) {
@@ -1082,7 +1156,15 @@ export const layer: Layer.Layer<
     const captureRepository: CheckpointServiceV2Shape["captureRepository"] = Effect.fn(
       "CheckpointService.captureRepository",
     )(function* (input) {
-      const { cwd, id } = input.scope;
+      const resolvedScope = operationalScope(input.scope);
+      if (resolvedScope.status === "blocked") {
+        return yield* new CheckpointCaptureError({
+          scopeId: input.scope.id,
+          cause: volumeRelocationBlockMessage(resolvedScope.resolution),
+        });
+      }
+      const scope = resolvedScope.scope;
+      const { cwd, id } = scope;
       const baselineOrdinal = input.ordinalWithinScope - 1;
       const capturesBeforeLock = capturesSoFar(cwd);
       const start = yield* withWorkspaceLock(
@@ -1149,13 +1231,13 @@ export const layer: Layer.Layer<
       const baseline = input.baselineRecorded
         ? null
         : yield* materializeBaselineCheckpoint({
-            scope: input.scope,
+            scope,
             ordinalWithinScope: baselineOrdinal,
             nodeId: input.nodeId,
             capturedAt: input.baselineCapturedAt,
           });
       const { checkpoint, summaryFailed } = yield* captureSummarized({
-        scope: input.scope,
+        scope,
         runId: input.runId,
         nodeId: input.nodeId,
         ordinalWithinScope: input.ordinalWithinScope,
@@ -1187,8 +1269,16 @@ export const layer: Layer.Layer<
         });
         yield* Effect.forEach(
           repositories,
-          (scope) =>
-            withWorkspaceLock(
+          (repositoryScope) => {
+            const resolvedScope = operationalScope(repositoryScope);
+            if (resolvedScope.status === "blocked") {
+              return Effect.logWarning("orchestration V2 stale repository snapshots kept", {
+                scopeId: repositoryScope.id,
+                cause: volumeRelocationBlockMessage(resolvedScope.resolution),
+              });
+            }
+            const scope = resolvedScope.scope;
+            return withWorkspaceLock(
               scope.cwd,
               Effect.gen(function* () {
                 repositoryStates.delete(scope.id);
@@ -1206,7 +1296,8 @@ export const layer: Layer.Layer<
                   cause: String(cause),
                 }),
               ),
-            ),
+            );
+          },
           { concurrency: REPOSITORY_SCOPE_CONCURRENCY, discard: true },
         );
       });
@@ -1214,19 +1305,30 @@ export const layer: Layer.Layer<
     const captureBaseline: CheckpointServiceV2Shape["captureBaseline"] = Effect.fn(
       "CheckpointService.captureBaseline",
     )(function* (input) {
+      const resolvedScope = operationalScope(input.scope);
+      if (resolvedScope.status === "blocked") {
+        return yield* new CheckpointBaselineCaptureError({
+          scopeId: input.scope.id,
+          ordinalWithinScope: input.ordinalWithinScope,
+          cause: volumeRelocationBlockMessage(resolvedScope.resolution),
+        });
+      }
+      const scope = resolvedScope.scope;
       const repositories =
         input.thread === undefined
           ? []
-          : yield* repositoryScopes({ rootScope: input.scope, ...input.thread });
+          : yield* repositoryScopes({ rootScope: scope, ...input.thread });
       if (repositories.length === 0) {
-        return yield* captureScopeBaseline({ ...input, excludePaths: undefined });
+        return yield* captureScopeBaseline({ ...input, scope, excludePaths: undefined });
       }
-      const nested = yield* resolveNestedScopePaths([input.scope, ...repositories]);
+      const nested = yield* resolveNestedScopePaths([scope, ...repositories]);
       // Side by side, so the repositories add no wait of their own; the thread folder's failure
       // is still the caller's to report once they have had their turn.
       const [root] = yield* Effect.all(
         [
-          Effect.exit(captureScopeBaseline({ ...input, excludePaths: nested.get(input.scope.id) })),
+          Effect.exit(
+            captureScopeBaseline({ ...input, scope, excludePaths: nested.get(scope.id) }),
+          ),
           captureRepositoryBaselines({
             scopes: repositories,
             ordinalWithinScope: input.ordinalWithinScope,
@@ -1238,11 +1340,22 @@ export const layer: Layer.Layer<
       if (Exit.isFailure(root)) return yield* Effect.failCause(root.cause);
     });
 
-    const deleteStaleRefs: CheckpointServiceV2Shape["deleteStaleRefs"] = (input) =>
-      withWorkspaceLock(
-        input.scope.cwd,
+    const deleteStaleRefs: CheckpointServiceV2Shape["deleteStaleRefs"] = (input) => {
+      const resolvedScope = operationalScope(input.scope);
+      if (resolvedScope.status === "blocked") {
+        return Effect.fail(
+          new CheckpointDeleteStaleRefsError({
+            scopeId: input.scope.id,
+            checkpointIds: input.checkpoints.map((checkpoint) => checkpoint.id),
+            cause: volumeRelocationBlockMessage(resolvedScope.resolution),
+          }),
+        );
+      }
+      const scope = resolvedScope.scope;
+      return withWorkspaceLock(
+        scope.cwd,
         checkpointStore.deleteCheckpointRefs({
-          cwd: input.scope.cwd,
+          cwd: scope.cwd,
           checkpointRefs: input.checkpoints.map((checkpoint) => checkpoint.ref),
         }),
       ).pipe(
@@ -1255,6 +1368,7 @@ export const layer: Layer.Layer<
             }),
         ),
       );
+    };
 
     return CheckpointServiceV2.of({
       prepareRootRunScope: (input) =>

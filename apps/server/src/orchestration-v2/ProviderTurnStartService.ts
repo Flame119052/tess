@@ -47,6 +47,7 @@ import {
 } from "./Adapters/ClaudeAdapterV2.ts";
 import {
   resolveStoredPathSync,
+  volumeAwareProjectPathKeySync,
   volumeRelocationBlockMessage,
 } from "../workspace/volumeRelocation.ts";
 import { withTurnStartReservation, withWorkspaceLease } from "../workspace/workspaceLease.ts";
@@ -551,7 +552,14 @@ export const layer: Layer.Layer<
             .pipe(Effect.catchCause(() => Effect.succeed(false))),
         hasWorkspaceMoved: () =>
           projectionStore.getThread(input.threadId).pipe(
-            Effect.map((current) => current.worktreePath !== input.worktreePath),
+            Effect.map((current) => {
+              if (current.worktreePath === null || input.worktreePath === null)
+                return current.worktreePath !== input.worktreePath;
+              return (
+                volumeAwareProjectPathKeySync(current.worktreePath) !==
+                volumeAwareProjectPathKeySync(input.worktreePath)
+              );
+            }),
             Effect.catchCause(() => Effect.succeed(false)),
           ),
         loadUnsettledWork: (threadId: ThreadId, nodeIds: ReadonlyArray<NodeId>) =>

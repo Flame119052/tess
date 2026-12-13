@@ -1,6 +1,8 @@
 import {
   CommandId,
   type OrchestrationProjectShell,
+  type OrchestrationV2ThreadShell,
+  type OrchestrationV2ThreadShellSnapshot,
   PROJECT_TRACKED_FOLDERS_MAX,
   ProjectId,
   type Project,
@@ -395,7 +397,14 @@ export const make = Effect.gen(function* () {
     projectId: ProjectId,
     workspaceRoot: string,
   ) {
-    if (!(yield* isWorktreeContainer(workspaceRoot))) return;
+    const rootResolution = resolveStoredPathSync(path.resolve(workspaceRoot));
+    if (rootResolution.status === "blocked") {
+      return yield* new ProjectInvalidError({
+        projectId,
+        detail: volumeRelocationBlockMessage(rootResolution),
+      });
+    }
+    if (!(yield* isWorktreeContainer(rootResolution.path))) return;
     return yield* new ProjectInvalidError({
       projectId,
       detail: `${workspaceRoot} holds a repository's worktrees but is not a checkout itself. Add one of its worktrees as the project instead.`,
@@ -654,12 +663,40 @@ export const make = Effect.gen(function* () {
       if (yield* fileSystem.exists(operationalCwd).pipe(Effect.orElseSucceed(() => true)))
         return cwd;
       if (!(yield* isManagedWorktreePath(operationalCwd))) return cwd;
-      const snapshot = yield* Effect.flatten(
-        threadProjections.readShellSnapshot({ worktreePath: operationalCwd }),
-      );
-      const thread = [...snapshot.threads, ...snapshot.archivedThreads].find(
-        (candidate) => candidate.branch !== null,
-      );
+      const branchThread = (snapshot: OrchestrationV2ThreadShellSnapshot) =>
+        [...snapshot.threads, ...snapshot.archivedThreads].find(
+          (candidate) => candidate.branch !== null,
+        );
+      const lookupSpellings = [
+        ...new Set(
+          [
+            path.resolve(cwd),
+            operationalCwd,
+            ...(cwdResolution.status === "relocated" ? [cwdResolution.storedPath] : []),
+          ].filter((value): value is string => value !== undefined),
+        ),
+      ];
+      let thread: OrchestrationV2ThreadShell | undefined;
+      for (const lookup of lookupSpellings) {
+        const snapshot = yield* Effect.flatten(
+          threadProjections.readShellSnapshot({ worktreePath: lookup }),
+        );
+        thread = branchThread(snapshot);
+        if (thread !== undefined) break;
+      }
+      if (
+        thread === undefined &&
+        volumeAwareProjectPathKeySync(operationalCwd).startsWith("volume:")
+      ) {
+        const worktreeKey = volumeAwareProjectPathKeySync(operationalCwd);
+        const snapshot = yield* Effect.flatten(threadProjections.readShellSnapshot());
+        thread = [...snapshot.threads, ...snapshot.archivedThreads].find(
+          (candidate) =>
+            candidate.branch !== null &&
+            candidate.worktreePath !== null &&
+            volumeAwareProjectPathKeySync(candidate.worktreePath) === worktreeKey,
+        );
+      }
       if (thread === undefined) return cwd;
       const projectRoot = Option.getOrUndefined(yield* readRow(thread.projectId))?.workspaceRoot;
       if (projectRoot === undefined) return cwd;

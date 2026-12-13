@@ -96,6 +96,10 @@ import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import { extractBranchNameFromRemoteRef } from "./remoteRefs.ts";
 import { detachStackFrame } from "./detachStackFrame.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import {
+  resolveStoredPathSync,
+  volumeAwareProjectPathKeySync,
+} from "../workspace/volumeRelocation.ts";
 import { type GitManagerFailureReason, GitManagerServiceError } from "@t3tools/contracts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { isNonRepositoryGitStderr } from "../vcs/GitVcsDriverCore.ts";
@@ -1158,7 +1162,9 @@ export const make = Effect.gen(function* () {
 
   const readRepositoryInstructions = Effect.fn("GitManager.readRepositoryInstructions")(
     function* (cwd: string, fileName: string) {
-      const root = yield* fileSystem.realPath(cwd);
+      const relocation = resolveStoredPathSync(path.resolve(cwd));
+      if (relocation.status === "blocked") return "";
+      const root = yield* fileSystem.realPath(relocation.path);
       const instructionPath = yield* fileSystem.realPath(path.join(root, fileName));
       const relative = path.relative(root, instructionPath);
       if (relative === "" || relative.startsWith("..") || path.isAbsolute(relative)) {
@@ -1570,8 +1576,15 @@ export const make = Effect.gen(function* () {
     Config.orElse(() => Config.String("TMP")),
     Config.withDefault("/tmp"),
   );
-  const canonicalizeExistingPath = (value: string) =>
-    fileSystem.realPath(value).pipe(Effect.orElseSucceed(() => value));
+  const canonicalizeExistingPath = (value: string) => {
+    const resolved = path.resolve(value);
+    const relocation = resolveStoredPathSync(resolved);
+    const operational = relocation.status === "blocked" ? resolved : relocation.path;
+    return fileSystem.realPath(operational).pipe(
+      Effect.orElseSucceed(() => operational),
+      Effect.map(volumeAwareProjectPathKeySync),
+    );
+  };
   const normalizeStatusCacheKey = canonicalizeExistingPath;
   const nonRepositoryStatusDetails: GitVcsDriver.GitStatusDetails = {
     isRepo: false,
@@ -3586,8 +3599,13 @@ export const make = Effect.gen(function* () {
         });
         // Without --path-format, which Git before 2.31 lacks: absolute, or from the physical
         // `checkout`, so a symlinked subdirectory resolves `..` the way Git did.
+        const relocation = resolveStoredPathSync(path.resolve(checkout));
+        if (relocation.status === "blocked") return null;
         return yield* fileSystem.realPath(
-          path.resolve(yield* fileSystem.realPath(checkout), result.stdout.replace(/\n$/, "")),
+          path.resolve(
+            yield* fileSystem.realPath(relocation.path),
+            result.stdout.replace(/\n$/, ""),
+          ),
         );
       },
       Effect.orElseSucceed(() => null),

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   isSameOrInsideVolumeAwarePath,
+  makeDiskutilVolumeInfoLookup,
   parseVolumeRelocationConfig,
   resolveVolumeRelocatedPath,
   restoreStoredPathSpelling,
@@ -68,6 +69,17 @@ describe("Mac volume relocation", () => {
         }),
       ),
     ).toMatchObject({ status: "blocked", reason: "symlink-escapes-mount" });
+  });
+
+  it("fails closed instead of throwing when the mount device cannot be read", () => {
+    expect(
+      resolve("/Volumes/DellSSD/repo", {
+        ...probe({ mountPoint: "/Volumes/DellSSD" }),
+        mountDevice: () => {
+          throw new Error("cannot stat mount");
+        },
+      }),
+    ).toMatchObject({ status: "blocked", reason: "resolution-error" });
   });
 
   it("refuses a different disk that took over the pin's cached mount point", () => {
@@ -322,5 +334,76 @@ describe("Mac volume relocation", () => {
     expect(restoreStoredPathSpelling("/Volumes/DellSSD 12/other", resolution)).toBe(
       "/Volumes/DellSSD 12/other",
     );
+  });
+});
+
+describe("diskutil volume info lookup", () => {
+  const plist = (mountPoint: string) => `
+    <key>VolumeUUID</key><string>${UUID}</string>
+    <key>DeviceIdentifier</key><string>disk4s2</string>
+    <key>MountPoint</key><string>${mountPoint}</string>
+  `;
+
+  it("reuses a verified positive mapping without running diskutil again", () => {
+    let now = 0;
+    let reads = 0;
+    const lookup = makeDiskutilVolumeInfoLookup({
+      readPlist: () => {
+        reads += 1;
+        return plist("/Volumes/DellSSD 1");
+      },
+      deviceNumber: () => 123,
+      mountStats: () => ({ device: 123, directory: true }),
+      now: () => now,
+    });
+
+    expect(lookup(UUID)).toMatchObject({ mountPoint: "/Volumes/DellSSD 1", device: 123 });
+    now = 1_000;
+    expect(lookup(UUID)).toMatchObject({ mountPoint: "/Volumes/DellSSD 1", device: 123 });
+    expect(reads).toBe(1);
+  });
+
+  it("limits retries while a volume stays unmounted or unknown", () => {
+    let now = 0;
+    let reads = 0;
+    const lookup = makeDiskutilVolumeInfoLookup({
+      readPlist: () => {
+        reads += 1;
+        throw new Error("not mounted");
+      },
+      deviceNumber: () => 123,
+      mountStats: () => null,
+      now: () => now,
+    });
+
+    expect(lookup(UUID)).toBeNull();
+    now = 1_000;
+    expect(lookup(UUID)).toBeNull();
+    expect(reads).toBe(1);
+    now = 5_000;
+    expect(lookup(UUID)).toBeNull();
+    expect(reads).toBe(2);
+  });
+
+  it("refreshes a positive mapping when the cached mount point changes device", () => {
+    let now = 0;
+    let reads = 0;
+    let mountPoint = "/Volumes/DellSSD 1";
+    const lookup = makeDiskutilVolumeInfoLookup({
+      readPlist: () => {
+        reads += 1;
+        return plist(mountPoint);
+      },
+      deviceNumber: () => 123,
+      mountStats: (target) =>
+        target === mountPoint ? { device: 123, directory: true } : { device: 999, directory: true },
+      now: () => now,
+    });
+
+    expect(lookup(UUID)).toMatchObject({ mountPoint: "/Volumes/DellSSD 1" });
+    mountPoint = "/Volumes/DellSSD 2";
+    now = 1_000;
+    expect(lookup(UUID)).toMatchObject({ mountPoint: "/Volumes/DellSSD 2" });
+    expect(reads).toBe(2);
   });
 });

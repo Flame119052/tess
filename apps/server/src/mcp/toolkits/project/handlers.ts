@@ -45,6 +45,7 @@ import { mutateProjectWithClone } from "../../../project/ProjectMutation.ts";
 import * as ManagedProjectFolders from "../../../project/ManagedProjectFolders.ts";
 import * as Repositories from "../../../sourceControl/SourceControlRepositoryService.ts";
 import * as GitVcsDriver from "../../../vcs/GitVcsDriver.ts";
+import { resolveStoredPathSync } from "../../../workspace/volumeRelocation.ts";
 import * as ServerSettings from "../../../serverSettings.ts";
 import { ProviderBlocks } from "../../../provider/ProviderBlocks.ts";
 import { helperStartRefusal } from "../../../provider/ProviderStartCheck.ts";
@@ -134,7 +135,12 @@ const projectWorktreePath = Effect.fn("mcp.assertProjectWorktree")(function* (
 ) {
   const git = yield* GitVcsDriver.GitVcsDriver;
   const fileSystem = yield* FileSystem.FileSystem;
-  const real = (path: string) => fileSystem.realPath(path).pipe(Effect.orElseSucceed(() => null));
+  const real = (target: string) => {
+    const resolution = resolveStoredPathSync(target);
+    return resolution.status === "blocked"
+      ? Effect.succeed(null)
+      : fileSystem.realPath(resolution.path).pipe(Effect.orElseSucceed(() => null));
+  };
   const registered = yield* git
     .listWorktreePaths(workspaceRoot)
     .pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []));
@@ -154,9 +160,13 @@ const projectFileThreadEnvMode = Effect.fn("mcp.projectFileThreadEnvMode")(funct
   workspaceRoot: string,
 ) {
   const fileSystem = yield* FileSystem.FileSystem;
-  const contents = yield* fileSystem
-    .readFileString(`${workspaceRoot}/${T3_PROJECT_FILE_NAME}`)
-    .pipe(Effect.orElseSucceed(() => null));
+  const rootResolution = resolveStoredPathSync(workspaceRoot);
+  const contents =
+    rootResolution.status === "blocked"
+      ? null
+      : yield* fileSystem
+          .readFileString(`${rootResolution.path}/${T3_PROJECT_FILE_NAME}`)
+          .pipe(Effect.orElseSucceed(() => null));
   return resolveProjectFileBackedSetting(
     "defaultThreadEnvMode",
     null,
