@@ -487,8 +487,18 @@ const applySettingsWrite = (
 ): ServerSettings => {
   if (options === undefined) return applyServerSettingsPatch(current, patch);
   if ("restoreReplayReceipts" in options) {
+    // A portable snapshot omits machine-local commands and credentials. Even a local
+    // restart restores one, so use it only to discover accounts this machine lacks.
+    const removed = new Set<string>(current.removedProviderInstanceIds);
+    const additions = Object.entries(patch.providerInstances ?? {}).filter(
+      ([id]) => !removed.has(id) && !Object.hasOwn(current.providerInstances, id),
+    );
     return {
       ...applyServerSettingsPatch(current, patch),
+      providerInstances:
+        additions.length === 0
+          ? current.providerInstances
+          : { ...current.providerInstances, ...Object.fromEntries(additions) },
       tessSettingsReplayReceipts: options.restoreReplayReceipts,
     };
   }
