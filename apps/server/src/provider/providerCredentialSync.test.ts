@@ -246,9 +246,16 @@ const makeProviderSyncServiceHarness = (input: {
           return [next, next];
         }),
     });
+    const listReads = yield* Ref.make(0);
     const peerLinksLayer = Layer.succeed(PeerLinks.PeerLinks, {
       ...noLinks,
+      names: Ref.get(linksRef).pipe(
+        Effect.map((links) =>
+          links.map(({ stored }) => ({ environmentId: stored.environmentId, label: stored.label })),
+        ),
+      ),
       list: Ref.get(linksRef).pipe(
+        Effect.tap(() => Ref.update(listReads, (value) => value + 1)),
         Effect.tap(() => Deferred.succeed(initialLinkListRead, true).pipe(Effect.ignore)),
         Effect.map((links) => links.map(({ summary }) => summary)),
       ),
@@ -343,6 +350,7 @@ const makeProviderSyncServiceHarness = (input: {
 
     return {
       initialLinkListRead,
+      listReads,
       linksRef,
       settingsRef,
       requests,
@@ -1560,19 +1568,20 @@ describe("no ping-pong between linked machines", () => {
         keychain: [],
       },
     ];
-    expect(ledger.isUnchanged(link, providers)).toBe(false);
-    ledger.record(link, providers);
-    expect(ledger.isUnchanged(link, providers)).toBe(true);
-    expect(
-      ledger.isUnchanged(link, [
-        { ...providers[0]!, files: [{ ...providers[0]!.files[0]!, updatedAtMs: 2 }] },
-      ]),
-    ).toBe(false);
-    expect(ledger.isUnchanged({ ...link, linkedAt: "2026-12-02T00:00:00.000Z" }, providers)).toBe(
-      false,
-    );
+    const initial = ledger.prepare(link, providers);
+    expect(initial.changed.size).toBe(1);
+    expect(ledger.prepare(link, providers).changed.size).toBe(1);
+    initial.record();
+    expect(ledger.prepare(link, providers).changed.size).toBe(0);
+    const replacement = {
+      ...providers[0]!,
+      files: [{ ...providers[0]!.files[0]!, updatedAtMs: 2 }],
+    };
+    expect(ledger.prepare(link, [replacement]).changed.has(replacement)).toBe(true);
+    const relinked = { ...link, linkedAt: "2026-12-02T00:00:00.000Z" };
+    expect(ledger.prepare(relinked, providers).changed.size).toBe(1);
     ledger.forget("env-box");
-    expect(ledger.isUnchanged(link, providers)).toBe(false);
+    expect(ledger.prepare(link, providers).changed.size).toBe(1);
   });
 
   it("watches only the credential file, not the sessions and logs beside it", () => {
@@ -6160,6 +6169,173 @@ describe("ProviderCredentialSyncService instance identity", () => {
         }
         return Effect.die(new Error(`unexpected provider-sync path ${request.path}`));
       };
+
+    it.effect(
+      "sends only the newest saved key on approved links without waiting for a periodic pass",
+      () =>
+        Effect.gen(function* () {
+          const root = tempDir();
+          try {
+            const instanceId = ProviderInstanceId.make("opendesign");
+            const driver = ProviderDriverKind.make("opendesign");
+            const probe = yield* makeRegistryProbe;
+            writeExecutable(NodePath.join(root, "bin", "opencode"));
+            const worker = yield* makeProviderSyncServiceHarness({
+              environmentId: "worker",
+              links: [],
+              persistedSettings: true,
+              homeDir: NodePath.join(root, "worker"),
+              stateBaseDir: NodePath.join(root, "worker-state"),
+              env: { PATH: NodePath.join(root, "bin") },
+              providerRegistry: probe.layer,
+              answer: () => Effect.die(new Error("unexpected reverse sync")),
+            });
+            const workerContext = yield* Layer.build(worker.layer);
+            const receiver = Context.get(
+              workerContext,
+              ProviderCredentialSyncService.ProviderCredentialSync,
+            );
+            const target = Context.get(workerContext, ServerSettingsService.ServerSettingsService);
+            yield* target.updateSettings({ homeEnvironmentIds: [senderEnvironmentId] });
+            const received: Array<ProviderInstanceId | undefined> = [];
+            const harness = yield* makeProviderSyncServiceHarness({
+              environmentId: String(senderEnvironmentId),
+              links: [],
+              persistedSettings: true,
+              homeDir: NodePath.join(root, "source"),
+              stateBaseDir: NodePath.join(root, "source-state"),
+              answer: deliverTo({
+                ...receiver,
+                peerReceive: (...args) =>
+                  receiver.peerReceive(...args).pipe(
+                    Effect.tap(({ results }) =>
+                      Effect.sync(() => {
+                        for (const result of results) {
+                          if (result.driver === driver) received.push(result.instanceId);
+                        }
+                      }),
+                    ),
+                  ),
+              }),
+            });
+            const context = yield* Layer.build(harness.layer);
+            const settings = Context.get(context, ServerSettingsService.ServerSettingsService);
+            yield* Deferred.await(harness.initialLinkListRead);
+            yield* settings.updateProviderInstance({
+              operation: "upsert",
+              instanceId,
+              instance: {
+                driver,
+                enabled: true,
+                syncToLinkedMachines: true,
+                config: { apiKey: "", modelId: "test-model" },
+              },
+            });
+            const reads = yield* Ref.get(harness.listReads);
+            yield* Ref.set(harness.linksRef, [
+              peerLinkFixture("worker", { providerLoginSync: true }),
+              peerLinkFixture("revoked", { providerLoginSync: true }),
+              peerLinkFixture("off", { providerLoginSync: false }),
+              peerLinkFixture("sandbox", { access: "auto", providerLoginSync: true }),
+              peerLinkFixture("expired", { status: "expired", providerLoginSync: true }),
+            ]);
+            expect(yield* Ref.get(harness.requests)).toEqual([]);
+
+            const before = yield* settings.getSettings;
+            yield* settings.updateProviderInstance({
+              operation: "upsert",
+              instanceId,
+              instance: {
+                ...before.providerInstances[instanceId]!,
+                config: { apiKey: "saved-fixture-key", modelId: "test-model" },
+              },
+            });
+            yield* TestClock.adjust("1 second");
+            yield* settings.updateProviderInstance({
+              operation: "upsert",
+              instanceId,
+              instance: {
+                ...before.providerInstances[instanceId]!,
+                config: { apiKey: "updated-fixture-key", modelId: "test-model" },
+              },
+            });
+            yield* Ref.update(harness.linksRef, (links) =>
+              links.map((link) =>
+                link.stored.environmentId === "revoked"
+                  ? peerLinkFixture("revoked", { providerLoginSync: false })
+                  : link,
+              ),
+            );
+            yield* TestClock.adjust("1999 millis");
+            expect(yield* Ref.get(harness.requests)).toEqual([]);
+            yield* TestClock.adjust("1 millis");
+            expect(yield* Queue.take(probe.reloadCalls)).toBe(instanceId);
+            // Join the same sync lock before counting requests to the other destinations.
+            const sender = Context.get(
+              context,
+              ProviderCredentialSyncService.ProviderCredentialSync,
+            );
+            expect(yield* sender.syncNowToLinkedMachine(EnvironmentId.make("revoked"))).toEqual(
+              Option.none(),
+            );
+            const requests = yield* Ref.get(harness.requests);
+            expect(requests.map(({ origin }) => origin)).toEqual([
+              "http://worker.test",
+              "http://worker.test",
+            ]);
+            expect(yield* Ref.get(harness.listReads)).toBe(reads);
+            expect(requests.map(({ path }) => path)).toEqual([
+              PROVIDER_SYNC_PEER_PREPARE_PATH,
+              PROVIDER_SYNC_PEER_APPLY_PATH,
+            ]);
+            expect((yield* target.getSettings).providerInstances[instanceId]?.config).toMatchObject(
+              {
+                apiKey: "updated-fixture-key",
+              },
+            );
+            expect(JSON.stringify(requests)).not.toContain("updated-fixture-key");
+            // Saving an unrelated, local-only key must not force another sign-in to this worker.
+            yield* settings.updateProviderInstance({
+              operation: "upsert",
+              instanceId: ProviderInstanceId.make("opendesign_local_only"),
+              instance: {
+                driver,
+                enabled: true,
+                syncToLinkedMachines: false,
+                config: { apiKey: "local-only-fixture-key", modelId: "test-model" },
+              },
+            });
+            yield* TestClock.adjust("2 seconds");
+            yield* sender.syncNowToLinkedMachine(EnvironmentId.make("revoked"));
+            expect((yield* Ref.get(harness.requests)).length).toBe(requests.length);
+            expect(
+              (yield* target.getSettings).providerInstances[
+                ProviderInstanceId.make("opendesign_local_only")
+              ],
+            ).toBeUndefined();
+            expect(received).toEqual([instanceId]);
+
+            const second = ProviderInstanceId.make("opendesign_work");
+            yield* settings.updateProviderInstance({
+              operation: "upsert",
+              instanceId: second,
+              instance: {
+                driver,
+                enabled: true,
+                syncToLinkedMachines: true,
+                config: { apiKey: "work-fixture-key", modelId: "test-model" },
+              },
+            });
+            yield* TestClock.adjust("2 seconds");
+            expect(yield* Queue.take(probe.reloadCalls)).toBe(second);
+            yield* sender.syncNowToLinkedMachine(EnvironmentId.make("revoked"));
+            expect(received).toEqual([instanceId, second]);
+            expect(yield* Ref.get(worker.requests)).toEqual([]);
+          } finally {
+            cleanup(root);
+          }
+        }).pipe(Effect.scoped),
+    );
 
     it.effect("delivers an OpenDesign Go key to the matching account on a one-way worker", () =>
       Effect.gen(function* () {

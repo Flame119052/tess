@@ -468,6 +468,7 @@ function makeMutableServerSettingsService(
       get streamChanges() {
         return Stream.fromPubSub(changes);
       },
+      subscribeProviderCredentialSaves: Effect.succeed(Stream.empty),
       get subscribeChanges() {
         return PubSub.subscribe(changes).pipe(
           Effect.map((subscription) => Stream.fromSubscription(subscription)),
