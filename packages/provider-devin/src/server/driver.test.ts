@@ -7,9 +7,13 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
+import * as Ref from "effect/Ref";
+import * as TestClock from "effect/testing/TestClock";
 import type * as EffectAcpSchema from "effect-acp/compat";
+import * as EffectAcpErrors from "effect-acp/errors";
 
 import { DevinDriver } from "./driver.ts";
 import { resolveDevinExecutable } from "./executable.ts";
@@ -23,6 +27,7 @@ import {
   normalizeDevinLiveConfiguration,
   withDevinModelCatalog,
 } from "./devinModelDiscovery.ts";
+import { probeDevinSessionConfigurations } from "./devinProbe.ts";
 import { buildInitialDevinProviderSnapshot } from "./status.ts";
 
 const configOptions = [
@@ -128,6 +133,99 @@ const sweLiveConfiguration = (input: {
   }
   return normalizeDevinLiveConfiguration(config);
 };
+
+const rawModelConfigOptions = (ids: ReadonlyArray<string>, currentModelId?: string) =>
+  [
+    {
+      id: "model",
+      name: "Model",
+      category: "model",
+      type: "select",
+      currentValue: currentModelId ?? ids[0] ?? "",
+      options: ids.map((value) => ({ value, name: value })),
+    },
+  ] satisfies ReadonlyArray<EffectAcpSchema.SessionConfigOption>;
+
+type ProbeRuntime = Parameters<typeof probeDevinSessionConfigurations>[0];
+
+const makeProbeRuntime = (input: {
+  readonly setupConfigOptions?: ReadonlyArray<EffectAcpSchema.SessionConfigOption>;
+  readonly setupModels?: EffectAcpSchema.SessionModelState | null;
+  readonly startupUpdates?: ReadonlyArray<ReadonlyArray<EffectAcpSchema.SessionConfigOption>>;
+  readonly configurationForModel?: (
+    modelId: string,
+  ) => ReadonlyArray<EffectAcpSchema.SessionConfigOption>;
+}) =>
+  Effect.gen(function* () {
+    let handler: Parameters<ProbeRuntime["handleSessionUpdate"]>[0] | undefined;
+    const currentConfigOptions = yield* Ref.make(input.setupConfigOptions ?? []);
+    const emit = (configOptions: ReadonlyArray<EffectAcpSchema.SessionConfigOption>) =>
+      Effect.gen(function* () {
+        yield* Ref.set(currentConfigOptions, configOptions);
+        if (handler === undefined) return;
+        yield* handler({
+          sessionId: "probe-session",
+          update: { sessionUpdate: "config_option_update", configOptions },
+        });
+      });
+    const runtime: ProbeRuntime = {
+      handleSessionUpdate: (next) =>
+        Effect.sync(() => {
+          handler = next;
+        }),
+      start: () =>
+        Effect.gen(function* () {
+          for (const configOptions of input.startupUpdates ?? []) {
+            yield* emit(configOptions);
+          }
+          return {
+            sessionId: "probe-session",
+            initializeResult: { protocolVersion: 1 },
+            sessionSetupResult: {
+              sessionId: "probe-session",
+              configOptions: input.setupConfigOptions ?? null,
+              models: input.setupModels ?? null,
+            },
+            modelConfigId: "model",
+          };
+        }),
+      deleteSession: () => Effect.succeed({}),
+      getConfigOptions: Ref.get(currentConfigOptions),
+      getModeState: Effect.undefined,
+      setConfigOption: (configId, value, writeOptions) =>
+        Effect.gen(function* () {
+          const current = yield* Ref.get(currentConfigOptions);
+          const configOption = current.find((option) => option.id === configId);
+          const allowedValues =
+            configOption?.type === "select"
+              ? configOption.options.flatMap((entry) =>
+                  "value" in entry ? [entry.value] : entry.options.map((choice) => choice.value),
+                )
+              : [];
+          if (
+            configOption !== undefined &&
+            typeof value === "string" &&
+            !allowedValues.includes(value) &&
+            writeOptions?.allowUnlistedValue !== true
+          ) {
+            return yield* new EffectAcpErrors.AcpRequestError({
+              code: -32602,
+              errorMessage: `Unlisted model ${value}`,
+            });
+          }
+          const base =
+            typeof value === "string" ? (input.configurationForModel?.(value) ?? current) : current;
+          const next = base.map((option) =>
+            option.id === configId && option.type === "select" && typeof value === "string"
+              ? { ...option, currentValue: value }
+              : option,
+          );
+          yield* Ref.set(currentConfigOptions, next);
+          return { configOptions: next };
+        }),
+    };
+    return { runtime, emit };
+  });
 
 const providerWithCatalog = (instanceId: ProviderInstanceId, state: DevinModelCatalogState) =>
   Effect.map(
@@ -242,6 +340,180 @@ describe("Devin driver", () => {
         "gpt-6",
       ]);
       assert.isTrue(state.models.some((model) => model.id === "gpt-6"));
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it("uses the richer session model state when a config report is fallback-only", () => {
+    const modelState = {
+      currentModelId: "synthetic-full-a",
+      availableModels: ["synthetic-full-a", "synthetic-full-b", "fallback-a"].map((modelId) => ({
+        modelId,
+        name: modelId,
+      })),
+    } satisfies EffectAcpSchema.SessionModelState;
+    const normalized = normalizeDevinLiveConfiguration(
+      [
+        {
+          id: "model",
+          name: "Model",
+          category: "model",
+          type: "select",
+          currentValue: "fallback-a",
+          options: [
+            { value: "fallback-a", name: "fallback-a" },
+            { value: "fallback-b", name: "fallback-b" },
+          ],
+        },
+      ] satisfies ReadonlyArray<EffectAcpSchema.SessionConfigOption>,
+      undefined,
+      modelState,
+    );
+    assert.deepEqual(
+      normalized.models.map((model) => model.id),
+      ["synthetic-full-a", "synthetic-full-b", "fallback-a"],
+    );
+    assert.equal(normalized.currentModelId, "fallback-a");
+  });
+
+  it("keeps distinct session choices when option and model reports tie", () => {
+    const normalized = normalizeDevinLiveConfiguration(
+      rawModelConfigOptions(["first", "shared"], "first"),
+      undefined,
+      {
+        currentModelId: "second",
+        availableModels: [
+          { modelId: "shared", name: "Shared" },
+          { modelId: "second", name: "Second" },
+        ],
+      },
+    );
+    assert.deepEqual(
+      normalized.models.map(({ id }) => id),
+      ["first", "shared", "second"],
+    );
+    assert.equal(normalized.currentModelId, "first");
+  });
+
+  it.effect("waits through a quiet gap after the two-model startup report", () =>
+    Effect.gen(function* () {
+      const fallback = rawModelConfigOptions(["swe-2-flash-medium", "swe-1-6-slow"]);
+      const fixture = yield* makeProbeRuntime({ setupConfigOptions: fallback });
+      const probing = yield* probeDevinSessionConfigurations(fixture.runtime).pipe(
+        Effect.scoped,
+        Effect.forkChild,
+      );
+      yield* TestClock.adjust("2 seconds");
+      assert.isUndefined(probing.pollUnsafe());
+      yield* fixture.emit(rawModelConfigOptions(["swe-2-1-medium", "full-b", "full-c"]));
+      yield* TestClock.adjust("500 millis");
+      const configurations = yield* Fiber.join(probing);
+      assert.deepEqual(
+        configurations.at(-1)?.models.map(({ id }) => id),
+        ["swe-2-1-medium", "full-b", "full-c"],
+      );
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("probes lazy SWE options from the richer session model state", () =>
+    Effect.gen(function* () {
+      const fallback = rawModelConfigOptions(["fallback-a"], "fallback-a");
+      const probedSwe = [
+        ...rawModelConfigOptions(["fallback-a"], "swe-2-1-medium"),
+        {
+          id: "thought_level",
+          name: "Thinking Level",
+          category: "thought_level",
+          type: "select",
+          currentValue: "medium",
+          options: [
+            { value: "medium", name: "Medium" },
+            { value: "high", name: "High" },
+          ],
+        },
+        {
+          id: "speed",
+          name: "Speed",
+          category: "speed",
+          type: "select",
+          currentValue: "standard",
+          options: [
+            { value: "standard", name: "Standard" },
+            { value: "ultrafast", name: "Ultrafast" },
+          ],
+        },
+      ] satisfies ReadonlyArray<EffectAcpSchema.SessionConfigOption>;
+      const fixture = yield* makeProbeRuntime({
+        setupConfigOptions: fallback,
+        setupModels: {
+          currentModelId: "swe-2-1-medium",
+          availableModels: [
+            { modelId: "fallback-a", name: "fallback-a" },
+            { modelId: "swe-2-1-medium", name: "SWE-2.1 Medium" },
+          ],
+        },
+        configurationForModel: (modelId) => (modelId === "swe-2-1-medium" ? probedSwe : fallback),
+      });
+      const probing = yield* probeDevinSessionConfigurations(fixture.runtime).pipe(
+        Effect.scoped,
+        Effect.forkChild,
+      );
+      yield* Effect.yieldNow;
+      yield* TestClock.adjust("5 seconds");
+      const configurations = yield* Fiber.join(probing);
+      const probed = configurations.find(
+        (configuration) => configuration.currentModelId === "swe-2-1-medium",
+      );
+      assert.deepEqual(
+        probed?.configOptions.map((option) => option.id),
+        ["thought_level", "speed"],
+      );
+      const initial = configurations.at(-1);
+      assert.equal(initial?.currentModelId, "fallback-a");
+      assert.deepEqual(
+        initial?.models.map((model) => model.id),
+        ["fallback-a", "swe-2-1-medium"],
+      );
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("recovers a persisted fallback catalog from an ordered richer probe report", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const cacheDir = yield* fs.makeTempDirectoryScoped();
+      const store = yield* makeDevinModelCatalogStore({
+        cacheDir,
+        instanceId: ProviderInstanceId.make("devin-ordered-recovery"),
+        settings: DevinDriver.defaultConfig(),
+      });
+      const fallback = rawModelConfigOptions(["fallback-a", "fallback-b"]);
+      yield* store.learn(normalizeDevinLiveConfiguration(fallback));
+      const full = rawModelConfigOptions([
+        "fallback-a",
+        "fallback-b",
+        "synthetic-full-a",
+        "synthetic-full-b",
+      ]);
+      const fixture = yield* makeProbeRuntime({
+        setupConfigOptions: [],
+        startupUpdates: [fallback],
+      });
+      const probing = yield* probeDevinSessionConfigurations(fixture.runtime).pipe(
+        Effect.scoped,
+        Effect.forkChild,
+      );
+      yield* Effect.yieldNow;
+      assert.isUndefined(probing.pollUnsafe());
+      yield* fixture.emit(full);
+      yield* TestClock.adjust("500 millis");
+      const configurations = yield* Fiber.join(probing);
+      assert.isAtLeast(configurations.length, 1);
+      yield* Effect.forEach(configurations, store.learn, { discard: true });
+      assert.deepEqual((yield* store.get).selectableModelIds, [
+        "fallback-a",
+        "fallback-b",
+        "synthetic-full-a",
+        "synthetic-full-b",
+      ]);
     }).pipe(Effect.provide(NodeServices.layer)),
   );
 
@@ -498,6 +770,10 @@ describe("Devin driver", () => {
         }),
       );
       const provider = yield* providerWithCatalog(instanceId, yield* restarted.get);
+      assert.deepEqual(
+        provider.models.filter((model) => model.isDefault).map((model) => model.slug),
+        ["swe-2-1-medium"],
+      );
       const flash = provider.models.find((model) => model.slug === "swe-2-flash-medium");
       const flashThought = flash?.capabilities?.optionDescriptors?.find(
         (option) => option.id === "thought_level",

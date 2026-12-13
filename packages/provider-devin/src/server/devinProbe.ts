@@ -1,7 +1,9 @@
+import * as Clock from "effect/Clock";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
-import * as Deferred from "effect/Deferred";
 import * as Layer from "effect/Layer";
-import * as Ref from "effect/Ref";
+import * as Option from "effect/Option";
+import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as ChildProcess from "effect/process/ChildProcess";
@@ -14,6 +16,7 @@ import {
   findModelConfigOption,
   parseSessionModeState,
 } from "@t3tools/provider-acp/server/runtimeModel";
+import { flattenSelectChoices } from "@t3tools/provider-acp/server/sessionConfig";
 import {
   providerProbeEnvironment,
   resolveProviderProbeTimeoutMs,
@@ -31,6 +34,8 @@ import {
 const NATIVE_CATALOG_TIMEOUT_MS = 15_000;
 const PROBE_TIMEOUT_MS = 45_000;
 const MODEL_ADVERTISEMENT_GRACE = "5 seconds";
+const MODEL_ADVERTISEMENT_QUIET = "500 millis";
+const FALLBACK_CATALOG_SIZE = 2;
 const PROBE_SESSION_DELETE_TIMEOUT = "5 seconds";
 const SWE_MODELS_FOR_OPTIONS = ["swe-2-1-medium", "swe-2-flash-medium"] as const;
 
@@ -77,6 +82,120 @@ export const probeDevinNativeCatalog = Effect.fn("probeDevinNativeCatalog")(
     }),
 );
 
+export type DevinProbeSessionRuntime = Pick<
+  AcpSessionRuntime.AcpSessionRuntime["Service"],
+  | "handleSessionUpdate"
+  | "start"
+  | "deleteSession"
+  | "getConfigOptions"
+  | "getModeState"
+  | "setConfigOption"
+>;
+
+const advertisedModelCount = (
+  configOptions: ReadonlyArray<EffectAcpSchema.SessionConfigOption>,
+) => {
+  const modelOption = findModelConfigOption(configOptions);
+  return modelOption === undefined ? 0 : flattenSelectChoices(modelOption.options).length;
+};
+
+const collectConfigAdvertisements = Effect.fnUntraced(function* (
+  updates: Queue.Queue<ReadonlyArray<EffectAcpSchema.SessionConfigOption>>,
+  setup: ReadonlyArray<EffectAcpSchema.SessionConfigOption>,
+  sessionModelCount: number,
+) {
+  let best = setup;
+  let count = advertisedModelCount(best);
+  const deadline = (yield* Clock.currentTimeMillis) + Duration.toMillis(MODEL_ADVERTISEMENT_GRACE);
+  const quietMillis = Duration.toMillis(MODEL_ADVERTISEMENT_QUIET);
+  while (true) {
+    const remaining = deadline - (yield* Clock.currentTimeMillis);
+    if (remaining <= 0) return best;
+    // A cold Devin session can offer only Flash and 1.6 before its account catalog arrives.
+    const fallback = Math.max(count, sessionModelCount) <= FALLBACK_CATALOG_SIZE;
+    const wait = Duration.millis(fallback ? remaining : Math.min(quietMillis, remaining));
+    const next = yield* Queue.take(updates).pipe(Effect.timeoutOption(wait));
+    if (Option.isNone(next)) return best;
+    const size = advertisedModelCount(next.value);
+    if (size >= count) {
+      best = next.value;
+      count = size;
+    }
+  }
+});
+
+/**
+ * Starts one disposable session and reads its configuration after the startup advertisement
+ * burst settles. Devin can send a fallback model select first and the account catalog later.
+ */
+export const probeDevinSessionConfigurations = Effect.fn("probeDevinSessionConfigurations")(
+  function* (runtime: DevinProbeSessionRuntime) {
+    const configUpdates =
+      yield* Queue.unbounded<ReadonlyArray<EffectAcpSchema.SessionConfigOption>>();
+    yield* runtime.handleSessionUpdate((notification) =>
+      notification.update.sessionUpdate === "config_option_update"
+        ? Queue.offer(configUpdates, notification.update.configOptions).pipe(Effect.asVoid)
+        : Effect.void,
+    );
+    const started = yield* runtime.start();
+    yield* Effect.addFinalizer(() =>
+      runtime
+        .deleteSession(started.sessionId)
+        .pipe(Effect.timeoutOption(PROBE_SESSION_DELETE_TIMEOUT), Effect.ignore),
+    );
+    const observed = yield* collectConfigAdvertisements(
+      configUpdates,
+      started.sessionSetupResult.configOptions ?? [],
+      started.sessionSetupResult.models?.availableModels.length ?? 0,
+    );
+    const latest = yield* runtime.getConfigOptions;
+    const configOptions =
+      latest && advertisedModelCount(latest) >= advertisedModelCount(observed) ? latest : observed;
+    const modeState =
+      (yield* runtime.getModeState) ?? parseSessionModeState(started.sessionSetupResult);
+    const initial = normalizeDevinLiveConfiguration(
+      configOptions,
+      modeState,
+      started.sessionSetupResult.models,
+    );
+    const modelOption = findModelConfigOption(configOptions);
+    if (modelOption === undefined) return [initial];
+    // Devin advertises SWE Thinking and Speed lazily, even for the session's current model.
+    const currentModelId = initial.currentModelId;
+    const probeModelIds = [
+      ...SWE_MODELS_FOR_OPTIONS,
+      ...(currentModelId !== null && currentModelId.startsWith("swe-") ? [currentModelId] : []),
+    ];
+    const advertised = new Set(initial.models.map((model) => model.id));
+    const sessionAdvertised = new Set(
+      (started.sessionSetupResult.models?.availableModels ?? []).map((model) => model.modelId),
+    );
+    const probedConfigurations: Array<DevinLiveConfiguration> = [];
+    const probedIds = new Set<string>();
+    for (const modelId of probeModelIds) {
+      if (probedIds.has(modelId) || !advertised.has(modelId)) continue;
+      probedIds.add(modelId);
+      // The id came from this session's own advertisement; the runtime's active config
+      // report can still be the fallback select while session model state is richer.
+      const selected = yield* runtime
+        .setConfigOption(modelOption.id, modelId, {
+          allowUnlistedValue: sessionAdvertised.has(modelId),
+          resendCurrentValue: true,
+        })
+        .pipe(Effect.option);
+      if (selected._tag === "None") continue;
+      const probed = normalizeDevinLiveConfiguration(
+        yield* runtime.getConfigOptions,
+        modeState,
+        started.sessionSetupResult.models,
+      );
+      if (probed.currentModelId === modelId) probedConfigurations.push(probed);
+    }
+    // Learn the initial selection last so the probe leaves Devin's default unchanged in the picker.
+    return [...probedConfigurations, initial];
+  },
+);
+
 /** Snapshot enrichment opens one disposable ACP session to learn the live options. */
 export const probeDevinLiveConfiguration = Effect.fn("probeDevinLiveConfiguration")(
   function* (input: {
@@ -113,63 +232,7 @@ export const probeDevinLiveConfiguration = Effect.fn("probeDevinLiveConfiguratio
     const runtime = yield* Effect.service(AcpSessionRuntime.AcpSessionRuntime).pipe(
       Effect.provide(runtimeContext),
     );
-    const updatedConfigOptions = yield* Ref.make<
-      ReadonlyArray<EffectAcpSchema.SessionConfigOption> | undefined
-    >(undefined);
-    const modelsAdvertised = yield* Deferred.make<void>();
-    yield* runtime.handleSessionUpdate((notification) => {
-      const update = notification.update;
-      if (
-        update.sessionUpdate !== "config_option_update" ||
-        findModelConfigOption(update.configOptions) === undefined
-      )
-        return Effect.void;
-      return Ref.set(updatedConfigOptions, update.configOptions).pipe(
-        Effect.andThen(Deferred.succeed(modelsAdvertised, undefined)),
-        Effect.asVoid,
-      );
-    });
-    const started = yield* runtime.start();
-    yield* Effect.addFinalizer(() =>
-      runtime
-        .deleteSession(started.sessionId)
-        .pipe(Effect.timeoutOption(PROBE_SESSION_DELETE_TIMEOUT), Effect.ignore),
-    );
-    yield* Deferred.await(modelsAdvertised).pipe(Effect.timeoutOption(MODEL_ADVERTISEMENT_GRACE));
-    const configOptions =
-      (yield* Ref.get(updatedConfigOptions)) ??
-      started.sessionSetupResult.configOptions ??
-      (yield* runtime.getConfigOptions);
-    const modeState =
-      (yield* runtime.getModeState) ?? parseSessionModeState(started.sessionSetupResult);
-    const initial = normalizeDevinLiveConfiguration(
-      configOptions,
-      modeState,
-      started.sessionSetupResult.models,
-    );
-    const modelOption = findModelConfigOption(configOptions);
-    if (modelOption === undefined) return [initial];
-    // Devin advertises SWE Thinking and Speed lazily, even for the session's current model.
-    const currentModelId = initial.currentModelId;
-    const probeModelIds = [
-      ...SWE_MODELS_FOR_OPTIONS,
-      ...(currentModelId !== null && currentModelId.startsWith("swe-") ? [currentModelId] : []),
-    ];
-    const advertised = new Set(initial.models.map((model) => model.id));
-    const probedConfigurations: Array<DevinLiveConfiguration> = [];
-    const probedIds = new Set<string>();
-    for (const modelId of probeModelIds) {
-      if (probedIds.has(modelId) || !advertised.has(modelId)) continue;
-      probedIds.add(modelId);
-      const selected = yield* runtime
-        .setConfigOption(modelOption.id, modelId, { resendCurrentValue: true })
-        .pipe(Effect.option);
-      if (selected._tag === "None") continue;
-      const probed = normalizeDevinLiveConfiguration(yield* runtime.getConfigOptions, modeState);
-      if (probed.currentModelId === modelId) probedConfigurations.push(probed);
-    }
-    // Learn the initial selection last so the probe leaves Devin's default unchanged in the picker.
-    return [...probedConfigurations, initial];
+    return yield* probeDevinSessionConfigurations(runtime);
   },
   Effect.scoped,
   (effect, input) =>

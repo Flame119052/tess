@@ -120,20 +120,30 @@ export function normalizeDevinLiveConfiguration(
   modelState?: EffectAcpSchema.SessionModelState | null,
 ): DevinLiveConfiguration {
   const modelOption = findModelConfigOption(configOptions);
-  const currentModelId =
-    modelOption?.type === "select" ? modelOption.currentValue : modelState?.currentModelId;
-  const candidates =
+  const configCandidates =
     modelOption === undefined
-      ? (modelState?.availableModels ?? []).map((model) => ({
-          id: model.modelId,
-          name: model.name,
-          description: model.description ?? null,
-        }))
+      ? []
       : flattenSelectChoices(modelOption.options).map((model) => ({
           id: model.value,
           name: model.name,
           description: model.description ?? null,
         }));
+  const sessionCandidates = (modelState?.availableModels ?? []).map((model) => ({
+    id: model.modelId,
+    name: model.name,
+    description: model.description ?? null,
+  }));
+  // Both reports come from the same session. A shorter list can be a fallback.
+  // On ties keep distinct advertised IDs, preferring the latest option labels.
+  const candidates =
+    sessionCandidates.length === configCandidates.length
+      ? [...configCandidates, ...sessionCandidates]
+      : sessionCandidates.length > configCandidates.length
+        ? sessionCandidates
+        : configCandidates;
+  const configCurrentModelId =
+    modelOption?.type === "select" ? modelOption.currentValue : undefined;
+  const currentModelId = configCurrentModelId ?? modelState?.currentModelId;
   const boundedCurrentModelId =
     currentModelId === undefined
       ? null
@@ -348,7 +358,10 @@ export const makeDevinModelCatalogStore = Effect.fn("makeDevinModelCatalogStore"
             : advertisedIds;
           const seen = new Set(current.models.map((model) => model.id));
           const additions = configuration.models.filter((model) => !seen.has(model.id));
-          const currentModelId = configuration.currentModelId ?? current.currentModelId;
+          const currentModelId =
+            partial && current.currentModelId !== null
+              ? current.currentModelId
+              : (configuration.currentModelId ?? current.currentModelId);
           const modelOptionIds = new Set(configuration.modelOptionIds);
           const sharedOptions = configuration.configOptions.filter(
             (option) => !modelOptionIds.has(option.id),
