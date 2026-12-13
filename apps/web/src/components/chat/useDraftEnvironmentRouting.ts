@@ -249,6 +249,49 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
     );
   });
   const { scanning, refreshAccounts } = useDraftRoutingReadiness(scans);
+  const providersForAutomaticTarget = (target: {
+    readonly environmentId: EnvironmentId;
+    readonly projectId: ProjectId;
+  }) => {
+    const providers = providersByEnvironment.get(target.environmentId) ?? [];
+    const cwd = routingCwd(target);
+    return cwd ? resolveProvidersForCwd(providers, cwd) : providers;
+  };
+  const explicitPinOnDraftProvider = (draft: DraftSessionState, pin: ModelSelection) => {
+    const source = providersForAutomaticTarget({
+      environmentId: draft.environmentId,
+      projectId: draft.projectId,
+    }).find((candidate) => candidate.instanceId === pin.instanceId);
+    return source
+      ? modelSelectionForProviderDispatch({
+          provider: source.driver,
+          models: source.models,
+          selection: pin,
+        })
+      : null;
+  };
+  const activeExplicitPin = () =>
+    explicitDraftModelPin(
+      draftId ? useComposerDraftStore.getState().getComposerDraft(draftId) : undefined,
+    );
+  const transferableSelection = (
+    id: DraftId,
+    draft: DraftSessionState,
+    projectRef: ScopedProjectRef,
+  ) => {
+    const transfer = planModelTransfer(id, draft, projectRef, carriedModelSelection, (pin) =>
+      explicitPinOnDraftProvider(draft, pin),
+    );
+    if (transfer.type === "refuse") return null;
+    return transferSurvivesDestination(
+      providersForAutomaticTarget(projectRef),
+      selectedProvider,
+      transfer,
+      activeExplicitPin(),
+    )
+      ? transfer
+      : null;
+  };
   const capableEnvironments = routableEnvironments.filter((candidate) => {
     if (!candidate.projectId) return false;
     const providers = providersByEnvironment.get(candidate.environmentId) ?? [];
@@ -261,6 +304,17 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
           providerCanRoute(provider, settings, candidate.projectId),
       );
     }
+    if (
+      draftId &&
+      draftThread &&
+      carriedModelSelection &&
+      !transferableSelection(
+        draftId,
+        draftThread,
+        scopeProjectRef(candidate.environmentId, candidate.projectId),
+      )
+    )
+      return false;
     return machineCanRunSelections(
       providers,
       modelSelections,
@@ -294,31 +348,6 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
       mountedRoutingScope.current = null;
     };
   }, [draftId, activeProjectKey]);
-  const providersForAutomaticTarget = (target: {
-    readonly environmentId: EnvironmentId;
-    readonly projectId: ProjectId;
-  }) => {
-    const providers = providersByEnvironment.get(target.environmentId) ?? [];
-    const cwd = routingCwd(target);
-    return cwd ? resolveProvidersForCwd(providers, cwd) : providers;
-  };
-  const explicitPinOnDraftProvider = (draft: DraftSessionState, pin: ModelSelection) => {
-    const source = providersForAutomaticTarget({
-      environmentId: draft.environmentId,
-      projectId: draft.projectId,
-    }).find((candidate) => candidate.instanceId === pin.instanceId);
-    return source
-      ? modelSelectionForProviderDispatch({
-          provider: source.driver,
-          models: source.models,
-          selection: pin,
-        })
-      : null;
-  };
-  const activeExplicitPin = () =>
-    explicitDraftModelPin(
-      draftId ? useComposerDraftStore.getState().getComposerDraft(draftId) : undefined,
-    );
   const readRouting = useStableCallback(() => ({ input, loadBalancingCandidates }));
   const readWorktreeBase = async (projectRef: ScopedProjectRef, branch: string | null) => {
     const cwd = readProject(projectRef)?.workspaceRoot;
@@ -402,7 +431,7 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
       const target = current.input.logicalProjectEnvironments.find(
         (candidate) => candidate.environmentId === environmentId,
       );
-      const unavailable = (modelUnavailable: boolean) => {
+      const unavailable = (modelUnavailable: boolean, verificationFailed = false) => {
         toastManager.add({
           type: "warning",
           ...loadBalancingSendWarning({
@@ -412,6 +441,7 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
               (candidate) => candidate.environmentId,
             ),
             noModelMatch: modelUnavailable,
+            verificationFailed,
           }),
         });
         return { ready: false as const };
@@ -420,23 +450,8 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
         return unavailable(noModelMatch);
       }
       const projectRef = scopeProjectRef(target.environmentId, target.projectId);
-      const transfer = planModelTransfer(
-        draftId,
-        originalDraft,
-        projectRef,
-        carriedModelSelection,
-        (pin) => explicitPinOnDraftProvider(originalDraft, pin),
-      );
-      if (
-        transfer.type === "refuse" ||
-        !transferSurvivesDestination(
-          providersForAutomaticTarget(projectRef),
-          selectedProvider,
-          transfer,
-          activeExplicitPin(),
-        )
-      )
-        return { ready: false };
+      const transfer = transferableSelection(draftId, originalDraft, projectRef);
+      if (!transfer) return unavailable(true);
       const moved = changesProject(originalDraft, projectRef);
       const workspace = moved ? await readDestinationWorkspace(originalDraft, projectRef) : {};
       const isWorktree = (workspace.envMode ?? originalDraft.envMode) === "worktree";
@@ -451,6 +466,8 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
         const cwd = routingCwd(target);
         const providers = providersByEnvironment.get(target.environmentId) ?? [];
         const fresh = await refreshAccounts(target.environmentId, providers, modelSelections, cwd);
+        if (!readCurrentRouting()) return { ready: false };
+        if (fresh.length === 0) return unavailable(false, true);
         const settings = environmentById.get(target.environmentId)?.serverConfig?.settings;
         if (
           !machineCanRunSelections(
@@ -468,7 +485,6 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
             activeExplicitPin(),
           )
         ) {
-          if (!readCurrentRouting()) return { ready: false };
           return unavailable(true);
         }
       }
@@ -524,19 +540,8 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
     const draft = getDraftSession(draftId);
     if (!draft) return;
     const projectRef = scopeProjectRef(target.environmentId, target.projectId);
-    const transfer = planModelTransfer(draftId, draft, projectRef, carriedModelSelection, (pin) =>
-      explicitPinOnDraftProvider(draft, pin),
-    );
-    if (
-      transfer.type === "refuse" ||
-      !transferSurvivesDestination(
-        providersForAutomaticTarget(projectRef),
-        selectedProvider,
-        transfer,
-        activeExplicitPin(),
-      )
-    )
-      return;
+    const transfer = transferableSelection(draftId, draft, projectRef);
+    if (!transfer) return;
     const base = worktreeBase(draft);
     carryFanoutSelections(draft, target.environmentId);
     if (transfer.type === "write") {
@@ -587,11 +592,7 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
     loadBalancing.pending,
     loadBalancing.environmentId,
     loadBalancingCandidates,
-    carriedModelSelection,
-    selectedProvider,
-    activeExplicitPin,
-    explicitPinOnDraftProvider,
-    providersForAutomaticTarget,
+    transferableSelection,
     isEnvironmentChanging,
     draftId,
     logicalProjectEnvironments,

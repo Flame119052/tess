@@ -2472,7 +2472,7 @@ it.layer(
           aliases: ["favourite"],
           name: "Project",
           isCustom: false,
-          capabilities: null,
+          capabilities: codexModelCapabilities,
         };
         yield* complete("unrelated-skill", [
           projectModel,
@@ -2489,12 +2489,57 @@ it.layer(
           checked?.workspaceSnapshots?.[0]?.models?.map((model) => model.slug),
           ["project"],
         );
+        assert.deepEqual(
+          checked?.workspaceSnapshots?.[0]?.models?.[0]?.capabilities,
+          codexModelCapabilities,
+        );
         assert.deepEqual(checked?.workspaceSnapshots?.[0]?.skills, []);
         assert.equal(
           (yield* h.registry.getProviders)[0]?.workspaceSnapshots?.[0]?.models?.length,
           2,
         );
       }),
+    );
+
+    it.effect(
+      "checks the live session list even when a fast status probe still shows the old models",
+      () =>
+        Effect.gen(function* () {
+          const h = yield* makeWorkspaceRescanHarness;
+          const model = {
+            slug: "chosen",
+            name: "Chosen",
+            capabilities: codexModelCapabilities,
+            isCustom: false,
+          };
+          const stale = { ...(yield* Ref.get(h.health)), models: [model] };
+          yield* Ref.set(h.health, stale);
+          const current = yield* Ref.make<ServerProvider | undefined>({ ...stale, models: [] });
+          const live = {
+            ...h.first.instance,
+            snapshotForRouting: (cwd: string | undefined) =>
+              Ref.update(h.checked, (calls) => [...calls, "live " + cwd]).pipe(
+                Effect.andThen(Ref.get(current)),
+              ),
+          };
+          yield* Ref.set(h.instances, [live]);
+          const opts = { instanceId: h.instanceId, models: ["chosen"] };
+          const missing = yield* h.registry.refreshForRouting(opts);
+          assert.deepEqual(missing[0]?.models, []);
+          assert.deepEqual(yield* Ref.get(h.checked), ["live undefined", "fresh limits"]);
+          yield* Ref.set(current, undefined);
+          assert.deepEqual(yield* h.registry.refreshForRouting(opts), []);
+          yield* Ref.set(current, stale);
+          const nowReady = yield* h.registry.refreshForRouting({
+            ...opts,
+            cwd: "/workspace",
+            scanCwd: "/scan",
+          });
+          assert.deepEqual(nowReady[0]?.models, [model]);
+          assert.deepEqual((yield* Ref.get(h.checked)).slice(-2), ["live /scan", "fresh limits"]);
+          yield* Ref.set(current, { ...stale, instanceId: ProviderInstanceId.make("other") });
+          assert.deepEqual(yield* h.registry.refreshForRouting(opts), []);
+        }),
     );
 
     it.effect("uses an updated signed-out snapshot and refuses a missing routing account", () =>

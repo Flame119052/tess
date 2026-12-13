@@ -2388,9 +2388,12 @@ export function createServerEnvironmentAtoms<R, E>(
         function* (input, registry, environmentId) {
           const { instanceId, cwd, routingModels } = input;
           if (!instanceId || !routingModels?.length) return { providers: [] };
-          const supportsRouting =
-            registry.get(configValueAtom(environmentId))?.environment.capabilities
-              .providerRoutingCheck === true;
+          const config = registry.get(configValueAtom(environmentId));
+          const supportsRouting = config?.environment.capabilities.providerRoutingCheck === true;
+          const driver = config?.providers.find((entry) => entry.instanceId === instanceId)?.driver;
+          // Old peers implement a folder scan instead of a fresh account check when cwd is present.
+          const checkCwd =
+            !supportsRouting && (driver === "devin" || driver === "acpRegistry") ? undefined : cwd;
           if (!supportsRouting) {
             yield* requestGuarded(WS_METHODS.serverRefreshProviders, {
               instanceId,
@@ -2401,10 +2404,10 @@ export function createServerEnvironmentAtoms<R, E>(
           }
           const result = yield* requestGuarded(WS_METHODS.serverRefreshProviders, {
             instanceId,
-            ...(cwd ? { cwd } : {}),
+            ...(checkCwd ? { cwd: checkCwd } : {}),
             ...(supportsRouting
               ? { routingModels }
-              : { fresh: true, ...(!cwd ? { workspaceSnapshotsOnDemand: true } : {}) }),
+              : { fresh: true, ...(!checkCwd ? { workspaceSnapshotsOnDemand: true } : {}) }),
           });
           return { providers: result.providers.filter((entry) => entry.instanceId === instanceId) };
         },

@@ -238,13 +238,11 @@ function routingSnapshot(
     requested.map((value) => resolveSelectableModel(provider.driver, value, models)),
   );
   const runtimeDefault = scoped?.runtimeDefaultModel ?? provider.runtimeDefaultModel;
-  const matches = models
-    .filter(
-      (model) =>
-        slugs.has(model.slug) ||
-        (requested.includes("default") && (model.slug === runtimeDefault || model.isDefault)),
-    )
-    .map((model) => ({ ...model, capabilities: null }));
+  const matches = models.filter(
+    (model) =>
+      slugs.has(model.slug) ||
+      (requested.includes("default") && (model.slug === runtimeDefault || model.isDefault)),
+  );
   return {
     ...provider,
     slashCommands: [],
@@ -1706,17 +1704,25 @@ export const layer = Layer.effect(
       const instance = yield* instanceRegistry.getInstance(input.instanceId);
       if (!instance?.enabled) return [];
       const scoped = input.cwd && instance.snapshotForCwd;
-      const checked = yield* scoped && input.cwd
-        ? refreshWorkspaceSnapshot({
-            instanceId: input.instanceId,
-            cwd: input.cwd,
-            ...(input.scanCwd ? { scanCwd: input.scanCwd } : {}),
-            fresh: true,
-            forRouting: true,
-          })
-        : refreshInstance(input.instanceId);
+      const session = instance.snapshotForRouting;
+      const checked = yield* session
+        ? session(input.scanCwd ?? input.cwd).pipe(Effect.map((live) => (live ? [live] : [])))
+        : scoped && input.cwd
+          ? refreshWorkspaceSnapshot({
+              instanceId: input.instanceId,
+              cwd: input.cwd,
+              ...(input.scanCwd ? { scanCwd: input.scanCwd } : {}),
+              fresh: true,
+              forRouting: true,
+            })
+          : refreshInstance(input.instanceId);
       const account = checked.find((entry) => entry.instanceId === input.instanceId);
-      if (!account || !(yield* isCurrentInstance(instance))) return [];
+      if (
+        !account ||
+        account.driver !== instance.driverKind ||
+        !(yield* isCurrentInstance(instance))
+      )
+        return [];
       // Muse's health probe already reads its allowance. Another refresh would repeat the whole probe.
       if (account.driver !== "muse" && account.auth.status !== "unauthenticated") {
         yield* refreshOneUsage(instance, true);
@@ -1725,7 +1731,12 @@ export const layer = Layer.effect(
       const latest = (yield* Ref.get(providersRef)).find(
         (entry) => entry.instanceId === input.instanceId,
       );
-      return latest ? [routingSnapshot(latest, input.models, input.cwd)] : [];
+      if (!latest) return [];
+      // Usage refresh publishes a passive snapshot. Its cached catalog cannot supersede a live session.
+      const verified = session
+        ? { ...account, usageLimits: latest.usageLimits ?? account.usageLimits }
+        : latest;
+      return [routingSnapshot(verified, input.models, input.cwd)];
     });
 
     return {

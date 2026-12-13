@@ -24,6 +24,7 @@ import { flushSync } from "react-dom";
 
 import { act, render } from "../../../test/render";
 import { DraftId, useComposerDraftStore } from "../../composerDraftStore";
+import { toastManager } from "../ui/toast";
 import { useDraftEnvironmentRouting } from "./useDraftEnvironmentRouting";
 import { useComposerProviderModel } from "./useComposerProviderModel";
 import { appAtomRegistry, AppAtomRegistryProvider } from "../../rpc/atomRegistry";
@@ -1049,6 +1050,7 @@ it.each(["first automatic placement", "refresh before send"] as const)(
 it.each(["first automatic placement", "refresh before send"] as const)(
   "refuses %s when the destination cannot dispatch the shown options",
   async (path) => {
+    using toast = vi.spyOn(toastManager, "add");
     const { a, b, draftId, input, store } = staleStickySetup();
     const providersByEnvironment = new Map(input.providersByEnvironment);
     const codexOnB = providersByEnvironment.get(b)![0]!;
@@ -1075,8 +1077,10 @@ it.each(["first automatic placement", "refresh before send"] as const)(
     if (path === "refresh before send") {
       await screen.getByRole("button", { name: "Send" }).click();
       await vi.waitFor(() => expect(onPrepared).toHaveBeenCalledWith(false));
+      expect(toast).toHaveBeenCalledWith(expect.objectContaining({ type: "warning" }));
+      expect(resources.refreshSelection).toHaveBeenCalledWith([a]);
     } else {
-      await act(async () => {});
+      expect(resources.candidates).toEqual([a]);
     }
     expect(store.getDraftSession(draftId)?.environmentId).toBe(a);
     expect(store.getComposerDraft(draftId)?.prompt).toBe("Keep this prompt");
@@ -1232,6 +1236,7 @@ it.each([true, false])(
 it.each(["sign-out", "quota", "unreachable"])(
   "keeps the draft in place if the destination changes at send time (%s)",
   async (failure) => {
+    using toast = vi.spyOn(toastManager, "add");
     const routing = setup();
     setUpProjects(routing);
     const { a, b, draftId, store } = routing;
@@ -1277,6 +1282,14 @@ it.each(["sign-out", "quota", "unreachable"])(
       "/workspace/project",
     );
     expect(store.getDraftSession(draftId)?.environmentId).toBe(a);
+    expect(toast).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: "warning",
+        description: expect.stringContaining(
+          failure === "unreachable" ? "couldn’t verify" : "ready for your model selection",
+        ),
+      }),
+    );
   },
 );
 

@@ -414,6 +414,31 @@ describe("Devin driver", () => {
     }).pipe(Effect.provide(NodeServices.layer)),
   );
 
+  it.effect("confirms routing choices without switching the session model", () =>
+    Effect.gen(function* () {
+      const changes: string[] = [];
+      const options = rawModelConfigOptions(["first", "swe-2-1-medium", "another"], "first");
+      const fixture = yield* makeProbeRuntime({
+        setupConfigOptions: options,
+        configurationForModel: (id) => {
+          changes.push(id);
+          return options;
+        },
+      });
+      const checking = yield* probeDevinSessionConfigurations(fixture.runtime, false).pipe(
+        Effect.scoped,
+        Effect.forkChild,
+      );
+      yield* TestClock.adjust("500 millis");
+      const reports = yield* Fiber.join(checking);
+      assert.deepEqual(
+        reports[0]?.models.map(({ id }) => id),
+        ["first", "swe-2-1-medium", "another"],
+      );
+      assert.deepEqual(changes, []);
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
   it.effect("probes lazy SWE options from the richer session model state", () =>
     Effect.gen(function* () {
       const fallback = rawModelConfigOptions(["fallback-a"], "fallback-a");

@@ -28,6 +28,8 @@ In Settings, open **Environments** under **Connections**. On web and desktop, **
 
 With **Auto balance** selected in the composer, Tess checks which machines can run your model before comparing their load. For a chat with several models, all of them need to be available on the same machine. Before sending, Tess refreshes the chosen accounts on the destination, including their limits and any project-specific model lists. An automatic move keeps the model you saw in the composer. If Tess can’t confirm the selection, your draft stays open. Check sign-ins in **Settings → Providers** and limits in **Usage**, or choose a model or machine in the composer.
 
+If a machine can’t confirm which model Pi or fx would use by default, select a model by name or update Tess on that machine. If the account check times out, try sending again once the machine reconnects.
+
 To limit how many helpers run on a machine, open **Settings → Maintenance → Background activity**. Turn on **Queue new work when this machine is busy** and set **Most helpers at once**. Set it to zero to remove the limit. Your own messages and replies bypass the helper limit. A provider can still refuse work if it needs a sign-in or has run out of quota.
 
 ### Machines that are often offline

@@ -14,7 +14,9 @@ const scansPending = Atom.family((targets: readonly Scan[]) =>
   Atom.make((get) => {
     // Read every target before testing for pending work so independent scans start together.
     const states = targets.map((target) => get(providerWorkspaceSnapshotRefresh(target)));
-    return states.some(isProviderWorkspaceSnapshotScanning);
+    return states.some(
+      (state) => state.requestInFlight || isProviderWorkspaceSnapshotScanning(state),
+    );
   }),
 );
 
@@ -27,13 +29,18 @@ export function useDraftRoutingReadiness(scans: readonly Scan[]) {
     selections: readonly ModelSelection[],
     cwd: string | undefined,
   ) => {
-    const signal = AbortSignal.timeout(8_000);
+    const signal = AbortSignal.timeout(15_000);
     const accounts = await Promise.all(
       routingChecksForSelections(providers, selections, cwd).map(async (input) => {
-        const result = await check({ environmentId, input }, { signal });
+        const previous = providers.find((provider) => provider.instanceId === input.instanceId);
+        const scopedSession =
+          cwd && (previous?.driver === "devin" || previous?.driver === "acpRegistry");
+        const result = await check(
+          { environmentId, input: scopedSession ? { ...input, cwd } : input },
+          { signal },
+        );
         if (result._tag !== "Success" || result.value.providers.length !== 1) return [];
         const account = result.value.providers[0];
-        const previous = providers.find((provider) => provider.instanceId === input.instanceId);
         return account &&
           account.instanceId === input.instanceId &&
           account.driver === previous?.driver
@@ -41,7 +48,7 @@ export function useDraftRoutingReadiness(scans: readonly Scan[]) {
           : [];
       }),
     );
-    return accounts.flat();
+    return accounts.some((account) => account.length === 0) ? [] : accounts.flat();
   };
   return { scanning, refreshAccounts };
 }

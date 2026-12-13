@@ -209,6 +209,21 @@ describe("provider workspace snapshot refresh atom", () => {
     unmount();
   });
 
+  it("tracks a refresh over an existing stale catalog without confusing the TTL marker for pending work", async () => {
+    vi.useFakeTimers({ now: Date.parse("2026-01-01T00:06:00.000Z") });
+    const { registry, atom, run, unmount } = setup(withSnapshot("2026-01-01T00:00:00.000Z"), [
+      () => withSnapshot("2026-01-01T00:06:00.000Z"),
+    ]);
+    expect(registry.get(atom).hadSnapshot).toBe(true);
+    expect(registry.get(atom).requestInFlight).toBe(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(registry.get(atom).requestInFlight).toBe(false);
+    expect(registry.get(atom).requestedAt).not.toBeNull();
+    registry.refresh(atom);
+    expect(run).toHaveBeenCalledTimes(1);
+    unmount();
+  });
+
   it("does not rescan a current snapshot, and rescans once it ages past the TTL", () => {
     vi.useFakeTimers({ now: Date.parse("2026-01-01T00:01:00.000Z") });
     const { registry, atom, run, unmount } = setup(withSnapshot("2026-01-01T00:00:00.000Z"));
