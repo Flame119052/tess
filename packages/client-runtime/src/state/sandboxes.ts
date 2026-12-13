@@ -2,7 +2,11 @@ import {
   WS_METHODS,
   type EnvironmentId,
   type SandboxBox,
+  type SandboxManagedLink,
+  type SandboxesAdoptInput,
+  type SandboxesForgetInput,
   type SandboxesProvisionInput,
+  type SandboxesProvisionResult,
   type SandboxesRemoveInput,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
@@ -78,10 +82,74 @@ export const resolveProvisionRequestId = (
 export const sandboxProvisionInput = (
   name: string,
   requestId: string,
+  connect = false,
 ): SandboxesProvisionInput | null => {
   const valid = validProvisionName(name);
-  return valid === null ? null : { name: valid, requestId };
+  if (valid === null) return null;
+  return connect ? { name: valid, requestId, connect: true } : { name: valid, requestId };
 };
+
+export type SandboxProvisionOutcome = "linked" | "setup-needed" | "unverified";
+
+/** Only an explicit linked result counts; older or partial payloads stay unverified. */
+export const sandboxProvisionOutcome = (
+  result: Pick<SandboxesProvisionResult, "connection">,
+): SandboxProvisionOutcome =>
+  result.connection === "linked"
+    ? "linked"
+    : result.connection === "setup-needed"
+      ? "setup-needed"
+      : "unverified";
+
+/** The managed link for one box identity, matched without ever using its name. */
+export const managedLinkForBox = (
+  links: ReadonlyArray<SandboxManagedLink>,
+  box: Pick<SandboxBox, "provider" | "accountId" | "boxId">,
+): SandboxManagedLink | null =>
+  links.find(
+    (link) =>
+      link.provider === box.provider &&
+      link.accountId === box.accountId &&
+      link.boxId === box.boxId,
+  ) ?? null;
+
+/** Connected is claimed only for a nonforgotten active link that names its target environment. */
+export const hasVerifiedSandboxConnection = (link: SandboxManagedLink | null): boolean =>
+  link !== null && link.state === "active" && link.targetEnvironmentId !== undefined;
+
+/** Connect is offered for a running box until a verified link covers it. */
+export const canAdoptSandbox = (
+  box: SandboxBox,
+  links: ReadonlyArray<SandboxManagedLink>,
+): boolean =>
+  box.state === "running" &&
+  box.boxId.length > 0 &&
+  !hasVerifiedSandboxConnection(managedLinkForBox(links, box));
+
+export const sandboxAdoptInput = (box: SandboxBox): SandboxesAdoptInput | null =>
+  box.state === "running" && box.boxId.length > 0
+    ? { accountId: box.accountId, boxId: box.boxId, connect: true }
+    : null;
+
+/**
+ * Retiring a managed connection is offered only for a quarantined link
+ * whose box is no longer listed: the server still re-checks both against
+ * a fresh list and the revision below.
+ */
+export const canForgetManagedSandbox = (
+  link: SandboxManagedLink,
+  boxStillListed: boolean,
+): boolean => link.state === "quarantined" && !boxStillListed;
+
+export const sandboxForgetInput = (
+  link: SandboxManagedLink,
+  managerEnvironmentId: string,
+): SandboxesForgetInput => ({
+  accountId: link.accountId,
+  boxId: link.boxId,
+  environmentId: managerEnvironmentId,
+  expectedRevision: link.revision,
+});
 
 /** Sandboxes on one environment, addressed by environment id as everywhere else. */
 export function createSandboxEnvironmentAtoms<R, E>(
@@ -113,6 +181,28 @@ export function createSandboxEnvironmentAtoms<R, E>(
       label: "environment-data:sandboxes:remove",
       tag: WS_METHODS.sandboxesRemove,
       // One removal per box identity at a time.
+      concurrency: {
+        mode: "singleFlight",
+        key: ({ environmentId, input }) =>
+          JSON.stringify([environmentId, input.accountId, input.boxId]),
+      },
+      onSuccess: ({ environmentId }, registry) => refreshList(registry, environmentId),
+    }),
+    adopt: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:sandboxes:adopt",
+      tag: WS_METHODS.sandboxesAdopt,
+      // One setup per box and manager at a time.
+      concurrency: {
+        mode: "singleFlight",
+        key: ({ environmentId, input }) =>
+          JSON.stringify([environmentId, input.accountId, input.boxId]),
+      },
+      onSuccess: ({ environmentId }, registry) => refreshList(registry, environmentId),
+    }),
+    forgetManaged: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:sandboxes:forget-managed",
+      tag: WS_METHODS.sandboxesForgetManaged,
+      // One retirement per box identity at a time.
       concurrency: {
         mode: "singleFlight",
         key: ({ environmentId, input }) =>

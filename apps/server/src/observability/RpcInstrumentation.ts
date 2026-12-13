@@ -83,6 +83,8 @@ const RPC_AGGREGATES = {
   [WS_METHODS.sandboxesList]: "sandboxes",
   [WS_METHODS.sandboxesProvision]: "sandboxes",
   [WS_METHODS.sandboxesRemove]: "sandboxes",
+  [WS_METHODS.sandboxesAdopt]: "sandboxes",
+  [WS_METHODS.sandboxesForgetManaged]: "sandboxes",
   [WS_METHODS.peerLinksNames]: "peerLinks",
   [WS_METHODS.peerLinksLink]: "peerLinks",
   [WS_METHODS.peerLinksUnlink]: "peerLinks",

@@ -158,7 +158,7 @@ import * as PeerThreadRelay from "./peer/PeerThreadRelay.ts";
 import * as PeerClientPairing from "./peer/PeerClientPairing.ts";
 import * as ThreadHandoff from "./peer/handoff/ThreadHandoff.ts";
 import * as PeerLinks from "./peer/PeerLinks.ts";
-import * as SandboxProvider from "./peer/SandboxProvider.ts";
+import * as SandboxManagement from "./peer/SandboxManagement.ts";
 import * as PortScanner from "./preview/PortScanner.ts";
 import * as PreviewManager from "./preview/Manager.ts";
 import * as ProcessDiagnostics from "./diagnostics/ProcessDiagnostics.ts";
@@ -1662,7 +1662,7 @@ const layerUnusedConfigRpcServices = Layer.mergeAll(
   Layer.mock(OtlpEndpointCheck.OtlpEndpointCheck)({}),
   Layer.mock(PairingGrantStore.PairingGrantStore)({}),
   Layer.mock(PeerLinks.PeerLinks)({}),
-  Layer.mock(SandboxProvider.SandboxProvider)({}),
+  Layer.mock(SandboxManagement.SandboxManagement)({}),
   Layer.mock(PeerLinkRequests.PeerLinkRequests)({}),
   Layer.mock(PeerThreadRelay.PeerThreadRelay)({}),
   Layer.mock(PeerClientPairing.PeerClientPairing)({}),
@@ -1755,6 +1755,8 @@ it.effect("guards sandbox RPCs on the server path with exact access and terminal
       WS_METHODS.sandboxesList,
       WS_METHODS.sandboxesProvision,
       WS_METHODS.sandboxesRemove,
+      WS_METHODS.sandboxesAdopt,
+      WS_METHODS.sandboxesForgetManaged,
     ] as const;
     const group = WsRpcGroup.omit(
       ...[...WsRpcGroup.requests.keys()].filter(
@@ -1774,6 +1776,16 @@ it.effect("guards sandbox RPCs on the server path with exact access and terminal
       state: "running" as const,
     };
     const handled: Array<string> = [];
+    const link = {
+      provider: box.provider,
+      accountId: box.accountId,
+      boxId: box.boxId,
+      environmentId: "env-manager",
+      targetEnvironmentId: "env-box",
+      revision: 1,
+      origin: "created" as const,
+      state: "active" as const,
+    };
     const handlers = Layer.mergeAll(
       group.toLayerHandler(WS_METHODS.sandboxesList, () =>
         Effect.sync(() => {
@@ -1793,6 +1805,18 @@ it.effect("guards sandbox RPCs on the server path with exact access and terminal
           return { box };
         }),
       ),
+      group.toLayerHandler(WS_METHODS.sandboxesAdopt, () =>
+        Effect.sync(() => {
+          handled.push("connect");
+          return { link };
+        }),
+      ),
+      group.toLayerHandler(WS_METHODS.sandboxesForgetManaged, () =>
+        Effect.sync(() => {
+          handled.push("forget");
+          return { link: { ...link, state: "forgotten" as const } };
+        }),
+      ),
     );
     const clientWith = (scopes: ReadonlyArray<AuthEnvironmentScope>) =>
       RpcTest.makeClient(group).pipe(
@@ -1800,6 +1824,13 @@ it.effect("guards sandbox RPCs on the server path with exact access and terminal
       );
     const provision = { name: "gamma", requestId: "123e4567-e89b-42d3-a456-426614174000" };
     const remove = { accountId: "4207", boxId: "box-1", confirmedName: "alpha" };
+    const connect = { accountId: box.accountId, boxId: box.boxId, connect: true as const };
+    const forget = {
+      accountId: box.accountId,
+      boxId: box.boxId,
+      environmentId: link.environmentId,
+      expectedRevision: link.revision,
+    };
     const isAuthorizationError = Schema.is(EnvironmentAuthorizationError);
     const assertRefusedWith = (error: unknown, requiredPermission: string) => {
       assert.isTrue(isAuthorizationError(error));
@@ -1810,6 +1841,14 @@ it.effect("guards sandbox RPCs on the server path with exact access and terminal
     // Either mutation scope alone is not enough, on the server path exactly
     // as clientRpcRequiredScopes declares it.
     const writerOnly = yield* clientWith([AuthAccessWriteScope]);
+    assertRefusedWith(
+      yield* Effect.flip(writerOnly[WS_METHODS.sandboxesAdopt](connect)),
+      AuthTerminalOperateScope,
+    );
+    assertRefusedWith(
+      yield* Effect.flip(writerOnly[WS_METHODS.sandboxesForgetManaged](forget)),
+      AuthTerminalOperateScope,
+    );
     const refusedProvision = yield* writerOnly[WS_METHODS.sandboxesProvision](provision).pipe(
       Effect.flip,
     );
@@ -1841,7 +1880,9 @@ it.effect("guards sandbox RPCs on the server path with exact access and terminal
     ]);
     assert.deepEqual(yield* full[WS_METHODS.sandboxesProvision](provision), { box });
     assert.deepEqual(yield* full[WS_METHODS.sandboxesRemove](remove), { box });
-    assert.deepEqual(handled, ["list", "provision", "remove"]);
+    assert.deepEqual(yield* full[WS_METHODS.sandboxesAdopt](connect), { link });
+    assert.equal((yield* full[WS_METHODS.sandboxesForgetManaged](forget)).link.state, "forgotten");
+    assert.deepEqual(handled, ["list", "provision", "remove", "connect", "forget"]);
   }).pipe(Effect.scoped),
 );
 

@@ -182,6 +182,9 @@ import * as HandoffGit from "./peer/handoff/HandoffGit.ts";
 import * as HandoffImport from "./peer/handoff/HandoffImport.ts";
 import * as ThreadHandoff from "./peer/handoff/ThreadHandoff.ts";
 import * as PeerLinks from "./peer/PeerLinks.ts";
+import * as SandboxConnection from "./peer/SandboxConnection.ts";
+import * as SandboxManagement from "./peer/SandboxManagement.ts";
+import * as SandboxLifecycle from "./peer/SandboxLifecycle.ts";
 import * as SandboxProvider from "./peer/SandboxProvider.ts";
 import * as PeerMcpClient from "./peer/PeerMcpClient.ts";
 import * as PeerThreadRelay from "./peer/PeerThreadRelay.ts";
@@ -926,7 +929,14 @@ const layerCommandReadiness = HttpRouter.middleware(
 );
 
 // The instabox adapter behind the sandboxes RPCs; it only runs when called.
-const layerSandboxProvider = SandboxProvider.layer.pipe(Layer.provide(VcsProcess.layer));
+// The lifecycle store beside it keeps this environment's managed records.
+const layerSandboxProvider = SandboxManagement.layer.pipe(
+  Layer.provide(
+    Layer.mergeAll(SandboxConnection.layer, SandboxLifecycle.layer, ProjectionStoreV2.layer),
+  ),
+  Layer.provide(SandboxProvider.layer),
+  Layer.provide(VcsProcess.layer),
+);
 
 const layerTessPeerServices = Layer.mergeAll(
   PeerForwarding.layer,

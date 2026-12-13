@@ -26,7 +26,7 @@ import * as Orchestrator from "./orchestration-v2/Orchestrator.ts";
 import * as PeerClientPairing from "./peer/PeerClientPairing.ts";
 import * as PeerLinkRequests from "./peer/PeerLinkRequests.ts";
 import * as PeerLinks from "./peer/PeerLinks.ts";
-import * as SandboxProvider from "./peer/SandboxProvider.ts";
+import * as SandboxManagement from "./peer/SandboxManagement.ts";
 import * as PeerThreadRelay from "./peer/PeerThreadRelay.ts";
 import * as ThreadHandoff from "./peer/handoff/ThreadHandoff.ts";
 
@@ -129,7 +129,6 @@ import {
   RpcClientId,
   EnvironmentAuthorizationError,
   GuestShareCreateError,
-  SandboxOperationError,
   ThreadId,
   type TerminalMetadataStreamEvent,
   type PullRequestRef,
@@ -2073,7 +2072,7 @@ export const layerWsRpc = (
       const identityVerification = yield* IdentityVerification.IdentityVerificationService;
       const secretResolver = yield* SecretResolver.SecretResolver;
       const peerLinks = yield* PeerLinks.PeerLinks;
-      const sandboxProvider = yield* SandboxProvider.SandboxProvider;
+      const sandboxes = yield* SandboxManagement.SandboxManagement;
       const peerLinkRequests = yield* PeerLinkRequests.PeerLinkRequests;
       const peerThreadRelay = yield* PeerThreadRelay.PeerThreadRelay;
       const peerClientPairing = yield* PeerClientPairing.PeerClientPairing;
@@ -2592,57 +2591,6 @@ export const layerWsRpc = (
           return { ...input, skills };
         },
       );
-
-      // Provider errors carry only a bounded stage/box id, never CLI output.
-      const toSandboxOperationError = (
-        operation: SandboxOperationError["operation"],
-        error: SandboxProvider.SandboxProviderError,
-      ) =>
-        new SandboxOperationError({
-          operation,
-          stage: error.stage,
-          ...(error.boxId === undefined ? {} : { boxId: error.boxId }),
-        });
-      /* Request instrumentation already owns the span; keep this helper in that context. */
-      const removeSandbox = Effect.fnUntraced(function* (input: {
-        readonly accountId: string;
-        readonly boxId: string;
-        readonly confirmedName: string;
-      }) {
-        const boxes = yield* sandboxProvider
-          .listBoxes()
-          .pipe(Effect.mapError((error) => toSandboxOperationError("remove", error)));
-        const matches = boxes.filter((candidate) => candidate.boxId === input.boxId);
-        if (matches.length === 0) {
-          return yield* new SandboxOperationError({ operation: "remove", stage: "not-found" });
-        }
-        if (matches.length > 1) {
-          return yield* new SandboxOperationError({
-            operation: "remove",
-            stage: "ambiguous",
-            boxId: input.boxId,
-          });
-        }
-        const listed = matches[0]!;
-        if (listed.accountId !== input.accountId) {
-          return yield* new SandboxOperationError({
-            operation: "remove",
-            stage: "account-mismatch",
-            boxId: listed.boxId,
-          });
-        }
-        if (listed.name !== input.confirmedName) {
-          return yield* new SandboxOperationError({
-            operation: "remove",
-            stage: "confirmation-failed",
-            boxId: listed.boxId,
-          });
-        }
-        const box = yield* sandboxProvider
-          .removeBox({ accountId: input.accountId, boxId: input.boxId })
-          .pipe(Effect.mapError((error) => toSandboxOperationError("remove", error)));
-        return { box };
-      });
 
       const handlers = ServerWsRpcGroup.of({
         [WS_METHODS.issuesList]: (input) => issues.list(input),
@@ -3548,17 +3496,11 @@ export const layerWsRpc = (
         [WS_METHODS.serverGetStorageCleanupReport]: () => storageCleanup.reports,
         [WS_METHODS.serverGetDatabaseStorage]: () => databaseStorage.status,
         [WS_METHODS.serverReclaimDatabaseSpace]: () => databaseStorage.requestReclaim,
-        [WS_METHODS.sandboxesList]: (_input) =>
-          sandboxProvider.listBoxes().pipe(
-            Effect.map((boxes) => ({ boxes })),
-            Effect.mapError((error) => toSandboxOperationError("list", error)),
-          ),
-        [WS_METHODS.sandboxesProvision]: (input) =>
-          sandboxProvider.provisionBox(input).pipe(
-            Effect.map((box) => ({ box })),
-            Effect.mapError((error) => toSandboxOperationError("provision", error)),
-          ),
-        [WS_METHODS.sandboxesRemove]: (input) => removeSandbox(input),
+        [WS_METHODS.sandboxesList]: () => sandboxes.list,
+        [WS_METHODS.sandboxesProvision]: (input) => sandboxes.provision(input),
+        [WS_METHODS.sandboxesRemove]: (input) => sandboxes.remove(input),
+        [WS_METHODS.sandboxesAdopt]: (input) => sandboxes.connect(input),
+        [WS_METHODS.sandboxesForgetManaged]: (input) => sandboxes.forget(input),
         [WS_METHODS.peerLinksList]: (_input) =>
           peerLinks.list.pipe(Effect.map((links) => ({ links }))),
         [WS_METHODS.peerLinksNames]: (_input) =>
@@ -4760,7 +4702,7 @@ export const layer = Layer.unwrap(
     const issueTrackers = yield* IssueTrackerConnections.IssueTrackerConnections;
     const reviewGuides = yield* PullRequestReviewGuideService.PullRequestReviewGuideService;
     const peerLinks = yield* PeerLinks.PeerLinks;
-    const sandboxProvider = yield* SandboxProvider.SandboxProvider;
+    const sandboxes = yield* SandboxManagement.SandboxManagement;
     const tessActiveHost = yield* TessActiveHostProxy;
     const tessSettingsOutbox = yield* TessSettingsOutbox;
     const peerLinkRequests = yield* PeerLinkRequests.PeerLinkRequests;
@@ -4871,7 +4813,7 @@ export const layer = Layer.unwrap(
               Layer.provide(
                 Layer.mergeAll(
                   Layer.succeed(PeerLinks.PeerLinks, peerLinks),
-                  Layer.succeed(SandboxProvider.SandboxProvider, sandboxProvider),
+                  Layer.succeed(SandboxManagement.SandboxManagement, sandboxes),
                   Layer.succeed(PeerLinkRequests.PeerLinkRequests, peerLinkRequests),
                   Layer.succeed(PeerThreadRelay.PeerThreadRelay, peerThreadRelay),
                   Layer.succeed(PeerClientPairing.PeerClientPairing, peerClientPairing),

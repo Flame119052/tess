@@ -5,7 +5,9 @@ import { VcsProcessExitError } from "@t3tools/contracts";
 import { ChildProcessSpawner } from "effect/process";
 import * as Schema from "effect/Schema";
 import * as Context from "effect/Context";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
 
@@ -41,8 +43,14 @@ const setup = Effect.gen(function* () {
   const createAdds = yield* Ref.make(true);
   const rmRemoves = yield* Ref.make(true);
   const nextCreated = yield* Ref.make(1);
+  // When held, a filtered ls signals its first arrival and then parks until
+  // the test releases it. That pins two concurrent provision calls at the
+  // pre-create check instead of letting the first run to completion.
+  const holdFilteredLs = yield* Ref.make(false);
+  const firstFilteredLs = yield* Deferred.make<undefined, never>();
+  const releaseFilteredLs = yield* Deferred.make<undefined, never>();
 
-  const ran = Layer.mock(VcsProcess.VcsProcess)({
+  const ran = Layer.succeed(VcsProcess.VcsProcess, {
     run: (input) =>
       Effect.gen(function* () {
         const args = [...input.args];
@@ -84,6 +92,10 @@ const setup = Effect.gen(function* () {
             return yield* succeed(JSON.stringify(yield* Ref.get(rawLs)));
           const metaIndex = args.indexOf("--meta");
           const metaArg = metaIndex === -1 ? undefined : args[metaIndex + 1];
+          if (metaArg !== undefined && (yield* Ref.get(holdFilteredLs))) {
+            yield* Deferred.succeed(firstFilteredLs, undefined);
+            yield* Deferred.await(releaseFilteredLs);
+          }
           const listed = yield* Ref.get(boxes);
           const filtered =
             metaArg === undefined
@@ -172,11 +184,37 @@ const setup = Effect.gen(function* () {
     failOn,
     createAdds,
     rmRemoves,
+    holdFilteredLs,
+    firstFilteredLs,
+    releaseFilteredLs,
   };
 });
 
 const callLines = (calls: ReadonlyArray<ReadonlyArray<string>>) =>
   calls.map((args) => args.join(" "));
+
+it.effect("keeps the sign of a provider-issued account id throughout the box lifecycle", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const s = yield* setup;
+      yield* Ref.set(s.userId, -4207);
+      assert.deepEqual(yield* s.service.listBoxes(), []);
+      yield* Ref.set(s.boxes, [{ id: "box-1", name: "alpha", state: "running", userId: -4207 }]);
+      const [box] = yield* s.service.listBoxes();
+      assert.equal(box?.accountId, "-4207");
+      const remove = (accountId: string) =>
+        s.service.removeBox({ accountId, boxId: "box-1", confirmedName: "alpha" });
+      assert.equal((yield* Effect.flip(remove("4207"))).stage, "account-mismatch");
+      assert.equal((yield* Ref.get(s.boxes)).length, 1);
+      yield* remove("-4207");
+      assert.deepEqual(yield* s.service.listBoxes(), []);
+      for (const invalid of [0, -0.5, -Number.MAX_SAFE_INTEGER - 1]) {
+        yield* Ref.set(s.userId, invalid);
+        assert.equal((yield* Effect.flip(s.service.listBoxes())).stage, "invalid-output");
+      }
+    }),
+  ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
 
 it.effect("lists sanitized boxes bound to the whoami account, and fails whole on bad output", () =>
   Effect.scoped(
@@ -304,6 +342,67 @@ it.effect(
     ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
 
+it.effect("coalesces simultaneous provision retries with the same request id into one create", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const s = yield* setup;
+      yield* Ref.set(s.holdFilteredLs, true);
+
+      // Both calls start before the fake provider releases the first lookup.
+      const first = yield* Effect.forkChild(
+        s.service.provisionBox({ name: "gamma", requestId: "req-concurrent" }),
+      );
+      yield* Deferred.await(s.firstFilteredLs);
+      const second = yield* Effect.forkChild(
+        s.service.provisionBox({ name: "gamma", requestId: "req-concurrent" }),
+        { startImmediately: true },
+      );
+      yield* Deferred.succeed(s.releaseFilteredLs, undefined);
+
+      const firstBox = yield* Fiber.join(first);
+      const secondBox = yield* Fiber.join(second);
+      assert.equal(secondBox.boxId, firstBox.boxId);
+      assert.equal(secondBox.name, "gamma");
+      assert.equal((yield* Ref.get(s.calls)).filter((args) => args[0] === "create").length, 1);
+      assert.equal((yield* Ref.get(s.boxes)).length, 1);
+
+      // The same request id under a different name is not adopted.
+      const mismatched = yield* Effect.flip(
+        s.service.provisionBox({ name: "other", requestId: "req-concurrent" }),
+      );
+      assert.equal(mismatched.stage, "confirmation-failed");
+      assert.equal((yield* Ref.get(s.calls)).filter((args) => args[0] === "create").length, 1);
+    }),
+  ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+it.effect(
+  "shares one failed attempt between simultaneous provision retries with the same request id",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const s = yield* setup;
+        yield* Ref.set(s.createAdds, false);
+        yield* Ref.set(s.holdFilteredLs, true);
+        const first = yield* Effect.forkChild(
+          s.service.provisionBox({ name: "ghost", requestId: "req-concurrent" }),
+        );
+        yield* Deferred.await(s.firstFilteredLs);
+        const second = yield* Effect.forkChild(
+          s.service.provisionBox({ name: "ghost", requestId: "req-concurrent" }),
+          { startImmediately: true },
+        );
+        yield* Deferred.succeed(s.releaseFilteredLs, undefined);
+
+        const firstError = yield* Effect.flip(Fiber.join(first));
+        const secondError = yield* Effect.flip(Fiber.join(second));
+        assert.equal(firstError.stage, "confirmation-failed");
+        assert.equal(secondError.stage, "confirmation-failed");
+        assert.equal((yield* Ref.get(s.calls)).filter((args) => args[0] === "create").length, 1);
+      }),
+    ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
 it.effect(
   "removes only by fetched immutable id on the exact account, and refuses every doubt",
   () =>
@@ -317,7 +416,11 @@ it.effect(
         yield* Ref.set(s.boxes, seed);
 
         // Happy path: whoami -> ls -> get <fetched id> -> rm <fetched id> -> ls.
-        const removed = yield* s.service.removeBox({ accountId: "4207", boxId: "box-1" });
+        const removed = yield* s.service.removeBox({
+          accountId: "4207",
+          boxId: "box-1",
+          confirmedName: "alpha",
+        });
         assert.deepEqual(removed, {
           provider: "instabox",
           accountId: "4207",
@@ -331,6 +434,7 @@ it.effect(
           "ls --json",
           "get box-1 --json",
           "rm box-1",
+          "whoami --json",
           "ls --json",
         ]);
         assert.isFalse(lines.some((line) => line.includes("--no-wait")));
@@ -341,14 +445,14 @@ it.effect(
         // A name is not an id: it matches nothing in the fetched list.
         yield* Ref.set(s.calls, []);
         const byName = yield* Effect.flip(
-          s.service.removeBox({ accountId: "4207", boxId: "beta" }),
+          s.service.removeBox({ accountId: "4207", boxId: "beta", confirmedName: "beta" }),
         );
         assert.equal(byName.stage, "not-found");
         assert.deepEqual(yield* rmCalls(), []);
 
         // Unknown provider state refuses removal.
         const unknownState = yield* Effect.flip(
-          s.service.removeBox({ accountId: "4207", boxId: "box-2" }),
+          s.service.removeBox({ accountId: "4207", boxId: "box-2", confirmedName: "beta" }),
         );
         assert.equal(unknownState.stage, "state-unknown");
         assert.deepEqual(yield* rmCalls(), []);
@@ -356,7 +460,7 @@ it.effect(
         // The expected account must match whoami exactly, before any ls.
         yield* Ref.set(s.calls, []);
         const wrongAccount = yield* Effect.flip(
-          s.service.removeBox({ accountId: "9999", boxId: "box-2" }),
+          s.service.removeBox({ accountId: "9999", boxId: "box-2", confirmedName: "beta" }),
         );
         assert.equal(wrongAccount.stage, "account-mismatch");
         assert.deepEqual(callLines(yield* Ref.get(s.calls)), ["whoami --json"]);
@@ -366,7 +470,7 @@ it.effect(
         yield* Ref.set(s.useRawLs, true);
         yield* Ref.set(s.rawLs, [{ id: "box-2", name: "beta" }]);
         const partial = yield* Effect.flip(
-          s.service.removeBox({ accountId: "4207", boxId: "box-2" }),
+          s.service.removeBox({ accountId: "4207", boxId: "box-2", confirmedName: "beta" }),
         );
         assert.equal(partial.stage, "invalid-output");
         assert.deepEqual(yield* rmCalls(), []);
@@ -375,7 +479,7 @@ it.effect(
         // Truncated ls output is partial by definition.
         yield* Ref.set(s.truncated, true);
         const truncated = yield* Effect.flip(
-          s.service.removeBox({ accountId: "4207", boxId: "box-2" }),
+          s.service.removeBox({ accountId: "4207", boxId: "box-2", confirmedName: "beta" }),
         );
         assert.equal(truncated.stage, "invalid-output");
         assert.deepEqual(yield* rmCalls(), []);
@@ -387,17 +491,84 @@ it.effect(
         yield* Ref.set(s.useGetOverride, true);
         yield* Ref.set(s.getOverride, { id: "box-1", name: "someone-else", state: "running" });
         const disagreeing = yield* Effect.flip(
-          s.service.removeBox({ accountId: "4207", boxId: "box-1" }),
+          s.service.removeBox({ accountId: "4207", boxId: "box-1", confirmedName: "alpha" }),
         );
         assert.equal(disagreeing.stage, "confirmation-failed");
         assert.deepEqual(yield* rmCalls(), []);
         yield* Ref.set(s.useGetOverride, false);
 
+        // A rename after the caller's confirmation refuses at the list inside
+        // removeBox itself, before any get: list and get agreeing with each
+        // other on the new name is not enough.
+        yield* Ref.set(s.calls, []);
+        yield* Ref.set(s.boxes, [{ id: "box-1", name: "renamed", state: "running" }]);
+        const renamedAtList = yield* Effect.flip(
+          s.service.removeBox({ accountId: "4207", boxId: "box-1", confirmedName: "alpha" }),
+        );
+        assert.equal(renamedAtList.stage, "confirmation-failed");
+        assert.notInclude(renamedAtList.message, "renamed");
+        assert.deepEqual(callLines(yield* Ref.get(s.calls)), ["whoami --json", "ls --json"]);
+        assert.deepEqual(yield* rmCalls(), []);
+
+        // A rename between the list and the get refuses at the get, the last
+        // identity check before rm.
+        yield* Ref.set(s.calls, []);
+        yield* Ref.set(s.boxes, seed);
+        yield* Ref.set(s.useGetOverride, true);
+        yield* Ref.set(s.getOverride, { id: "box-1", name: "renamed", state: "running" });
+        const renamedAtGet = yield* Effect.flip(
+          s.service.removeBox({ accountId: "4207", boxId: "box-1", confirmedName: "alpha" }),
+        );
+        assert.equal(renamedAtGet.stage, "confirmation-failed");
+        assert.deepEqual(yield* rmCalls(), []);
+
+        // get naming a different immutable id refuses, even under the
+        // confirmed name.
+        yield* Ref.set(s.calls, []);
+        yield* Ref.set(s.getOverride, { id: "box-other", name: "alpha", state: "running" });
+        const changedId = yield* Effect.flip(
+          s.service.removeBox({ accountId: "4207", boxId: "box-1", confirmedName: "alpha" }),
+        );
+        assert.equal(changedId.stage, "confirmation-failed");
+        assert.deepEqual(callLines(yield* Ref.get(s.calls)), [
+          "whoami --json",
+          "ls --json",
+          "get box-1 --json",
+        ]);
+        assert.deepEqual(yield* rmCalls(), []);
+
+        // get naming a different account refuses: its owner fields must be
+        // this account or the entry is unverifiable.
+        yield* Ref.set(s.calls, []);
+        yield* Ref.set(s.getOverride, {
+          id: "box-1",
+          name: "alpha",
+          state: "running",
+          userId: 9999,
+        });
+        const changedAccount = yield* Effect.flip(
+          s.service.removeBox({ accountId: "4207", boxId: "box-1", confirmedName: "alpha" }),
+        );
+        assert.equal(changedAccount.stage, "invalid-output");
+        assert.deepEqual(yield* rmCalls(), []);
+        yield* Ref.set(s.useGetOverride, false);
+
+        // An out-of-bounds confirmed name fails before any CLI call.
+        yield* Ref.set(s.calls, []);
+        for (const confirmedName of ["", "   ", "x".repeat(129), "bad\nname"]) {
+          const invalid = yield* Effect.flip(
+            s.service.removeBox({ accountId: "4207", boxId: "box-1", confirmedName }),
+          );
+          assert.equal(invalid.stage, "invalid-input");
+          assert.notInclude(invalid.message, "bad");
+        }
+        assert.deepEqual(yield* Ref.get(s.calls), []);
+
         // A CLI failure is reported by stage only: no output survives into the error.
         yield* Ref.set(s.calls, []);
         yield* Ref.set(s.failOn, "rm");
         const failed = yield* Effect.flip(
-          s.service.removeBox({ accountId: "4207", boxId: "box-1" }),
+          s.service.removeBox({ accountId: "4207", boxId: "box-1", confirmedName: "alpha" }),
         );
         assert.equal(failed.stage, "process-failed");
         assert.notInclude(failed.message, "SECRET-OUTPUT");
@@ -407,7 +578,7 @@ it.effect(
         // rm returning while the box is still listed is unconfirmed, loudly.
         yield* Ref.set(s.rmRemoves, false);
         const unconfirmed = yield* Effect.flip(
-          s.service.removeBox({ accountId: "4207", boxId: "box-1" }),
+          s.service.removeBox({ accountId: "4207", boxId: "box-1", confirmedName: "alpha" }),
         );
         assert.equal(unconfirmed.stage, "removal-unconfirmed");
         yield* Ref.set(s.rmRemoves, true);

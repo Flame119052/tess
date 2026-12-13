@@ -7,7 +7,12 @@ import { CLIENT_GUARDED_RPC_SCOPES, clientRpcRequiredScopes } from "./clientRpcP
 import { WS_METHODS, WsRpcGroup } from "./rpc.ts";
 import {
   SandboxBox,
+  SandboxManagedLink,
   SandboxOperationError,
+  SandboxesAdoptInput,
+  SandboxesAdoptResult,
+  SandboxesForgetInput,
+  SandboxesForgetResult,
   SandboxesListInput,
   SandboxesListResult,
   SandboxesProvisionInput,
@@ -31,19 +36,91 @@ const decodeProvisionInput = Schema.decodeUnknownExit(SandboxesProvisionInput);
 const decodeProvisionResult = Schema.decodeUnknownExit(SandboxesProvisionResult);
 const decodeRemoveInput = Schema.decodeUnknownExit(SandboxesRemoveInput);
 const decodeRemoveResult = Schema.decodeUnknownExit(SandboxesRemoveResult);
+const decodeManagedLink = Schema.decodeUnknownExit(SandboxManagedLink);
+const decodeAdoptInput = Schema.decodeUnknownExit(SandboxesAdoptInput);
+const decodeAdoptResult = Schema.decodeUnknownExit(SandboxesAdoptResult);
+const decodeForgetInput = Schema.decodeUnknownExit(SandboxesForgetInput);
+const decodeForgetResult = Schema.decodeUnknownExit(SandboxesForgetResult);
+
+const managedLink = {
+  provider: "instabox",
+  accountId: "4207",
+  boxId: "box-1",
+  environmentId: "home-env",
+  targetEnvironmentId: "box-env",
+  origin: "attached",
+  state: "active",
+  revision: 2,
+  lastSeenAt: "2026-12-12T00:00:00.000Z",
+} as const;
 
 describe("sandbox contracts", () => {
-  it("keys the three operations by their pinned method names", () => {
+  it("keys the operations by their pinned method names", () => {
     expect(WS_METHODS.sandboxesList).toBe("sandboxes.list");
     expect(WS_METHODS.sandboxesProvision).toBe("sandboxes.provision");
     expect(WS_METHODS.sandboxesRemove).toBe("sandboxes.remove");
+    expect(WS_METHODS.sandboxesAdopt).toBe("sandboxes.adopt");
+    expect(WS_METHODS.sandboxesForgetManaged).toBe("sandboxes.forgetManaged");
     for (const method of [
       WS_METHODS.sandboxesList,
       WS_METHODS.sandboxesProvision,
       WS_METHODS.sandboxesRemove,
+      WS_METHODS.sandboxesAdopt,
+      WS_METHODS.sandboxesForgetManaged,
     ]) {
       expect(WsRpcGroup.requests.has(method)).toBe(true);
     }
+  });
+
+  it("decodes managed links and the adopt and forget payloads", () => {
+    expect(Exit.isSuccess(decodeManagedLink(managedLink))).toBe(true);
+    expect(
+      Exit.isSuccess(
+        decodeManagedLink({
+          provider: "instabox",
+          accountId: "4207",
+          boxId: "box-1",
+          environmentId: "home-env",
+          origin: "created",
+          state: "forgotten",
+          revision: 3,
+        }),
+      ),
+    ).toBe(true);
+    expect(Exit.isFailure(decodeManagedLink({ ...managedLink, origin: "guessed" }))).toBe(true);
+    expect(Exit.isFailure(decodeManagedLink({ ...managedLink, boxId: "" }))).toBe(true);
+
+    // Older list payloads without links still decode.
+    expect(Exit.isSuccess(decodeListResult({ boxes: [box] }))).toBe(true);
+    expect(Exit.isSuccess(decodeListResult({ boxes: [box], links: [managedLink] }))).toBe(true);
+
+    const adopt = { accountId: "4207", boxId: "box-1", connect: true };
+    expect(Exit.isSuccess(decodeAdoptInput(adopt))).toBe(true);
+    expect(Exit.isSuccess(decodeAdoptResult({ link: managedLink }))).toBe(true);
+    expect(Exit.isFailure(decodeAdoptInput({ ...adopt, connect: false }))).toBe(true);
+    expect(
+      Exit.isFailure(
+        decodeAdoptInput({ accountId: "4207", boxId: "box-1", targetEnvironmentId: "other" }),
+      ),
+    ).toBe(true);
+    expect(Exit.isFailure(decodeAdoptInput({ ...adopt, boxId: " " }))).toBe(true);
+
+    const forget = {
+      accountId: "4207",
+      boxId: "box-1",
+      environmentId: "home-env",
+      expectedRevision: 2,
+    };
+    expect(Exit.isSuccess(decodeForgetInput(forget))).toBe(true);
+    expect(
+      Exit.isFailure(
+        decodeForgetInput({ accountId: "4207", boxId: "box-1", environmentId: "home-env" }),
+      ),
+    ).toBe(true);
+    expect(
+      Exit.isSuccess(decodeForgetResult({ link: { ...managedLink, state: "forgotten" } })),
+    ).toBe(true);
+    expect(Exit.isFailure(decodeForgetInput({ ...forget, accountId: "" }))).toBe(true);
   });
 
   it("accepts only the adapter's box shape and states", () => {
@@ -93,6 +170,8 @@ describe("sandbox contracts", () => {
       [WS_METHODS.sandboxesList, SandboxesListInput, SandboxesListResult],
       [WS_METHODS.sandboxesProvision, SandboxesProvisionInput, SandboxesProvisionResult],
       [WS_METHODS.sandboxesRemove, SandboxesRemoveInput, SandboxesRemoveResult],
+      [WS_METHODS.sandboxesAdopt, SandboxesAdoptInput, SandboxesAdoptResult],
+      [WS_METHODS.sandboxesForgetManaged, SandboxesForgetInput, SandboxesForgetResult],
     ] as const) {
       const rpc = WsRpcGroup.requests.get(method);
       expect(rpc?.payloadSchema).toBe(inputSchema);
@@ -107,12 +186,22 @@ describe("sandbox contracts", () => {
     expect(CLIENT_GUARDED_RPC_SCOPES[WS_METHODS.sandboxesList]).toBe(AuthAccessReadScope);
     expect(Object.hasOwn(CLIENT_GUARDED_RPC_SCOPES, WS_METHODS.sandboxesProvision)).toBe(false);
     expect(Object.hasOwn(CLIENT_GUARDED_RPC_SCOPES, WS_METHODS.sandboxesRemove)).toBe(false);
+    expect(Object.hasOwn(CLIENT_GUARDED_RPC_SCOPES, WS_METHODS.sandboxesAdopt)).toBe(false);
+    expect(Object.hasOwn(CLIENT_GUARDED_RPC_SCOPES, WS_METHODS.sandboxesForgetManaged)).toBe(false);
     expect(clientRpcRequiredScopes(WS_METHODS.sandboxesList, {})).toEqual([AuthAccessReadScope]);
     expect(clientRpcRequiredScopes(WS_METHODS.sandboxesProvision, {})).toEqual([
       AuthAccessWriteScope,
       AuthTerminalOperateScope,
     ]);
     expect(clientRpcRequiredScopes(WS_METHODS.sandboxesRemove, {})).toEqual([
+      AuthAccessWriteScope,
+      AuthTerminalOperateScope,
+    ]);
+    expect(clientRpcRequiredScopes(WS_METHODS.sandboxesAdopt, {})).toEqual([
+      AuthAccessWriteScope,
+      AuthTerminalOperateScope,
+    ]);
+    expect(clientRpcRequiredScopes(WS_METHODS.sandboxesForgetManaged, {})).toEqual([
       AuthAccessWriteScope,
       AuthTerminalOperateScope,
     ]);
@@ -133,5 +222,21 @@ describe("sandbox contracts", () => {
     const bare = new SandboxOperationError({ operation: "list", stage: "not-activated" });
     expect(bare.message).toBe("Listing sandboxes failed: the instabox account is not activated.");
     expect(bare.boxId).toBeUndefined();
+
+    const adopt = new SandboxOperationError({
+      operation: "adopt",
+      stage: "environment-mismatch",
+      boxId: "box-1",
+    });
+    expect(adopt.message).toBe(
+      "Connecting a sandbox failed: that environment is not a verified linked environment here (box-1).",
+    );
+    const forget = new SandboxOperationError({
+      operation: "forget",
+      stage: "stale-revision",
+      boxId: "box-1",
+    });
+    expect(forget.message).toContain("Retiring a sandbox connection was refused");
+    expect(JSON.stringify(forget)).not.toContain("alpha");
   });
 });

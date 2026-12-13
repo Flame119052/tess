@@ -1,9 +1,11 @@
 ## Tess updates
 
-- **Sandboxes** Open Settings → Connections → Sandboxes to see, create or remove a sandbox through Instabox on your primary machine.
+- **Sandboxes** Open Settings → Connections → Sandboxes to create an Instabox or connect one you already have. Select Set up Tess on this sandbox to connect during creation.
 
-## How to use the new controls
+## Using sandboxes
 
-Install the Instabox command-line tool and sign in on the machine hosting Tess. Expand Sandboxes to load that account’s list. Creating a sandbox can cost money. Tess asks you to acknowledge that before it sends the request.
+Install the Instabox command-line tool and sign in on the computer hosting Tess. Expand **Sandboxes** to load that account’s boxes. Creating one can cost money. Review the cost before you confirm.
 
-Save your work elsewhere before removing a sandbox. Check the account and box ID, then type the exact name to confirm. Removing a sandbox deletes its contents at the provider. A failed refresh leaves existing connections alone.
+Setup installs Tess on the sandbox, starts a public HTTPS endpoint protected by Tess sign-in, and links this computer with Auto access so it can send work. Provider sign-ins stay on this computer. If setup stops after creation, choose **Connect to Tess** on the existing box to retry without creating another.
+
+Save your work elsewhere before removing a sandbox. Check the account and box ID, then type the exact name to confirm. Removing a sandbox deletes its contents at the provider. If you deleted it outside Tess, refresh the list. **Retire connection** retires the saved sandbox record after running jobs finish. Your threads stay available.

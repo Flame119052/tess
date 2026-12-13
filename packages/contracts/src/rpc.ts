@@ -59,6 +59,10 @@ import {
 import { ProviderCredentialSyncStatus, ProviderSyncInstancePullRequest } from "./providerSync.ts";
 import {
   SandboxOperationError,
+  SandboxesAdoptInput,
+  SandboxesAdoptResult,
+  SandboxesForgetInput,
+  SandboxesForgetResult,
   SandboxesListInput,
   SandboxesListResult,
   SandboxesProvisionInput,
@@ -733,6 +737,8 @@ export const WS_METHODS = {
   sandboxesList: "sandboxes.list",
   sandboxesProvision: "sandboxes.provision",
   sandboxesRemove: "sandboxes.remove",
+  sandboxesAdopt: "sandboxes.adopt",
+  sandboxesForgetManaged: "sandboxes.forgetManaged",
   peerLinksList: "peerLinks.list",
   peerLinksNames: "peerLinks.names",
   threadHandoffOptions: "threadHandoff.options",
@@ -1305,6 +1311,18 @@ const WsSandboxesProvisionRpc = Rpc.make(WS_METHODS.sandboxesProvision, {
 const WsSandboxesRemoveRpc = Rpc.make(WS_METHODS.sandboxesRemove, {
   payload: SandboxesRemoveInput,
   success: SandboxesRemoveResult,
+  error: SandboxesRpcError,
+});
+
+const WsSandboxesAdoptRpc = Rpc.make(WS_METHODS.sandboxesAdopt, {
+  payload: SandboxesAdoptInput,
+  success: SandboxesAdoptResult,
+  error: SandboxesRpcError,
+});
+
+const WsSandboxesForgetManagedRpc = Rpc.make(WS_METHODS.sandboxesForgetManaged, {
+  payload: SandboxesForgetInput,
+  success: SandboxesForgetResult,
   error: SandboxesRpcError,
 });
 
@@ -3080,6 +3098,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsSandboxesListRpc,
   WsSandboxesProvisionRpc,
   WsSandboxesRemoveRpc,
+  WsSandboxesAdoptRpc,
+  WsSandboxesForgetManagedRpc,
   WsProviderCredentialSyncStatusRpc,
   WsProviderCredentialSyncNowRpc,
   WsProviderCredentialSyncRemoveRpc,

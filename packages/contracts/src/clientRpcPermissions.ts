@@ -183,7 +183,14 @@ export function clientRpcRequiredScopes(
   }
   // Provisioning and removal run the host's instabox CLI, as a terminal does,
   // and can create billable boxes: partial peer/guest grants never hold both.
-  if (method === WS_METHODS.sandboxesProvision || method === WS_METHODS.sandboxesRemove) {
+  // Adopting or retiring a managed connection changes this environment's own
+  // sandbox records with the same reach, so it takes the same two scopes.
+  if (
+    method === WS_METHODS.sandboxesProvision ||
+    method === WS_METHODS.sandboxesRemove ||
+    method === WS_METHODS.sandboxesAdopt ||
+    method === WS_METHODS.sandboxesForgetManaged
+  ) {
     return [AuthAccessWriteScope, AuthTerminalOperateScope];
   }
   if (method === WS_METHODS.guestShareCreate) {

@@ -117,6 +117,8 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.sandboxesList]: AuthAccessReadScope,
   [WS_METHODS.sandboxesProvision]: AuthAccessWriteScope,
   [WS_METHODS.sandboxesRemove]: AuthAccessWriteScope,
+  [WS_METHODS.sandboxesAdopt]: AuthAccessWriteScope,
+  [WS_METHODS.sandboxesForgetManaged]: AuthAccessWriteScope,
   [WS_METHODS.providerCredentialSyncStatus]: AuthOrchestrationReadScope,
   [WS_METHODS.providerCredentialSyncNow]: AuthProvidersManageScope,
   [WS_METHODS.providerCredentialSyncRemove]: AuthProvidersManageScope,

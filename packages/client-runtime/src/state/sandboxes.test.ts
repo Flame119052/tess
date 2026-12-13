@@ -31,15 +31,22 @@ import type { RpcSession } from "../rpc/session.ts";
 import { createCommandPermissions } from "./commandPermissions.ts";
 import { createEnvironmentSessionAtoms } from "./session.ts";
 import {
+  canAdoptSandbox,
+  canForgetManagedSandbox,
   canRemoveSandbox,
   createSandboxEnvironmentAtoms,
   duplicateSandboxKey,
+  hasVerifiedSandboxConnection,
   isExactSandboxNameConfirmation,
   isSameSandbox,
+  managedLinkForBox,
   provisionNameIsValid,
   resolveProvisionRequestId,
+  sandboxAdoptInput,
+  sandboxForgetInput,
   sandboxKey,
   sandboxProvisionInput,
+  sandboxProvisionOutcome,
   sandboxRemoveInput,
   validProvisionName,
   type ProvisionRequestIntent,
@@ -129,7 +136,71 @@ describe("sandbox identity and pure inputs", () => {
       name: "alpha",
       requestId: "uuid-1",
     });
+    expect(sandboxProvisionInput(" alpha ", "uuid-1", true)).toEqual({
+      name: "alpha",
+      requestId: "uuid-1",
+      connect: true,
+    });
     expect(sandboxProvisionInput("bad/name", "uuid-1")).toBeNull();
+  });
+
+  it("counts only an explicit linked result as connected", () => {
+    expect(sandboxProvisionOutcome({ connection: "linked" })).toBe("linked");
+    expect(sandboxProvisionOutcome({ connection: "setup-needed" })).toBe("setup-needed");
+    expect(sandboxProvisionOutcome({})).toBe("unverified");
+  });
+
+  it("matches managed links by immutable identity and gates adopt and retire", () => {
+    const link = {
+      provider: "instabox",
+      accountId: "123",
+      boxId: "box-1",
+      environmentId: "home-env",
+      targetEnvironmentId: "box-env",
+      origin: "created",
+      state: "active",
+      revision: 3,
+    } as const;
+    expect(managedLinkForBox([link], box())).toEqual(link);
+    // A renamed box is the same identity; another account or id is not.
+    expect(managedLinkForBox([link], box({ name: "renamed" }))).toEqual(link);
+    expect(managedLinkForBox([link], box({ accountId: "999" }))).toBeNull();
+    expect(managedLinkForBox([link], box({ boxId: "box-2" }))).toBeNull();
+
+    const unverifiedLink = {
+      provider: "instabox",
+      accountId: "123",
+      boxId: "box-1",
+      environmentId: "home-env",
+      origin: "created",
+      state: "active",
+      revision: 3,
+    } as const;
+    expect(hasVerifiedSandboxConnection(link)).toBe(true);
+    expect(hasVerifiedSandboxConnection(unverifiedLink)).toBe(false);
+    expect(hasVerifiedSandboxConnection({ ...link, state: "quarantined" })).toBe(false);
+    expect(hasVerifiedSandboxConnection(null)).toBe(false);
+
+    expect(canAdoptSandbox(box(), [])).toBe(true);
+    expect(canAdoptSandbox(box({ state: "paused" }), [])).toBe(false);
+    expect(canAdoptSandbox(box(), [link])).toBe(false);
+    expect(canAdoptSandbox(box(), [unverifiedLink])).toBe(true);
+    expect(sandboxAdoptInput(box())).toEqual({
+      accountId: "123",
+      boxId: "box-1",
+      connect: true,
+    });
+    expect(sandboxAdoptInput(box({ state: "paused" }))).toBeNull();
+
+    expect(canForgetManagedSandbox(link, false)).toBe(false);
+    expect(canForgetManagedSandbox({ ...link, state: "quarantined" }, true)).toBe(false);
+    expect(canForgetManagedSandbox({ ...link, state: "quarantined" }, false)).toBe(true);
+    expect(sandboxForgetInput({ ...link, state: "quarantined" }, "home-env")).toEqual({
+      accountId: "123",
+      boxId: "box-1",
+      environmentId: "home-env",
+      expectedRevision: 3,
+    });
   });
 });
 

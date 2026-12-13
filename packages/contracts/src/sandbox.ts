@@ -29,11 +29,37 @@ export const SandboxBox = Schema.Struct({
 });
 export type SandboxBox = typeof SandboxBox.Type;
 
+export const SandboxManagedOrigin = Schema.Literals(["created", "attached", "manual"]);
+export type SandboxManagedOrigin = typeof SandboxManagedOrigin.Type;
+
+export const SandboxManagedState = Schema.Literals(["active", "quarantined", "forgotten"]);
+export type SandboxManagedState = typeof SandboxManagedState.Type;
+
+/** The manager and the box's verified environment are distinct. Match boxes by account and id. */
+export const SandboxManagedLink = Schema.Struct({
+  provider: Schema.Literal("instabox"),
+  accountId: TrimmedNonEmptyString,
+  boxId: TrimmedNonEmptyString,
+  environmentId: TrimmedNonEmptyString,
+  targetEnvironmentId: Schema.optionalKey(TrimmedNonEmptyString),
+  origin: SandboxManagedOrigin,
+  state: SandboxManagedState,
+  /** Bumped on every lifecycle change; forget requires the revision the user saw. */
+  revision: Schema.Number,
+  lastSeenAt: Schema.optionalKey(TrimmedNonEmptyString),
+});
+export type SandboxManagedLink = typeof SandboxManagedLink.Type;
+
 export const SandboxesListInput = Schema.Struct({});
 export type SandboxesListInput = typeof SandboxesListInput.Type;
 
 export const SandboxesListResult = Schema.Struct({
   boxes: Schema.Array(SandboxBox),
+  /**
+   * Managed links this environment keeps for its boxes. Optional so older
+   * servers and payloads still decode; forgotten tombstones are excluded.
+   */
+  links: Schema.optionalKey(Schema.Array(SandboxManagedLink)),
 });
 export type SandboxesListResult = typeof SandboxesListResult.Type;
 
@@ -45,11 +71,14 @@ export const SandboxesProvisionInput = Schema.Struct({
    * that request already created instead of creating a second one.
    */
   requestId: Schema.String.check(Schema.isUUID()),
+  /** Only after the user agrees to run Tess and publish the authenticated HTTPS endpoint. */
+  connect: Schema.optionalKey(Schema.Boolean),
 });
 export type SandboxesProvisionInput = typeof SandboxesProvisionInput.Type;
 
 export const SandboxesProvisionResult = Schema.Struct({
   box: SandboxBox,
+  connection: Schema.optionalKey(Schema.Literals(["linked", "setup-needed"])),
 });
 export type SandboxesProvisionResult = typeof SandboxesProvisionResult.Type;
 
@@ -71,6 +100,36 @@ export const SandboxesRemoveResult = Schema.Struct({
 });
 export type SandboxesRemoveResult = typeof SandboxesRemoveResult.Type;
 
+export const SandboxesAdoptInput = Schema.Struct({
+  /** The exact account the box must belong to, from a fresh list. */
+  accountId: TrimmedNonEmptyString,
+  /** The immutable box id, from a fresh list. Never a name. */
+  boxId: TrimmedNonEmptyString,
+  /** Consent to start Tess and publish the authenticated address on this exact box. */
+  connect: Schema.Literal(true),
+});
+export type SandboxesAdoptInput = typeof SandboxesAdoptInput.Type;
+
+export const SandboxesAdoptResult = Schema.Struct({
+  link: SandboxManagedLink,
+});
+export type SandboxesAdoptResult = typeof SandboxesAdoptResult.Type;
+
+export const SandboxesForgetInput = Schema.Struct({
+  accountId: TrimmedNonEmptyString,
+  boxId: TrimmedNonEmptyString,
+  /** The manager environment whose managed link is retired. */
+  environmentId: TrimmedNonEmptyString,
+  /** The link revision the user saw; a stale row is refused. */
+  expectedRevision: Schema.Number.check(Schema.isInt(), Schema.isGreaterThan(0)),
+});
+export type SandboxesForgetInput = typeof SandboxesForgetInput.Type;
+
+export const SandboxesForgetResult = Schema.Struct({
+  link: SandboxManagedLink,
+});
+export type SandboxesForgetResult = typeof SandboxesForgetResult.Type;
+
 /**
  * Why a sandbox operation failed, in words built only from the bounded
  * operation, stage and (validated) box id. No provider output, command
@@ -79,7 +138,7 @@ export type SandboxesRemoveResult = typeof SandboxesRemoveResult.Type;
 export class SandboxOperationError extends Schema.TaggedError<SandboxOperationError>()(
   "SandboxOperationError",
   {
-    operation: Schema.Literals(["list", "provision", "remove"]),
+    operation: Schema.Literals(["list", "provision", "remove", "adopt", "forget"]),
     stage: Schema.Literals([
       "invalid-input",
       "not-activated",
@@ -91,6 +150,14 @@ export class SandboxOperationError extends Schema.TaggedError<SandboxOperationEr
       "confirmation-failed",
       "state-unknown",
       "removal-unconfirmed",
+      "environment-mismatch",
+      "already-managed",
+      "not-managed",
+      "stale-revision",
+      "jobs-running",
+      "not-allowed",
+      "state-unavailable",
+      "state-corrupt",
     ]),
     boxId: Schema.optionalKey(Schema.String),
   },
@@ -101,7 +168,11 @@ export class SandboxOperationError extends Schema.TaggedError<SandboxOperationEr
         ? "Listing sandboxes"
         : this.operation === "provision"
           ? "Provisioning a sandbox"
-          : "Removing a sandbox";
+          : this.operation === "remove"
+            ? "Removing a sandbox"
+            : this.operation === "adopt"
+              ? "Connecting a sandbox"
+              : "Retiring a sandbox connection";
     const box = this.boxId === undefined ? "" : ` (${this.boxId})`;
     switch (this.stage) {
       case "invalid-input":
@@ -124,6 +195,22 @@ export class SandboxOperationError extends Schema.TaggedError<SandboxOperationEr
         return `${what} was refused: the sandbox state is unknown${box}.`;
       case "removal-unconfirmed":
         return `${what} failed: the sandbox is still listed after removal${box}.`;
+      case "environment-mismatch":
+        return `${what} failed: that environment is not a verified linked environment here${box}.`;
+      case "already-managed":
+        return `${what} was refused: this sandbox already has a managed connection${box}.`;
+      case "not-managed":
+        return `${what} failed: this sandbox has no managed connection here${box}.`;
+      case "stale-revision":
+        return `${what} was refused: the connection changed since it was shown${box}. Refresh and try again.`;
+      case "jobs-running":
+        return `Work is still running on this sandbox${box}. Try again when it finishes.`;
+      case "state-unavailable":
+        return "Tess could not read or save sandbox connections on this machine.";
+      case "state-corrupt":
+        return "Tess could not verify the saved sandbox connections on this machine.";
+      case "not-allowed":
+        return "Only a home machine can connect to a sandbox.";
     }
   }
 }

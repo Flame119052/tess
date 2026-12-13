@@ -2,6 +2,9 @@ import type { AtomCommandResult } from "@t3tools/client-runtime/state/runtime";
 import {
   EnvironmentId,
   type SandboxBox,
+  type SandboxManagedLink,
+  type SandboxesAdoptInput,
+  type SandboxesAdoptResult,
   type SandboxesProvisionResult,
   type SandboxesRemoveInput,
   type SandboxesRemoveResult,
@@ -13,6 +16,7 @@ import { page, userEvent } from "vite-plus/test/browser";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import "~/index.css";
+import { ToastProvider } from "../ui/toast";
 import { render } from "../../../test/render";
 import type { PrimarySandboxes } from "~/state/sandboxes";
 import { SandboxesSettingsView, type SandboxesActions } from "./SandboxesSettings";
@@ -32,12 +36,37 @@ const freshBox: SandboxBox = {
   name: "fresh-box",
   state: "creating",
 };
+const freshRunningBox: SandboxBox = { ...freshBox, state: "running" };
+
+const activeLink = (overrides: Partial<SandboxManagedLink> = {}): SandboxManagedLink => ({
+  provider: "instabox",
+  accountId: "123",
+  boxId: "box-1",
+  environmentId: "primary",
+  targetEnvironmentId: "box-env",
+  origin: "created",
+  state: "active",
+  revision: 1,
+  ...overrides,
+});
+
+const unverifiedLink = (overrides: Partial<SandboxManagedLink> = {}): SandboxManagedLink => ({
+  provider: "instabox",
+  accountId: "123",
+  boxId: "box-1",
+  environmentId: "primary",
+  origin: "created",
+  state: "active",
+  revision: 1,
+  ...overrides,
+});
 
 interface SandboxesBoundary {
   readonly data: PrimarySandboxes;
   readonly actions: SandboxesActions;
   readonly provision: ReturnType<typeof makeProvision>;
   readonly remove: ReturnType<typeof makeRemove>;
+  readonly adopt: ReturnType<typeof makeAdopt>;
   readonly refresh: ReturnType<typeof vi.fn>;
 }
 
@@ -59,30 +88,46 @@ function makeRemove() {
   );
 }
 
+function makeAdopt() {
+  return vi.fn(
+    async (_value: {
+      readonly environmentId: EnvironmentId;
+      readonly input: SandboxesAdoptInput;
+    }): Promise<AtomCommandResult<SandboxesAdoptResult, unknown>> =>
+      AsyncResult.success({ link: activeLink() }),
+  );
+}
+
 function setup(
   overrides: {
     boxes?: ReadonlyArray<SandboxBox>;
+    links?: ReadonlyArray<SandboxManagedLink>;
     error?: string | null;
     canProvision?: boolean;
     canRemove?: boolean;
+    canAdopt?: boolean;
   } = {},
 ): SandboxesBoundary {
   const provision = makeProvision();
   const remove = makeRemove();
+  const adopt = makeAdopt();
   const refresh = vi.fn();
   return {
     data: {
       environmentId: EnvironmentId.make("primary"),
       boxes: overrides.boxes ?? [alpha, betaUnknown],
+      links: overrides.links ?? [],
       error: overrides.error ?? null,
       isPending: false,
       refresh,
       canProvision: overrides.canProvision ?? true,
       canRemove: overrides.canRemove ?? true,
+      canAdopt: overrides.canAdopt ?? true,
     },
-    actions: { provision, remove },
+    actions: { provision, remove, adopt },
     provision,
     remove,
+    adopt,
     refresh,
   };
 }
@@ -90,12 +135,14 @@ function setup(
 function SandboxesHarness({ boundary }: { readonly boundary: SandboxesBoundary }) {
   const [opened, setOpened] = useState(false);
   return (
-    <SandboxesSettingsView
-      opened={opened}
-      onOpenedChange={setOpened}
-      data={boundary.data}
-      actions={boundary.actions}
-    />
+    <ToastProvider position="bottom-left">
+      <SandboxesSettingsView
+        opened={opened}
+        onOpenedChange={setOpened}
+        data={boundary.data}
+        actions={boundary.actions}
+      />
+    </ToastProvider>
   );
 }
 
@@ -144,10 +191,10 @@ describe("SandboxesSettings", () => {
     await userEvent.click(page.getByRole("button", { name: "Create sandbox", exact: true }));
 
     await vi.waitFor(() => expect(boundary.provision).toHaveBeenCalledOnce());
-    expect(boundary.provision.mock.calls[0]![0].input).toMatchObject({ name: "fresh-box" });
-    expect(boundary.provision.mock.calls[0]![0].input.requestId).toMatch(
-      /^[0-9a-f]{8}-[0-9a-f]{4}-/,
-    );
+    const input = boundary.provision.mock.calls[0]![0].input;
+    expect(input).toMatchObject({ name: "fresh-box" });
+    expect(input.requestId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-/);
+    expect(input.connect).toBeUndefined();
     await expect.element(page.getByRole("button", { name: "Creating…" })).toBeDisabled();
 
     finish!(AsyncResult.success({ box: freshBox }));
@@ -227,15 +274,19 @@ describe("SandboxesSettings", () => {
 
   it("gates create and remove on permission, and shows a list failure with retry", async () => {
     {
-      const boundary = setup({ canProvision: false, canRemove: false });
+      const boundary = setup({ canProvision: false, canRemove: false, canAdopt: false });
       await using _screen = await render(<SandboxesHarness boundary={boundary} />);
       await userEvent.click(page.getByRole("button", { name: "Show sandboxes" }));
       await expect.element(page.getByRole("button", { name: "Create a sandbox" })).toBeDisabled();
       await expect
         .element(page.getByRole("button", { name: "Remove", exact: true }).first())
         .toBeDisabled();
+      await expect
+        .element(page.getByRole("button", { name: "Connect to Tess" }))
+        .not.toBeInTheDocument();
       expect(boundary.provision).not.toHaveBeenCalled();
       expect(boundary.remove).not.toHaveBeenCalled();
+      expect(boundary.adopt).not.toHaveBeenCalled();
     }
     {
       const boundary = setup({
@@ -248,5 +299,132 @@ describe("SandboxesSettings", () => {
       await userEvent.click(page.getByRole("button", { name: "Retry" }));
       expect(boundary.refresh).toHaveBeenCalledOnce();
     }
+  });
+
+  it("requires explicit consent before Connect and reports a verified link", async () => {
+    const boundary = setup({ boxes: [alpha] });
+    boundary.adopt.mockResolvedValueOnce(AsyncResult.success({ link: activeLink() }));
+    await using _screen = await render(<SandboxesHarness boundary={boundary} />);
+    await userEvent.click(page.getByRole("button", { name: "Show sandboxes" }));
+    await userEvent.click(page.getByRole("button", { name: "Connect to Tess" }));
+
+    expect(boundary.adopt).not.toHaveBeenCalled();
+    await expect
+      .element(page.getByText(/public HTTPS address protected by Tess sign-in/))
+      .toBeVisible();
+    await expect.element(page.getByText(/can send work to the sandbox/)).toBeVisible();
+    await expect.element(page.getByText(/Provider sign-ins stay here/)).toBeVisible();
+
+    await userEvent.click(page.getByRole("button", { name: "Connect sandbox" }));
+    await vi.waitFor(() => expect(boundary.adopt).toHaveBeenCalledOnce());
+    expect(boundary.adopt.mock.calls[0]![0].input).toEqual({
+      accountId: "123",
+      boxId: "box-1",
+      connect: true,
+    } satisfies SandboxesAdoptInput);
+    await expect
+      .element(page.getByText(/This computer can now send work to the sandbox/))
+      .toBeVisible();
+  });
+
+  it("keeps a missing connection result created without reporting connected", async () => {
+    const boundary = setup({ boxes: [alpha] });
+    boundary.provision.mockReset().mockResolvedValueOnce(AsyncResult.success({ box: freshBox }));
+    await using _screen = await render(<SandboxesHarness boundary={boundary} />);
+    await userEvent.click(page.getByRole("button", { name: "Show sandboxes" }));
+    await userEvent.click(page.getByRole("button", { name: "Create a sandbox" }));
+    await expect.element(page.getByPlaceholder("Sandbox name")).toBeVisible();
+    await userEvent.fill(page.getByPlaceholder("Sandbox name"), "fresh-box");
+    await userEvent.click(
+      page.getByRole("checkbox", { name: "I understand creating this sandbox may incur cost" }),
+    );
+    await userEvent.click(page.getByRole("button", { name: "Create sandbox", exact: true }));
+
+    await expect.element(page.getByText(/You can connect this sandbox later/)).toBeVisible();
+    await expect.element(page.getByText(/Created and connected sandbox/)).not.toBeInTheDocument();
+    expect(boundary.provision.mock.calls[0]![0].input.connect).toBeUndefined();
+  });
+
+  it("reports setup-needed as created and retries Connect on the existing row", async () => {
+    const boundary = setup({
+      boxes: [alpha, freshRunningBox],
+      links: [activeLink(), unverifiedLink({ boxId: "box-9" })],
+    });
+    boundary.provision
+      .mockReset()
+      .mockResolvedValueOnce(
+        AsyncResult.success({ box: freshRunningBox, connection: "setup-needed" }),
+      );
+    boundary.adopt.mockResolvedValueOnce(
+      AsyncResult.success({ link: activeLink({ boxId: "box-9" }) }),
+    );
+    await using _screen = await render(<SandboxesHarness boundary={boundary} />);
+    await userEvent.click(page.getByRole("button", { name: "Show sandboxes" }));
+    await expect.element(page.getByText("Connected here.")).toBeVisible();
+    await expect
+      .element(page.getByText("Not connected yet. Connect to Tess to finish setup."))
+      .toBeVisible();
+    await expect.element(page.getByRole("button", { name: "Connect to Tess" })).toBeVisible();
+
+    await userEvent.click(page.getByRole("button", { name: "Create a sandbox" }));
+    await expect.element(page.getByPlaceholder("Sandbox name")).toBeVisible();
+    await userEvent.fill(page.getByPlaceholder("Sandbox name"), "fresh-box");
+    await userEvent.click(
+      page.getByRole("checkbox", { name: "I understand creating this sandbox may incur cost" }),
+    );
+    await userEvent.click(page.getByRole("checkbox", { name: "Set up Tess on this sandbox" }));
+    await userEvent.click(page.getByRole("button", { name: "Create sandbox", exact: true }));
+
+    await expect.element(page.getByText(/Use Connect on its row to finish/)).toBeVisible();
+    expect(boundary.provision).toHaveBeenCalledOnce();
+
+    await userEvent.click(page.getByRole("button", { name: "Connect to Tess" }));
+    await userEvent.click(page.getByRole("button", { name: "Connect sandbox" }));
+    await vi.waitFor(() => expect(boundary.adopt).toHaveBeenCalledOnce());
+    expect(boundary.adopt.mock.calls[0]![0].input).toEqual({
+      accountId: "123",
+      boxId: "box-9",
+      connect: true,
+    } satisfies SandboxesAdoptInput);
+    expect(boundary.provision).toHaveBeenCalledOnce();
+    await expect
+      .element(page.getByText(/This computer can now send work to the sandbox/))
+      .toBeVisible();
+  });
+
+  it("keeps Tess setup default off and sends connect only when chosen", async () => {
+    const boundary = setup({ boxes: [alpha] });
+    boundary.provision
+      .mockReset()
+      .mockResolvedValueOnce(AsyncResult.success({ box: freshBox }))
+      .mockResolvedValueOnce(AsyncResult.success({ box: freshBox, connection: "linked" }));
+    await using _screen = await render(<SandboxesHarness boundary={boundary} />);
+    await userEvent.click(page.getByRole("button", { name: "Show sandboxes" }));
+
+    await userEvent.click(page.getByRole("button", { name: "Create a sandbox" }));
+    await expect.element(page.getByPlaceholder("Sandbox name")).toBeVisible();
+    await userEvent.fill(page.getByPlaceholder("Sandbox name"), "fresh-box");
+    await userEvent.click(
+      page.getByRole("checkbox", { name: "I understand creating this sandbox may incur cost" }),
+    );
+    await userEvent.click(page.getByRole("button", { name: "Create sandbox", exact: true }));
+    await vi.waitFor(() => expect(boundary.provision).toHaveBeenCalledOnce());
+    expect(boundary.provision.mock.calls[0]![0].input.connect).toBeUndefined();
+
+    await userEvent.click(page.getByRole("button", { name: "Create a sandbox" }));
+    await expect.element(page.getByPlaceholder("Sandbox name")).toBeVisible();
+    await userEvent.fill(page.getByPlaceholder("Sandbox name"), "fresh-box");
+    await userEvent.click(
+      page.getByRole("checkbox", { name: "I understand creating this sandbox may incur cost" }),
+    );
+    await userEvent.click(page.getByRole("checkbox", { name: "Set up Tess on this sandbox" }));
+    await expect.element(page.getByText(/Provider sign-ins stay here/)).toBeVisible();
+    await userEvent.click(page.getByRole("button", { name: "Create sandbox", exact: true }));
+
+    await vi.waitFor(() => expect(boundary.provision).toHaveBeenCalledTimes(2));
+    expect(boundary.provision.mock.calls[1]![0].input.connect).toBe(true);
+    await expect
+      .element(page.getByText(/This computer can now send work to the sandbox/))
+      .toBeVisible();
   });
 });

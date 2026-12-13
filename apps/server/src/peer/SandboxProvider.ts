@@ -1,5 +1,6 @@
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
@@ -17,7 +18,7 @@ export type SandboxProviderId = typeof SANDBOX_PROVIDER_INSTABOX;
 
 /**
  * A coarse box state. Provider state strings outside the known set map to
- * "unknown" for listing; removal refuses an unknown state (see REPORT.md).
+ * "unknown" for listing. Removal refuses an unknown state.
  */
 export type SandboxBoxState =
   | "running"
@@ -125,7 +126,8 @@ const REQUEST_META_KEY = "tess-sandbox-request";
 
 const BOX_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const REQUEST_ID = /^[A-Za-z0-9][A-Za-z0-9-]{0,63}$/;
-const ACCOUNT_ID = /^[0-9]{1,19}$/;
+// Instabox assigns negative IDs to some accounts. Keep the sign in every identity check.
+const ACCOUNT_ID = /^-?[1-9][0-9]{0,18}$/;
 // A single argv entry (never a shell string), still kept to a bounded,
 // dash-safe token: no leading '-', path separators or control characters.
 const PROVISION_NAME = /^[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}$/;
@@ -150,7 +152,7 @@ const normalizeBoxId = (value: unknown): string | null => {
 
 const normalizeAccountId = (value: unknown): string | null => {
   if (typeof value === "number") {
-    return Number.isSafeInteger(value) && value > 0 ? String(value) : null;
+    return Number.isSafeInteger(value) && value !== 0 ? String(value) : null;
   }
   return typeof value === "string" && ACCOUNT_ID.test(value) ? value : null;
 };
@@ -228,6 +230,17 @@ const validProvisionName = (name: string): string | null => {
 };
 
 /**
+ * The name a removal caller confirmed earlier. Bounds match what a fetched
+ * box name may be (see parseBox); the trimmed value is what list and get
+ * must both report. The name itself never enters an error.
+ */
+const validConfirmedName = (name: string): string | null => {
+  if (typeof name !== "string" || hasControlCharacter(name)) return null;
+  const trimmed = name.trim();
+  return trimmed.length >= 1 && trimmed.length <= 128 ? trimmed : null;
+};
+
+/**
  * The provider-neutral sandbox surface. Implementations bind every call to
  * the provider account whoami reports; removal additionally requires the
  * caller's expected account to match it exactly, and acts only on an
@@ -238,23 +251,21 @@ export class SandboxProvider extends Context.Service<
   {
     /** Every box on the signed-in account, sanitized. Fails whole on malformed output. */
     readonly listBoxes: () => Effect.Effect<ReadonlyArray<SandboxBox>, SandboxProviderError>;
-    /**
-     * Creates one box named `name` with no vault items, confirms it through a
-     * filtered ls on the unique request metadata, and returns it. A retry
-     * with the same requestId adopts the box that request already created.
-     */
+    /** An empty list must still identify the account it was read from. */
+    readonly inventory: Effect.Effect<
+      { readonly accountId: string; readonly boxes: ReadonlyArray<SandboxBox> },
+      SandboxProviderError
+    >;
+    /** Concurrent requests share one attempt. Later retries check the provider's request metadata. */
     readonly provisionBox: (input: {
       readonly name: string;
       readonly requestId?: string | undefined;
     }) => Effect.Effect<SandboxBox, SandboxProviderError>;
-    /**
-     * Deletes the box with this immutable id on this exact account. The id is
-     * re-fetched (ls, then get) and both fetches must agree on id, name and a
-     * known state before `rm <fetched-id>` runs; any doubt refuses.
-     */
+    /** The immutable id, account and confirmed name must still agree immediately before removal. */
     readonly removeBox: (input: {
       readonly accountId: string;
       readonly boxId: string;
+      readonly confirmedName: string;
     }) => Effect.Effect<SandboxBox, SandboxProviderError>;
   }
 >()("t3/peer/SandboxProvider") {}
@@ -263,6 +274,7 @@ const make = Effect.gen(function* () {
   const processes = yield* VcsProcess.VcsProcess;
   const config = yield* ServerConfig.ServerConfig;
   const random = yield* SecureRandom.SecureRandom;
+  const inFlightProvision = new Map<string, Deferred.Deferred<SandboxBox, SandboxProviderError>>();
 
   const makeError = (
     operation: SandboxOperation,
@@ -364,26 +376,26 @@ const make = Effect.gen(function* () {
     return box;
   });
 
-  const listBoxes: SandboxProvider["Service"]["listBoxes"] = Effect.fn("SandboxProvider.listBoxes")(
-    function* () {
-      const account = yield* accountId("list");
-      const boxes = yield* listFromProvider("list", account, []);
-      if (new Set(boxes.map((box) => box.boxId)).size !== boxes.length) {
-        return yield* makeError("list", "invalid-output");
-      }
-      return boxes;
-    },
-  );
-
-  const provisionBox: SandboxProvider["Service"]["provisionBox"] = Effect.fn(
-    "SandboxProvider.provisionBox",
-  )(function* (input) {
-    const name = validProvisionName(input.name);
-    if (name === null || (input.requestId !== undefined && !REQUEST_ID.test(input.requestId))) {
-      return yield* makeError("provision", "invalid-input");
+  const inventory = Effect.gen(function* () {
+    const account = yield* accountId("list");
+    const boxes = yield* listFromProvider("list", account, []);
+    if (new Set(boxes.map((box) => box.boxId)).size !== boxes.length) {
+      return yield* makeError("list", "invalid-output");
     }
+    return { accountId: account, boxes };
+  }).pipe(Effect.withSpan("SandboxProvider.inventory"));
+  const listBoxes = () => Effect.map(inventory, ({ boxes }) => boxes);
+
+  /**
+   * One actual provision attempt for a request id: adopt a box that id
+   * already created, else create and confirm by filtered ls. Simultaneous
+   * retries never run this twice for the same id (see provisionBox).
+   */
+  const provisionOnce = Effect.fn("SandboxProvider.provisionOnce")(function* (
+    name: string,
+    requestId: string,
+  ) {
     const account = yield* accountId("provision");
-    const requestId = input.requestId ?? (yield* random.uuidV4());
     const filterArgs = ["--meta", `${REQUEST_META_KEY}=${requestId}`];
 
     // A retry with the same request id adopts the box it already created
@@ -418,10 +430,46 @@ const make = Effect.gen(function* () {
     return box;
   });
 
+  const provisionBox: SandboxProvider["Service"]["provisionBox"] = Effect.fn(
+    "SandboxProvider.provisionBox",
+  )(function* (input) {
+    const name = validProvisionName(input.name);
+    if (name === null || (input.requestId !== undefined && !REQUEST_ID.test(input.requestId))) {
+      return yield* makeError("provision", "invalid-input");
+    }
+    const requestId = input.requestId ?? (yield* random.uuidV4());
+
+    const attempt = yield* Deferred.make<SandboxBox, SandboxProviderError>();
+    // Claim and release in one bracket so interruption cannot strand callers awaiting this id.
+    return yield* Effect.acquireUseRelease(
+      Effect.sync(() => {
+        const active = inFlightProvision.get(requestId);
+        if (active) return active;
+        inFlightProvision.set(requestId, attempt);
+        return attempt;
+      }),
+      (active) =>
+        active === attempt
+          ? provisionOnce(name, requestId)
+          : Deferred.await(active).pipe(
+              Effect.filterOrFail(
+                (box) => box.name === name,
+                (box) => makeError("provision", "confirmation-failed", box.boxId),
+              ),
+            ),
+      (active, exit) => {
+        if (active !== attempt) return Effect.void;
+        inFlightProvision.delete(requestId);
+        return Deferred.done(attempt, exit);
+      },
+    );
+  });
+
   const removeBox: SandboxProvider["Service"]["removeBox"] = Effect.fn("SandboxProvider.removeBox")(
     function* (input) {
       const boxId = normalizeBoxId(input.boxId);
-      if (boxId === null || !ACCOUNT_ID.test(input.accountId)) {
+      const confirmedName = validConfirmedName(input.confirmedName);
+      if (boxId === null || !ACCOUNT_ID.test(input.accountId) || confirmedName === null) {
         return yield* makeError("remove", "invalid-input");
       }
       const account = yield* accountId("remove");
@@ -429,20 +477,31 @@ const make = Effect.gen(function* () {
         return yield* makeError("remove", "account-mismatch", boxId);
       }
 
-      // The deletion selector comes from this fetched list, matched on the
-      // immutable id alone. A name that happens to equal the input matches
-      // nothing here and refuses below; the input is never passed to rm.
+      // Select by immutable id, even when a name happens to match another box's id.
       const boxes = yield* listFromProvider("remove", account, []);
       const matches = boxes.filter((box) => box.boxId === boxId);
       if (matches.length === 0) return yield* makeError("remove", "not-found", boxId);
       if (matches.length > 1) return yield* makeError("remove", "ambiguous", boxId);
       const listed = matches[0]!;
+      if (
+        listed.accountId !== input.accountId ||
+        listed.boxId !== boxId ||
+        listed.name !== confirmedName
+      ) {
+        return yield* makeError("remove", "confirmation-failed", boxId);
+      }
       if (listed.state === "unknown") {
         return yield* makeError("remove", "state-unknown", boxId);
       }
 
+      // The final identity check before rm: get must still report the same
+      // account, immutable id and confirmed name as the list did.
       const fetched = yield* getFromProvider(account, listed.boxId);
-      if (fetched.boxId !== listed.boxId || fetched.name !== listed.name) {
+      if (
+        fetched.accountId !== account ||
+        fetched.boxId !== boxId ||
+        fetched.name !== confirmedName
+      ) {
         return yield* makeError("remove", "confirmation-failed", boxId);
       }
       if (fetched.state === "unknown") {
@@ -453,6 +512,9 @@ const make = Effect.gen(function* () {
       // fetched immutable id is ever given to it.
       yield* runCli("remove", ["rm", fetched.boxId], REMOVE_TIMEOUT_MS, fetched.boxId);
 
+      if ((yield* accountId("remove")) !== account) {
+        return yield* makeError("remove", "removal-unconfirmed", fetched.boxId);
+      }
       const after = yield* listFromProvider("remove", account, []);
       if (after.some((box) => box.boxId === fetched.boxId)) {
         return yield* makeError("remove", "removal-unconfirmed", fetched.boxId);
@@ -461,7 +523,7 @@ const make = Effect.gen(function* () {
     },
   );
 
-  return SandboxProvider.of({ listBoxes, provisionBox, removeBox });
+  return SandboxProvider.of({ inventory, listBoxes, provisionBox, removeBox });
 });
 
 export const layer = Layer.effect(SandboxProvider, make);

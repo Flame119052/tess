@@ -883,7 +883,11 @@ export interface ProjectionStoreV2Shape {
    * including a Stop after the task had its result.
    */
   readonly getOpenRemoteDelegatedTasks: Effect.Effect<
-    ReadonlyArray<{ readonly parentThreadId: ThreadId; readonly taskId: NodeId }>,
+    ReadonlyArray<{
+      readonly parentThreadId: ThreadId;
+      readonly taskId: NodeId;
+      readonly remoteEnvironmentId: EnvironmentId;
+    }>,
     ProjectionStoreV2Error
   >;
   readonly getTurnStartContext: (
@@ -11494,8 +11498,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
     const getOpenRemoteDelegatedTasks: ProjectionStoreV2Shape["getOpenRemoteDelegatedTasks"] = sql<{
       readonly thread_id: string;
       readonly subagent_id: string;
+      readonly remote_environment_id: string;
     }>`
-      SELECT thread_id, subagent_id FROM orchestration_v2_projection_subagents
+      SELECT thread_id, subagent_id, json_extract(payload_json, '$.remoteChild.environmentId') AS remote_environment_id
+      FROM orchestration_v2_projection_subagents
       WHERE origin = 'app_owned'
         AND child_thread_id IS NULL
         AND json_type(payload_json, '$.remoteChild') = 'object'
@@ -11512,6 +11518,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         rows.map((row) => ({
           parentThreadId: ThreadId.make(row.thread_id),
           taskId: NodeId.make(row.subagent_id),
+          remoteEnvironmentId: EnvironmentId.make(row.remote_environment_id),
         })),
       ),
       Effect.mapError((cause) => new ProjectionStoreSetupError({ cause })),

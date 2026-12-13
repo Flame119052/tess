@@ -1,9 +1,16 @@
 import {
+  canAdoptSandbox,
+  canForgetManagedSandbox,
   canRemoveSandbox,
   duplicateSandboxKey,
+  hasVerifiedSandboxConnection,
+  managedLinkForBox,
   provisionNameIsValid,
   resolveProvisionRequestId,
+  sandboxAdoptInput,
+  sandboxForgetInput,
   sandboxProvisionInput,
+  sandboxProvisionOutcome,
   sandboxRemoveInput,
   validProvisionName,
   type ProvisionRequestIntent,
@@ -16,6 +23,11 @@ import {
 import type {
   EnvironmentId,
   SandboxBox,
+  SandboxManagedLink,
+  SandboxesAdoptInput,
+  SandboxesAdoptResult,
+  SandboxesForgetInput,
+  SandboxesForgetResult,
   SandboxesProvisionInput,
   SandboxesProvisionResult,
   SandboxesRemoveInput,
@@ -88,6 +100,14 @@ export interface SandboxesActions {
     readonly environmentId: EnvironmentId;
     readonly input: SandboxesRemoveInput;
   }) => Promise<AtomCommandResult<SandboxesRemoveResult, unknown>>;
+  readonly adopt?: (value: {
+    readonly environmentId: EnvironmentId;
+    readonly input: SandboxesAdoptInput;
+  }) => Promise<AtomCommandResult<SandboxesAdoptResult, unknown>>;
+  readonly forgetManaged?: (value: {
+    readonly environmentId: EnvironmentId;
+    readonly input: SandboxesForgetInput;
+  }) => Promise<AtomCommandResult<SandboxesForgetResult, unknown>>;
 }
 
 export interface SandboxesViewProps {
@@ -110,6 +130,7 @@ export function SandboxesSettingsView({
   const [createOpen, setCreateOpen] = useState(false);
   const [name, setName] = useState("");
   const [acknowledged, setAcknowledged] = useState(false);
+  const [connectAfterCreate, setConnectAfterCreate] = useState(false);
   const [intent, setIntent] = useState<ProvisionRequestIntent | null>(null);
   const [createError, setCreateError] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
@@ -122,14 +143,32 @@ export function SandboxesSettingsView({
   const [removing, setRemoving] = useState(false);
   const removingRef = useRef(false);
 
+  const [connectBox, setConnectBox] = useState<SandboxBox | null>(null);
+  const [connectError, setConnectError] = useState<string | null>(null);
+  const [connecting, setConnecting] = useState(false);
+  const connectingRef = useRef(false);
+  const [retiringLink, setRetiringLink] = useState<SandboxManagedLink | null>(null);
+  const [retireError, setRetireError] = useState<string | null>(null);
+  const [retiring, setRetiring] = useState(false);
+  const retiringRef = useRef(false);
+
+  const links = sandboxes.links ?? [];
   const environmentId = sandboxes.environmentId;
   const duplicateKey = duplicateSandboxKey(sandboxes.boxes);
+  const retireableLinks = links.filter(
+    (link) =>
+      canForgetManagedSandbox(
+        link,
+        sandboxes.boxes.some((box) => box.accountId === link.accountId && box.boxId === link.boxId),
+      ) && sandboxes.canForgetManaged === true,
+  );
   const nameValid = provisionNameIsValid(name);
   const nameErrorVisible = name.trim().length > 0 && !nameValid;
   const removeInput = removingBox === null ? null : sandboxRemoveInput(removingBox, confirmation);
 
   const openCreate = () => {
     setCreateError(null);
+    setConnectAfterCreate(false);
     setCreateOpen(true);
   };
 
@@ -153,7 +192,7 @@ export function SandboxesSettingsView({
     if (intent?.name !== valid || intent.requestId !== requestId) {
       setIntent({ name: valid, requestId });
     }
-    const input = sandboxProvisionInput(valid, requestId);
+    const input = sandboxProvisionInput(valid, requestId, connectAfterCreate);
     if (input === null) return;
     creatingRef.current = true;
     setCreating(true);
@@ -162,14 +201,30 @@ export function SandboxesSettingsView({
     creatingRef.current = false;
     setCreating(false);
     if (result._tag === "Success") {
-      toastManager.add({
-        type: "success",
-        title: gt`Created sandbox ${{ name: result.value.box.name }}`,
-        description: gt`Created through ${{ provider: SANDBOX_PROVIDER }}. It is not connected to Tess.`,
-      });
+      const outcome = sandboxProvisionOutcome(result.value);
+      toastManager.add(
+        outcome === "linked"
+          ? {
+              type: "success",
+              title: gt`Created and connected sandbox ${{ name: result.value.box.name }}`,
+              description: gt`This computer can now send work to the sandbox.`,
+            }
+          : outcome === "setup-needed"
+            ? {
+                type: "success",
+                title: gt`Created sandbox ${{ name: result.value.box.name }}`,
+                description: gt`Setup didn’t finish. Use Connect on its row to finish without creating another sandbox.`,
+              }
+            : {
+                type: "success",
+                title: gt`Created sandbox ${{ name: result.value.box.name }}`,
+                description: gt`You can connect this sandbox later with Connect to Tess.`,
+              },
+      );
       setIntent(null);
       setName("");
       setAcknowledged(false);
+      setConnectAfterCreate(false);
       setCreateOpen(false);
     } else if (!isAtomCommandInterrupted(result)) {
       toastManager.add(
@@ -233,10 +288,93 @@ export function SandboxesSettingsView({
     }
   };
 
+  const openConnect = (box: SandboxBox) => {
+    setConnectError(null);
+    setConnectBox(box);
+  };
+
+  const closeConnect = () => {
+    if (connectingRef.current) return;
+    setConnectBox(null);
+  };
+
+  const submitConnect = async () => {
+    if (
+      connectingRef.current ||
+      connectBox === null ||
+      actions.adopt === undefined ||
+      environmentId === null
+    )
+      return;
+    const input = sandboxAdoptInput(connectBox);
+    if (input === null) return;
+    connectingRef.current = true;
+    setConnecting(true);
+    setConnectError(null);
+    const result = await actions.adopt({ environmentId, input });
+    connectingRef.current = false;
+    setConnecting(false);
+    if (result._tag === "Success") {
+      const link = result.value.link;
+      if (
+        link.provider === connectBox.provider &&
+        link.environmentId === environmentId &&
+        link.accountId === connectBox.accountId &&
+        link.boxId === connectBox.boxId &&
+        hasVerifiedSandboxConnection(link)
+      ) {
+        toastManager.add({
+          type: "success",
+          title: gt`Connected sandbox ${{ name: connectBox.name }}`,
+          description: gt`This computer can now send work to the sandbox.`,
+        });
+        setConnectBox(null);
+      } else {
+        setConnectError(
+          gt`Setup didn't finish. Refresh the list, then try Connect again. No new sandbox is created.`,
+        );
+      }
+    } else if (!isAtomCommandInterrupted(result)) {
+      setConnectError(failureText(result));
+    }
+  };
+
+  const submitRetire = async () => {
+    if (
+      retiringRef.current ||
+      retiringLink === null ||
+      actions.forgetManaged === undefined ||
+      environmentId === null
+    )
+      return;
+    retiringRef.current = true;
+    setRetiring(true);
+    setRetireError(null);
+    const result = await actions.forgetManaged({
+      environmentId,
+      input: sandboxForgetInput(retiringLink, String(environmentId)),
+    });
+    retiringRef.current = false;
+    setRetiring(false);
+    if (result._tag === "Success") {
+      toastManager.add({
+        type: "success",
+        title: gt`Retired the sandbox connection`,
+        description: gt`Your threads and history stay. Only this box's managed record here is gone.`,
+      });
+      setRetiringLink(null);
+    } else if (!isAtomCommandInterrupted(result)) {
+      setRetireError(failureText(result));
+    }
+  };
+
   const hide = () => {
-    if (creatingRef.current || removingRef.current) return;
+    if (creatingRef.current || removingRef.current || connectingRef.current || retiringRef.current)
+      return;
     setCreateOpen(false);
     setRemovingBox(null);
+    setConnectBox(null);
+    setRetiringLink(null);
     onOpenedChange(false);
   };
 
@@ -273,7 +411,7 @@ export function SandboxesSettingsView({
           <>
             <SettingsRow
               title={gt`This machine's ${{ provider: SANDBOX_PROVIDER }} account`}
-              description={gt`Sandboxes on the primary environment. Creating one does not connect it to Tess.`}
+              description={gt`Sandboxes on the primary environment. Connect a running one to Tess when you want it available here.`}
               control={
                 <div className="flex items-center gap-2">
                   <Button
@@ -331,40 +469,99 @@ export function SandboxesSettingsView({
               />
             ) : sandboxes.isPending && sandboxes.boxes.length === 0 ? (
               <SettingsRow title={gt`Loading sandboxes…`} role="status" />
-            ) : sandboxes.boxes.length === 0 ? (
+            ) : sandboxes.boxes.length === 0 && retireableLinks.length === 0 ? (
               <SettingsRow
                 title={gt`No sandboxes`}
                 description={gt`There are no sandboxes on this ${{ provider: SANDBOX_PROVIDER }} account.`}
               />
             ) : (
-              sandboxes.boxes.map((box) => {
-                const removable =
-                  sandboxes.canRemove && canRemoveSandbox(box) && duplicateKey === null;
-                return (
-                  <SettingsRow
-                    key={`${box.provider}:${box.accountId}:${box.boxId}`}
-                    title={box.name}
-                    description={gt`${{ state: sandboxStateLabel(box.state, gt) }} · ${{ provider: SANDBOX_PROVIDER }} · Account ${{ accountId: box.accountId }} · ${{ boxId: box.boxId }}`}
-                    status={
-                      box.state === "unknown" ? (
-                        <span className="block text-destructive">
-                          <T>Unknown state. Refresh to check again; removal is unavailable.</T>
+              <>
+                {sandboxes.boxes.map((box) => {
+                  const removable =
+                    sandboxes.canRemove && canRemoveSandbox(box) && duplicateKey === null;
+                  const link = managedLinkForBox(links, box);
+                  const verified = hasVerifiedSandboxConnection(link);
+                  const adoptable =
+                    actions.adopt !== undefined &&
+                    sandboxes.canAdopt === true &&
+                    canAdoptSandbox(box, links);
+                  return (
+                    <SettingsRow
+                      key={`${box.provider}:${box.accountId}:${box.boxId}`}
+                      title={box.name}
+                      description={gt`${{ state: sandboxStateLabel(box.state, gt) }} · ${{ provider: SANDBOX_PROVIDER }} · Account ${{ accountId: box.accountId }} · ${{ boxId: box.boxId }}`}
+                      status={
+                        <>
+                          {box.state === "unknown" ? (
+                            <span className="block text-destructive">
+                              <T>Unknown state. Refresh to check again; removal is unavailable.</T>
+                            </span>
+                          ) : null}
+                          {verified ? (
+                            <span className="block text-muted-foreground">
+                              <T>Connected here.</T>
+                            </span>
+                          ) : link !== null && link.state === "quarantined" ? (
+                            <span className="block text-muted-foreground">
+                              <T>Not connected. This box has gone missing; cleanup is pending.</T>
+                            </span>
+                          ) : link !== null ? (
+                            <span className="block text-muted-foreground">
+                              <T>Not connected yet. Connect to Tess to finish setup.</T>
+                            </span>
+                          ) : (
+                            <span className="block text-muted-foreground">
+                              <T>Not connected here yet.</T>
+                            </span>
+                          )}
+                        </>
+                      }
+                      control={
+                        <span className="flex items-center gap-2">
+                          {adoptable ? (
+                            <Button
+                              size="xs"
+                              variant="outline"
+                              disabled={connecting}
+                              onClick={() => openConnect(box)}
+                            >
+                              {gt`Connect to Tess`}
+                            </Button>
+                          ) : null}
+                          <Button
+                            size="xs"
+                            variant="destructive-outline"
+                            disabled={!removable || removing}
+                            onClick={() => openRemove(box)}
+                          >
+                            {gt`Remove`}
+                          </Button>
                         </span>
-                      ) : null
-                    }
+                      }
+                    />
+                  );
+                })}
+                {retireableLinks.map((link) => (
+                  <SettingsRow
+                    key={`retire:${link.accountId}:${link.boxId}`}
+                    title={gt`Missing sandbox ${{ boxId: link.boxId }}`}
+                    description={gt`This box is no longer on your ${{ provider: SANDBOX_PROVIDER }} account. Retiring its connection here keeps your threads and history.`}
                     control={
                       <Button
                         size="xs"
-                        variant="destructive-outline"
-                        disabled={!removable || removing}
-                        onClick={() => openRemove(box)}
+                        variant="outline"
+                        disabled={retiring}
+                        onClick={() => {
+                          setRetireError(null);
+                          setRetiringLink(link);
+                        }}
                       >
-                        {gt`Remove`}
+                        {gt`Retire connection`}
                       </Button>
                     }
                   />
-                );
-              })
+                ))}
+              </>
             )}
           </>
         )}
@@ -382,7 +579,7 @@ export function SandboxesSettingsView({
             <DialogDescription>
               <T>
                 Create a cloud sandbox through <Var>{SANDBOX_PROVIDER}</Var> on this machine. It may
-                incur cost, and it is not connected to Tess.
+                incur cost. Tess setup is optional.
               </T>
             </DialogDescription>
           </DialogHeader>
@@ -423,6 +620,28 @@ export function SandboxesSettingsView({
                   </span>
                 </span>
               </label>
+              <label className="flex cursor-pointer items-start gap-2.5 text-sm has-data-disabled:cursor-default">
+                <Checkbox
+                  checked={connectAfterCreate}
+                  disabled={creating || !sandboxes.canProvision}
+                  onCheckedChange={(checked) => setConnectAfterCreate(checked === true)}
+                  aria-label={gt`Set up Tess on this sandbox`}
+                />
+                <span className="min-w-0 space-y-0.5">
+                  <span className="block">
+                    <T>Set up Tess on this sandbox.</T>
+                  </span>
+                  {connectAfterCreate ? (
+                    <span className="block text-xs text-muted-foreground">
+                      <T>
+                        Tess will install and start on the sandbox at a public HTTPS address
+                        protected by Tess sign-in. This computer can send work to the sandbox.
+                        Provider sign-ins stay here.
+                      </T>
+                    </span>
+                  ) : null}
+                </span>
+              </label>
               {!sandboxes.canProvision ? (
                 <p className="text-xs text-muted-foreground">
                   <T>Your connection doesn't have permission to create sandboxes here.</T>
@@ -451,6 +670,47 @@ export function SandboxesSettingsView({
       </Dialog>
 
       <Dialog
+        open={connectBox !== null}
+        onOpenChange={(next) => (next ? undefined : closeConnect())}
+      >
+        <DialogPopup className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>
+              {connectBox !== null
+                ? gt`Connect ${{ name: connectBox.name }} to Tess?`
+                : gt`Connect to Tess?`}
+            </DialogTitle>
+            <DialogDescription>
+              <T>
+                Tess will install and start on the sandbox at a public HTTPS address protected by
+                Tess sign-in. This computer can send work to the sandbox. Provider sign-ins stay
+                here.
+              </T>
+            </DialogDescription>
+          </DialogHeader>
+          <DialogPanel>
+            {connectError !== null ? (
+              <p role="alert" className="text-xs text-destructive">
+                {connectError}
+              </p>
+            ) : null}
+          </DialogPanel>
+          <DialogFooter variant="bare">
+            <DialogClose disabled={connecting} render={<Button variant="outline" type="button" />}>
+              <T>Cancel</T>
+            </DialogClose>
+            <Button
+              variant="default"
+              disabled={connecting || sandboxes.canAdopt !== true}
+              onClick={() => void submitConnect()}
+            >
+              {connecting ? gt`Connecting…` : gt`Connect sandbox`}
+            </Button>
+          </DialogFooter>
+        </DialogPopup>
+      </Dialog>
+
+      <Dialog
         open={removingBox !== null}
         onOpenChange={(next) => (next ? undefined : closeRemove())}
       >
@@ -463,7 +723,7 @@ export function SandboxesSettingsView({
             </DialogTitle>
             <DialogDescription>
               {removingBox !== null ? (
-                gt`This permanently deletes ${{ name: removingBox.name }} from your ${{ provider: SANDBOX_PROVIDER }} account. All its files and data will be lost. No Tess connection is removed.`
+                gt`This permanently deletes ${{ name: removingBox.name }} from your ${{ provider: SANDBOX_PROVIDER }} account. All its files and data will be lost. Its managed connection here is retired; your threads and history stay.`
               ) : (
                 <T>Remove this sandbox?</T>
               )}
@@ -517,6 +777,46 @@ export function SandboxesSettingsView({
           </DialogFooter>
         </DialogPopup>
       </Dialog>
+
+      <Dialog
+        open={retiringLink !== null}
+        onOpenChange={(next) =>
+          next ? undefined : retiringRef.current ? undefined : setRetiringLink(null)
+        }
+      >
+        <DialogPopup className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>
+              <T>Retire this sandbox connection?</T>
+            </DialogTitle>
+            <DialogDescription>
+              <T>
+                This box is no longer on your instabox account. Retiring its connection here only
+                removes this machine's managed record for it. Your threads, work and history stay.
+              </T>
+            </DialogDescription>
+          </DialogHeader>
+          <DialogPanel>
+            {retireError !== null ? (
+              <p role="alert" className="text-xs text-destructive">
+                {retireError}
+              </p>
+            ) : null}
+          </DialogPanel>
+          <DialogFooter variant="bare">
+            <DialogClose disabled={retiring} render={<Button variant="outline" type="button" />}>
+              <T>Cancel</T>
+            </DialogClose>
+            <Button
+              variant="destructive"
+              disabled={retiring || sandboxes.canForgetManaged !== true}
+              onClick={() => void submitRetire()}
+            >
+              {retiring ? gt`Retiring…` : gt`Retire connection`}
+            </Button>
+          </DialogFooter>
+        </DialogPopup>
+      </Dialog>
     </>
   );
 }
@@ -532,12 +832,20 @@ export function SandboxesSettings() {
     label: "remove sandbox",
     reportFailure: false,
   });
+  const adopt = useAtomCommand(sandboxEnvironment.adopt, {
+    label: "connect sandbox",
+    reportFailure: false,
+  });
+  const forgetManaged = useAtomCommand(sandboxEnvironment.forgetManaged, {
+    label: "retire sandbox connection",
+    reportFailure: false,
+  });
   return (
     <SandboxesSettingsView
       opened={opened}
       onOpenedChange={setOpened}
       data={data}
-      actions={{ provision, remove }}
+      actions={{ provision, remove, adopt, forgetManaged }}
     />
   );
 }
