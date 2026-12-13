@@ -1,9 +1,14 @@
 import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { mFallback } from "gt-react";
 import { describe, expect, it } from "vite-plus/test";
 import type { ComposerThreadDraftState } from "../../composerDraftStore";
 import { threadContextRecord } from "@t3tools/shared/composerContextReferences";
-import { composerDraftContentChanged, multipleModelSendBlock } from "./composerSend.logic";
+import {
+  composerDraftContentChanged,
+  multipleModelSendBlock,
+  loadBalancingSendWarning,
+} from "./composerSend.logic";
 
 const local = EnvironmentId.make("local");
 const localThread = threadContextRecord(scopeThreadRef(local, ThreadId.make("a")), "Local");
@@ -95,4 +100,29 @@ describe("multipleModelSendBlock", () => {
   ])("needs a new Git thread with a branch and models (%o)", (override) => {
     expect(multipleModelSendBlock({ ...ready, ...override })).toBe("needs-new-git-thread");
   });
+});
+
+it("explains an unconfirmed model separately from busy machines", () => {
+  const input = {
+    pending: false,
+    threadContexts: [],
+    candidateEnvironmentIds: [local],
+    noModelMatch: true,
+  };
+  const resolve = mFallback;
+  expect(loadBalancingSendWarning(input, resolve).description).toContain(
+    "ready for your model selection",
+  );
+  expect(
+    loadBalancingSendWarning({ ...input, noModelMatch: false }, resolve).description,
+  ).toContain("available resources");
+  expect(loadBalancingSendWarning({ ...input, pending: true }, resolve).title).toContain(
+    "Checking machine",
+  );
+  expect(
+    loadBalancingSendWarning(
+      { ...input, candidateEnvironmentIds: [], threadContexts: [localThread] },
+      resolve,
+    ).description,
+  ).toContain("attached thread");
 });

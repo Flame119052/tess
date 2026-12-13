@@ -293,6 +293,8 @@ import {
 } from "../sidebarPendingFileDropStore";
 import {
   composerDraftHasUserContent,
+  deriveEffectiveComposerModelState,
+  useComposerDraftModelState,
   type ComposerFileAttachment,
   type ComposerImageAttachment,
   type DraftThreadEnvMode,
@@ -490,6 +492,7 @@ const EMPTY_PROVIDER_SKILLS: ServerProvider["skills"] = [];
 const EMPTY_TURN_ITEMS: ThreadStructure["turnItems"] = [];
 const EMPTY_RUNS: ThreadStructure["runs"] = [];
 const EMPTY_AUTO_UPDATE_ENVIRONMENTS: ReadonlyArray<EnvironmentPresentation> = [];
+const NO_ROUTING_MODEL_SELECTIONS: ReadonlyArray<ModelSelection> = [];
 const EMPTY_COMPOSER_BANNER_ITEMS: ReadonlyArray<ComposerBannerStackItem> = [];
 
 const EMPTY_PENDING_FILE_SURFACE_IDS: ReadonlySet<string> = new Set();
@@ -799,18 +802,14 @@ export default function ChatView(props: ChatViewProps) {
   const composerRuntimeMode = useComposerDraftStore(
     (store) => store.getComposerDraft(composerDraftTarget)?.runtimeMode ?? null,
   );
-  const composerActiveProvider = useComposerDraftStore(
-    (store) => store.getComposerDraft(composerDraftTarget)?.activeProvider ?? null,
-  );
-  const composerModelSelectionExplicit = useComposerDraftStore(
-    (store) => store.getComposerDraft(composerDraftTarget)?.modelSelectionExplicit === true,
-  );
-  const composerSelectedModelSelection = useComposerDraftStore((store) => {
-    const draft = store.getComposerDraft(composerDraftTarget);
-    return draft?.activeProvider
-      ? (draft.modelSelectionByProvider[draft.activeProvider] ?? null)
-      : null;
-  });
+  const composerDraftModel = useComposerDraftModelState(composerDraftTarget);
+  const {
+    activeProvider: composerActiveProvider,
+    modelSelectionExplicit: composerModelSelectionExplicit,
+  } = composerDraftModel;
+  const composerSelectedModelSelection = composerActiveProvider
+    ? (composerDraftModel.modelSelectionByProvider[composerActiveProvider] ?? null)
+    : null;
   const composerHasAttachments = useComposerDraftStore((store) => {
     const draft = store.getComposerDraft(composerDraftTarget);
     return (draft?.images.length ?? 0) > 0 || (draft?.files.length ?? 0) > 0;
@@ -1639,17 +1638,18 @@ export default function ChatView(props: ChatViewProps) {
     activeProject?.id ?? null,
   );
   const activeThreadModelInstanceId = activeThread?.modelSelection.instanceId;
-  const { selectedProviderEntry, requestedDriverKind } = resolveComposerProviderSelection({
-    entries: providerInstanceEntries,
-    candidateInstanceIds: [
-      selectedProviderByThreadId,
-      activeRuntime?.providerInstanceId,
-      activeThreadModelInstanceId,
-      activeProjectDefaultModelSelection?.instanceId,
-    ],
-    lockedProvider,
-    lockedInstanceId: activeRuntime?.providerInstanceId ?? activeThreadModelInstanceId,
-  });
+  const { selectedProviderEntry, requestedDriverKind, requestedInstanceId } =
+    resolveComposerProviderSelection({
+      entries: providerInstanceEntries,
+      candidateInstanceIds: [
+        selectedProviderByThreadId,
+        activeRuntime?.providerInstanceId,
+        activeThreadModelInstanceId,
+        activeProjectDefaultModelSelection?.instanceId,
+      ],
+      lockedProvider,
+      lockedInstanceId: activeRuntime?.providerInstanceId ?? activeThreadModelInstanceId,
+    });
   const selectedProvider = selectedProviderEntry?.driverKind ?? requestedDriverKind;
   const activeProviderInstanceId = selectedProviderEntry?.instanceId ?? null;
   const activeProviderStatus = selectedProviderEntry?.snapshot ?? null;
@@ -2183,6 +2183,26 @@ export default function ChatView(props: ChatViewProps) {
     terminalShortcutLabelOptions,
   );
 
+  const routingModelSelections =
+    automaticEnvironment && activeProviderInstanceId !== null && multipleModelSelections === null
+      ? [
+          {
+            instanceId: activeProviderInstanceId,
+            model: deriveEffectiveComposerModelState({
+              draft: composerDraftModel,
+              threadStarted: threadHasStarted(activeThread),
+              providers: providerStatuses,
+              selectedProvider,
+              selectedInstanceId: activeProviderInstanceId,
+              requestedInstanceId,
+              threadModelSelection: activeThread?.modelSelection,
+              projectModelSelection: activeProjectDefaultModelSelection,
+              settings,
+            }).selectedModel,
+          },
+        ]
+      : (multipleModelSelections ?? NO_ROUTING_MODEL_SELECTIONS);
+
   const {
     needsLoadBalancing,
     loadBalancing,
@@ -2193,6 +2213,7 @@ export default function ChatView(props: ChatViewProps) {
     readPendingEnvironmentChange,
     onEnvironmentChangeStable,
   } = useDraftEnvironmentRouting({
+    modelSelections: routingModelSelections,
     draftId,
     draftThread,
     envLocked,

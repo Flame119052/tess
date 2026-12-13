@@ -42,9 +42,11 @@ const resources = vi.hoisted(() => ({
     >(),
   pickedEnvironmentId: null as EnvironmentId | null,
   refreshSelection: vi.fn<(ids: readonly EnvironmentId[]) => Promise<EnvironmentId | null>>(),
+  candidates: [] as readonly EnvironmentId[],
 }));
 vi.mock("../../hooks/useLoadBalancedEnvironment", () => ({
-  useLoadBalancedEnvironment: () => ({
+  useLoadBalancedEnvironment: (candidates: readonly EnvironmentId[]) => ({
+    candidates: (resources.candidates = candidates),
     pending: false,
     failed: false,
     environmentId: resources.pickedEnvironmentId,
@@ -211,6 +213,7 @@ function setup() {
     ),
     providersByEnvironment: new Map([a, b].map((id) => [id, [provider]])),
     loadBalancingSettings: { loadBalancingWeights: {} },
+    modelSelections: [],
     referencedThreadContexts: [],
     activeProviderInstanceId: provider.instanceId,
     selectedProvider: provider.driver,
@@ -335,9 +338,7 @@ it.each(["manual", "attachments", "promoted"] as const)(
   },
 );
 
-function fanoutSetup() {
-  const routing = setup();
-  const { a, b, draftId, input, store } = routing;
+function setUpProjects({ a, b, input }: ReturnType<typeof setup>) {
   resources.projects = [a, b].map((environmentId) => ({
     environmentId,
     id: input.draftThread!.projectId,
@@ -348,6 +349,12 @@ function fanoutSetup() {
     createdAt: "2026-11-10T01:00:00.000Z",
     updatedAt: "2026-11-10T01:00:00.000Z",
   }));
+}
+
+function fanoutSetup() {
+  const routing = setup();
+  setUpProjects(routing);
+  const { a, b, draftId, input, store } = routing;
   const threadId = input.draftThread!.threadId;
   const selectionsOn = (environmentId: EnvironmentId) =>
     draftFanoutSelectionsAtom(scopedThreadKey(scopeThreadRef(environmentId, threadId)));
@@ -591,3 +598,182 @@ it("keeps a remote base the user picked when Auto balance moves the draft to ano
     branch: "origin/release/next",
   });
 });
+
+const codex = ProviderInstanceId.make("codex");
+
+function catalog(...slugs: Array<string | { slug: string; aliases: string[] }>) {
+  return slugs.map((entry) => {
+    const { slug, aliases } = typeof entry === "string" ? { slug: entry, aliases: [] } : entry;
+    return { slug, name: slug, aliases, isCustom: false, capabilities: null };
+  });
+}
+
+function withCatalogs(
+  routing: ReturnType<typeof setup>,
+  models: {
+    a: ReturnType<typeof catalog>;
+    b: ReturnType<typeof catalog>;
+    usageLimits?: ServerProvider["usageLimits"];
+  },
+) {
+  const { a, b, input } = routing;
+  const provider = input.providersByEnvironment.get(a)![0]!;
+  return {
+    ...input,
+    providersByEnvironment: new Map([
+      [a, [{ ...provider, models: models.a }]],
+      [
+        b,
+        [
+          {
+            ...provider,
+            models: models.b,
+            ...(models.usageLimits && { usageLimits: models.usageLimits }),
+          },
+        ],
+      ],
+    ]),
+  };
+}
+
+it.each([
+  { name: "does not list the model", b: catalog("gpt-5.4-mini") },
+  { name: "has no model catalog yet", b: catalog() },
+])(
+  "sends only to machines that can run the chosen model when the other $name",
+  async ({ b: catalogB }) => {
+    const routing = setup();
+    const { a, draftId, store } = routing;
+    const input = {
+      ...withCatalogs(routing, { a: catalog("gpt-5.4"), b: catalogB }),
+      modelSelections: [createModelSelection(codex, "gpt-5.4")],
+    };
+    await using screen = await render(<Harness input={input} />);
+    await screen.getByRole("button", { name: "Send" }).click();
+    await vi.waitFor(() => expect(resources.refreshSelection).toHaveBeenCalled());
+    expect(resources.refreshSelection).toHaveBeenCalledWith([a]);
+    expect(store.getDraftSession(draftId)?.environmentId).toBe(a);
+  },
+);
+
+it("skips a machine whose quota for the chosen model is used up", async () => {
+  const routing = setup();
+  const { a } = routing;
+  const input = {
+    ...withCatalogs(routing, {
+      a: catalog("gpt-5.4"),
+      b: catalog("gpt-5.4"),
+      usageLimits: {
+        checkedAt: "2026-12-13T00:00:00.000Z",
+        windows: [{ id: "primary", kind: "session", label: "5 hour", usedPercent: 100 }],
+      },
+    }),
+    modelSelections: [createModelSelection(codex, "gpt-5.4")],
+  };
+  await using screen = await render(<Harness input={input} />);
+  await screen.getByRole("button", { name: "Send" }).click();
+  await vi.waitFor(() => expect(resources.refreshSelection).toHaveBeenCalled());
+  expect(resources.refreshSelection).toHaveBeenCalledWith([a]);
+});
+
+it("still moves to a machine that lists the chosen model under an alias", async () => {
+  const routing = setup();
+  const { a, b, draftId, store } = routing;
+  const input = {
+    ...withCatalogs(routing, {
+      a: catalog("gpt-5.4"),
+      b: catalog({ slug: "gpt-5.4-2026", aliases: ["gpt-5.4"] }),
+    }),
+    modelSelections: [createModelSelection(codex, "gpt-5.4")],
+  };
+  await using screen = await render(<Harness input={input} />);
+  await screen.getByRole("button", { name: "Send" }).click();
+  await vi.waitFor(() => expect(store.getDraftSession(draftId)?.environmentId).toBe(b));
+  expect(resources.refreshSelection).toHaveBeenCalledWith([a, b]);
+});
+
+it("needs every model of a multiple-model send on the destination", async () => {
+  const routing = setup();
+  const { a } = routing;
+  const input = {
+    ...withCatalogs(routing, { a: catalog("model-a", "model-b"), b: catalog("model-a") }),
+    modelSelections: ["model-a", "model-b"].map((model) => createModelSelection(codex, model)),
+  };
+  await using screen = await render(<Harness input={input} />);
+  await screen.getByRole("button", { name: "Send" }).click();
+  await vi.waitFor(() => expect(resources.refreshSelection).toHaveBeenCalled());
+  expect(resources.refreshSelection).toHaveBeenCalledWith([a]);
+});
+
+it("does not pick a machine for the first time unless it can run the chosen model", async () => {
+  const routing = setup();
+  const { a, draftId, store } = routing;
+  store.setDraftThreadContext(draftId, { loadBalancedEnvironmentId: null });
+  const input = {
+    ...withCatalogs(routing, { a: catalog("gpt-5.4"), b: catalog("gpt-5.4-mini") }),
+    draftThread: store.getDraftSession(draftId),
+    modelSelections: [createModelSelection(codex, "gpt-5.4")],
+  };
+  await using _screen = await render(<Harness input={input} />);
+  await vi.waitFor(() => expect(resources.candidates).toEqual([a]));
+});
+
+it("checks the models in the send even when the single-model composer used another provider", async () => {
+  const routing = setup();
+  const { a, b } = routing;
+  const input = {
+    ...withCatalogs(routing, { a: catalog("one", "two"), b: catalog("one", "two") }),
+    selectedProvider: ProviderDriverKind.make("claude"),
+    activeProviderInstanceId: ProviderInstanceId.make("claude"),
+    modelSelections: ["one", "two"].map((model) => createModelSelection(codex, model)),
+  };
+  await using screen = await render(<Harness input={input} />);
+  await screen.getByRole("button", { name: "Send" }).click();
+  await vi.waitFor(() => expect(resources.refreshSelection).toHaveBeenCalledWith([a, b]));
+});
+
+it("does not dispatch to an unconfirmed machine when no one lists the chosen model", async () => {
+  const routing = setup();
+  const { a, draftId, store } = routing;
+  const onPrepared = vi.fn();
+  const input = {
+    ...withCatalogs(routing, { a: catalog("gpt-5.4-mini"), b: catalog("gpt-5.4-mini") }),
+    modelSelections: [createModelSelection(codex, "gpt-5.4")],
+  };
+  await using screen = await render(<Harness input={input} onPrepared={onPrepared} />);
+  await screen.getByRole("button", { name: "Send" }).click();
+  await vi.waitFor(() => expect(onPrepared).toHaveBeenCalled());
+  expect(onPrepared).toHaveBeenCalledWith(false);
+  expect(resources.refreshSelection).toHaveBeenCalledWith([]);
+  expect(store.getDraftSession(draftId)?.environmentId).toBe(a);
+});
+
+it.each([true, false])(
+  "follows the project's own catalog (available there: %s)",
+  async (available) => {
+    const routing = setup();
+    setUpProjects(routing);
+    const { a, b } = routing;
+    const input = {
+      ...withCatalogs(routing, {
+        a: catalog("wanted"),
+        b: catalog(available ? "other" : "wanted"),
+      }),
+      modelSelections: [createModelSelection(codex, "wanted")],
+    };
+    const remote = input.providersByEnvironment.get(b)![0]!;
+    const snapshot = {
+      cwd: "/workspace/project",
+      checkedAt: remote.checkedAt,
+      slashCommands: [],
+      skills: [],
+      models: catalog(available ? "wanted" : "other"),
+    };
+    input.providersByEnvironment.set(b, [{ ...remote, workspaceSnapshots: [snapshot] }]);
+    await using screen = await render(<Harness input={input} />);
+    await screen.getByRole("button", { name: "Send" }).click();
+    await vi.waitFor(() =>
+      expect(resources.refreshSelection).toHaveBeenCalledWith(available ? [a, b] : [a]),
+    );
+  },
+);

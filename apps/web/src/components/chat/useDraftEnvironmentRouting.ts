@@ -1,14 +1,15 @@
 import { msg, useGT } from "gt-react";
 import { m } from "~/i18n/messages";
+import { resolveProvidersForCwd } from "@t3tools/client-runtime/providerSkills";
 import { useLoadBalancedEnvironment } from "../../hooks/useLoadBalancedEnvironment";
 import { useLogicalProjectEnvironments } from "../../hooks/useLogicalProjectEnvironments";
 import { useScratchProject } from "../../hooks/useScratchProject";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import {
   type EnvironmentId,
+  type ModelSelection,
   type ProviderDriverKind,
   ProviderInstanceId,
-  resolveProjectProviderInstanceEnabled,
   type ScopedProjectRef,
   type ThreadContextRecord,
 } from "@t3tools/contracts";
@@ -38,6 +39,7 @@ import { vcsEnvironment } from "../../state/vcs";
 import { resolveDefaultWorktreeBaseBranch } from "../BranchToolbar.logic";
 import { seedDraftModelSelection } from "../../lib/seedDraftModelSelection";
 import { draftFanoutSelectionsAtom } from "./chatViewSend";
+import { machineCanRunSelections, providerCanRoute } from "./draftRoutingModel";
 
 interface DraftEnvironmentRoutingInput {
   readonly draftId: DraftId | null;
@@ -52,6 +54,8 @@ interface DraftEnvironmentRoutingInput {
   };
   readonly referencedThreadContexts: ReadonlyArray<ThreadContextRecord>;
   readonly activeProviderInstanceId: ProviderInstanceId | null;
+  /** What this draft would send: its multiple-model picks, else its one model; empty when unknown. */
+  readonly modelSelections: ReadonlyArray<ModelSelection>;
   readonly selectedProvider: ProviderDriverKind;
   readonly composerHasAttachments: boolean;
   readonly activeProjectKey: string | null;
@@ -108,6 +112,7 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
     loadBalancingSettings,
     referencedThreadContexts,
     activeProviderInstanceId,
+    modelSelections,
     selectedProvider,
     composerHasAttachments,
     activeProjectKey,
@@ -124,43 +129,54 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
   const readRefs = useAtomCommand(vcsEnvironment.readRefs, { reportFailure: false });
   const { openScratchProject } = useScratchProject();
   const needsLoadBalancing = automaticEnvironment && !draftThread?.loadBalancedEnvironmentId;
-  const loadBalancingCandidates = automaticEnvironment
-    ? logicalProjectEnvironments
-        .filter((candidate) => {
-          const environment = environmentById.get(candidate.environmentId);
-          return (
-            environment?.connection.phase === "connected" &&
-            (loadBalancingSettings.loadBalancingWeights[candidate.environmentId] ?? 50) > 0 &&
-            referencedThreadContexts.every(
-              (record) => record.environmentId === candidate.environmentId,
-            ) &&
-            providersByEnvironment
-              .get(candidate.environmentId)
-              ?.some(
-                (provider) =>
-                  (activeProviderInstanceId === null ||
-                    provider.instanceId === activeProviderInstanceId) &&
-                  provider.driver === selectedProvider &&
-                  (environment.serverConfig?.settings
-                    ? resolveProjectProviderInstanceEnabled(
-                        environment.serverConfig.settings,
-                        candidate.projectId,
-                        provider.instanceId,
-                      )
-                    : provider.enabled) &&
-                  provider.installed &&
-                  provider.status !== "error" &&
-                  provider.auth.status !== "unauthenticated" &&
-                  provider.availability !== "unavailable",
-              )
-          );
-        })
-        .toSorted((a, b) => {
-          if (a.isPrimary !== b.isPrimary) return a.isPrimary ? -1 : 1;
-          return a.label.localeCompare(b.label) || a.environmentId.localeCompare(b.environmentId);
-        })
-        .map((candidate) => candidate.environmentId)
+  const routableEnvironments = automaticEnvironment
+    ? logicalProjectEnvironments.filter((candidate) => {
+        const environment = environmentById.get(candidate.environmentId);
+        return (
+          environment?.connection.phase === "connected" &&
+          (loadBalancingSettings.loadBalancingWeights[candidate.environmentId] ?? 50) > 0 &&
+          referencedThreadContexts.every(
+            (record) => record.environmentId === candidate.environmentId,
+          )
+        );
+      })
     : [];
+  const capableEnvironments = routableEnvironments.filter((candidate) => {
+    if (!candidate.projectId) return false;
+    const providers = providersByEnvironment.get(candidate.environmentId) ?? [];
+    const settings = environmentById.get(candidate.environmentId)?.serverConfig?.settings;
+    if (modelSelections.length === 0) {
+      return providers.some(
+        (provider) =>
+          (activeProviderInstanceId === null || provider.instanceId === activeProviderInstanceId) &&
+          provider.driver === selectedProvider &&
+          providerCanRoute(provider, settings, candidate.projectId),
+      );
+    }
+    const cwd = providers.some((provider) => provider.workspaceSnapshots?.length)
+      ? allProjects.find(
+          (project) =>
+            project.environmentId === candidate.environmentId && project.id === candidate.projectId,
+        )?.workspaceRoot
+      : undefined;
+    return machineCanRunSelections(
+      cwd ? resolveProvidersForCwd(providers, cwd) : providers,
+      modelSelections,
+      settings,
+      candidate.projectId,
+      draftThread ? providersByEnvironment.get(draftThread.environmentId) : undefined,
+    );
+  });
+  const noModelMatch =
+    modelSelections.length > 0 &&
+    routableEnvironments.length > 0 &&
+    capableEnvironments.length === 0;
+  const loadBalancingCandidates = capableEnvironments
+    .toSorted((a, b) => {
+      if (a.isPrimary !== b.isPrimary) return a.isPrimary ? -1 : 1;
+      return a.label.localeCompare(b.label) || a.environmentId.localeCompare(b.environmentId);
+    })
+    .map((candidate) => candidate.environmentId);
   const loadBalancing = useLoadBalancedEnvironment(
     needsLoadBalancing ? loadBalancingCandidates : [],
     loadBalancingSettings.loadBalancingWeights,
@@ -254,13 +270,16 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
       const target = current.input.logicalProjectEnvironments.find(
         (candidate) => candidate.environmentId === environmentId,
       );
-      if (!target?.projectId) {
+      if (!target?.projectId || !loadBalancingCandidates.includes(target.environmentId)) {
         toastManager.add({
           type: "warning",
           ...loadBalancingSendWarning({
             pending: false,
             threadContexts: referencedThreadContexts,
-            candidateEnvironmentIds: loadBalancingCandidates,
+            candidateEnvironmentIds: logicalProjectEnvironments.map(
+              (candidate) => candidate.environmentId,
+            ),
+            noModelMatch,
           }),
         });
         return false;
@@ -319,7 +338,7 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
     const target = logicalProjectEnvironments.find(
       (environment) => environment.environmentId === loadBalancing.environmentId,
     );
-    if (!target?.projectId) return;
+    if (!target?.projectId || !loadBalancingCandidates.includes(target.environmentId)) return;
     const draft = getDraftSession(draftId);
     if (!draft) return;
     const projectRef = scopeProjectRef(target.environmentId, target.projectId);
@@ -367,6 +386,7 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
     needsLoadBalancing,
     loadBalancing.pending,
     loadBalancing.environmentId,
+    loadBalancingCandidates,
     isEnvironmentChanging,
     draftId,
     logicalProjectEnvironments,
@@ -577,7 +597,7 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
 
   return {
     needsLoadBalancing,
-    loadBalancing,
+    loadBalancing: { ...loadBalancing, noModelMatch },
     refreshBeforeSend,
     onAutoEnvironmentStable,
     autoEnvironmentLabel,

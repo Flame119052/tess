@@ -41,6 +41,7 @@ export function referencedThreadContexts(draft: {
 export function loadBalancingSendWarning(
   input: {
     readonly pending: boolean;
+    readonly noModelMatch: boolean;
     readonly threadContexts: ReadonlyArray<ThreadContextRecord>;
     readonly candidateEnvironmentIds: ReadonlyArray<EnvironmentId>;
   },
@@ -67,11 +68,17 @@ export function loadBalancingSendWarning(
             "No machine can read every attached thread. Choose a machine in the composer or remove the threads.",
           ),
         )
-      : resolve(
-          msg(
-            "No eligible machine has available resources. Choose a machine in the composer to override.",
+      : input.noModelMatch
+        ? resolve(
+            msg(
+              "No machine in Auto balance is ready for your model selection. Check sign-ins and quota, choose a different model, or pick a machine.",
+            ),
+          )
+        : resolve(
+            msg(
+              "No eligible machine has available resources. Choose a machine in the composer to override.",
+            ),
           ),
-        ),
   };
 }
 

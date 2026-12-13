@@ -12282,6 +12282,7 @@
   "f78afb774a96163b": "Sprawdzanie zasobów nadal trwa. Możesz wybrać komputer w kompozytorze.",
   "07d96b279f79c972": "Wybierz komputer, aby kontynuować",
   "bab76e798ed2c746": "Żaden komputer nie może odczytać wszystkich załączonych wątków. Wybierz komputer w kompozytorze albo usuń wątki.",
+  "1dab9390fccaf0b1": "Żaden komputer objęty automatycznym równoważeniem obciążenia nie jest gotowy do pracy z wybranymi modelami. Sprawdź stan logowania i limity, wybierz inny model lub wskaż komputer.",
   "9c1ce0ddc95aba57": "Żaden kwalifikujący się komputer nie ma dostępnych zasobów. Wybierz komputer w kompozytorze, aby wymusić.",
   "82421569f3db4125": "Zatwierdzenie odrzucone. Twoja wiadomość zmieniła się, więc nie została wysłana.",
   "7ffdc90d566b326e": "Twoja wiadomość zmieniła się, więc nie została wysłana.",

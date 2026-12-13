@@ -554,6 +554,7 @@ export function useComposerSend(input: ComposerSendInput) {
         type: "warning",
         ...loadBalancingSendWarning({
           pending: loadBalancing.pending,
+          noModelMatch: loadBalancing.noModelMatch,
           threadContexts: draft ? referencedThreadContexts(draft) : [],
           candidateEnvironmentIds: logicalProjectEnvironments.map(
             (candidate) => candidate.environmentId,

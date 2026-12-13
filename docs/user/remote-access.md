@@ -26,6 +26,8 @@ Put both devices on a tailnet with [MagicDNS and HTTPS certificates](https://tai
 
 In Settings, open **Environments** under **Connections**. On web and desktop, **Load balancing** appears when you have at least two machines. Set **Prefer**, **Normal**, **Less often**, or **Manual only** for each machine. The preferences guide new threads in shared projects and work your agents start. A machine reachable only through an agent link can still take delegated work.
 
+With **Auto balance** selected in the composer, Tess checks which machines can run your model before comparing their load. For a chat with several models, all of them need to be available on the same machine. Tess checks again at send time. If no eligible machine is ready, your draft stays open. Check sign-ins in **Settings → Providers** and limits in **Usage**, or choose a model or machine in the composer.
+
 To limit how many helpers run on a machine, open **Settings → Maintenance → Background activity**. Turn on **Queue new work when this machine is busy** and set **Most helpers at once**. Set it to zero to remove the limit. Your own messages and replies bypass the helper limit. A provider can still refuse work if it needs a sign-in or has run out of quota.
 
 ### Machines that are often offline
