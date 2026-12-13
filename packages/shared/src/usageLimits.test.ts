@@ -540,6 +540,45 @@ describe("pools", () => {
     expect(collectLimitAccounts(input)).toHaveLength(1);
   });
 
+  it("joins a fingerprint to a single known owner without guessing between emails or workspaces", () => {
+    const reading = (email?: string, workspaceId?: string) =>
+      provider({
+        driver: ProviderDriverKind.make("opencode"),
+        instanceId: ProviderInstanceId.make("go"),
+        auth: { status: "authenticated", email, workspaceId },
+        usageLimits: {
+          checkedAt: email ? checkedAt : "2026-09-03T11:30:00.000Z",
+          credentialFingerprint: "shared-go-key",
+          windows: [{ ...window, id: "go_rolling", usedPercent: email ? 3 : 4 }],
+        },
+      });
+    const reports = (...providers: ServerProvider[]) =>
+      new Map(
+        providers.map((entry, index) => [
+          EnvironmentId.make(`env-${index}`),
+          { ...laptop, serverConfig: { providers: [entry] } },
+        ]),
+      );
+    const named = reading("same@example.com", "work");
+    const input = reports(named, reading());
+    for (const presentations of [input, new Map([...input].reverse())]) {
+      const matched = collectLimitAccounts(presentations);
+      expect(matched).toHaveLength(1);
+      expect(matched[0]?.email).toBe("same@example.com");
+      expect(matched[0]?.environments).toHaveLength(2);
+      expect(matched[0]?.limits.windows[0]?.usedPercent).toBe(4);
+      expect(matched[0]?.redeem).toEqual({ environmentId: "env-1", input: { instanceId: "go" } });
+      expect(collectLimitPools(matched, now)[0]?.windows[0]?.members).toHaveLength(1);
+    }
+    expect(collectLimitAccounts(reports(named, reading(undefined, "personal")))).toHaveLength(2);
+    const ambiguous = collectLimitAccounts(reports(named, reading(), reading("other@example.com")));
+    expect(ambiguous).toHaveLength(3);
+    expect(ambiguous.find((account) => !account.email)?.displayName).toContain("Laptop");
+    expect(
+      collectLimitAccounts(reports(named, reading(), reading("same@example.com", "personal"))),
+    ).toHaveLength(3);
+  });
+
   it("keeps identical Antigravity windows from different credentials independent", () => {
     const antigravity = ProviderDriverKind.make("antigravity");
     const windows = [
