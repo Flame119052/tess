@@ -20,6 +20,10 @@ fixture() {
   printf 'original CI\n' > .github/workflows/ci.yml
   printf 'original Windows CI\n' > .github/workflows/windows-tests.yml
   printf 'original CI setup\n' > .github/actions/setup-ci-deps/action.yml
+  if [[ "$1" == links ]]; then
+    mkdir -p apps/desktop/src/app
+    printf 'Clerk and single-instance handling\n' > apps/desktop/src/app/DesktopClerk.test.ts
+  fi
   if [[ "$1" == version ]]; then
     mkdir -p apps/server
     printf '%s\n' '{"name":"t3","version":"0.1.15","bin":{"t3":"./dist/bin.mjs"}}' > apps/server/package.json
@@ -62,6 +66,7 @@ removed_paths=(
   apps/mobile/src/components/ui/WelcomeIntro.tsx
   apps/mobile/src/features/agent-awareness/registrationPayload.ts
   apps/mobile/src/features/settings/SettingsNotificationsRouteScreen.tsx
+  apps/mobile/src/features/settings/components/SettingsLegalDocumentRouteScreen.tsx
   packages/client-runtime/src/welcomeMotion.ts
   scripts/write-fork-release-notes.ts
   apps/server/src/cli/connectRequest.ts
@@ -548,3 +553,25 @@ git add "$registry"
 bash "$tools/merge.sh" "$sync_dir" finish "$base" "$upstream" sync/fixture
 test -s "$sync_dir/candidate.bundle"
 echo "PASS: migrations keep the original history and append new upstream entries"
+
+fixture links
+source_test=apps/desktop/src/app/DesktopClerk.test.ts
+target_test=apps/desktop/src/app/DesktopAppLinks.test.ts
+printf 'Clerk and updated single-instance handling\n' > "$source_test"
+finish_fixture
+git rm -q "$source_test"
+mkdir -p apps/desktop/src/app
+printf 'Tess single-instance handling\n' > "$target_test"
+git add "$target_test"
+git commit -qm 'move app links out of Clerk'
+base="$(git rev-parse HEAD)"
+bash "$tools/merge.sh" "$sync_dir" start "$base" "$upstream" sync/fixture
+test ! -e "$source_test"
+test "$(tr '\0' '\n' < "$sync_dir/conflicts")" = "$target_test"
+grep -q 'Clerk and updated single-instance handling' "$target_test"
+printf 'Tess updated single-instance handling\n' > "$target_test"
+git add "$target_test"
+bash "$tools/merge.sh" "$sync_dir" finish "$base" "$upstream" sync/fixture
+jq -e --arg from "$source_test" --arg to "$target_test" \
+  '.files[$from] == ("adapted in " + $to) and .files[$to] == "adapted"' "$sync_dir/upstream-report.json" >/dev/null
+echo "PASS: fixes for renamed desktop links reach Tess even when Git missed the rename"

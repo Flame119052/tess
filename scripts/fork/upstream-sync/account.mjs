@@ -95,12 +95,22 @@ if (incoming.has(registry)) {
   )
     blocked.push(registry);
 }
+const appLinks = new Map();
+for (const suffix of ["ts", "test.ts"]) {
+  const from = `apps/desktop/src/app/DesktopClerk.${suffix}`;
+  const to = `apps/desktop/src/app/DesktopAppLinks.${suffix}`;
+  if (reserved.has(from) && changed.has(to) && git("ls-tree", base, "--", to)) {
+    appLinks.set(from, to);
+    incoming.add(to);
+  }
+}
 const files = new Map();
 for (const path of new Set([...incoming, ...changed])) {
   if (!incoming.has(path) && !regenerated(path)) blocked.push(path);
   else if (!differs.has(path)) files.set(path, changed.has(path) ? "included" : "already present");
   else if (deleted.has(path)) blocked.push(path);
   else if (changed.has(path)) files.set(path, regenerated(path) ? "regenerated" : "adapted");
+  else if (appLinks.has(path)) files.set(path, `adapted in ${appLinks.get(path)}`);
   else if (reserved.has(path)) files.set(path, "excluded by fork map");
   else if (omitted.has(path)) files.set(path, omitted.get(path));
   else if (regenerated(path)) files.set(path, "regenerated without changes");

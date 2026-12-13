@@ -56,6 +56,28 @@ protected_paths() {
   git diff --cached --no-renames --name-only -z "$base" -- "${rules[@]}"
 }
 
+# Removing Clerk changed enough of these files that Git can miss the rename.
+# Give the resolver the same three stages it gets for a detected rename.
+merge_app_links() {
+  local suffix old new common
+  common="$(git merge-base "$base" "$upstream")"
+  for suffix in ts test.ts; do
+    old="apps/desktop/src/app/DesktopClerk.$suffix"
+    new="apps/desktop/src/app/DesktopAppLinks.$suffix"
+    git diff --quiet "$common" "$upstream" -- "$old" && continue
+    git diff --cached --quiet "$base" -- "$new" || continue
+    [[ "$(git ls-tree "$common" -- "$old")" == "100644 blob "* &&
+       "$(git ls-tree "$upstream" -- "$old")" == "100644 blob "* &&
+       "$(git ls-tree "$base" -- "$new")" == "100644 blob "* &&
+       -f "$new" && ! -L "$new" ]] || fail "Review the desktop link file layout."
+    git update-index --force-remove -- "$new"
+    printf '100644 %s 1\t%s\n100644 %s 2\t%s\n100644 %s 3\t%s\n' \
+      "$(git rev-parse "$common:$old")" "$new" "$(git rev-parse "$base:$new")" "$new" \
+      "$(git rev-parse "$upstream:$old")" "$new" | git update-index --index-info
+    git checkout --conflict=diff3 -- "$new"
+  done
+}
+
 # A clean lockfile can still refer to an upstream-only workspace. Preserve clean
 # upgrades, but seed a conflicted or removed-feature lockfile from the fork.
 prepare_lockfile() {
@@ -87,6 +109,7 @@ if [[ "$operation" == start ]]; then
     fi
   done < "$sync_dir/kept"
 
+  merge_app_links
   node "$(dirname "${BASH_SOURCE[0]}")/merge-catalogs.mjs"
   prepare_lockfile
   # The two sets of byte counts describe different prompts. Only the merged sources can supply them.
