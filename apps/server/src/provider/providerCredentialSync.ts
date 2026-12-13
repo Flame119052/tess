@@ -43,6 +43,7 @@ export interface ProviderSyncPaths {
   readonly platform: string;
   readonly username: string;
   readonly env: Readonly<Record<string, string | undefined>>;
+  readonly stateDir?: string;
 }
 
 export type ProviderCredentialFileRead =
@@ -446,7 +447,9 @@ const nonEmptyString = (value: unknown): boolean =>
 const mistralLogin = (bytes: Uint8Array): Uint8Array | null => {
   if (bytes.length > PROVIDER_CREDENTIAL_MAX_BYTES) return null;
   try {
-    const key = NodeUtil.parseEnv(Buffer.from(bytes).toString("utf8")).MISTRAL_API_KEY;
+    const text = Buffer.from(bytes).toString("utf8");
+    if (text.match(/^[ \t]*(?:export[ \t]+)?MISTRAL_API_KEY[ \t]*=/gm)?.length !== 1) return null;
+    const key = NodeUtil.parseEnv(text).MISTRAL_API_KEY;
     return key && /^[A-Za-z0-9_./=+~-]+$/.test(key)
       ? Buffer.from(`MISTRAL_API_KEY=${key}\n`)
       : null;
@@ -565,7 +568,7 @@ const SyncedCredentialRecord = Schema.Struct({
 export type SyncedCredentialRecord = typeof SyncedCredentialRecord.Type;
 
 const sameLocation = (a: SyncedCredentialLocation, b: SyncedCredentialLocation): boolean =>
-  (a.kind === "file" && b.kind === "file" && a.path === b.path) ||
+  (a.kind === "file" && b.kind === "file" && a.path === b.path && a.field === b.field) ||
   (a.kind === "keychain" &&
     b.kind === "keychain" &&
     a.service === b.service &&
@@ -599,6 +602,109 @@ export const localCredentialChangedAtMs = (input: {
     ? input.record.updatedAtMs
     : (input.changedAtMs ?? 0);
 
+// A Vibe .env mtime describes every setting in the file. The cache records
+// when each credential digest is known to have changed; it never stores the value.
+const CredentialKeyTimestamp = Schema.Struct({
+  digest: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u)),
+  updatedAtMs: Schema.Number,
+});
+const CredentialKeyTimestampCache = Schema.Struct({
+  version: Schema.Literal(1),
+  entries: Schema.Record(Schema.String, CredentialKeyTimestamp),
+});
+type CredentialKeyTimestampCache = typeof CredentialKeyTimestampCache.Type;
+const decodeCredentialKeyTimestampCache = Schema.decodeUnknownOption(
+  Schema.fromJsonString(CredentialKeyTimestampCache),
+);
+
+const credentialKeyTimestampFile = (paths: ProviderSyncPaths): string | undefined =>
+  paths.stateDir !== undefined && paths.stateDir.length > 0 && NodePath.isAbsolute(paths.stateDir)
+    ? NodePath.join(paths.stateDir, "provider-credential-key-times.json")
+    : undefined;
+
+const mistralKeyTimestampCacheKey = (path: string): string =>
+  credentialDigest(Buffer.from(JSON.stringify(["mistral", path, "MISTRAL_API_KEY"])));
+
+const readCredentialKeyTimestamps = (
+  file: string | undefined,
+  fs: ProviderCredentialFs,
+): CredentialKeyTimestampCache["entries"] => {
+  if (file === undefined) return {};
+  let read: ProviderCredentialFileRead;
+  try {
+    read = fs.readFile(file);
+  } catch {
+    return {};
+  }
+  if (read.status !== "present") return {};
+  const decoded = decodeCredentialKeyTimestampCache(Buffer.from(read.bytes).toString("utf8"));
+  return Option.isSome(decoded) ? decoded.value.entries : {};
+};
+
+const rememberMistralKeyTimestamp = (input: {
+  readonly paths: ProviderSyncPaths;
+  readonly fs: ProviderCredentialFs;
+  readonly path: string;
+  readonly digest: string;
+  readonly updatedAtMs: number;
+}): void => {
+  const file = credentialKeyTimestampFile(input.paths);
+  if (file === undefined) return;
+  const entries = readCredentialKeyTimestamps(file, input.fs);
+  const key = mistralKeyTimestampCacheKey(input.path);
+  const existing = entries[key];
+  if (existing?.digest === input.digest && existing.updatedAtMs >= input.updatedAtMs) return;
+  try {
+    input.fs.writeFile0600(
+      file,
+      Buffer.from(
+        JSON.stringify({
+          version: 1,
+          entries: {
+            ...entries,
+            [key]: { digest: input.digest, updatedAtMs: input.updatedAtMs },
+          },
+        }),
+        "utf8",
+      ),
+    );
+  } catch {
+    // A cache failure must not reject the credential itself.
+  }
+};
+
+const trackedFileCredentialChangedAtMs = (input: {
+  readonly paths: ProviderSyncPaths;
+  readonly fs: ProviderCredentialFs;
+  readonly path: string;
+  readonly digest: string;
+  readonly changedAtMs: number | null;
+  readonly record: SyncedCredentialRecord | undefined;
+}): number => {
+  const cached = readCredentialKeyTimestamps(credentialKeyTimestampFile(input.paths), input.fs)[
+    mistralKeyTimestampCacheKey(input.path)
+  ];
+  const remember = (updatedAtMs: number) => {
+    rememberMistralKeyTimestamp({
+      paths: input.paths,
+      fs: input.fs,
+      path: input.path,
+      digest: input.digest,
+      updatedAtMs,
+    });
+    return updatedAtMs;
+  };
+  const rememberObservedChange = () =>
+    input.changedAtMs === null ? 0 : remember(input.changedAtMs);
+  if (cached !== undefined) {
+    if (cached.digest !== input.digest) return rememberObservedChange();
+    const provenance = input.record?.digest === input.digest ? input.record.updatedAtMs : 0;
+    return remember(Math.max(cached.updatedAtMs, provenance));
+  }
+  if (input.record?.digest === input.digest) return remember(input.record.updatedAtMs);
+  return rememberObservedChange();
+};
+
 /** Newest real change wins; equal bytes are never rewritten; an unusable credential never wins. */
 export const shouldApplyIncomingCredential = (input: {
   readonly local: { readonly digest: string; readonly changedAtMs: number } | null;
@@ -616,7 +722,8 @@ export const shouldApplyIncomingCredential = (input: {
 
 /**
  * Sender-side read. Each credential carries when it really changed: a file's
- * mtime, a Keychain item's modification date, or the time a peer sent it.
+ * mtime, a Keychain item's modification date, the time a peer sent it, or a
+ * tracked per-key time for a credential embedded in a shared settings file.
  */
 export const readProviderCredentials = (
   entry: ProviderSyncEntry,
@@ -639,10 +746,26 @@ export const readProviderCredentials = (
         ? mistralLogin(read.bytes)
         : read.bytes;
     if (!bytes) continue;
+    const changedAtMs = fs.mtimeMs(absolute);
+    const updatedAtMs =
+      entry.driver === "mistral" && spec.relativePath === ".env"
+        ? trackedFileCredentialChangedAtMs({
+            paths,
+            fs,
+            path: absolute,
+            digest: credentialDigest(bytes),
+            changedAtMs,
+            record: findSyncedRecord(synced, {
+              kind: "file",
+              path: absolute,
+              field: "MISTRAL_API_KEY",
+            }),
+          })
+        : (changedAtMs ?? 0);
     files.push({
       relativePath: spec.relativePath,
       bytesBase64: Buffer.from(bytes).toString("base64"),
-      updatedAtMs: Math.floor(fs.mtimeMs(absolute) ?? 0),
+      updatedAtMs: Math.floor(updatedAtMs),
     });
   }
   const keychainEntries: ProviderSyncDriverCredentials["keychain"][number][] = [];
@@ -734,10 +857,7 @@ export const applyProviderCredentials = (input: {
     const existing = existingRead.status === "present" ? existingRead.bytes : null;
     const isMistral = input.entry.driver === "mistral" && name === ".env";
     const incoming = isMistral ? mistralLogin(bytes) : bytes;
-    const contents = isMistral
-      ? editMistralLogin(existing ?? new Uint8Array(), incoming)
-      : incoming;
-    if (!incoming || !contents) {
+    if (!incoming) {
       rejectedFiles.push(absolute);
       return;
     }
@@ -746,11 +866,21 @@ export const applyProviderCredentials = (input: {
       ? { kind: "file", path: absolute, field: "MISTRAL_API_KEY" }
       : { kind: "file", path: absolute };
     const digest = credentialDigest(incoming);
+    const localDigest = local === null ? null : credentialDigest(local);
+    const fileChangedAtMs = input.fs.mtimeMs(absolute);
+    const localChangedAtMs =
+      localDigest !== null && isMistral
+        ? trackedFileCredentialChangedAtMs({
+            paths: input.paths,
+            fs: input.fs,
+            path: absolute,
+            digest: localDigest,
+            changedAtMs: fileChangedAtMs,
+            record: findSyncedRecord(input.synced, location),
+          })
+        : (fileChangedAtMs ?? 0);
     const decision = shouldApplyIncomingCredential({
-      local:
-        local === null
-          ? null
-          : { digest: credentialDigest(local), changedAtMs: input.fs.mtimeMs(absolute) ?? 0 },
+      local: localDigest === null ? null : { digest: localDigest, changedAtMs: localChangedAtMs },
       incoming: {
         digest,
         updatedAtMs,
@@ -770,12 +900,28 @@ export const applyProviderCredentials = (input: {
       unchangedRecords.push({ location, digest, updatedAtMs });
       return;
     }
+    const contents = isMistral
+      ? editMistralLogin(existing ?? new Uint8Array(), incoming)
+      : incoming;
+    if (!contents) {
+      rejectedFiles.push(absolute);
+      return;
+    }
     try {
       input.fs.writeFile0600(absolute, contents);
       input.fs.setMtimeMs(absolute, updatedAtMs);
     } catch {
       rejectedFiles.push(absolute);
       return;
+    }
+    if (isMistral) {
+      rememberMistralKeyTimestamp({
+        paths: input.paths,
+        fs: input.fs,
+        path: absolute,
+        digest,
+        updatedAtMs,
+      });
     }
     appliedFiles.push(absolute);
     written.push({ location, digest, updatedAtMs });
@@ -1113,6 +1259,93 @@ export const credentialWatchTargets = (
     }
   }
   return namesByDir;
+};
+
+const refusalHash = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u));
+const decodeRefusals = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Array(Schema.Union([refusalHash, Schema.Tuple([refusalHash, refusalHash])])),
+  ),
+);
+
+// A plain refusal needs a consent check. A newer local sign-in also blocks the
+// identical automatic offer. Ignore timestamps and display changes in that comparison.
+export const makeProviderRefusalLedger = (stateDir: string, fs: ProviderCredentialFs) => {
+  const file = NodePath.join(stateDir, "provider-sync-refusals.json");
+  const stored = fs.readFile(file);
+  const keys =
+    stored.status === "present"
+      ? decodeRefusals(Buffer.from(stored.bytes).toString("utf8"))
+      : stored.status === "missing"
+        ? Option.some([])
+        : Option.none();
+  const refused = new Map<string, string | null>();
+  if (Option.isSome(keys)) {
+    for (const item of keys.value) {
+      if (typeof item === "string") refused.set(item, null);
+      else refused.set(item[0], item[1]);
+    }
+  }
+  let probeAll = Option.isNone(keys);
+  const digest = (destination: string, account: string) =>
+    credentialDigest(Buffer.from(JSON.stringify([destination, account])));
+  const offerHash = (id: string, provider: ProviderSyncDriverCredentials) =>
+    credentialDigest(
+      Buffer.from(
+        JSON.stringify([
+          id,
+          provider.files
+            .map((item) => JSON.stringify([item.relativePath, item.bytesBase64]))
+            .toSorted(),
+          provider.keychain
+            .map((item) => JSON.stringify([item.service, item.account, item.valueBase64]))
+            .toSorted(),
+        ]),
+      ),
+    );
+  return {
+    has: (destination: string, account: string) =>
+      probeAll || refused.has(digest(destination, account)),
+    blocksAutomaticOffer: (
+      destination: string,
+      account: string,
+      provider: ProviderSyncDriverCredentials,
+    ) => {
+      if (probeAll) return true;
+      const id = digest(destination, account);
+      const previous = refused.get(id);
+      return previous != null && previous === offerHash(id, provider);
+    },
+    record: (
+      destination: string,
+      declined: readonly string[],
+      delivered: readonly string[],
+      kept?: ReadonlyMap<string, ProviderSyncDriverCredentials>,
+    ) => {
+      let changed = false;
+      for (const account of declined) {
+        const id = digest(destination, account);
+        const provider = kept?.get(account);
+        const value = provider ? offerHash(id, provider) : (refused.get(id) ?? null);
+        if (refused.get(id) !== value) {
+          refused.set(id, value);
+          changed = true;
+        }
+      }
+      for (const account of delivered) {
+        if (refused.delete(digest(destination, account))) changed = true;
+      }
+      if (!changed || probeAll) return true;
+      try {
+        const rows = Array.from(refused, ([id, value]) => (value === null ? id : [id, value]));
+        fs.writeFile0600(file, Buffer.from(JSON.stringify(rows)));
+        return true;
+      } catch {
+        probeAll = true;
+        return false;
+      }
+    },
+  };
 };
 
 /**

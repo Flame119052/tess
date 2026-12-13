@@ -83,6 +83,7 @@ import {
   findSyncedRecord,
   localCredentialChangedAtMs,
   makeProviderPushLedger,
+  makeProviderRefusalLedger,
   makeProviderSyncReceiver,
   makeNodeKeychainAccess,
   makeNodeProviderCredentialFs,
@@ -485,6 +486,7 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
     provider.files.length > 0 || provider.keychain.length > 0;
   const providerRetryKey = (provider: ProviderSyncDriverCredentials) =>
     `${provider.driver}:${provider.instance?.instanceId ?? ""}`;
+  const refusals = makeProviderRefusalLedger(config.stateDir, fs);
   const reconcilePendingKeys = (input: {
     readonly previous: ReadonlySet<string> | undefined;
     readonly current: ReadonlyArray<ProviderSyncDriverCredentials>;
@@ -507,6 +509,7 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
   };
 
   const syncPaths = () => ({
+    stateDir: config.stateDir,
     homeDir: homeDirectory,
     baseDir: config.baseDir,
     platform,
@@ -854,10 +857,11 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
     // without an instance id (an older receiver) counts only when one provider for
     // its driver is still unmatched, so it is never guessed among siblings.
     const unmatched = [...input.payload.providers];
-    let providersSynced = 0;
+    const delivered: Array<string> = [];
     const installPending: Array<string> = [];
     const undelivered: Array<string> = [];
     const declined: Array<string> = [];
+    const kept = new Map<string, ProviderSyncDriverCredentials>();
     for (const result of decoded.value.results) {
       const matches = unmatched.filter(
         (provider) =>
@@ -872,15 +876,23 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
         continue;
       }
       if (result.status === "removed") return null;
-      if (result.status === "opted-out") declined.push(providerRetryKey(provider));
+      if (result.status === "opted-out") {
+        const key = providerRetryKey(provider);
+        declined.push(key);
+        if (
+          hasCredentials(provider) &&
+          (result.keptNewerLocal || result.skippedNewerLocalFiles.length > 0)
+        )
+          kept.set(key, provider);
+      }
       if (!result.installed && result.installAttempted)
         installPending.push(providerRetryKey(provider));
       // A credential-bearing provider is delivered only on "synced"; an install
       // tell converges on the manual-install answers and retries on refusal.
       if (hasCredentials(provider)) {
         if (result.status === "synced") {
-          providersSynced++;
-        } else {
+          delivered.push(providerRetryKey(provider));
+        } else if (!kept.has(providerRetryKey(provider))) {
           undelivered.push(providerRetryKey(provider));
         }
       } else if (result.status === "opted-out" || result.status === "error") {
@@ -888,8 +900,13 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
       }
     }
     if (unmatched.length > 0) return null;
+    if (!refusals.record(input.environmentId, declined, delivered, kept)) {
+      yield* Effect.logWarning(
+        "Could not save sign-in refusals. Automatic sign-in delivery is paused.",
+      );
+    }
     return {
-      providersSynced,
+      providersSynced: delivered.length,
       installPending,
       undelivered,
       declined,
@@ -899,13 +916,15 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
   const pushToPeer = Effect.fn("ProviderCredentialSync.pushToPeer")(function* (input: {
     readonly environmentId: EnvironmentId;
     readonly payload: ProviderSyncPayload;
+    readonly explicitRequest?: boolean;
   }) {
     const pending = deliveriesPending.get(String(input.environmentId));
-    if (!pending?.size || input.payload.action !== "sync") return yield* sendBatch(input);
+    if (input.payload.action !== "sync") return yield* sendBatch(input);
     const retries = input.payload.providers.filter(
       (provider) =>
-        pending.has(providerRetryKey(provider)) &&
-        (provider.files.length || provider.keychain.length),
+        hasCredentials(provider) &&
+        (pending?.has(providerRetryKey(provider)) ||
+          refusals.has(input.environmentId, providerRetryKey(provider))),
     );
     if (!retries.length) return yield* sendBatch(input);
 
@@ -919,9 +938,21 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
       },
     });
     if (!check) return null;
-    const providers = input.payload.providers.filter(
-      (provider) => !check.undelivered.includes(providerRetryKey(provider)),
-    );
+    // An empty eligibility reply proves the switch is on, never that a newer
+    // local sign-in was removed. An exact manual request still checks both ends.
+    const providers = input.payload.providers.filter((provider) => {
+      const key = providerRetryKey(provider);
+      if (check.undelivered.includes(key)) return false;
+      if (
+        !input.explicitRequest &&
+        hasCredentials(provider) &&
+        refusals.blocksAutomaticOffer(input.environmentId, key, provider)
+      ) {
+        check.declined.push(key);
+        return false;
+      }
+      return true;
+    });
     if (!providers.length) return check;
     const sent = yield* sendBatch({ ...input, payload: { ...input.payload, providers } });
     if (!sent) return null;
@@ -1375,6 +1406,7 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
       if (!hasCredentialMaterial) return "no-credential" as const;
       const pushed = yield* pushToPeer({
         environmentId: input.environmentId,
+        explicitRequest: true,
         payload: {
           action: "sync",
           exactInstanceIdentity: true,
@@ -2523,6 +2555,7 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
         installAttempted,
         installed,
         appliedFiles: [...outcome.appliedFiles],
+        ...(keptLocal > 0 ? { keptNewerLocal: true } : {}),
         skippedNewerLocalFiles: [...outcome.skippedNewerLocalFiles],
         removedFiles: noFiles,
       });
