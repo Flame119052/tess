@@ -7,7 +7,9 @@
 1. Install Muse on the host and run `muse login` as the server user.
 2. Select the host under **Settings → Providers**, enable **Muse Code**, and refresh. Set **Binary path** if the executable is outside `PATH`.
 
-The provider status does not check login. Run `muse login` if a turn fails because the host is signed out.
+If you allow **Usage access** for Muse, Tess checks your subscription with `muse usage --json` when your launcher supports it. Turning access off stops these checks. A chat can still report its own usage. A saved model list can still appear after you sign out. If Muse asks for a login, run `muse login` on that computer, approve the code in your browser and refresh **Muse Code** in **Settings → Providers**. A status check never starts a chat or signs you in.
+
+Sign-in sharing can install Muse on another computer. Each computer needs its own browser approval for your subscription. To stop using that computer, turn off Muse there. Run `muse logout` there only if you also want to sign out of the launcher for that user.
 
 - Set `META_API_KEY` under the instance's **Environment** settings to bill through that key. It takes precedence over `muse login`. A key merely inherited by the server is ignored.
 - Instances without their own `META_API_KEY` share the login on the host.

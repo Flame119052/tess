@@ -6,7 +6,11 @@ import {
 } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
-import { resolveUsageAccess, unansweredUsageAccessRequests } from "./usageAccess.ts";
+import {
+  resolveUsageAccess,
+  unansweredUsageAccessRequests,
+  usageAccessReadsLabel,
+} from "./usageAccess.ts";
 
 describe("resolveUsageAccess", () => {
   it.each(["offline"] as const)(
@@ -94,4 +98,8 @@ describe("unansweredUsageAccessRequests", () => {
       ),
     ).toEqual([custom]);
   });
+});
+
+it("describes sign-in checks in the Muse permission prompt", () => {
+  expect(usageAccessReadsLabel("muse")).toBe("Session history and sign-in");
 });

@@ -1,6 +1,7 @@
 import {
   ClaudeSettings,
   CodexSettings,
+  makeBinaryPathSetting,
   type ExecutionEnvironmentPlatformOs,
   type ServerProvider,
   type ServerSettings,
@@ -10,6 +11,9 @@ import * as Schema from "effect/Schema";
 
 const decodeClaudeSettings = Schema.decodeUnknownOption(ClaudeSettings);
 const decodeCodexSettings = Schema.decodeUnknownOption(CodexSettings);
+const decodeMusePath = Schema.decodeUnknownOption(
+  Schema.Struct({ binaryPath: makeBinaryPathSetting("muse") }),
+);
 const SAFE_SHELL_BINARY_PATTERN = /^[A-Za-z0-9_./:\\-]+$/;
 
 function quoteProviderBinary(
@@ -44,7 +48,6 @@ export function getOnboardingProviderState(provider: ServerProvider | undefined)
   return "attention";
 }
 
-/** The terminal sign-in command for Claude Code and Codex; other agents have none. */
 export function resolveOnboardingProviderLoginCommand(
   provider: ServerProvider,
   settings: ServerSettings,
@@ -62,6 +65,15 @@ export function resolveOnboardingProviderLoginCommand(
     const config = decodeCodexSettings(instance?.config ?? {});
     const binaryPath = Option.isSome(config) ? config.value.binaryPath : "codex";
     return `${quoteProviderBinary(binaryPath, "codex", platform)} login`;
+  }
+
+  if (provider.driver === "muse" && provider.auth.status === "unauthenticated") {
+    const path = decodeMusePath(instance?.config ?? {});
+    return `${quoteProviderBinary(
+      Option.isSome(path) ? path.value.binaryPath : "muse",
+      "muse",
+      platform,
+    )} login`;
   }
 
   return null;

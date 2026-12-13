@@ -19,7 +19,7 @@ import { ProviderDriverError } from "@t3tools/provider-core/server/errors";
 import { makeMuseAdapterV2 } from "./adapter.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
-import { checkMuseProviderStatus, makePendingMuseProvider } from "./status.ts";
+import { checkMuseProviderStatus, makePendingMuseProvider, museCatalogStatus } from "./status.ts";
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
 import { makeManagedServerProvider } from "@t3tools/provider-core/server/managedProvider";
 import type { ProviderUsageLimitsReport } from "@t3tools/provider-core/server/snapshot";
@@ -75,6 +75,7 @@ export const MuseDriver: ProviderDriver<
     displayName,
     accentColor,
     environment,
+    usageAccess = Effect.succeed(false),
     enabled,
     config,
   }) {
@@ -114,25 +115,55 @@ export const MuseDriver: ProviderDriver<
       accentColor,
       continuationGroupKey: continuationIdentity.continuationKey,
     });
-    // Only a running CLI reports usage; status probes cannot fetch it.
-    const latestUsage = yield* Ref.make<ProviderUsageLimitsReport | undefined>(undefined);
+    const latestUsage = yield* Ref.make<
+      (ProviderUsageLimitsReport & { readonly passive?: true }) | undefined
+    >(undefined);
     const usagePermit = yield* Semaphore.make(1);
-    const withLatestUsage = (provider: ServerProvider) =>
-      Ref.get(latestUsage).pipe(
-        Effect.map((report): ServerProvider =>
-          report
+    const withLatestUsage = (checked: ServerProvider) =>
+      usagePermit.withPermits(1)(
+        Effect.gen(function* () {
+          const report = yield* Ref.get(latestUsage);
+          const signedOut = checked.auth.status === "unauthenticated";
+          const revoked =
+            (report?.passive ||
+              checked.usageLimits !== undefined ||
+              checked.auth.status !== "unknown") &&
+            !(yield* usageAccess);
+          const provider = revoked
             ? {
-                ...provider,
-                ...(report.authLabel
-                  ? { auth: { ...provider.auth, label: report.authLabel } }
+                ...checked,
+                ...(signedOut
+                  ? { message: undefined, ...museCatalogStatus(checked.models.length) }
                   : {}),
-                usageLimits: makeUsageLimits({
-                  checkedAt: report.checkedAt,
-                  windows: report.windows,
-                }),
+                auth: { status: "unknown" as const },
+                usageLimits: undefined,
               }
-            : provider,
-        ),
+            : checked;
+          if (signedOut || (revoked && report?.passive)) {
+            yield* Ref.set(latestUsage, undefined);
+            return provider;
+          }
+          const reading = provider.usageLimits;
+          if (
+            reading &&
+            reading.windows.length > 0 &&
+            (!report || Date.parse(reading.checkedAt) > Date.parse(report.checkedAt))
+          ) {
+            yield* Ref.set(latestUsage, {
+              passive: true,
+              checkedAt: reading.checkedAt,
+              windows: reading.windows,
+              ...(provider.auth.label ? { authLabel: provider.auth.label } : {}),
+            });
+            return provider;
+          }
+          if (!report) return provider;
+          return {
+            ...provider,
+            ...(report.authLabel ? { auth: { ...provider.auth, label: report.authLabel } } : {}),
+            usageLimits: makeUsageLimits({ checkedAt: report.checkedAt, windows: report.windows }),
+          };
+        }),
       );
     const snapshotSettings = yield* makeProviderSnapshotSettingsSource(effectiveConfig);
     const resolveInstallation = yield* makeCachedProviderMaintenanceResolution(
@@ -177,7 +208,13 @@ export const MuseDriver: ProviderDriver<
       haveSettingsChanged: haveProviderSnapshotSettingsChanged,
       initialSnapshot: (settings) =>
         makePendingMuseProvider(settings.provider).pipe(Effect.map(stampIdentity)),
-      checkProvider: checkMuseProviderStatus(effectiveConfig, processEnvironment, cwd).pipe(
+      checkProvider: checkMuseProviderStatus(
+        effectiveConfig,
+        processEnvironment,
+        cwd,
+        undefined,
+        usageAccess,
+      ).pipe(
         Effect.map(stampIdentity),
         Effect.flatMap(withLatestUsage),
         Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
@@ -221,6 +258,7 @@ export const MuseDriver: ProviderDriver<
       onUsageLimits: (report) =>
         usagePermit.withPermits(1)(
           Effect.gen(function* () {
+            if ((yield* snapshot.getSnapshot).auth.status === "unauthenticated") return;
             const previous = yield* Ref.get(latestUsage);
             if (previous && Date.parse(report.checkedAt) < Date.parse(previous.checkedAt)) return;
             yield* Ref.set(latestUsage, report);
@@ -239,7 +277,12 @@ export const MuseDriver: ProviderDriver<
       displayName,
       accentColor,
       enabled,
-      snapshot: { ...snapshot, resolveMaintenance, refreshUsage: () => Effect.void },
+      snapshot: {
+        ...snapshot,
+        resolveMaintenance,
+        refreshUsage: ({ fresh = false } = {}) =>
+          fresh ? Effect.asVoid(snapshot.refresh) : Effect.void,
+      },
       orchestrationAdapter,
       textGeneration,
     } satisfies ProviderInstance;

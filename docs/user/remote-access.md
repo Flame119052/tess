@@ -89,7 +89,7 @@ You can turn off one machine without affecting the others. Turning sharing off l
 
 Settings sharing works separately. Changes to thread resuming, settling and snoozing, worktree defaults, source control writing style and compatible text generation choices go to connected machines that allow settings changes. An offline machine can miss an edit. Paths, machine access and provider-specific configuration stay local.
 
-Tess checks for missing provider tools and installs supported ones in the background. An installed tool can still require a separate login. For example, a Muse subscription may require browser approval on the receiving machine. Opening a provider’s model list alone does not verify its login.
+Tess checks for missing provider tools and installs supported ones in the background. An installed tool can still require a separate login. For a [Muse subscription](./providers-muse.md), run `muse login` on the receiving machine and approve the code in your browser. Then refresh the provider on that machine.
 
 Open **Settings → Providers** to search across computers. Expand a provider to see which account needs attention. In **Usage**, **Retry** checks that account again. **Sync sign-in** requests just that account on the computer named in the row. For OpenDesign Go, add the subscription API key to the OpenDesign account on a home computer first.
 

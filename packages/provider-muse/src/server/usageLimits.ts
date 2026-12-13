@@ -7,7 +7,14 @@ import { LATEST_DATE_MS, type MuseSubscriptionUsage } from "./protocol.ts";
 const isoMillis = (ms: number) => DateTime.formatIso(DateTime.makeUnsafe(ms));
 
 /** Muse's account-wide report as Limits windows, with its tier as the plan. */
-export function museUsageToLimits(usage: MuseSubscriptionUsage): ProviderUsageLimitsReport {
+export function museUsageToLimits(
+  usage: Pick<MuseSubscriptionUsage, "tier" | "observedAtMs" | "weekly"> & {
+    readonly window: Omit<MuseSubscriptionUsage["window"], "windowDurationMins"> & {
+      // A passive launcher reading omits the duration.
+      readonly windowDurationMins?: number | undefined;
+    };
+  },
+): ProviderUsageLimitsReport {
   const tier = usage.tier.trim();
   return {
     checkedAt: isoMillis(usage.observedAtMs),
@@ -18,7 +25,9 @@ export function museUsageToLimits(usage: MuseSubscriptionUsage): ProviderUsageLi
         label: "Session",
         usedPercent: clampPercent(usage.window.usedPercent),
         resetsAt: isoMillis(usage.window.resetsAtMs),
-        windowDurationMins: usage.window.windowDurationMins,
+        ...(usage.window.windowDurationMins === undefined
+          ? {}
+          : { windowDurationMins: usage.window.windowDurationMins }),
       },
       {
         id: "weekly",
