@@ -66,6 +66,41 @@ describe("getOnboardingProviderState", () => {
 });
 
 describe("resolveOnboardingProviderLoginCommand", () => {
+  it("offers the local Muse login when a launcher reports sign-out, including paths with spaces", () => {
+    const driver = ProviderDriverKind.make("muse");
+    const instanceId = ProviderInstanceId.make("muse-personal");
+    const provider: ServerProvider = {
+      ...readyCodex,
+      instanceId,
+      driver,
+      status: "warning",
+      auth: { status: "unauthenticated" },
+    };
+    expect(getOnboardingProviderState(provider)).toBe("signIn");
+    expect(resolveOnboardingProviderLoginCommand(provider, DEFAULT_SERVER_SETTINGS, "linux")).toBe(
+      "muse login",
+    );
+    expect(
+      resolveOnboardingProviderLoginCommand(
+        provider,
+        {
+          ...DEFAULT_SERVER_SETTINGS,
+          providerInstances: {
+            [instanceId]: { driver, config: { binaryPath: "/Applications/Meta Tools/muse" } },
+          },
+        },
+        "darwin",
+      ),
+    ).toBe("'/Applications/Meta Tools/muse' login");
+    expect(
+      resolveOnboardingProviderLoginCommand(
+        { ...provider, auth: { status: "unknown" } },
+        DEFAULT_SERVER_SETTINGS,
+        "linux",
+      ),
+    ).toBeNull();
+  });
+
   it("quotes a Codex path with spaces for PowerShell", () => {
     expect(
       resolveOnboardingProviderLoginCommand(

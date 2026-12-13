@@ -78,6 +78,7 @@ export function usageAccessReadsLabel(driver: string, resolve: M = mFallback): s
     case "claudeAgent":
     case "grok":
     case "antigravity":
+    case "muse":
       return resolve(msg("Session history and sign-in"));
     case "opencode":
       return resolve(msg("Usage database and Go key"));

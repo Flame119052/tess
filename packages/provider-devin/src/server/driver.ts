@@ -269,6 +269,34 @@ export const DevinDriver: ProviderDriver<DevinSettings, DevinDriverEnv> = {
       accentColor,
       enabled,
       snapshot,
+      snapshotForRouting: Effect.fn("DevinDriver.snapshotForRouting")(function* (cwd) {
+        const account = yield* checkProvider;
+        if (!account.installed || account.auth.status === "unauthenticated") return account;
+        const reports = yield* probeDevinLiveConfiguration({
+          settings: effectiveConfig,
+          cwd: cwd ?? host.paths.cwd,
+          environment: processEnv,
+          discoverOptions: false,
+        }).pipe(
+          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+          Effect.provideService(SecureRandom.SecureRandom, random),
+          Effect.provideService(FileSystem.FileSystem, fileSystem),
+          Effect.provideService(Path.Path, path),
+          Effect.orElseSucceed(() => []),
+        );
+        const report = reports[0];
+        if (!report?.models.length) return undefined;
+        return withDevinModelCatalog(
+          account,
+          {
+            ...(yield* modelCatalog.get),
+            models: report.models,
+            currentModelId: report.currentModelId,
+            selectableModelIds: report.models.map((model) => model.id),
+          },
+          effectiveConfig.customModels,
+        );
+      }),
       orchestrationAdapter,
       textGeneration: unsupportedTextGeneration,
     } satisfies ProviderInstance;

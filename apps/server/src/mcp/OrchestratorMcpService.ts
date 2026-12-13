@@ -133,7 +133,7 @@ import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { isSnoozed } from "../orchestration-v2/ThreadSettlementService.ts";
 import { userFacingDispatchErrorMessage } from "../orchestration-v2/UserFacingErrors.ts";
 import * as ProjectService from "../project/ProjectService.ts";
-import { ProviderBlocks } from "../provider/ProviderBlocks.ts";
+import { advertisedModel, ProviderBlocks } from "../provider/ProviderBlocks.ts";
 import { helperStartRefusal } from "../provider/ProviderStartCheck.ts";
 import {
   type Placement,
@@ -400,6 +400,7 @@ function listCapabilityModels(input: {
   readonly isPinned: (model: ServerProviderModel) => boolean;
   readonly hasQuota: (model: ServerProviderModel) => boolean;
   readonly searchTerms: ReadonlyArray<string>;
+  readonly searchedModel: ServerProviderModel | undefined;
 }) {
   const visible = visibleModels(input.provider, input.preferences);
   const { instanceId, driver, displayName } = input.provider;
@@ -420,11 +421,15 @@ function listCapabilityModels(input: {
       (!providerText.includes(term) || visible.some((model) => modelText(model).includes(term))),
   );
   const query = input.searchTerms.join(" ");
-  const exact = query
-    ? visible.find((model) => model.slug.normalize("NFD").toLowerCase() === query)
-    : undefined;
+  const exact =
+    input.searchedModel !== undefined
+      ? visible.find((model) => model === input.searchedModel)
+      : query
+        ? visible.find((model) => model.slug.normalize("NFD").toLowerCase() === query)
+        : undefined;
   if (modelTerms.length > 0 || exact !== undefined) {
     const matches = visible.filter((model) => {
+      if (model === exact) return true;
       const text = modelText(model);
       return modelTerms.every((term) => text.includes(term));
     });
@@ -479,12 +484,6 @@ function capabilityModelOption(descriptor: ProviderOptionDescriptor): Orchestrat
 }
 
 const ACP_DRIVER_KIND = ProviderDriverKind.make("acpRegistry");
-
-const advertisedModel = (provider: ServerProvider, model: string) =>
-  provider.models.find((candidate) => candidate.slug === model) ??
-  provider.models.find((candidate) =>
-    candidate.aliases?.some((alias) => alias.toLowerCase() === model.toLowerCase()),
-  );
 
 /** Antigravity 1.3 IDs append the thinking level (`gemini-3.8-flash-high`); the agent still accepts them. */
 function antigravitySuffixedModel(provider: ServerProvider, model: string) {
@@ -2014,7 +2013,6 @@ const make = Effect.gen(function* () {
       driverKind,
       providerInstanceId: instanceId,
       model:
-        local?.model ??
         input.target?.model ??
         (instanceId === undefined && input.target?.driverKind === undefined
           ? inherited.model
@@ -2239,23 +2237,26 @@ const make = Effect.gen(function* () {
         (input.target?.driverKind === undefined
           ? input.parent.thread.modelSelection.instanceId
           : undefined);
-      // A driver-only request might have more than one eligible account. Recheck only a missing
-      // named model, stopping at the first match to avoid refreshing unrelated accounts.
       const ids: ProviderInstanceId[] = [];
       if (pinned !== undefined) ids.push(pinned);
-      else if (refusal.code === "model_unavailable" && input.target?.model !== undefined) {
+      else {
+        // A signed-out or missing CLI snapshot can be stale on a headless machine.
         const capable = yield* loadOrchestrationCapableInstanceIds();
         for (const candidate of input.providers) {
           if (
-            candidate.driver === input.target.driverKind &&
-            providerConstraints(candidate, capable.has(candidate.instanceId)).length === 0 &&
-            (input.skipProjectEnablementFilter ||
-              (yield* threadManagement.isProviderInstanceEnabledForProject({
+            candidate.driver !== input.target?.driverKind ||
+            !candidate.enabled ||
+            !capable.has(candidate.instanceId) ||
+            (!input.skipProjectEnablementFilter &&
+              !(yield* threadManagement.isProviderInstanceEnabledForProject({
                 projectId: input.parent.thread.projectId,
                 instanceId: candidate.instanceId,
               })))
           )
-            ids.push(candidate.instanceId);
+            continue;
+          if (candidate.instanceId === input.parent.thread.modelSelection.instanceId)
+            ids.unshift(candidate.instanceId);
+          else ids.push(candidate.instanceId);
         }
       }
       for (const id of ids) {
@@ -2265,7 +2266,7 @@ const make = Effect.gen(function* () {
         );
         if (Result.isSuccess(retry)) return retry.success;
         refusal = retry.failure;
-        if (refusal.code !== "model_unavailable") break;
+        if (refusal.code !== "model_unavailable" && refusal.code !== "provider_unavailable") break;
       }
       return yield* refusal;
     },
@@ -2417,7 +2418,7 @@ const make = Effect.gen(function* () {
       const refusal =
         input.replaysAcceptedCommand === true
           ? undefined
-          : helperStartRefusal(provider, model, now, providerBlocks.find(instanceId, model, now));
+          : helperStartRefusal(provider, model, now, providerBlocks);
       if (refusal !== undefined) return yield* failure("provider_unavailable", refusal);
       const optionCatalogModel =
         requestedModel === undefined
@@ -3568,6 +3569,13 @@ const make = Effect.gen(function* () {
         cwd,
       );
       const inherited = parent?.thread.modelSelection;
+      const inheritedProvider = providers.find(
+        (provider) => provider.instanceId === inherited?.instanceId,
+      );
+      const inheritedModel =
+        inherited && inheritedProvider
+          ? advertisedModel(inheritedProvider, inherited.model)
+          : undefined;
       const searchTerms =
         input.search?.normalize("NFD").toLowerCase().split(/\s+/).filter(Boolean) ?? [];
       const now = yield* Clock.currentTimeMillis;
@@ -3588,13 +3596,7 @@ const make = Effect.gen(function* () {
         inheritedProviderInstanceId: inherited?.instanceId ?? null,
         inheritedModel: inherited?.model ?? null,
         inheritedOptions:
-          knownOptions(
-            inherited?.options,
-            providers
-              .find((provider) => provider.instanceId === inherited?.instanceId)
-              ?.models.find((model) => model.slug === inherited?.model)?.capabilities
-              ?.optionDescriptors,
-          ) ?? [],
+          knownOptions(inherited?.options, inheritedModel?.capabilities?.optionDescriptors) ?? [],
         runtimeMode: limits.runtimeMode,
         interactionMode: limits.interactionMode,
         providers: providers.map((provider) => {
@@ -3620,14 +3622,17 @@ const make = Effect.gen(function* () {
                 favorite.provider === provider.instanceId &&
                 resolveModelFavoriteSlug([provider], favorite) === model.slug,
             );
+          const searchedModel = input.search ? advertisedModel(provider, input.search) : undefined;
           const { listed, omitted } = listCapabilityModels({
             provider,
+            searchedModel,
             preferences: settings.providerModelPreferences?.[provider.instanceId],
             searchTerms,
             hasQuota: (model) => outOfQuota(provider, model.slug).outOfQuotaUntil === undefined,
             isPinned: (model) =>
               model.isCustom ||
-              (inherited?.instanceId === provider.instanceId && inherited.model === model.slug) ||
+              (inherited?.instanceId === provider.instanceId &&
+                inheritedModel?.slug === model.slug) ||
               isFavorite(model),
           });
           return {
@@ -3638,6 +3643,9 @@ const make = Effect.gen(function* () {
               const options = model.capabilities?.optionDescriptors ?? [];
               return {
                 id: model.slug,
+                ...(searchedModel === model && model.slug !== input.search
+                  ? { matchedAlias: input.search }
+                  : {}),
                 ...(model.name.toLowerCase() === model.slug.toLowerCase()
                   ? {}
                   : { label: model.name }),

@@ -40,7 +40,7 @@ import {
   type ProviderSnapshotSettings,
 } from "@t3tools/provider-core/server/snapshotSettings";
 import type { ProviderTextGeneration } from "@t3tools/provider-core/server/textGeneration";
-import { FX_DRIVER_KIND } from "./acpSupport.ts";
+import { FX_DRIVER_KIND, fxModelSlug } from "./acpSupport.ts";
 
 const decodeFxSettings = Schema.decodeSync(FxSettings);
 
@@ -169,11 +169,11 @@ export const FxDriver: ProviderDriver<FxSettings, FxDriverEnv> = {
       ),
     );
 
-    const orchestrationAdapter = yield* makeFxAdapterV2Driver((cwd) =>
+    const readDefault = (cwd: string) =>
       readFxDefaultChoice(effectiveConfig, processEnv, cwd).pipe(
         Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
-      ),
-    )
+      );
+    const orchestrationAdapter = yield* makeFxAdapterV2Driver(readDefault)
       .create({
         instanceId,
         displayName,
@@ -205,13 +205,25 @@ export const FxDriver: ProviderDriver<FxSettings, FxDriverEnv> = {
       snapshotForCwd: (cwd) =>
         !effectiveConfig.enabled
           ? snapshot.getSnapshot
-          : Effect.all([
-              snapshot.getSnapshot,
-              discoverFxSkills({ cwd, environment: processEnv }).pipe(
-                Effect.provideService(FileSystem.FileSystem, fileSystem),
-                Effect.provideService(Path.Path, path),
-              ),
-            ]).pipe(Effect.map(([machineSnapshot, skills]) => ({ ...machineSnapshot, skills }))),
+          : Effect.all(
+              [
+                snapshot.getSnapshot,
+                discoverFxSkills({ cwd, environment: processEnv }).pipe(
+                  Effect.provideService(FileSystem.FileSystem, fileSystem),
+                  Effect.provideService(Path.Path, path),
+                ),
+                readDefault(cwd),
+              ],
+              { concurrency: "unbounded" },
+            ).pipe(
+              Effect.map(([machineSnapshot, skills, choice]) => ({
+                ...machineSnapshot,
+                skills,
+                ...(choice?.backend
+                  ? { runtimeDefaultModel: fxModelSlug(choice.backend, choice.model) }
+                  : {}),
+              })),
+            ),
       orchestrationAdapter,
       textGeneration: unsupportedTextGeneration,
     } satisfies ProviderInstance;

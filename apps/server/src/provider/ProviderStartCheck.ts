@@ -6,7 +6,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
-import { type ProviderBlock, ProviderBlocks } from "./ProviderBlocks.ts";
+import { advertisedModel, type ProviderBlocksService, ProviderBlocks } from "./ProviderBlocks.ts";
 import * as ProviderRegistry from "./ProviderRegistry.ts";
 
 /** A helper started on a signed-out provider or a used-up model fails only once it runs. */
@@ -14,7 +14,7 @@ export function helperStartRefusal(
   provider: ServerProvider,
   model: string,
   now: number,
-  learned?: ProviderBlock,
+  blocks: Pick<ProviderBlocksService, "find">,
 ): string | undefined {
   const name = provider.displayName ?? provider.instanceId;
   if (!provider.enabled)
@@ -24,6 +24,10 @@ export function helperStartRefusal(
   if (provider.auth.status === "unauthenticated") {
     return `${name} is signed out on this machine. ${provider.message ?? "Sign in again, then retry."}`;
   }
+  const slug = advertisedModel(provider, model)?.slug ?? model;
+  const learned =
+    blocks.find(provider.instanceId, slug, now) ??
+    (slug !== model ? blocks.find(provider.instanceId, model, now) : undefined);
   if (learned !== undefined) {
     const until = DateTime.formatIso(DateTime.makeUnsafe(learned.until));
     return learned.kind === "signIn"
@@ -32,7 +36,9 @@ export function helperStartRefusal(
         ? `${name} hit its limit for ${model} until ${until}: ${learned.message} Pick another provider or model, or start this after then.`
         : `${name} hit its limit for ${model}: ${learned.message} It named no reset time, so Tess tries it again after ${until}. Pick another provider or model meanwhile.`;
   }
-  const window = exhaustedUsageWindow(provider, now, model);
+  const window =
+    exhaustedUsageWindow(provider, now, slug) ??
+    (slug !== model ? exhaustedUsageWindow(provider, now, model) : undefined);
   if (window === undefined) return undefined;
   return window.resetsAt === undefined
     ? `${name} has used up its ${window.label} limit for ${model}. Pick another provider or model.`
@@ -62,12 +68,7 @@ export const layer = Layer.effect(
         );
         if (provider === undefined) return undefined;
         const now = yield* Clock.currentTimeMillis;
-        return helperStartRefusal(
-          provider,
-          selection.model,
-          now,
-          blocks.find(provider.instanceId, selection.model, now),
-        );
+        return helperStartRefusal(provider, selection.model, now, blocks);
       }),
     } satisfies ProviderStartCheckService;
   }),

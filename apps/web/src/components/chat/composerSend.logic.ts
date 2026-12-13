@@ -42,11 +42,22 @@ export function loadBalancingSendWarning(
   input: {
     readonly pending: boolean;
     readonly noModelMatch: boolean;
+    readonly verificationFailed?: boolean;
     readonly threadContexts: ReadonlyArray<ThreadContextRecord>;
     readonly candidateEnvironmentIds: ReadonlyArray<EnvironmentId>;
   },
   resolve: MessageResolver = m,
 ) {
+  if (input.verificationFailed) {
+    return {
+      title: resolve(msg("Choose a machine to continue")),
+      description: resolve(
+        msg(
+          "Tess couldn’t verify the account on this machine. Try again or choose another machine.",
+        ),
+      ),
+    };
+  }
   if (input.pending) {
     return {
       title: resolve(msg("Checking machine resources")),

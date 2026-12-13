@@ -103,29 +103,57 @@ function nativeHost() {
 
 it.layer(layerTest)("MuseDriver usage", (it) => {
   it.effect(
-    "keeps the newest complete account report across late reports and refresh without probing for usage",
+    "combines subscription checks with turn reports, drops usage on sign-out and recovers after login",
     () =>
       Effect.gen(function* () {
         const hosts: ReturnType<typeof nativeHost>[] = [];
         const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-        using spawn = vi.spyOn(spawner, "spawn").mockImplementation(() =>
-          Effect.succeed(
+        const allowance = (asOfMs: number, usedPercent: number) =>
+          JSON.stringify({
+            schemaVersion: 1,
+            allowance: {
+              asOfMs,
+              source: "mint",
+              tier: "Probe",
+              window: { usedPercent, resetsAtMs: 1791465557000 },
+              weekly: { usedPercent: 30, resetsAtMs: 1791763200000 },
+            },
+            hint: null,
+            reason: null,
+          });
+        let grant = true;
+        let grantsRemaining = Infinity;
+        let checks = 0;
+        let usage: string | null = allowance(1791447760600, 15);
+        using spawn = vi.spyOn(spawner, "spawn").mockImplementation((command) => {
+          if (command._tag !== "StandardCommand") return Effect.die("Expected a Muse command");
+          const check = command.args[0] === "usage";
+          if (check) checks++;
+          const signedOut = check && usage === null;
+          const exitCode = ChildProcessSpawner.ExitCode(signedOut ? 1 : 0);
+          return Effect.succeed(
             ChildProcessSpawner.makeHandle({
               pid: ChildProcessSpawner.ProcessId(1),
-              exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(0)),
-              exitStatus: Effect.succeed({ _tag: "Exited", code: ChildProcessSpawner.ExitCode(0) }),
+              exitCode: Effect.succeed(exitCode),
+              exitStatus: Effect.succeed({ _tag: "Exited", code: exitCode }),
               isRunning: Effect.succeed(false),
               kill: () => Effect.void,
               unref: Effect.succeed(Effect.void),
               stdin: Sink.drain,
-              stdout: Stream.encodeText(Stream.make("muse 1.0.3-R2198.1")),
-              stderr: Stream.empty,
+              stdout: Stream.encodeText(
+                Stream.make(check ? (usage ?? "") : "Muse Code 1.4.28 (1.4.28-R10562.1)"),
+              ),
+              stderr: signedOut
+                ? Stream.encodeText(
+                    Stream.make("muse usage: not logged in: run `muse login` first\n"),
+                  )
+                : Stream.empty,
               all: Stream.empty,
               getInputFd: () => Sink.drain,
               getOutputFd: () => Stream.empty,
             }),
-          ),
-        );
+          );
+        });
         const createHost: typeof sdk.createMuseSdkHost = async () => {
           const fake = nativeHost();
           hosts.push(fake);
@@ -139,6 +167,7 @@ it.layer(layerTest)("MuseDriver usage", (it) => {
         using _host = vi.spyOn(sdk, "createMuseSdkHost").mockImplementation(createHost);
         const instanceId = ProviderInstanceId.make("muse-test");
         const instance = yield* MuseDriver.create({
+          usageAccess: Effect.sync(() => grant && grantsRemaining-- > 0),
           instanceId,
           displayName: "Muse test",
           enabled: true,
@@ -147,7 +176,9 @@ it.layer(layerTest)("MuseDriver usage", (it) => {
         });
         yield* Stream.take(instance.snapshot.streamChanges, 1).pipe(Stream.runDrain);
         expect((yield* instance.snapshot.getSnapshot).status).toBe("ready");
-        expect((yield* instance.snapshot.getSnapshot).usageLimits).toBeUndefined();
+        const initial = yield* instance.snapshot.getSnapshot;
+        expect(initial.auth.status).toBe("authenticated");
+        expect(initial.usageLimits?.windows.map((w) => w.usedPercent)).toEqual([15, 30]);
         const policy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
           runtimeMode: "full-access",
           interactionMode: "default",
@@ -214,6 +245,48 @@ it.layer(layerTest)("MuseDriver usage", (it) => {
         const refreshed = yield* instance.snapshot.refresh;
         expect(refreshed.usageLimits).toEqual(latest.usageLimits);
         expect(refreshed.auth.label).toBe("tier-2");
+        usage = allowance(1791447763610, 85);
+        yield* instance.snapshot.refreshUsage!({ fresh: true });
+        const refreshedByUser = yield* instance.snapshot.getSnapshot;
+        expect(refreshedByUser.usageLimits?.windows.map((w) => w.usedPercent)).toEqual([85, 30]);
+        yield* publish(0, reading(1791447762650, 11, "old-plan"));
+        expect((yield* instance.snapshot.getSnapshot).usageLimits).toEqual(
+          refreshedByUser.usageLimits,
+        );
+        usage = null;
+        const signedOut = yield* instance.snapshot.refresh;
+        expect(signedOut.auth.status).toBe("unauthenticated");
+        expect(signedOut.usageLimits).toBeUndefined();
+        expect(signedOut.auth.label).toBeUndefined();
+        yield* publish(1, reading(1791447764100, 90, "stale-session"));
+        expect((yield* instance.snapshot.getSnapshot).usageLimits).toBeUndefined();
+        usage = allowance(1791447765100, 6);
+        yield* instance.snapshot.refreshUsage!({ fresh: true });
+        const signedIn = yield* instance.snapshot.getSnapshot;
+        expect(signedIn.auth.status).toBe("authenticated");
+        expect(signedIn.usageLimits?.windows.map((w) => w.usedPercent)).toEqual([6, 30]);
+        grant = false;
+        const before = checks;
+        const withoutGrant = yield* instance.snapshot.refresh;
+        expect(checks).toBe(before);
+        expect(withoutGrant.auth).toEqual({ status: "unknown" });
+        expect(withoutGrant.usageLimits).toBeUndefined();
+        grant = true;
+        const optedIn = yield* instance.snapshot.refresh;
+        expect(checks).toBe(before + 1);
+        expect(optedIn.auth.status).toBe("authenticated");
+        // The switch changes after the CLI check and before the result enters the usage overlay.
+        grantsRemaining = 2;
+        const revoked = yield* instance.snapshot.refresh;
+        expect(revoked.usageLimits).toBeUndefined();
+        expect(revoked.auth).toEqual({ status: "unknown" });
+
+        usage = null;
+        grantsRemaining = 2;
+        const revokedAtLogout = yield* instance.snapshot.refresh;
+        expect(revokedAtLogout.auth).toEqual({ status: "unknown" });
+        expect(revokedAtLogout.status).toBe("ready");
+        expect(revokedAtLogout.message).toBeUndefined();
       }),
   );
 });

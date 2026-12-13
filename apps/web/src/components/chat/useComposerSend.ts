@@ -53,6 +53,7 @@ import {
 } from "@t3tools/client-runtime/environment";
 import { createModelSelection } from "@t3tools/shared/model";
 import { type SetStateAction, useLayoutEffect, useRef } from "react";
+import { flushSync } from "react-dom";
 import { useNavigate } from "@tanstack/react-router";
 import {
   isAtomCommandInterrupted,
@@ -167,6 +168,7 @@ import type { ProviderInstanceEntry } from "../../providerInstances";
 import type { SessionPhase } from "../../types";
 import type { DraftSessionState } from "../../composerDraftStore";
 import { draftSendGroup } from "../../lib/draftThreadGroup";
+import { expectedComposerSelectionMatches } from "./draftModelTransfer";
 import type { ComposerHandleRef } from "../../composerHandleContext";
 import type { useLogicalProjectEnvironments } from "../../hooks/useLogicalProjectEnvironments";
 import type { useDraftEnvironmentRouting } from "./useDraftEnvironmentRouting";
@@ -1984,8 +1986,33 @@ export function useComposerSend(input: ComposerSendInput) {
         ? null
         : refreshBeforeSend();
     if (refresh === null) return onSend(...args);
-    const { result: ready, draftReady } = await waitBeforeSend(refresh);
-    if (ready && draftReady) return onSendLatest(...args);
+    const { result: preparation, draftReady } = await waitBeforeSend(refresh);
+    if (!preparation.ready) return;
+    if (!draftReady) return;
+    const writeModelSelection = preparation.writeModelSelection;
+    if (writeModelSelection !== null && draftId !== null) {
+      flushSync(() =>
+        useComposerDraftStore
+          .getState()
+          .setModelSelection(draftId, writeModelSelection, { replaceOptions: true }),
+      );
+    }
+    const refreshedSendContext = composerRef.current?.getSendContext();
+    if (
+      !expectedComposerSelectionMatches(
+        preparation.expectedComposerSelection,
+        refreshedSendContext
+          ? {
+              provider: refreshedSendContext.selectedProvider,
+              modelSelection: refreshedSendContext.selectedModelSelection,
+            }
+          : null,
+      )
+    ) {
+      reportDraftChangedBeforeSend();
+      return;
+    }
+    return onSendLatest(...args);
   };
   const sendWithEnvironmentRefreshLatest = useStableCallback(sendWithEnvironmentRefresh);
   const onSendWithRouting = async (...args: Parameters<typeof onSend>) => {

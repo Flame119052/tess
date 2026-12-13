@@ -153,7 +153,11 @@ import {
   scopeProjectRef,
   scopeThreadRef,
 } from "@t3tools/client-runtime/environment";
-import { formatModelSlugName, resolveSelectableModel } from "@t3tools/shared/model";
+import {
+  createModelSelection,
+  formatModelSlugName,
+  resolveSelectableModel,
+} from "@t3tools/shared/model";
 import { projectScriptCwd, resolveProjectScripts } from "@t3tools/shared/projectScripts";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { orchestrationV2WorktreePending } from "@t3tools/shared/orchestrationV2ThreadError";
@@ -455,6 +459,7 @@ import { ChatTerminalDrawers } from "./chat/ChatTerminalDrawers";
 import { RightPanelTerminalReconciler } from "./PersistentThreadTerminals";
 import { ChatRightPanel } from "./chat/ChatRightPanel";
 import type { RightPanelTabsHandle } from "./RightPanelTabs";
+import { getComposerProviderState } from "./chat/composerProviderState";
 import { useDraftEnvironmentRouting } from "./chat/useDraftEnvironmentRouting";
 import { branchMismatchBannerItem, extensionStatusBannerItem } from "./chat/ThreadActivityBanners";
 import { ThreadNow, ThreadSyncStatus } from "./chat/ThreadNow";
@@ -2183,24 +2188,36 @@ export default function ChatView(props: ChatViewProps) {
     terminalShortcutLabelOptions,
   );
 
-  const routingModelSelections =
+  const routingComposerModelState =
     automaticEnvironment && activeProviderInstanceId !== null && multipleModelSelections === null
-      ? [
-          {
-            instanceId: activeProviderInstanceId,
-            model: deriveEffectiveComposerModelState({
-              draft: composerDraftModel,
-              threadStarted: threadHasStarted(activeThread),
-              providers: providerStatuses,
-              selectedProvider,
-              selectedInstanceId: activeProviderInstanceId,
-              requestedInstanceId,
-              threadModelSelection: activeThread?.modelSelection,
-              projectModelSelection: activeProjectDefaultModelSelection,
-              settings,
-            }).selectedModel,
-          },
-        ]
+      ? deriveEffectiveComposerModelState({
+          draft: composerDraftModel,
+          threadStarted: threadHasStarted(activeThread),
+          providers: providerStatuses,
+          selectedProvider,
+          selectedInstanceId: activeProviderInstanceId,
+          requestedInstanceId,
+          threadModelSelection: activeThread?.modelSelection,
+          projectModelSelection: activeProjectDefaultModelSelection,
+          settings,
+        })
+      : null;
+  const carriedModelSelection =
+    routingComposerModelState !== null && activeProviderInstanceId !== null
+      ? createModelSelection(
+          activeProviderInstanceId,
+          routingComposerModelState.selectedModel,
+          getComposerProviderState({
+            provider: selectedProvider,
+            model: routingComposerModelState.selectedModel,
+            models: selectedProviderEntry?.models ?? EMPTY_PROVIDER_MODELS,
+            modelOptions: routingComposerModelState.modelOptions?.[activeProviderInstanceId],
+          }).modelOptionsForDispatch,
+        )
+      : null;
+  const routingModelSelections =
+    carriedModelSelection !== null
+      ? [carriedModelSelection]
       : (multipleModelSelections ?? NO_ROUTING_MODEL_SELECTIONS);
 
   const {
@@ -2214,6 +2231,7 @@ export default function ChatView(props: ChatViewProps) {
     onEnvironmentChangeStable,
   } = useDraftEnvironmentRouting({
     modelSelections: routingModelSelections,
+    carriedModelSelection,
     draftId,
     draftThread,
     envLocked,

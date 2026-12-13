@@ -885,18 +885,117 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
         (snapshot) => snapshot.usageLimits?.windows[0]?.usedPercent === 100,
       );
       // Concurrent user refreshes share one read, and a later one joins it while it runs.
-      yield* Effect.all([refreshUsage({ fresh: true }), refreshUsage({ fresh: true })], {
-        concurrency: "unbounded",
-      });
+      const shared = yield* Effect.all(
+        [refreshUsage({ fresh: true }), refreshUsage({ fresh: true })],
+        { concurrency: "unbounded" },
+      ).pipe(Effect.forkChild);
       yield* Deferred.await(readStarted);
-      yield* refreshUsage({ fresh: true });
+      const joined = yield* refreshUsage({ fresh: true }).pipe(Effect.forkChild);
       yield* expectReads(2);
       yield* Deferred.succeed(readResult, limits(100));
+      // Each refresh returns only once the read it joined has landed.
+      expect(yield* Fiber.join(shared)).toEqual([undefined, undefined]);
+      expect(yield* Fiber.join(joined)).toBeUndefined();
       expect((yield* refreshed)?.usageLimits).toEqual(limits(100));
       // Failed turns and health checks keep the interval after the user's read.
       yield* refreshUsage();
       yield* harness.provider.snapshot.refresh;
       yield* expectReads(2);
+    }),
+  );
+
+  it.effect("a user's fresh limits refresh waits for the quota read already running", () =>
+    Effect.gen(function* () {
+      const earlier = {
+        checkedAt: "2026-10-09T12:00:00.000Z",
+        windows: [
+          { id: "gemini-weekly", kind: "weekly", label: "Gemini · Weekly", usedPercent: 99 },
+        ],
+      } satisfies ServerProviderUsageLimits;
+      const latest = {
+        checkedAt: "2026-10-09T12:05:00.000Z",
+        windows: [
+          { id: "gemini-weekly", kind: "weekly", label: "Gemini · Weekly", usedPercent: 12 },
+        ],
+      } satisfies ServerProviderUsageLimits;
+      const reads = yield* Ref.make(0);
+      const readStarted = yield* Deferred.make<void>();
+      const readResult = yield* Deferred.make<ServerProviderUsageLimits>();
+      const usage = yield* Ref.make<Effect.Effect<ServerProviderUsageLimits>>(
+        Effect.succeed(earlier),
+      );
+      const harness = yield* makeHarness({
+        probeUsage: Ref.update(reads, (count) => count + 1).pipe(
+          Effect.andThen(Ref.get(usage)),
+          Effect.flatten,
+        ),
+      });
+      const published = yield* harness.nextPublish((snapshot) => !!snapshot.usageLimits);
+      yield* harness.initialize;
+      expect((yield* published)?.usageLimits).toEqual(earlier);
+      yield* Ref.set(harness.probe, Effect.succeed(initializeResult));
+
+      // A sign-in clears the old account's windows; the session start then reads the new ones.
+      yield* Ref.set(
+        usage,
+        Deferred.succeed(readStarted, undefined).pipe(Effect.andThen(Deferred.await(readResult))),
+      );
+      yield* harness.provider.onSignedIn;
+      yield* harness.provider.onSessionStarted(started, "/workspace");
+      yield* Deferred.await(readStarted);
+      expect((yield* harness.provider.snapshot.getSnapshot).usageLimits).toBeUndefined();
+
+      // The user's refresh joins that read, so it lands before the caller reads the snapshot.
+      const freshFinished = yield* Deferred.make<void>();
+      const fresh = yield* harness.provider.snapshot.refreshUsage!({ fresh: true }).pipe(
+        Effect.tap(() => Deferred.succeed(freshFinished, undefined)),
+        Effect.forkChild,
+      );
+      yield* Effect.yieldNow;
+      expect(yield* Deferred.isDone(freshFinished)).toBe(false);
+      yield* Deferred.succeed(readResult, latest);
+      expect(yield* Fiber.join(fresh)).toBeUndefined();
+      expect(yield* Deferred.isDone(freshFinished)).toBe(true);
+      expect((yield* harness.provider.snapshot.getSnapshot).usageLimits).toEqual(latest);
+      // The join reuses the read already running instead of launching agy again.
+      expect(yield* Ref.get(reads)).toBe(2);
+    }),
+  );
+
+  it.effect("a user's fresh limits refresh reports a failed probe and keeps the last windows", () =>
+    Effect.gen(function* () {
+      const shown = {
+        checkedAt: "2026-10-09T12:00:00.000Z",
+        credentialFingerprint: "account-a",
+        windows: [{ id: "gemini-5h", kind: "session", label: "Gemini · 5-hour", usedPercent: 10 }],
+      } satisfies ServerProviderUsageLimits;
+      const reads = yield* Ref.make(0);
+      const usage = yield* Ref.make<Effect.Effect<ServerProviderUsageLimits>>(
+        Effect.succeed(shown),
+      );
+      const harness = yield* makeHarness({
+        probeUsage: Ref.update(reads, (count) => count + 1).pipe(
+          Effect.andThen(Ref.get(usage)),
+          Effect.flatten,
+        ),
+      });
+      const published = yield* harness.nextPublish((snapshot) => !!snapshot.usageLimits);
+      yield* harness.initialize;
+      expect((yield* published)?.usageLimits).toEqual(shown);
+      yield* Ref.set(harness.probe, Effect.succeed(initializeResult));
+
+      yield* Ref.set(
+        usage,
+        Effect.succeed({
+          checkedAt: "2026-10-09T12:01:00.000Z",
+          windows: [],
+          unavailable: { reason: "probeFailed" },
+        } satisfies ServerProviderUsageLimits),
+      );
+      // A failed probe is reported without wiping the windows already on screen.
+      expect(yield* harness.provider.snapshot.refreshUsage!({ fresh: true })).toBe("probeFailed");
+      expect((yield* harness.provider.snapshot.getSnapshot).usageLimits).toEqual(shown);
+      expect(yield* Ref.get(reads)).toBe(2);
     }),
   );
 
@@ -945,12 +1044,18 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
       );
       const refresh = yield* harness.provider.snapshot.refresh.pipe(Effect.forkChild);
       yield* Deferred.await(readStarted);
+      const joining = yield* harness.provider.snapshot.refreshUsage!({ fresh: true }).pipe(
+        Effect.forkChild({ startImmediately: true }),
+      );
+      expect(joining.pollUnsafe()).toBeUndefined();
       yield* harness.provider.onSignedOut;
       yield* Deferred.succeed(readResult, {
         checkedAt: "2026-10-09T12:01:00.000Z",
         windows: [{ id: "gemini-5h", kind: "session", label: "Gemini · 5-hour", usedPercent: 10 }],
       });
       yield* Fiber.join(refresh);
+      expect(yield* Fiber.join(joining)).toBe("probeFailed");
+      yield* harness.provider.snapshot.refreshUsage!({ fresh: true });
       expect((yield* harness.provider.snapshot.getSnapshot).usageLimits).toBeUndefined();
     }),
   );

@@ -174,6 +174,8 @@ const makeWorkspaceRescanHarness = Effect.gen(function* () {
     slashCommands: [],
     skills: [],
   } as const satisfies ServerProvider;
+  const health = yield* Ref.make<ServerProvider>(provider);
+  const checked = yield* Ref.make<ReadonlyArray<string>>([]);
   const scans = yield* Queue.unbounded<{
     readonly cwd: string;
     readonly result: Deferred.Deferred<ProviderWorkspaceSnapshot>;
@@ -195,8 +197,12 @@ const makeWorkspaceRescanHarness = Effect.gen(function* () {
               packageName: null,
             }),
           ),
-        getSnapshot: Effect.succeed(provider),
-        refresh: Effect.succeed(provider),
+        getSnapshot: Ref.get(health),
+        refresh: Ref.update(checked, (calls) => [...calls, "health"]).pipe(
+          Effect.andThen(Ref.get(health)),
+        ),
+        refreshUsage: (options) =>
+          Ref.update(checked, (calls) => [...calls, options?.fresh ? "fresh limits" : "limits"]),
         streamChanges: Stream.empty,
         applyUsageLimits: () => Effect.void,
       },
@@ -277,6 +283,9 @@ const makeWorkspaceRescanHarness = Effect.gen(function* () {
   );
   return {
     first,
+    health,
+    checked,
+    instanceId,
     makeInstance,
     instances,
     changes,
@@ -2441,6 +2450,204 @@ it.layer(
           Effect.provideService(WindowsShellEnvironment, () =>
             Effect.succeed({ PATH: "C:\\Windows;C:\\Tools" }),
           ),
+        );
+      }),
+    );
+
+    it.effect("rechecks the one account and its selected workspace before Auto sends", () =>
+      Effect.gen(function* () {
+        const h = yield* makeWorkspaceRescanHarness;
+        yield* h.seed("/workspace");
+        yield* Ref.set(h.checked, []);
+        const input = {
+          instanceId: h.instanceId,
+          cwd: "/workspace",
+          scanCwd: "/scan",
+          models: ["favourite"],
+        };
+        const pending = yield* h.registry.refreshForRouting(input).pipe(Effect.forkChild);
+        const complete = yield* h.nextScan("/scan");
+        const projectModel = {
+          slug: "project",
+          aliases: ["favourite"],
+          name: "Project",
+          isCustom: false,
+          capabilities: codexModelCapabilities,
+        };
+        yield* complete("unrelated-skill", [
+          projectModel,
+          { ...projectModel, slug: "other", aliases: [] },
+        ]);
+        const [checked] = yield* Fiber.join(pending);
+        assert.deepEqual(yield* Ref.get(h.checked), ["health", "fresh limits"]);
+        assert.deepEqual(checked?.skills, []);
+        assert.deepEqual(
+          checked?.workspaceSnapshots?.map((entry) => entry.cwd),
+          ["/workspace"],
+        );
+        assert.deepEqual(
+          checked?.workspaceSnapshots?.[0]?.models?.map((model) => model.slug),
+          ["project"],
+        );
+        assert.deepEqual(
+          checked?.workspaceSnapshots?.[0]?.models?.[0]?.capabilities,
+          codexModelCapabilities,
+        );
+        assert.deepEqual(checked?.workspaceSnapshots?.[0]?.skills, []);
+        assert.equal(
+          (yield* h.registry.getProviders)[0]?.workspaceSnapshots?.[0]?.models?.length,
+          2,
+        );
+      }),
+    );
+
+    it.effect(
+      "checks the live session list even when a fast status probe still shows the old models",
+      () =>
+        Effect.gen(function* () {
+          const h = yield* makeWorkspaceRescanHarness;
+          const model = {
+            slug: "chosen",
+            name: "Chosen",
+            capabilities: codexModelCapabilities,
+            isCustom: false,
+          };
+          const stale = { ...(yield* Ref.get(h.health)), models: [model] };
+          yield* Ref.set(h.health, stale);
+          const current = yield* Ref.make<ServerProvider | undefined>({ ...stale, models: [] });
+          const live = {
+            ...h.first.instance,
+            snapshotForRouting: (cwd: string | undefined) =>
+              Ref.update(h.checked, (calls) => [...calls, "live " + cwd]).pipe(
+                Effect.andThen(Ref.get(current)),
+              ),
+          };
+          yield* Ref.set(h.instances, [live]);
+          const opts = { instanceId: h.instanceId, models: ["chosen"] };
+          const missing = yield* h.registry.refreshForRouting(opts);
+          assert.deepEqual(missing[0]?.models, []);
+          assert.deepEqual(yield* Ref.get(h.checked), ["live undefined", "fresh limits"]);
+          yield* Ref.set(current, undefined);
+          assert.deepEqual(yield* h.registry.refreshForRouting(opts), []);
+          yield* Ref.set(current, stale);
+          const nowReady = yield* h.registry.refreshForRouting({
+            ...opts,
+            cwd: "/workspace",
+            scanCwd: "/scan",
+          });
+          assert.deepEqual(nowReady[0]?.models, [model]);
+          assert.deepEqual((yield* Ref.get(h.checked)).slice(-2), ["live /scan", "fresh limits"]);
+          yield* Ref.set(current, { ...stale, instanceId: ProviderInstanceId.make("other") });
+          assert.deepEqual(yield* h.registry.refreshForRouting(opts), []);
+        }),
+    );
+
+    it.effect(
+      "uses the configured usage refresh interval and permits turn-only reports after idle",
+      () =>
+        Effect.gen(function* () {
+          const settings = yield* makeMutableServerSettingsService();
+          const h = yield* makeWorkspaceRescanHarness.pipe(
+            Effect.provideService(ServerSettingsModule.ServerSettingsService, settings),
+          );
+          const opts = { instanceId: h.instanceId, models: ["chosen"] };
+          const health = yield* Ref.get(h.health);
+          const limits = {
+            checkedAt: DateTime.formatIso(DateTime.subtract(yield* DateTime.now, { minutes: 9 })),
+            windows: [{ id: "short", kind: "session", label: "Session", usedPercent: 20 }],
+          } as const;
+          yield* Ref.set(h.health, { ...health, usageLimits: limits });
+          yield* h.registry.refreshInstance(h.instanceId);
+          assert.deepEqual(yield* h.registry.refreshForRouting(opts), []);
+          yield* settings.updateSettings({
+            backgroundActivity: { schemaVersion: 1, profile: "battery-saver", overrides: {} },
+          });
+          assert.deepEqual((yield* h.registry.refreshForRouting(opts))[0]?.usageLimits, limits);
+          yield* settings.updateSettings({
+            backgroundActivity: { schemaVersion: 1, profile: "performance", overrides: {} },
+          });
+          assert.deepEqual(yield* h.registry.refreshForRouting(opts), []);
+          yield* Ref.set(h.health, {
+            ...health,
+            usageLimits: limits,
+            usageLimitsReportedDuringTurn: true,
+          });
+          assert.deepEqual((yield* h.registry.refreshForRouting(opts))[0]?.usageLimits, limits);
+        }),
+    );
+
+    it.effect(
+      "keeps the last good limits for display but will not verify Auto from a failed or stale quota reading",
+      () =>
+        Effect.gen(function* () {
+          const h = yield* makeWorkspaceRescanHarness;
+          const opts = { instanceId: h.instanceId, models: ["chosen"] };
+          const now = yield* DateTime.now;
+          const stale = {
+            checkedAt: DateTime.formatIso(DateTime.subtract(now, { hours: 1 })),
+            windows: [{ id: "short", kind: "session", label: "Session", usedPercent: 20 }],
+          } as const;
+          const health = yield* Ref.get(h.health);
+          yield* Ref.set(h.health, { ...health, usageLimits: stale });
+          yield* h.registry.refreshInstance(h.instanceId);
+          assert.deepEqual(yield* h.registry.refreshForRouting(opts), []);
+          assert.deepEqual((yield* h.registry.getProviders)[0]?.usageLimits, stale);
+          const recent = { ...stale, checkedAt: DateTime.formatIso(now) };
+          yield* Ref.set(h.health, { ...health, usageLimits: recent });
+          const withUsageCheck = (
+            refreshUsage: NonNullable<ProviderInstance["snapshot"]["refreshUsage"]>,
+          ) =>
+            Ref.set(h.instances, [
+              { ...h.first.instance, snapshot: { ...h.first.instance.snapshot, refreshUsage } },
+            ]);
+          yield* withUsageCheck(() => Effect.succeed("probeFailed" as const));
+          assert.deepEqual(yield* h.registry.refreshForRouting(opts), []);
+          yield* withUsageCheck(() => Effect.die("usage check failed"));
+          assert.deepEqual(yield* h.registry.refreshForRouting(opts), []);
+          yield* withUsageCheck(() => Effect.void);
+          assert.deepEqual((yield* h.registry.refreshForRouting(opts))[0]?.usageLimits, recent);
+          yield* Ref.set(h.health, {
+            ...health,
+            usageLimits: {
+              checkedAt: recent.checkedAt,
+              windows: [],
+              unavailable: { reason: "probeFailed" },
+            },
+          });
+          assert.deepEqual(yield* h.registry.refreshForRouting(opts), []);
+          yield* Ref.set(h.health, {
+            ...health,
+            usageLimits: {
+              checkedAt: stale.checkedAt,
+              windows: [],
+              unavailable: { reason: "unsupported" },
+            },
+          });
+          assert.equal((yield* h.registry.refreshForRouting(opts)).length, 1);
+          yield* Ref.set(h.health, health);
+          assert.equal((yield* h.registry.refreshForRouting(opts)).length, 1);
+        }),
+    );
+
+    it.effect("uses an updated signed-out snapshot and refuses a missing routing account", () =>
+      Effect.gen(function* () {
+        const h = yield* makeWorkspaceRescanHarness;
+        yield* Ref.update(h.health, (provider): ServerProvider => ({
+          ...provider,
+          status: "warning",
+          auth: { status: "unauthenticated" },
+        }));
+        const [checked] = yield* h.registry.refreshForRouting({
+          instanceId: h.instanceId,
+          models: ["model"],
+        });
+        assert.equal(checked?.auth.status, "unauthenticated");
+        assert.deepEqual(
+          yield* h.registry.refreshForRouting({
+            instanceId: ProviderInstanceId.make("missing"),
+            models: ["model"],
+          }),
+          [],
         );
       }),
     );

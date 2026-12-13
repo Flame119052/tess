@@ -2376,6 +2376,43 @@ export function createServerEnvironmentAtoms<R, E>(
         key: ({ environmentId, input }) => JSON.stringify([environmentId, input.runId]),
       },
     }),
+    verifyRoutingProvider: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:verify-routing-provider",
+      tag: WS_METHODS.serverRefreshProviders,
+      concurrency: {
+        mode: "singleFlight",
+        key: ({ environmentId, input }) =>
+          JSON.stringify([environmentId, input.instanceId, input.cwd, input.routingModels]),
+      },
+      execute: Effect.fn("Server.verifyRoutingProvider")(
+        function* (input, registry, environmentId) {
+          const { instanceId, cwd, routingModels } = input;
+          if (!instanceId || !routingModels?.length) return { providers: [] };
+          const config = registry.get(configValueAtom(environmentId));
+          const supportsRouting = config?.environment.capabilities.providerRoutingCheck === true;
+          const driver = config?.providers.find((entry) => entry.instanceId === instanceId)?.driver;
+          // Old peers implement a folder scan instead of a fresh account check when cwd is present.
+          const checkCwd =
+            !supportsRouting && (driver === "devin" || driver === "acpRegistry") ? undefined : cwd;
+          if (!supportsRouting) {
+            yield* requestGuarded(WS_METHODS.serverRefreshProviders, {
+              instanceId,
+              limitsOnly: true,
+              fresh: true,
+              omitProviders: true,
+            });
+          }
+          const result = yield* requestGuarded(WS_METHODS.serverRefreshProviders, {
+            instanceId,
+            ...(checkCwd ? { cwd: checkCwd } : {}),
+            ...(supportsRouting
+              ? { routingModels }
+              : { fresh: true, ...(!checkCwd ? { workspaceSnapshotsOnDemand: true } : {}) }),
+          });
+          return { providers: result.providers.filter((entry) => entry.instanceId === instanceId) };
+        },
+      ),
+    }),
     refreshProviders: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:refresh-providers",
       tag: WS_METHODS.serverRefreshProviders,

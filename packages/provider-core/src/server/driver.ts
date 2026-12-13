@@ -50,6 +50,10 @@ export interface ProviderInstance {
   readonly accentColor?: string | undefined;
   readonly enabled: boolean;
   readonly snapshot: ManagedServerProvider;
+  /** When ordinary refresh returns cached models before discovery finishes, check a new session for Send. */
+  readonly snapshotForRouting?: (
+    cwd: string | undefined,
+  ) => Effect.Effect<ServerProvider | undefined>;
   readonly snapshotForCwd?: (
     cwd: string,
   ) => Effect.Effect<ProviderWorkspaceSnapshot, ProviderDriverError>;

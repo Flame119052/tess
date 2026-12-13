@@ -26,7 +26,9 @@ Put both devices on a tailnet with [MagicDNS and HTTPS certificates](https://tai
 
 In Settings, open **Environments** under **Connections**. On web and desktop, **Load balancing** appears when you have at least two machines. Set **Prefer**, **Normal**, **Less often**, or **Manual only** for each machine. The preferences guide new threads in shared projects and work your agents start. A machine reachable only through an agent link can still take delegated work.
 
-With **Auto balance** selected in the composer, Tess checks which machines can run your model before comparing their load. For a chat with several models, all of them need to be available on the same machine. Tess checks again at send time. If no eligible machine is ready, your draft stays open. Check sign-ins in **Settings → Providers** and limits in **Usage**, or choose a model or machine in the composer.
+With **Auto balance** selected in the composer, Tess checks which machines can run your model before comparing their load. For a chat with several models, all of them need to be available on the same machine. Before sending, Tess refreshes the chosen accounts on the destination, including their limits and any project-specific model lists. An automatic move keeps the model you saw in the composer. If Tess can’t confirm the selection, your draft stays open. Check sign-ins in **Settings → Providers** and limits in **Usage**, or choose a model or machine in the composer.
+
+If a machine can’t confirm which model Pi or fx would use by default, select a model by name or update Tess on that machine. If the account check times out, try sending again once the machine reconnects.
 
 To limit how many helpers run on a machine, open **Settings → Maintenance → Background activity**. Turn on **Queue new work when this machine is busy** and set **Most helpers at once**. Set it to zero to remove the limit. Your own messages and replies bypass the helper limit. A provider can still refuse work if it needs a sign-in or has run out of quota.
 
@@ -89,7 +91,7 @@ You can turn off one machine without affecting the others. Turning sharing off l
 
 Settings sharing works separately. Changes to thread resuming, settling and snoozing, worktree defaults, source control writing style and compatible text generation choices go to connected machines that allow settings changes. An offline machine can miss an edit. Paths, machine access and provider-specific configuration stay local.
 
-Tess checks for missing provider tools and installs supported ones in the background. An installed tool can still require a separate login. For example, a Muse subscription may require browser approval on the receiving machine. Opening a provider’s model list alone does not verify its login.
+Tess checks for missing provider tools and installs supported ones in the background. An installed tool can still require a separate login. For a [Muse subscription](./providers-muse.md), run `muse login` on the receiving machine and approve the code in your browser. Then refresh the provider on that machine.
 
 Open **Settings → Providers** to search across computers. Expand a provider to see which account needs attention. In **Usage**, **Retry** checks that account again. **Sync sign-in** requests just that account on the computer named in the row. For OpenDesign Go, add the subscription API key to the OpenDesign account on a home computer first.
 

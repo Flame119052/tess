@@ -5,9 +5,13 @@ import {
   type ServerProviderModel,
 } from "@t3tools/contracts";
 import { createModelSelection } from "@t3tools/shared/model";
-import { describe, expect, it } from "vite-plus/test";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
-import { machineCanRunSelections, providerCanRunSelection } from "./draftRoutingModel";
+import {
+  machineCanRunSelections,
+  providerCanRunSelection,
+  routingChecksForSelections,
+} from "./draftRoutingModel";
 
 function provider(
   driver: string,
@@ -54,27 +58,46 @@ describe("providerCanRunSelection", () => {
     );
   });
 
-  it("follows the session's model for a provider default marker", () => {
-    const agy = provider("antigravity", []);
-    expect(providerCanRunSelection(agy, selection("antigravity", "antigravity-default"), NOW)).toBe(
-      true,
-    );
-    expect(providerCanRunSelection(provider("pi", []), selection("pi", "default"), NOW)).toBe(true);
-  });
-
-  it("requires a usable account catalog for Muse and for providers with no default marker", () => {
-    for (const driver of ["muse", "devin", "codex"]) {
+  it("checks the runtime's actual choice for default models", () => {
+    const pick = selection("antigravity", "antigravity-default");
+    expect(providerCanRunSelection(provider("antigravity", []), pick, NOW)).toBe(false);
+    const agy = provider("antigravity", [
+      { slug: "m", isDefault: true, aliases: ["antigravity-default"] },
+    ]);
+    expect(providerCanRunSelection(agy, pick, NOW)).toBe(true);
+    expect(providerCanRunSelection(agy, pick, NOW, ["m"])).toBe(false);
+    for (const driver of ["muse", "devin", "codex", "pi", "fx", "acpRegistry"]) {
       expect(providerCanRunSelection(provider(driver, []), selection(driver, "default"), NOW)).toBe(
         false,
       );
     }
+    for (const driver of ["muse", "acpRegistry"]) {
+      const choice = selection(driver, "default");
+      expect(providerCanRunSelection(provider(driver, [{ slug: "only" }]), choice, NOW)).toBe(
+        false,
+      );
+      expect(
+        providerCanRunSelection(provider(driver, [{ slug: "m", isDefault: true }]), choice, NOW),
+      ).toBe(true);
+    }
+  });
+
+  it("keeps Pi routable for a named model when its active backend cannot run", () => {
+    const pi = provider("pi", [{ slug: "default" }, { slug: "working/model" }]);
+    expect(providerCanRunSelection(pi, selection("pi", "default"), NOW)).toBe(false);
+    expect(providerCanRunSelection(pi, selection("pi", "working/model"), NOW)).toBe(true);
+    const ready = { ...pi, runtimeDefaultModel: "working/model" };
+    expect(providerCanRunSelection(ready, selection("pi", "default"), NOW)).toBe(true);
+    expect(providerCanRunSelection(ready, selection("pi", "default"), NOW, ["working/model"])).toBe(
+      false,
+    );
     expect(
       providerCanRunSelection(
-        provider("muse", [{ slug: "spark" }]),
-        selection("muse", "default"),
+        { ...pi, runtimeDefaultModel: "other/model" },
+        selection("pi", "default"),
         NOW,
       ),
-    ).toBe(true);
+    ).toBe(false);
   });
 
   it("refuses another instance's model", () => {
@@ -175,5 +198,111 @@ describe("machineCanRunSelections", () => {
 
   it("has no constraint without selections", () => {
     expect(machineCanRunSelections(undefined, [], undefined, null)).toBe(true);
+  });
+});
+
+describe("project-aware automatic moves", () => {
+  beforeEach(() => {
+    vi.setSystemTime(NOW);
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+  const workspace = {
+    cwd: "/worker/project",
+    checkedAt: new Date(NOW).toISOString(),
+    slashCommands: [],
+    skills: [],
+  };
+  const matches = (candidate: ServerProvider, model: string) =>
+    machineCanRunSelections(
+      [candidate],
+      [selection(candidate.driver, model)],
+      undefined,
+      null,
+      undefined,
+      workspace.cwd,
+    );
+
+  it("waits for a usable OpenCode folder scan before trusting a machine catalog", () => {
+    for (const driver of ["opencode", "opendesign"]) {
+      const machine = provider(driver, [{ slug: "global" }]);
+      expect(matches(machine, "global")).toBe(false);
+      expect(
+        machineCanRunSelections([machine], [selection(driver, "global")], undefined, null),
+      ).toBe(false);
+      for (const snapshot of [
+        { ...workspace, cwd: "/other" },
+        { ...workspace, modelsPending: true },
+        { ...workspace, checkedAt: "2021-12-01T00:00:00.000Z" },
+      ]) {
+        expect(matches({ ...machine, workspaceSnapshots: [snapshot] }, "global")).toBe(false);
+      }
+      expect(matches({ ...machine, workspaceSnapshots: [workspace] }, "global")).toBe(true);
+      const local = {
+        ...machine,
+        workspaceSnapshots: [
+          { ...workspace, models: provider(driver, [{ slug: "folder" }]).models },
+        ],
+      };
+      expect(matches(local, "global")).toBe(false);
+      expect(matches(local, "folder")).toBe(true);
+    }
+    expect(matches(provider("codex", [{ slug: "global" }]), "global")).toBe(true);
+  });
+
+  it("checks fx's folder-specific default against the signed-in backend", () => {
+    const fx = provider(
+      "fx",
+      [
+        { slug: "default", isDefault: true },
+        { slug: "backend:a", subProvider: "Backend" },
+        { slug: "blocked:b", subProvider: "Blocked" },
+      ],
+      { subProviders: [{ name: "Blocked", unavailableReason: "Sign in" }] },
+    );
+    expect(matches(fx, "default")).toBe(false);
+    expect(matches(fx, "backend:a")).toBe(true);
+    const scoped = (runtimeDefaultModel: string) => ({
+      ...fx,
+      workspaceSnapshots: [{ ...workspace, runtimeDefaultModel }],
+    });
+    expect(matches(scoped("backend:a"), "default")).toBe(true);
+    expect(matches(scoped("blocked:b"), "default")).toBe(false);
+    expect(matches(scoped("unknown:c"), "default")).toBe(false);
+  });
+});
+
+describe("routingChecksForSelections", () => {
+  it("checks one account once for all of its requested models and leaves unrelated accounts alone", () => {
+    const pending = provider("opencode", []);
+    const providers = [provider("codex", []), pending, provider("devin", [])];
+    const checks = routingChecksForSelections(
+      providers,
+      [
+        selection("codex", "model"),
+        selection("opencode", "one"),
+        selection("opencode", "two"),
+        selection("opencode", "one"),
+      ],
+      "/folder",
+    );
+    expect(checks).toEqual([
+      { instanceId: "codex", routingModels: ["model"] },
+      { instanceId: "opencode", cwd: "/folder", routingModels: ["one", "two"] },
+    ]);
+  });
+  it("checks the correct project for the fx default even if a named selection comes first", () => {
+    const fx = provider("fx", []);
+    expect(
+      routingChecksForSelections(
+        [fx],
+        [selection("fx", "known"), selection("fx", "default")],
+        "/folder",
+      ),
+    ).toEqual([{ instanceId: "fx", cwd: "/folder", routingModels: ["known", "default"] }]);
+    expect(routingChecksForSelections([fx], [selection("fx", "known")], "/folder")).toEqual([
+      { instanceId: "fx", routingModels: ["known"] },
+    ]);
   });
 });

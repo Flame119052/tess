@@ -319,6 +319,10 @@ describe("PiProvider", () => {
       }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner));
       assert.equal(snapshot.status, "ready");
       assert.equal(snapshot.auth.status, "authenticated");
+      assert.equal(
+        snapshot.runtimeDefaultModel,
+        row.activeModel.provider === "router" ? "router/auto" : undefined,
+      );
       if (row.message === undefined) assert.isUndefined(snapshot.message);
       else assert.include(snapshot.message ?? "", row.message);
     }).pipe(Effect.provide(NodeServices.layer)),

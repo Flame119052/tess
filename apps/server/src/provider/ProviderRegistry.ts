@@ -1,4 +1,5 @@
 import {
+  DEFAULT_PROVIDER_HEALTH_REFRESH_INTERVAL,
   defaultInstanceIdForDriver,
   isProviderWorkspaceSnapshotCurrent,
   isProviderWorkspaceSnapshotPending,
@@ -9,6 +10,7 @@ import {
   type ServerProvider,
   type ServerProviderUpdateState,
 } from "@t3tools/contracts";
+import { resolveServerBackgroundActivitySettings } from "@t3tools/shared/backgroundActivitySettings";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -29,6 +31,7 @@ import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as Semaphore from "effect/Semaphore";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
+import { resolveSelectableModel } from "@t3tools/shared/model";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 
 import * as ProviderLatestVersions from "@t3tools/provider-core/server/ProviderLatestVersions";
@@ -99,6 +102,13 @@ export class ProviderRegistry extends Context.Service<
       provider: ProviderDriverKind,
       selectedInstanceId: ProviderInstanceId,
     ) => Effect.Effect<ReadonlyArray<ServerProvider>>;
+
+    readonly refreshForRouting: (input: {
+      readonly instanceId: ProviderInstanceId;
+      readonly models: readonly string[];
+      readonly cwd?: string;
+      readonly scanCwd?: string;
+    }) => Effect.Effect<ReadonlyArray<ServerProvider>>;
 
     readonly refreshWorkspaceSnapshot: (input: {
       readonly instanceId: ProviderInstanceId;
@@ -219,6 +229,45 @@ function dropProviderWorkspaceSnapshot(provider: ServerProvider, cwd: string): S
     : provider;
 }
 
+function routingSnapshot(
+  provider: ServerProvider,
+  requested: readonly string[],
+  cwd: string | undefined,
+): ServerProvider {
+  const scoped = provider.workspaceSnapshots?.find((snapshot) => snapshot.cwd === cwd);
+  const models = scoped?.models ?? provider.models;
+  const slugs = new Set(
+    requested.map((value) => resolveSelectableModel(provider.driver, value, models)),
+  );
+  const runtimeDefault = scoped?.runtimeDefaultModel ?? provider.runtimeDefaultModel;
+  const matches = models.filter(
+    (model) =>
+      slugs.has(model.slug) ||
+      (requested.includes("default") && (model.slug === runtimeDefault || model.isDefault)),
+  );
+  return {
+    ...provider,
+    slashCommands: [],
+    skills: [],
+    models: scoped ? [] : matches,
+    workspaceSnapshots: scoped
+      ? [
+          {
+            cwd: scoped.cwd,
+            checkedAt: scoped.checkedAt,
+            skills: [],
+            slashCommands: [],
+            models: matches,
+            ...(scoped.modelsPending ? { modelsPending: true } : {}),
+            ...(scoped.runtimeDefaultModel
+              ? { runtimeDefaultModel: scoped.runtimeDefaultModel }
+              : {}),
+          },
+        ]
+      : [],
+  };
+}
+
 export function upsertProviderWorkspaceSnapshot(
   provider: ServerProvider,
   cwd: string,
@@ -240,6 +289,9 @@ export function upsertProviderWorkspaceSnapshot(
     ...(optionDescriptors === undefined ? {} : { optionDescriptors }),
     ...(models === undefined ? {} : { models }),
     ...(scopedSnapshot.workspaceModelsPending ? { modelsPending: true } : {}),
+    ...(scopedSnapshot.runtimeDefaultModel === undefined
+      ? {}
+      : { runtimeDefaultModel: scopedSnapshot.runtimeDefaultModel }),
   } satisfies NonNullable<ServerProvider["workspaceSnapshots"]>[number];
   return {
     ...provider,
@@ -520,7 +572,15 @@ export const layer = Layer.effect(
       yield* ProviderInstanceRegistryMutator.ProviderInstanceRegistryMutator;
     const manifestService = yield* ModelManifest.ModelManifest;
     const latestVersions = yield* ProviderLatestVersions.ProviderLatestVersions;
-    const updateChecksEnabled = (yield* ServerSettings.ServerSettingsService).getSettings.pipe(
+    const { getSettings } = yield* ServerSettings.ServerSettingsService;
+    const healthCheckInterval = getSettings.pipe(
+      Effect.map(
+        (settings) =>
+          resolveServerBackgroundActivitySettings(settings).providerHealthRefreshInterval,
+      ),
+      Effect.orElseSucceed(() => DEFAULT_PROVIDER_HEALTH_REFRESH_INTERVAL),
+    );
+    const updateChecksEnabled = getSettings.pipe(
       Effect.map((settings) => settings.enableProviderUpdateChecks),
       Effect.orElseSucceed(() => false),
     );
@@ -1321,6 +1381,7 @@ export const layer = Layer.effect(
       readonly cwd: string;
       readonly scanCwd?: string;
       readonly fresh?: boolean;
+      readonly forRouting?: boolean;
       // Set by an instance's own report that its workspace skills changed.
       readonly rescan?: ProviderInstance;
     }) {
@@ -1340,7 +1401,7 @@ export const layer = Layer.effect(
         ? (yield* Ref.get(workspaceRefreshesRef)).get(input.rescan)?.get(input.cwd)
         : undefined;
       if (runningScan) yield* Deferred.await(runningScan);
-      if (input.fresh) {
+      if (input.fresh && !input.forRouting) {
         yield* updateProviders((providers) =>
           providers.map((candidate) =>
             candidate.instanceId === input.instanceId
@@ -1422,6 +1483,7 @@ export const layer = Layer.effect(
                     !(
                       Equal.equals(rescanned?.skills, held?.skills) &&
                       Equal.equals(rescanned?.models, held?.models) &&
+                      rescanned?.runtimeDefaultModel === held?.runtimeDefaultModel &&
                       Equal.equals(rescanned?.slashCommands, held?.slashCommands)
                     )
                     ? { ...scanned, workspaceRescannedAt: scannedAt }
@@ -1553,9 +1615,10 @@ export const layer = Layer.effect(
     ) {
       if (!instance.enabled || !instance.snapshot.refreshUsage) return;
       const providerSource = buildSnapshotSource(instance);
-      const result = yield* instance.snapshot
-        .refreshUsage({ fresh })
-        .pipe(Effect.andThen(providerSource.getSnapshot), Effect.exit);
+      const result = yield* instance.snapshot.refreshUsage({ fresh }).pipe(
+        Effect.zipWith(providerSource.getSnapshot, (outcome, snapshot) => ({ outcome, snapshot })),
+        Effect.exit,
+      );
       if (!(yield* isCurrentInstance(instance))) return;
       if (Exit.isFailure(result)) {
         if (Cause.hasInterruptsOnly(result.cause)) return yield* Effect.interrupt;
@@ -1565,11 +1628,12 @@ export const layer = Layer.effect(
             failure: Cause.hasDies(result.cause) ? "defect" : "error",
           }),
         );
-        return;
+        return "probeFailed" as const;
       }
-      yield* correlateSnapshotWithSource(providerSource, result.value).pipe(
+      yield* correlateSnapshotWithSource(providerSource, result.value.snapshot).pipe(
         Effect.flatMap(syncProvider),
       );
+      return result.value.outcome;
     });
 
     const refreshUsageLimitsInFlightRef = yield* Ref.make<Option.Option<Deferred.Deferred<void>>>(
@@ -1646,8 +1710,79 @@ export const layer = Layer.effect(
       if (instance) yield* refreshOneUsage(instance, fresh);
     });
 
+    const refreshForRouting = Effect.fn("ProviderRegistry.refreshForRouting")(function* (
+      input: Parameters<ProviderRegistry["Service"]["refreshForRouting"]>[0],
+    ) {
+      const instance = yield* instanceRegistry.getInstance(input.instanceId);
+      if (!instance?.enabled) return [];
+      const scoped = input.cwd && instance.snapshotForCwd;
+      const session = instance.snapshotForRouting;
+      const checked = yield* session
+        ? session(input.scanCwd ?? input.cwd).pipe(Effect.map((live) => (live ? [live] : [])))
+        : scoped && input.cwd
+          ? refreshWorkspaceSnapshot({
+              instanceId: input.instanceId,
+              cwd: input.cwd,
+              ...(input.scanCwd ? { scanCwd: input.scanCwd } : {}),
+              fresh: true,
+              forRouting: true,
+            })
+          : refreshInstance(input.instanceId);
+      const account = checked.find((entry) => entry.instanceId === input.instanceId);
+      if (
+        !account ||
+        account.driver !== instance.driverKind ||
+        !(yield* isCurrentInstance(instance))
+      )
+        return [];
+      // Muse's health probe already reads its allowance. Another refresh would repeat the whole probe.
+      if (account.driver !== "muse" && account.auth.status !== "unauthenticated") {
+        if ((yield* refreshOneUsage(instance, true)) === "probeFailed") return [];
+      }
+      if (!(yield* isCurrentInstance(instance))) return [];
+      const latest = (yield* Ref.get(providersRef)).find(
+        (entry) => entry.instanceId === input.instanceId,
+      );
+      if (!latest) return [];
+      // Usage refresh publishes a passive snapshot. Its cached catalog cannot supersede a live session.
+      const verified = session
+        ? { ...account, usageLimits: latest.usageLimits ?? account.usageLimits }
+        : latest;
+      const limits = verified.usageLimits;
+      if (verified.auth.status !== "unauthenticated" && limits) {
+        if (limits.unavailable?.reason === "probeFailed") return [];
+        // A provider reporting usage during turns may have no newer reading until a turn runs.
+        // Keep its known limits in the check, including exhausted windows that haven't reset.
+        if (
+          instance.snapshot.refreshUsage &&
+          limits.windows.length > 0 &&
+          !verified.usageLimitsReportedDuringTurn
+        ) {
+          const interval = Duration.toMillis(yield* healthCheckInterval);
+          const maxAge =
+            interval > 0 && Number.isFinite(interval)
+              ? interval
+              : Duration.toMillis(DEFAULT_PROVIDER_HEALTH_REFRESH_INTERVAL);
+          const cutoff = DateTime.toEpochMillis(yield* DateTime.now) - maxAge;
+          if (!(Date.parse(limits.checkedAt) >= cutoff)) return [];
+        }
+      }
+      return [routingSnapshot(verified, input.models, input.cwd)];
+    });
+
     return {
       getProviders: Ref.get(providersRef),
+      refreshForRouting: (input) =>
+        refreshForRouting(input).pipe(
+          Effect.catchCause((cause) =>
+            Cause.hasInterruptsOnly(cause)
+              ? Effect.interrupt
+              : Effect.logDebug("Provider routing check failed", {
+                  instanceId: input.instanceId,
+                  defect: Cause.hasDies(cause),
+                }).pipe(Effect.as([])),
+          ),
+        ),
       refresh: (provider?: ProviderDriverKind) =>
         refresh(provider).pipe(Effect.catchCause(recoverRefreshFailure)),
       refreshInstance: (instanceId: ProviderInstanceId) =>
@@ -1698,6 +1833,7 @@ export const layerEmpty: Layer.Layer<ProviderRegistry> = Layer.succeed(
     ),
     prepareUpdate: Effect.fn("ProviderRegistry.prepareUpdate")(() => Effect.void),
     refreshAfterUpdate: Effect.fn("ProviderRegistry.refreshAfterUpdate")(() => Effect.succeed([])),
+    refreshForRouting: Effect.fn("ProviderRegistry.refreshForRouting")(() => Effect.succeed([])),
     refreshWorkspaceSnapshot: Effect.fn("ProviderRegistry.refreshWorkspaceSnapshot")(() =>
       Effect.succeed([]),
     ),

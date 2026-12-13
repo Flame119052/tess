@@ -650,12 +650,7 @@ const launchesThread = McpToolAccess.startsThreads(
               const nowMs = DateTime.toEpochMillis(now);
               return provider === undefined
                 ? undefined
-                : helperStartRefusal(
-                    provider,
-                    modelSelection.model,
-                    nowMs,
-                    blocks.find(modelSelection.instanceId, modelSelection.model, nowMs),
-                  );
+                : helperStartRefusal(provider, modelSelection.model, nowMs, blocks);
             }),
           );
         // A fresh probe may show the sign-in or quota came back.

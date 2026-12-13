@@ -204,6 +204,7 @@ export interface ProviderWorkspaceSnapshotRefreshState {
    * repeated, so a client clock ahead of the server's cannot loop rescans.
    */
   readonly requestedAt: number | null;
+  readonly requestInFlight: boolean;
   /** A failed scan is not retried before this time. */
   readonly retryNotBefore: number | null;
   /** Failed scans within the current request TTL. */
@@ -215,6 +216,7 @@ export interface ProviderWorkspaceSnapshotRefreshState {
 
 const initialProviderWorkspaceSnapshotRefreshState: ProviderWorkspaceSnapshotRefreshState = {
   requestedAt: null,
+  requestInFlight: false,
   retryNotBefore: null,
   failedAttempts: 0,
   hadSnapshot: false,
@@ -249,6 +251,7 @@ function planProviderWorkspaceSnapshotRefresh(
       : previous.retryNotBefore;
   const state = {
     requestedAt,
+    requestInFlight: !lost && previous.requestInFlight,
     retryNotBefore,
     failedAttempts:
       lost || (requestedAt !== null && now - requestedAt >= PROVIDER_WORKSPACE_SNAPSHOT_TTL_MS)
@@ -262,7 +265,11 @@ function planProviderWorkspaceSnapshotRefresh(
     !hasCurrentProviderWorkspaceSnapshot(provider, cwd, now) &&
     retryNotBefore === null;
   if (refresh) {
-    return { state: { ...state, requestedAt: now }, refresh: true, recheckAt: null };
+    return {
+      state: { ...state, requestedAt: now, requestInFlight: true },
+      refresh: true,
+      recheckAt: null,
+    };
   }
   return { state, refresh: false, recheckAt: pending ? retryNotBefore : null };
 }
@@ -281,10 +288,12 @@ function failProviderWorkspaceSnapshotRefresh(
   // A newer request, or a snapshot loss, already superseded this one.
   if (state.requestedAt !== requestedAt) return state;
   const failedAttempts = state.failedAttempts + 1;
-  if (failedAttempts >= WORKSPACE_SNAPSHOT_MAX_ATTEMPTS) return { ...state, failedAttempts };
+  if (failedAttempts >= WORKSPACE_SNAPSHOT_MAX_ATTEMPTS)
+    return { ...state, failedAttempts, requestInFlight: false };
   return {
     ...state,
     requestedAt: null,
+    requestInFlight: false,
     retryNotBefore: cooldownMs === 0 ? null : now + cooldownMs,
     failedAttempts,
   };
@@ -377,14 +386,16 @@ export function createProviderWorkspaceSnapshotRefreshAtomFamily(input: {
         // Outlives this build on purpose: a rebuild must not drop the retry.
         // Once nothing subscribes, the retry state dies with the node; writing
         // would recreate and rebuild it, which scans again with no subscriber.
-        const retry = (cooldownMs?: number) => {
+        const updateMounted = (change: Update) => {
           const node = registry.getNodes().get(refreshAtom);
           if (node === undefined || node.canBeRemoved) return;
-          registry.set(refreshAtom, (state) =>
+          registry.set(refreshAtom, change);
+        };
+        const retry = (cooldownMs?: number) =>
+          updateMounted((state) =>
             // oxlint-disable-next-line effecttsgo/global-date -- the retry callback runs outside Effect and stamps when the failure happened
             failProviderWorkspaceSnapshotRefresh(state, now, Date.now(), cooldownMs),
           );
-        };
         const retryLater = () => retry();
         void runAtomCommand(
           registry,
@@ -408,7 +419,10 @@ export function createProviderWorkspaceSnapshotRefreshAtomFamily(input: {
           // A reply is dropped when the provider changed while it was in flight, such as a
           // SessionStart rescan; ask again at once for the snapshot that change produced.
           const held = findProvider(registry.get(input.providers(environmentId)));
-          if (!hasCompleteProviderWorkspaceSnapshot(held, cwd)) retry(0);
+          if (!hasCompleteProviderWorkspaceSnapshot(held, cwd)) return retry(0);
+          updateMounted((state) =>
+            state.requestedAt === now ? { ...state, requestInFlight: false } : state,
+          );
         }, retryLater);
         return plan.state;
       },

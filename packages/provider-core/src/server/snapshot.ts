@@ -26,10 +26,10 @@ export interface ManagedServerProvider {
   /** True while getSnapshot still returns the placeholder from before the first completed check. */
   readonly isAwaitingFirstCheck?: Effect.Effect<boolean>;
   readonly refresh: Effect.Effect<ServerProvider>;
-  /** `fresh` marks a user's refresh, which skips a provider's own limit on how often it reads. */
+  /** `fresh` bypasses provider caches. A failed probe can leave good data on screen for display. */
   readonly refreshUsage?: (options?: {
     readonly fresh?: boolean;
-  }) => Effect.Effect<void, ServerSettingsError>;
+  }) => Effect.Effect<void | "probeFailed", ServerSettingsError>;
   readonly streamChanges: Stream.Stream<ServerProvider>;
   /**
    * Merge windows by ID and set any authLabel; an update with no window leaves the snapshot

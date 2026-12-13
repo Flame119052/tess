@@ -136,7 +136,10 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
   const host = yield* ProviderHost.ProviderHost;
   const refreshSemaphore = yield* Semaphore.make(1);
   const usageRefreshSemaphore = yield* Semaphore.make(1);
-  const usageRefreshQueued = yield* Ref.make<symbol | null>(null);
+  const usageRefreshQueued = yield* Ref.make<{
+    readonly fresh: boolean;
+    readonly done: Deferred.Deferred<void | "probeFailed">;
+  } | null>(null);
   const changesPubSub = yield* Effect.acquireRelease(
     PubSub.unbounded<ServerProvider>(),
     PubSub.shutdown,
@@ -581,37 +584,59 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
     if (next !== null) {
       yield* PubSub.publish(changesPubSub, next);
     }
+    return probed.unavailable?.reason === "probeFailed" ? ("probeFailed" as const) : undefined;
   });
 
-  const refreshUsage = Effect.fn("ManagedServerProvider.refreshUsage")(function* () {
+  const refreshUsage = Effect.fn("ManagedServerProvider.refreshUsage")(function* (fresh: boolean) {
     const { snapshot } = yield* Ref.get(snapshotStateRef);
     if (!canRefreshUsage(snapshot)) return;
-    // An in-flight refresh may have read cached usage, so one refresh waits behind it.
-    const claim = Symbol();
-    const release = Ref.update(usageRefreshQueued, (queued) => (queued === claim ? null : queued));
+    const done = yield* Deferred.make<void | "probeFailed">();
     const checkUsageLimits = input.checkUsageLimits;
-    yield* Effect.uninterruptibleMask((restore) =>
-      Ref.modify(usageRefreshQueued, (queued) => [queued !== null, queued ?? claim]).pipe(
-        Effect.flatMap((held) =>
-          held
-            ? Effect.void
-            : restore(
-                checkUsageLimits
-                  ? usageRefreshSemaphore.withPermits(1)(
-                      release.pipe(Effect.andThen(applyUsageLimitsProbe(checkUsageLimits))),
-                    )
-                  : refreshSemaphore.withPermits(1)(
-                      release.pipe(
-                        Effect.andThen(input.invalidateUsageCache ?? Effect.void),
-                        Effect.andThen(input.getSettings),
-                        Effect.flatMap((settings) =>
-                          applySnapshotBase(settings, { forceRefresh: true }),
-                        ),
-                      ),
-                    ),
-              ).pipe(Effect.onInterrupt(() => release)),
-        ),
-      ),
+    return yield* Effect.uninterruptibleMask((restore) =>
+      Effect.gen(function* () {
+        // A queued background read can still bypass its cache. A read already in progress
+        // can satisfy another Send only if it started fresh.
+        const shared = yield* Ref.modify(usageRefreshQueued, (queued) => [
+          queued?.done,
+          queued ? { ...queued, fresh: queued.fresh || fresh } : { fresh, done },
+        ]);
+        if (shared) return fresh ? yield* restore(Deferred.await(shared)) : undefined;
+        const begin = Ref.modify(usageRefreshQueued, (queued) => [
+          queued?.fresh === true,
+          queued?.fresh ? queued : null,
+        ]);
+        const read = checkUsageLimits
+          ? usageRefreshSemaphore.withPermits(1)(
+              begin.pipe(
+                Effect.flatMap((invalidate) =>
+                  invalidate ? (input.invalidateUsageCache ?? Effect.void) : Effect.void,
+                ),
+                Effect.andThen(applyUsageLimitsProbe(checkUsageLimits)),
+              ),
+            )
+          : refreshSemaphore.withPermits(1)(
+              begin.pipe(
+                Effect.andThen(input.invalidateUsageCache ?? Effect.void),
+                Effect.andThen(input.getSettings),
+                Effect.flatMap((settings) => applySnapshotBase(settings, { forceRefresh: true })),
+                Effect.asVoid,
+              ),
+            );
+        // The provider owns the probe. Cancelling one Send must not cancel another Send's read.
+        const reader = yield* read.pipe(
+          Effect.onExit((exit) =>
+            Ref.update(usageRefreshQueued, (queued) =>
+              queued?.done === done ? null : queued,
+            ).pipe(
+              Effect.andThen(
+                Deferred.succeed(done, Exit.isSuccess(exit) ? exit.value : "probeFailed"),
+              ),
+            ),
+          ),
+          Effect.forkIn(scope, { startImmediately: true }),
+        );
+        return yield* restore(Fiber.join(reader));
+      }),
     );
   });
 
@@ -752,7 +777,7 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
       .resolveMaintenance({ fresh: true })
       .pipe(Effect.andThen(refreshSnapshot), Effect.tapError(Effect.logError), Effect.orDie),
     applyUsageLimits,
-    refreshUsage: () => refreshUsage(),
+    refreshUsage: ({ fresh = false } = {}) => refreshUsage(fresh),
     get streamChanges() {
       return Stream.fromPubSub(changesPubSub);
     },

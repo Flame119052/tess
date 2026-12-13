@@ -129,7 +129,7 @@ const collectConfigAdvertisements = Effect.fnUntraced(function* (
  * burst settles. Devin can send a fallback model select first and the account catalog later.
  */
 export const probeDevinSessionConfigurations = Effect.fn("probeDevinSessionConfigurations")(
-  function* (runtime: DevinProbeSessionRuntime) {
+  function* (runtime: DevinProbeSessionRuntime, discoverOptions = true) {
     const configUpdates =
       yield* Queue.unbounded<ReadonlyArray<EffectAcpSchema.SessionConfigOption>>();
     yield* runtime.handleSessionUpdate((notification) =>
@@ -159,7 +159,7 @@ export const probeDevinSessionConfigurations = Effect.fn("probeDevinSessionConfi
       started.sessionSetupResult.models,
     );
     const modelOption = findModelConfigOption(configOptions);
-    if (modelOption === undefined) return [initial];
+    if (!discoverOptions || modelOption === undefined) return [initial];
     // Devin advertises SWE Thinking and Speed lazily, even for the session's current model.
     const currentModelId = initial.currentModelId;
     const probeModelIds = [
@@ -202,6 +202,7 @@ export const probeDevinLiveConfiguration = Effect.fn("probeDevinLiveConfiguratio
     readonly settings: DevinSettings;
     readonly cwd: string;
     readonly environment: NodeJS.ProcessEnv;
+    readonly discoverOptions?: boolean;
   }) {
     const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
     const random = yield* SecureRandom.SecureRandom;
@@ -232,7 +233,7 @@ export const probeDevinLiveConfiguration = Effect.fn("probeDevinLiveConfiguratio
     const runtime = yield* Effect.service(AcpSessionRuntime.AcpSessionRuntime).pipe(
       Effect.provide(runtimeContext),
     );
-    return yield* probeDevinSessionConfigurations(runtime);
+    return yield* probeDevinSessionConfigurations(runtime, input.discoverOptions);
   },
   Effect.scoped,
   (effect, input) =>

@@ -1328,6 +1328,17 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
         ...snapshot,
         refresh: snapshot.refresh.pipe(Effect.tap(() => controller.refreshMethods ?? Effect.void)),
       },
+      snapshotForRouting: (cwd) =>
+        checkAcpRegistryProviderStatus({ ...readinessInput, cwd: cwd ?? host.paths.cwd }, (input) =>
+          probeAcpRegistryConfiguration({ ...input, modelsOnly: true }),
+        ).pipe(
+          Effect.provideService(AcpRegistrySupport.AcpRegistryCatalog, catalog),
+          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+          Effect.provideService(FileSystem.FileSystem, fileSystem),
+          Effect.provideService(Path.Path, path),
+          Effect.provideService(SecureRandom.SecureRandom, random),
+          Effect.map((current) => (current.nativeSessions ? current : undefined)),
+        ),
       invalidateCaches: liveSnapshotSemaphore
         .withPermit(
           (Option.isSome(runtimeCoordinator)
