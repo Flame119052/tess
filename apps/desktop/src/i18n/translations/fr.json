@@ -1,13 +1,29 @@
 {
   "38f3d166e28c05b9": "Tess failed to start",
   "4f4bb31730729787": "This Tess data directory is unavailable",
+  "a296e790f9a214aa": ["Passer à ", ["requestedApp"], " ?"],
+  "0ce4afa127b42905": [
+    "Le changement fermera ",
+    ["runningApp"],
+    ". Les commandes des terminaux locaux s’arrêteront et les agents en cours d’exécution pourraient être interrompus."
+  ],
+  "ca6445ddae9080f7": ["Passer à ", ["requestedApp"]],
+  "744985ab3a0d1e4e": "Annuler",
+  "a1f25b9eb19f653d": ["Impossible de passer à ", ["requestedApp"]],
+  "e596d72661bcd5cc": "Vérifiez que l’application est toujours installée et que vous avez l’autorisation de l’ouvrir.",
+  "bc6141a0927f0417": [
+    "Après ce message, ",
+    ["runningApp"],
+    " se fermera. Ouvrez ",
+    ["requestedApp"],
+    " vous-même pour continuer."
+  ],
   "68982d4d4e0768d7": "Saisissez l’URL racine d’un serveur de développement Tess actif sur cet appareil, votre réseau local ou votre tailnet.",
   "be9c862bf6362cf6": "Saisissez le chemin complet du dossier de compilation contenant index.html.",
   "2fcf62b16083c240": "Impossible d’enregistrer le choix de l’interface",
   "e65bbe9fcd576a10": "OK",
   "9a7b5339082bb723": "Tess est active sur cet ordinateur",
   "8ff00504ec810751": "Tess est active sur cet ordinateur.",
-  "744985ab3a0d1e4e": "Annuler",
   "9671b308942cbff5": "Tess n’a pas pu se déplacer",
   "cc9f38c3b2de9223": "Déplacer Tess et quitter",
   "15be658ab424712f": "Quitter quand même",
@@ -34,25 +50,21 @@
     ["percent"],
     "%). Tess restarts when the download is done."
   ],
-  "bf2b26aeee1552f1": [
-    "La version ",
-    ["version"],
-    " a démarré correctement sur cet ordinateur. Téléchargez-la et installez-la pour y revenir."
-  ],
-  "518893f91e445430": ["Télécharger ", ["version"]],
-  "60372d4553a730fd": "Obtenez une autre version depuis la page des versions.",
+  "542df728e6d87def": "Consultez la page des versions pour trouver une mise à jour.",
   "c53bda742e62e95f": "Ouvrir les versions",
   "bd7e0a982dd90b10": "Your organization's managed policy stopped Tess from starting. Send the details below to your IT administrator.",
-  "ee94430179a1581f": "Tess could not start",
-  "2a1bb6d6e945a5e9": "Copier les détails",
-  "36376190a4b2e0fa": "Quitter",
-  "8ac85f6f6b935f15": "Le serveur n’a écrit aucune sortie.",
+  "4b99117c06a10209": ["Version ", ["version"], ". Journaux : ", ["logDir"]],
   "79083260011830d8": [
     "Version ",
     ["version"],
     ". Tess tries again in the background. Logs: ",
     ["logDir"]
   ],
+  "ee94430179a1581f": "Tess could not start",
+  "2a1bb6d6e945a5e9": "Copier les détails",
+  "36376190a4b2e0fa": "Quitter",
+  "8ac85f6f6b935f15": "Le serveur n’a écrit aucune sortie.",
+  "f7457e135df9e132": "Cette version de Tess ne prend pas en charge l’historique des migrations de la base de données. Utilisez la version qui a écrit en dernier dans la base ou installez une mise à jour compatible.",
   "4f12f349194f1c68": "Le backend WSL est toujours indisponible",
   "8274b854d133baab": "Tess will use the Windows backend for this launch and retry WSL the next time the app starts.",
   "1d2cdba7f33a334f": "Le backend WSL n’a pas pu démarrer",

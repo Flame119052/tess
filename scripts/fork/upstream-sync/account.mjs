@@ -14,9 +14,59 @@ const local = (name) => NodePath.join(dir, name);
 const paths = (text) => new Set(text.split("\0").filter(Boolean));
 const diff = (a, b, ...rules) =>
   paths(git("diff", "--no-renames", "--name-only", "-z", a, b, "--", ...rules));
-const tree = git("write-tree").trim();
 const common = git("merge-base", base, upstream).trim();
 const incoming = diff(common, upstream);
+const registry = "apps/server/src/persistence/Migrations.ts";
+function migrationHistory(ref) {
+  if (!git("ls-tree", ref, "--", registry)) return [];
+  const source = git("show", ref + ":" + registry);
+  const entries = source.split("const migrationEntries = [")[1]?.split("] as const;")[0];
+  const history = [];
+  for (const line of entries?.split("\n") ?? []) {
+    if (!line.trim() || line.trim().startsWith("//")) continue;
+    const row = /^\s*\[(\d+), "(\w+)", Migration(\d+)\],$/.exec(line);
+    if (!row || Number(row[1]) !== Number(row[3]) || Number(row[1]) <= (history.at(-1)?.id ?? 0))
+      throw new Error("Check migration order and registration before publishing.");
+    history.push({ id: Number(row[1]), name: row[2] });
+  }
+  if (!history.length) throw new Error("Unknown migration registry format.");
+  return history;
+}
+const expected = [];
+const moves = [];
+if (incoming.has(registry)) {
+  const original = migrationHistory(common);
+  const next = migrationHistory(upstream);
+  if (!NodeUtil.isDeepStrictEqual(original, next.slice(0, original.length)))
+    throw new Error("Upstream rewrote migration history.");
+  expected.push(...migrationHistory(base));
+  const file = (id, name) =>
+    `apps/server/src/persistence/Migrations/${String(id).padStart(3, "0")}_${name}.ts`;
+  for (const { id, name } of next.slice(original.length)) {
+    if (expected.some((entry) => entry.name === name))
+      throw new Error("A new migration reuses an existing name.");
+    const target = (expected.at(-1)?.id ?? 0) + 1;
+    expected.push({ id: target, name });
+    if (id === target) continue;
+    const from = file(id, name);
+    const to = file(target, name);
+    if (
+      !git("ls-tree", upstream, "--", from).startsWith("100644 blob ") ||
+      git("ls-tree", base, "--", from, to) ||
+      git("ls-tree", common, "--", from) ||
+      git("ls-tree", upstream, "--", to)
+    )
+      throw new Error("Review the new migration files before renumbering.");
+    moves.push({ from, to, id: target });
+  }
+}
+
+// The resolver sees the final filenames when reconciling registry imports and upgrade tests.
+if (process.argv[5] === "--stage-migrations") {
+  for (const { from, to } of moves) git("mv", "--", from, to);
+  process.exit(0);
+}
+const tree = git("write-tree").trim();
 const changed = diff(base, tree);
 const differs = diff(upstream, tree);
 const deleted = paths(
@@ -45,6 +95,8 @@ if (NodeFS.existsSync(report)) {
 }
 const regenerated = (path) =>
   (path === "pnpm-lock.yaml" && NodeFS.existsSync(local("refresh-lockfile"))) ||
+  (path === "apps/server/src/provider/agentContextBudget.json" &&
+    NodeFS.existsSync(local("refresh-budget"))) ||
   (NodeFS.existsSync(local("refresh-catalogs")) &&
     NodeFS.readFileSync(local("refresh-catalogs"), "utf8")
       .split("\n")
@@ -59,46 +111,41 @@ for (const app of ["server", "desktop", "mobile", "web"]) {
   if (identity.some((key) => !NodeUtil.isDeepStrictEqual(previous[key], merged[key])))
     throw new Error(`Review the Tess package identity in ${path} before publishing.`);
 }
-const registry = "apps/server/src/persistence/Migrations.ts";
-function migrationHistory(ref) {
-  if (!git("ls-tree", ref, "--", registry)) return [];
-  const source = git("show", ref + ":" + registry);
-  const entries = source.split("const migrationEntries = [")[1]?.split("] as const;")[0];
-  const history = [];
-  for (const line of entries?.split("\n") ?? []) {
-    if (!line.trim() || line.trim().startsWith("//")) continue;
-    const row = /^\s*\[(\d+), "(\w+)", Migration(\d+)\],$/.exec(line);
-    if (!row || Number(row[1]) !== Number(row[3]) || Number(row[1]) <= (history.at(-1)?.id ?? 0))
-      throw new Error("Check migration order and registration before publishing.");
-    history.push({ id: Number(row[1]), name: row[2] });
-  }
-  if (!history.length) throw new Error("Unknown migration registry format.");
-  return history;
-}
+const adapted = new Map();
 if (incoming.has(registry)) {
-  const previous = migrationHistory(base);
-  const original = migrationHistory(common);
-  const next = migrationHistory(upstream);
   const merged = migrationHistory(tree);
-  const keeps = (before, after) =>
-    before.every(({ id, name }, i) => after[i]?.id === id && after[i]?.name === name);
-  const added = next
-    .slice(original.length)
-    .filter(({ name }) => !previous.some((item) => item.name === name));
-  if (
-    !keeps(original, next) ||
-    !keeps(previous, merged) ||
-    merged.length !== previous.length + added.length ||
-    added.some(({ name }, i) => merged[previous.length + i]?.name !== name)
-  )
-    blocked.push(registry);
+  if (!NodeUtil.isDeepStrictEqual(merged, expected)) blocked.push(registry);
+  for (const { from, to, id } of moves) {
+    const registration = `import Migration${String(id).padStart(4, "0")} from "./Migrations/${NodePath.basename(to)}";`;
+    if (
+      !git("show", tree + ":" + registry)
+        .split("\n")
+        .includes(registration) ||
+      git("ls-tree", tree, "--", from) ||
+      git("ls-tree", tree, "--", to) !== git("ls-tree", upstream, "--", from).replace(from, to)
+    ) {
+      blocked.push(from);
+      continue;
+    }
+    adapted.set(from, to);
+    incoming.add(to);
+  }
+}
+for (const suffix of ["ts", "test.ts"]) {
+  const from = `apps/desktop/src/app/DesktopClerk.${suffix}`;
+  const to = `apps/desktop/src/app/DesktopAppLinks.${suffix}`;
+  if (reserved.has(from) && changed.has(to) && git("ls-tree", base, "--", to)) {
+    adapted.set(from, to);
+    incoming.add(to);
+  }
 }
 const files = new Map();
 for (const path of new Set([...incoming, ...changed])) {
   if (!incoming.has(path) && !regenerated(path)) blocked.push(path);
   else if (!differs.has(path)) files.set(path, changed.has(path) ? "included" : "already present");
   else if (deleted.has(path)) blocked.push(path);
-  else if (changed.has(path)) files.set(path, "adapted");
+  else if (changed.has(path)) files.set(path, regenerated(path) ? "regenerated" : "adapted");
+  else if (adapted.has(path)) files.set(path, `adapted in ${adapted.get(path)}`);
   else if (reserved.has(path)) files.set(path, "excluded by fork map");
   else if (omitted.has(path)) files.set(path, omitted.get(path));
   else if (regenerated(path)) files.set(path, "regenerated without changes");

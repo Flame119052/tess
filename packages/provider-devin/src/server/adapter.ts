@@ -32,7 +32,7 @@ import type * as McpProviderSessions from "@t3tools/provider-core/server/McpProv
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
 import type * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 
-import { DevinSettings } from "../settings.ts";
+import type { DevinSettings } from "../settings.ts";
 import {
   normalizeDevinLiveConfiguration,
   type DevinLiveConfiguration,
@@ -47,7 +47,6 @@ import {
 import { DEVIN_ACP_ARGS, resolveDevinExecutable } from "./executable.ts";
 
 const DEVIN_PROVIDER = ProviderDriverKind.make("devin");
-const DEFAULT_DEVIN_SETTINGS = Schema.decodeSync(DevinSettings)({});
 const isAcpRequestError = Schema.is(EffectAcpErrors.AcpRequestError);
 
 export interface DevinAdapterV2LiveHooks {
@@ -172,9 +171,6 @@ export type DevinAdapterV2DriverEnv =
 export const makeDevinAdapterV2Driver = (
   liveHooks?: DevinAdapterV2LiveHooks,
 ): ProviderAdapterDriver<DevinSettings, DevinAdapterV2DriverEnv> => ({
-  driverKind: DEVIN_PROVIDER,
-  configSchema: DevinSettings,
-  defaultConfig: (): DevinSettings => DEFAULT_DEVIN_SETTINGS,
   create: Effect.fn("DevinAdapterV2Driver.create")(
     function* (input: ProviderAdapterDriverCreateInput<DevinSettings>) {
       const hostEnvironment = yield* HostProcess.Environment;

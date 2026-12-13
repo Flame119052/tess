@@ -6,6 +6,8 @@ operation=$2
 base=$3
 upstream=$4
 branch=$5
+budget=apps/server/src/provider/agentContextBudget.json
+budget_test=apps/server/src/provider/AgentContextBudget.test.ts
 
 fail() {
   printf '%s\n' "$1" | tee "$sync_dir/reason" >&2
@@ -54,6 +56,28 @@ protected_paths() {
   git diff --cached --no-renames --name-only -z "$base" -- "${rules[@]}"
 }
 
+# Removing Clerk changed enough of these files that Git can miss the rename.
+# Give the resolver the same three stages it gets for a detected rename.
+merge_app_links() {
+  local suffix old new common
+  common="$(git merge-base "$base" "$upstream")"
+  for suffix in ts test.ts; do
+    old="apps/desktop/src/app/DesktopClerk.$suffix"
+    new="apps/desktop/src/app/DesktopAppLinks.$suffix"
+    git diff --quiet "$common" "$upstream" -- "$old" && continue
+    git diff --cached --quiet "$base" -- "$new" || continue
+    [[ "$(git ls-tree "$common" -- "$old")" == "100644 blob "* &&
+       "$(git ls-tree "$upstream" -- "$old")" == "100644 blob "* &&
+       "$(git ls-tree "$base" -- "$new")" == "100644 blob "* &&
+       -f "$new" && ! -L "$new" ]] || fail "Review the desktop link file layout."
+    git update-index --force-remove -- "$new"
+    printf '100644 %s 1\t%s\n100644 %s 2\t%s\n100644 %s 3\t%s\n' \
+      "$(git rev-parse "$common:$old")" "$new" "$(git rev-parse "$base:$new")" "$new" \
+      "$(git rev-parse "$upstream:$old")" "$new" | git update-index --index-info
+    git checkout --conflict=diff3 -- "$new"
+  done
+}
+
 # A clean lockfile can still refer to an upstream-only workspace. Preserve clean
 # upgrades, but seed a conflicted or removed-feature lockfile from the fork.
 prepare_lockfile() {
@@ -85,8 +109,25 @@ if [[ "$operation" == start ]]; then
     fi
   done < "$sync_dir/kept"
 
+  merge_app_links
+  if ! git diff --quiet "$base...$upstream" -- apps/server/src/persistence/Migrations.ts; then
+    node "$(dirname "${BASH_SOURCE[0]}")/account.mjs" "$sync_dir" "$base" "$upstream" --stage-migrations ||
+      fail "Review the upstream database changes against the shipped Tess migrations."
+  fi
   node "$(dirname "${BASH_SOURCE[0]}")/merge-catalogs.mjs"
   prepare_lockfile
+  # The two sets of byte counts describe different prompts. Only the merged sources can supply them.
+  if ! git diff --quiet "$base...$upstream" -- "$budget"; then
+    for parent in "$base" "$upstream"; do
+      [[ "$(git ls-tree "$parent" -- "$budget")" == "100644 blob "* ]] &&
+        git show "$parent:$budget" | jq -e '
+          keys == ["claudeSystemAppendBytes", "codexAdditionalContextBytes", "mcpToolListJsonBytes"] and
+          all(.[]; type == "number" and . >= 0 and floor == .)' >/dev/null ||
+        fail "Review the changed agent context budget format."
+    done
+    git restore --source="$base" --staged --worktree -- "$budget"
+    touch "$sync_dir/refresh-budget"
+  fi
   for app in apps/web apps/mobile apps/desktop; do
     if ! git diff --cached --quiet "$base" -- "$app/src/i18n/translations"; then
       echo "$app" >> "$sync_dir/refresh-catalogs"
@@ -109,13 +150,24 @@ if [[ -f "$sync_dir/refresh-lockfile" ]]; then
     fail "Could not regenerate pnpm-lock.yaml from the merged workspace."
   git add -- pnpm-lock.yaml
 fi
-if [[ -s "$sync_dir/refresh-catalogs" ]]; then
+if [[ -s "$sync_dir/refresh-catalogs" || -f "$sync_dir/refresh-budget" ]]; then
   vp install --frozen-lockfile --ignore-scripts ||
-    fail "Could not install the translation tools from the merged lockfile."
+    fail "Could not install the tools for measuring agent context or regenerating translations."
+fi
+if [[ -s "$sync_dir/refresh-catalogs" ]]; then
   while IFS= read -r app; do
     node "$(dirname "${BASH_SOURCE[0]}")/refresh-catalogs.mjs" "$app" "$upstream" ||
       fail "Regenerating $app translations failed. Check for missing or changed text."
   done < "$sync_dir/refresh-catalogs"
+fi
+if [[ -f "$sync_dir/refresh-budget" ]]; then
+  [[ -f "$budget" && ! -L "$budget" && -f "$budget_test" && ! -L "$budget_test" ]] ||
+    fail "The agent context measurement files are missing or unsafe."
+  vp test run "$budget_test" --update=all -t 'agent context matches the committed budget' ||
+    fail "Could not measure the merged agent instructions."
+  vp test run "$budget_test" --update=none ||
+    fail "The measured agent context failed verification."
+  git add -- "$budget"
 fi
 protected_paths > "$sync_dir/blocked"
 [[ ! -s "$sync_dir/blocked" ]] || fail "The candidate changed a path reserved for Tess."

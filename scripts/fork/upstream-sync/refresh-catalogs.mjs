@@ -30,6 +30,11 @@ const generate = (...args) =>
     },
   );
 
+function tessBrand(value) {
+  if (Array.isArray(value)) return value.map(tessBrand);
+  return typeof value === "string" ? value.replaceAll("T3 Code", "Tess") : value;
+}
+
 generate();
 const english = `${directory}/en.json`;
 const source = JSON.parse(NodeFS.readFileSync(english, "utf8"));
@@ -49,13 +54,32 @@ for (const path of paths) {
     // The generator inserts English there. Recover the exact upstream translation.
     original ??= JSON.parse(git("show", `${upstream}:${english}`));
     translations ??= JSON.parse(git("show", `${upstream}:${path}`));
+    if (!Object.hasOwn(source, key)) throw new Error(`Missing source message in ${path}.`);
     if (
-      !Object.hasOwn(translations, key) ||
-      !Object.hasOwn(source, key) ||
-      !NodeUtil.isDeepStrictEqual(source[key], original[key])
+      Object.hasOwn(translations, key) &&
+      NodeUtil.isDeepStrictEqual(source[key], original[key])
+    ) {
+      after[key] = translations[key];
+      continue;
+    }
+    // Changing the app name changes the message hash. Only move one unambiguous,
+    // otherwise identical message and never overwrite a fork translation.
+    const matches = Object.keys(original).filter(
+      (old) =>
+        !Object.hasOwn(source, old) &&
+        !NodeUtil.isDeepStrictEqual(original[old], source[key]) &&
+        NodeUtil.isDeepStrictEqual(tessBrand(original[old]), source[key]),
+    );
+    const [old] = matches;
+    if (
+      matches.length !== 1 ||
+      Object.hasOwn(original, key) ||
+      !Object.hasOwn(translations, old) ||
+      !NodeUtil.isDeepStrictEqual(before[old], translations[old]) ||
+      NodeUtil.isDeepStrictEqual(tessBrand(translations[old]), translations[old])
     )
       throw new Error(`Review translations in ${path}.`);
-    after[key] = translations[key];
+    after[key] = tessBrand(translations[old]);
   }
   if (translations) NodeFS.writeFileSync(path, JSON.stringify(after, null, 2) + "\n");
 }

@@ -1,3 +1,4 @@
+import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
 import * as NodePathLayer from "@effect/platform-node/NodePath";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { assert, describe, it } from "@effect/vitest";
@@ -5,9 +6,11 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
 import { beforeEach, vi } from "vite-plus/test";
 
 import * as ElectronApp from "../electron/ElectronApp.ts";
+import * as ElectronDialog from "../electron/ElectronDialog.ts";
 import * as ElectronShell from "../electron/ElectronShell.ts";
 import * as ElectronWindow from "../electron/ElectronWindow.ts";
 import * as DesktopAppLinks from "./DesktopAppLinks.ts";
@@ -16,7 +19,7 @@ import * as DesktopEnvironment from "./DesktopEnvironment.ts";
 import * as DesktopPreReadyFileSystem from "./DesktopPreReadyFileSystem.ts";
 
 const { requestSingleInstanceLockMock } = vi.hoisted(() => ({
-  requestSingleInstanceLockMock: vi.fn(() => true),
+  requestSingleInstanceLockMock: vi.fn((_additionalData?: Record<string, unknown>) => true),
 }));
 
 const pairLink = "t3code://pair?pairingUrl=https%3A%2F%2Fvps.example.com%2F%23token%3Dabc";
@@ -25,6 +28,10 @@ const ignoreWebLinks = DesktopWebLinks.DesktopWebLinks.of({
   receive: () => Effect.void,
   setRendererReady: () => Effect.void,
 });
+
+const ignoreDialog = {
+  showMessageBox: () => Effect.succeed({ response: 1, checkboxChecked: false }),
+} as unknown as ElectronDialog.ElectronDialog["Service"];
 
 const layerDesktopAppLinks = (
   isDevelopment = true,
@@ -41,7 +48,14 @@ const layerDesktopAppLinks = (
   },
   listeners = new Map<string, (...args: unknown[]) => void>(),
 ) => {
+  const branding = DesktopEnvironment.resolveDesktopAppBranding({
+    isDevelopment,
+    appVersion: "0.1.15",
+  });
   const environment = DesktopEnvironment.DesktopEnvironment.of({
+    appVersion: "0.1.15",
+    branding,
+    displayName: branding.displayName,
     stateDir: "/tmp/state",
     isDevelopment,
     appDataDirectory: "/tmp/app-data",
@@ -53,10 +67,11 @@ const layerDesktopAppLinks = (
       Effect.sync(() => {
         events.push(`setPath:${name}:${value}`);
       }),
-    requestSingleInstanceLock: Effect.sync(() => {
-      events.push("requestSingleInstanceLock");
-      return requestSingleInstanceLockMock();
-    }),
+    requestSingleInstanceLock: (additionalData?: Record<string, unknown>) =>
+      Effect.sync(() => {
+        events.push("requestSingleInstanceLock");
+        return requestSingleInstanceLockMock(additionalData);
+      }),
     quit: Effect.sync(() => {
       events.push("quit");
     }),
@@ -165,7 +180,7 @@ describe("DesktopAppLinks", () => {
 
     return Effect.gen(function* () {
       const appLinks = yield* DesktopAppLinks.DesktopAppLinks;
-      yield* appLinks.configure;
+      yield* appLinks.configure();
 
       if (channel === "open-url") {
         const event = { preventDefault: vi.fn() };
@@ -185,6 +200,7 @@ describe("DesktopAppLinks", () => {
         channel === "startup" ? ["t3", pairLink] : ["t3"],
       ),
       Effect.provideService(ElectronApp.ElectronApp, electronApp),
+      Effect.provideService(ElectronDialog.ElectronDialog, ignoreDialog),
       Effect.provideService(
         ElectronWindow.ElectronWindow,
         {} as ElectronWindow.ElectronWindow["Service"],
@@ -205,7 +221,7 @@ describe("DesktopAppLinks", () => {
 
     return Effect.gen(function* () {
       const appLinks = yield* DesktopAppLinks.DesktopAppLinks;
-      yield* appLinks.configure;
+      yield* appLinks.configure();
       const event = { preventDefault: vi.fn() };
       listeners.get("open-url")!(event, "mailto:hello@example.com");
       listeners.get("open-url")!(event, "t3code://pair");
@@ -218,6 +234,7 @@ describe("DesktopAppLinks", () => {
       Effect.provide(layerDesktopAppLinks(true, [], "darwin", undefined, undefined, listeners)),
       Effect.provideService(HostProcess.Arguments, ["t3"]),
       Effect.provideService(ElectronApp.ElectronApp, electronApp),
+      Effect.provideService(ElectronDialog.ElectronDialog, ignoreDialog),
       Effect.provideService(
         ElectronWindow.ElectronWindow,
         {} as ElectronWindow.ElectronWindow["Service"],
@@ -248,7 +265,7 @@ describe("DesktopAppLinks", () => {
       return Effect.gen(function* () {
         const appLinks = yield* DesktopAppLinks.DesktopAppLinks;
         if (entry === "before configure") listeners.get("second-instance")?.({}, ["t3"]);
-        yield* appLinks.configure;
+        yield* appLinks.configure();
 
         assert.equal(quit.mock.calls.length, 0);
         if (entry === "after configure") listeners.get("second-instance")!({}, ["t3"]);
@@ -257,6 +274,7 @@ describe("DesktopAppLinks", () => {
         Effect.scoped,
         Effect.provide(layerDesktopAppLinks(true, [], "darwin", undefined, undefined, listeners)),
         Effect.provideService(ElectronApp.ElectronApp, electronApp),
+        Effect.provideService(ElectronDialog.ElectronDialog, ignoreDialog),
         Effect.provideService(ElectronWindow.ElectronWindow, electronWindow),
         Effect.provideService(DesktopWebLinks.DesktopWebLinks, ignoreWebLinks),
       );
@@ -284,7 +302,7 @@ describe("DesktopAppLinks", () => {
       listeners.get("open-url")?.({ preventDefault: () => undefined }, pairLink);
       assert.deepEqual(received, []);
 
-      yield* appLinks.configure;
+      yield* appLinks.configure();
       listeners.get("second-instance")!({}, ["t3", later]);
       yield* Effect.promise(() => delivered.promise);
 
@@ -293,6 +311,7 @@ describe("DesktopAppLinks", () => {
       Effect.scoped,
       Effect.provide(layerDesktopAppLinks(true, [], "darwin", undefined, undefined, listeners)),
       Effect.provideService(ElectronApp.ElectronApp, electronApp),
+      Effect.provideService(ElectronDialog.ElectronDialog, ignoreDialog),
       Effect.provideService(
         ElectronWindow.ElectronWindow,
         {} as ElectronWindow.ElectronWindow["Service"],
@@ -308,6 +327,92 @@ describe("DesktopAppLinks", () => {
           setRendererReady: () => Effect.void,
         }),
       ),
+    );
+  });
+
+  it.effect("prompts to switch channels when another channel hits second-instance", () => {
+    const listeners = new Map<string, (...args: unknown[]) => void>();
+    const mainWindow = { id: 1 };
+    const relaunched = Promise.withResolvers<string>();
+    const relaunch = vi.fn((_reason: string, execPath: string) =>
+      Effect.sync(() => relaunched.resolve(execPath)),
+    );
+    const messages: Array<[Electron.MessageBoxOptions, unknown]> = [];
+    const responses = [1, 0, 0];
+    const errorShown = Promise.withResolvers<void>();
+    const electronApp = {
+      whenReady: Effect.void,
+      on: (name: string, listener: (...args: unknown[]) => void) =>
+        Effect.sync(() => void listeners.set(name, listener)),
+    } as unknown as ElectronApp.ElectronApp["Service"];
+    const electronDialog = {
+      showMessageBox: (options: Electron.MessageBoxOptions, owner?: unknown) =>
+        Effect.sync(() => {
+          messages.push([options, owner]);
+          return { response: responses.shift() ?? 1, checkboxChecked: false };
+        }),
+      showErrorBox: () => Effect.sync(() => errorShown.resolve()),
+    } as unknown as ElectronDialog.ElectronDialog["Service"];
+    const electronWindow = {
+      currentMainOrFirst: Effect.succeedSome(mainWindow),
+      reveal: () => Effect.void,
+    } as unknown as ElectronWindow.ElectronWindow["Service"];
+    return Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const directory = yield* fs.makeTempDirectoryScoped();
+      const nightly = { stageLabel: "Nightly", execPath: path.join(directory, "Tess (Nightly)") };
+      const appLinks = yield* DesktopAppLinks.DesktopAppLinks;
+      assert.deepEqual(requestSingleInstanceLockMock.mock.calls, [
+        [{ stageLabel: "Beta", execPath: "/opt/Tess-Beta.AppImage" }],
+      ]);
+      yield* appLinks.configure({ relaunch });
+
+      // App links never trigger a channel-switch prompt.
+      listeners.get("second-instance")!(
+        {},
+        ["nightly", "t3code://app/?open=thread"],
+        "/tmp",
+        nightly,
+      );
+      yield* Effect.yieldNow;
+      assert.equal(messages.length, 0);
+
+      // Cancel keeps the running channel open.
+      listeners.get("second-instance")!({}, ["nightly"], "/tmp", nightly);
+      yield* Effect.yieldNow;
+      assert.equal(relaunch.mock.calls.length, 0);
+
+      // A missing launcher keeps this channel running and lets the user retry.
+      listeners.get("second-instance")!({}, ["nightly"], "/tmp", nightly);
+      yield* Effect.promise(() => errorShown.promise);
+      yield* Effect.yieldNow;
+      assert.equal(relaunch.mock.calls.length, 0);
+      yield* fs.writeFileString(nightly.execPath, "", { mode: 0o755 });
+
+      // Confirm relaunches into the requested channel and keeps the guard set while shutting down.
+      listeners.get("second-instance")!({}, ["nightly"], "/tmp", nightly);
+      assert.equal(yield* Effect.promise(() => relaunched.promise), nightly.execPath);
+      listeners.get("second-instance")!({}, ["nightly"], "/tmp", nightly);
+      yield* Effect.yieldNow;
+      assert.equal(messages.length, 3);
+      const [prompt, owner] = messages[0]!;
+      assert.deepInclude(prompt, { defaultId: 1, cancelId: 1 });
+      assert.equal(owner, mainWindow);
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        Layer.mergeAll(
+          NodeFileSystem.layer,
+          NodePathLayer.layer,
+          layerDesktopAppLinks(false, [], "linux", undefined, undefined, listeners),
+        ),
+      ),
+      Effect.provideService(HostProcess.Environment, { APPIMAGE: "/opt/Tess-Beta.AppImage" }),
+      Effect.provideService(ElectronApp.ElectronApp, electronApp),
+      Effect.provideService(ElectronDialog.ElectronDialog, electronDialog),
+      Effect.provideService(ElectronWindow.ElectronWindow, electronWindow),
+      Effect.provideService(DesktopWebLinks.DesktopWebLinks, ignoreWebLinks),
     );
   });
 });

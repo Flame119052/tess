@@ -40,7 +40,7 @@ import type * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import type * as SecureRandom from "effect/crypto/SecureRandom";
 import type * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
-import { decodeMistralSettings, MistralSettings } from "../settings.ts";
+import type { MistralSettings } from "../settings.ts";
 import { resolveVibeBinary } from "./local.ts";
 import { MISTRAL_DRIVER, type LiveCatalog } from "./status.ts";
 
@@ -262,9 +262,6 @@ export function makeMistralAdapterV2Driver(
   hooks: Hooks,
 ): ProviderAdapterDriver<MistralSettings, MistralAdapterV2DriverEnv> {
   return {
-    driverKind: MISTRAL_DRIVER,
-    configSchema: MistralSettings,
-    defaultConfig: () => decodeMistralSettings({}),
     create: Effect.fn("MistralAdapter.create")(
       function* (input: ProviderAdapterDriverCreateInput<MistralSettings>) {
         const env = yield* mergeProviderInstanceEnvironment(

@@ -29,8 +29,9 @@ Stop if the right resolution is unclear.
 2. Keep existing data readable. Never reuse a migration number, undo a security opt-in, replace
    the Tess update route or change workflow privileges. In the migration registry keep every
    shipped Tess number and name. Append new upstream entries in order using the next free
-   numbers and matching imports. Stop if migration order, provider capabilities or security
-   decisions cannot be verified from the code.
+   numbers. The sync moves new migration files to those numbers before resolution. Match
+   their imports, aliases, registry entries and upgrade tests to the new filenames. Stop if
+   migration order, provider capabilities or security decisions cannot be verified from the code.
 3. Adapt the portable part of mixed changes. Keep direct local, SSH and Tailscale connections,
    machine linking, voice, the effort selector and custom providers working. Never disable a
    test or discard a regression fix to get the merge through.
@@ -54,7 +55,10 @@ Keep the fork's security and installation guidance. Shared code and other guides
 upstream fixes. Preserve Tess names and distribution URLs when resolving those files. The
 Connect purge also removed the mobile environment-section and client relay registry tests,
 plus the hosted MCP connection dialog. Mobile push registration needs the hosted relay.
-Keep the unavailable notice in Notifications. Bring over portable notification handling,
+Keep the unavailable notice in Notifications and leave out the deleted hosted legal page.
+Tess moved the single-instance lock, link handling and their tests from DesktopClerk to
+DesktopAppLinks. Port desktop startup and channel fixes there while leaving Clerk out.
+Bring over portable notification handling,
 saved preferences and accessibility fixes. The old wire-transfer report and its runner were
 removed after the benchmark workflow was retired. Keep the existing mobile welcome flow.
 If a package export points only at the removed welcome animation, remove that export too.
@@ -109,6 +113,7 @@ packages/client-runtime/src/welcomeMotion.ts
 apps/mobile/src/features/agent-awareness/registrationPayload.ts
 :(glob)apps/mobile/src/features/agent-awareness/remoteRegistration*
 apps/mobile/src/features/settings/SettingsNotificationsRouteScreen.tsx
+apps/mobile/src/features/settings/components/SettingsLegalDocumentRouteScreen.tsx
 apps/mobile/src/features/cloud
 apps/mobile/src/lib/HostRequestsSection.tsx
 apps/mobile/src/features/connection/CloudEnvironmentRows.tsx

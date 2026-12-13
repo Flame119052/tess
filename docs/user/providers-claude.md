@@ -46,11 +46,18 @@ Add another instance under **Settings → Providers** or **Add Claude account** 
 ## Skills and MCP sign-in
 
 - Type `$` for skills from `<CLAUDE_CONFIG_DIR>/skills`, project `.claude/skills`, or enabled plugins such as `plugin:review`. A config-directory skill wins a name collision. Send `disable-model-invocation` skills one per message.
-- Use **Sign in** in the notice, approve in the browser, and paste the last redirect URL into **Finish sign-in**. Connectors added through `claude.ai` sign in there.
+- Open **Settings → Tools**, choose **Sign in** next to the server, approve in the browser, and paste the last redirect URL into **Finish sign-in**. Connectors added through `claude.ai` sign in there.
 
 ## Claude in Chrome
 
-Add `--chrome` to **Launch arguments** for new sessions using [Claude in Chrome](https://code.claude.com/docs/en/chrome). It needs a direct Anthropic `/login` plan. API keys, `setup-token`, Bedrock, Vertex, and WSL are unsupported for this connection.
+When the [Claude in Chrome extension](https://code.claude.com/docs/en/chrome) is installed in a common Chrome, Edge, Brave, or other Chromium browser profile on the machine that runs Claude, new Claude sessions start with Claude in Chrome on. Ask Claude to use your browser when a task needs your signed-in sites. Claude still uses Tess's own browser for normal preview work.
+
+- You need a direct Anthropic `/login` plan. The extension must be on and signed in to the same Claude account. Claude Code keeps Chrome off for API keys, `setup-token`, Bedrock/Vertex, WSL, and organizations that block it. The first connection can ask you to restart your browser.
+- Tess looks for the extension only on the machine that runs Claude. Claude Code picks the browser it connects to.
+- If Tess does not find your browser profile, add `--chrome` to **Launch arguments**.
+- To turn it off, add `--no-chrome` to **Launch arguments**. You can also set `CLAUDE_CODE_ENABLE_CFC=0` in the instance's **Environment → Variables** or in your user or managed Claude settings. Or turn off **Enabled by default** in Claude Code's `/chrome` menu.
+- Turning off **Settings → Browser → Agent browser access** only stops Tess from turning it on automatically. Your explicit Claude in Chrome settings still apply. Project settings cannot turn it on.
+- Claude acts on sites under your normal Claude permissions. Your permission mode and rules decide when it asks first.
 
 ## OpenRouter and local routers
 
