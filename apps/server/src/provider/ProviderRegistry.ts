@@ -29,6 +29,7 @@ import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as Semaphore from "effect/Semaphore";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
+import { resolveSelectableModel } from "@t3tools/shared/model";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 
 import * as ProviderLatestVersions from "@t3tools/provider-core/server/ProviderLatestVersions";
@@ -99,6 +100,13 @@ export class ProviderRegistry extends Context.Service<
       provider: ProviderDriverKind,
       selectedInstanceId: ProviderInstanceId,
     ) => Effect.Effect<ReadonlyArray<ServerProvider>>;
+
+    readonly refreshForRouting: (input: {
+      readonly instanceId: ProviderInstanceId;
+      readonly models: readonly string[];
+      readonly cwd?: string;
+      readonly scanCwd?: string;
+    }) => Effect.Effect<ReadonlyArray<ServerProvider>>;
 
     readonly refreshWorkspaceSnapshot: (input: {
       readonly instanceId: ProviderInstanceId;
@@ -219,6 +227,47 @@ function dropProviderWorkspaceSnapshot(provider: ServerProvider, cwd: string): S
     : provider;
 }
 
+function routingSnapshot(
+  provider: ServerProvider,
+  requested: readonly string[],
+  cwd: string | undefined,
+): ServerProvider {
+  const scoped = provider.workspaceSnapshots?.find((snapshot) => snapshot.cwd === cwd);
+  const models = scoped?.models ?? provider.models;
+  const slugs = new Set(
+    requested.map((value) => resolveSelectableModel(provider.driver, value, models)),
+  );
+  const runtimeDefault = scoped?.runtimeDefaultModel ?? provider.runtimeDefaultModel;
+  const matches = models
+    .filter(
+      (model) =>
+        slugs.has(model.slug) ||
+        (requested.includes("default") && (model.slug === runtimeDefault || model.isDefault)),
+    )
+    .map((model) => ({ ...model, capabilities: null }));
+  return {
+    ...provider,
+    slashCommands: [],
+    skills: [],
+    models: scoped ? [] : matches,
+    workspaceSnapshots: scoped
+      ? [
+          {
+            cwd: scoped.cwd,
+            checkedAt: scoped.checkedAt,
+            skills: [],
+            slashCommands: [],
+            models: matches,
+            ...(scoped.modelsPending ? { modelsPending: true } : {}),
+            ...(scoped.runtimeDefaultModel
+              ? { runtimeDefaultModel: scoped.runtimeDefaultModel }
+              : {}),
+          },
+        ]
+      : [],
+  };
+}
+
 export function upsertProviderWorkspaceSnapshot(
   provider: ServerProvider,
   cwd: string,
@@ -240,6 +289,9 @@ export function upsertProviderWorkspaceSnapshot(
     ...(optionDescriptors === undefined ? {} : { optionDescriptors }),
     ...(models === undefined ? {} : { models }),
     ...(scopedSnapshot.workspaceModelsPending ? { modelsPending: true } : {}),
+    ...(scopedSnapshot.runtimeDefaultModel === undefined
+      ? {}
+      : { runtimeDefaultModel: scopedSnapshot.runtimeDefaultModel }),
   } satisfies NonNullable<ServerProvider["workspaceSnapshots"]>[number];
   return {
     ...provider,
@@ -1321,6 +1373,7 @@ export const layer = Layer.effect(
       readonly cwd: string;
       readonly scanCwd?: string;
       readonly fresh?: boolean;
+      readonly forRouting?: boolean;
       // Set by an instance's own report that its workspace skills changed.
       readonly rescan?: ProviderInstance;
     }) {
@@ -1340,7 +1393,7 @@ export const layer = Layer.effect(
         ? (yield* Ref.get(workspaceRefreshesRef)).get(input.rescan)?.get(input.cwd)
         : undefined;
       if (runningScan) yield* Deferred.await(runningScan);
-      if (input.fresh) {
+      if (input.fresh && !input.forRouting) {
         yield* updateProviders((providers) =>
           providers.map((candidate) =>
             candidate.instanceId === input.instanceId
@@ -1422,6 +1475,7 @@ export const layer = Layer.effect(
                     !(
                       Equal.equals(rescanned?.skills, held?.skills) &&
                       Equal.equals(rescanned?.models, held?.models) &&
+                      rescanned?.runtimeDefaultModel === held?.runtimeDefaultModel &&
                       Equal.equals(rescanned?.slashCommands, held?.slashCommands)
                     )
                     ? { ...scanned, workspaceRescannedAt: scannedAt }
@@ -1646,8 +1700,47 @@ export const layer = Layer.effect(
       if (instance) yield* refreshOneUsage(instance, fresh);
     });
 
+    const refreshForRouting = Effect.fn("ProviderRegistry.refreshForRouting")(function* (
+      input: Parameters<ProviderRegistry["Service"]["refreshForRouting"]>[0],
+    ) {
+      const instance = yield* instanceRegistry.getInstance(input.instanceId);
+      if (!instance?.enabled) return [];
+      const scoped = input.cwd && instance.snapshotForCwd;
+      const checked = yield* scoped && input.cwd
+        ? refreshWorkspaceSnapshot({
+            instanceId: input.instanceId,
+            cwd: input.cwd,
+            ...(input.scanCwd ? { scanCwd: input.scanCwd } : {}),
+            fresh: true,
+            forRouting: true,
+          })
+        : refreshInstance(input.instanceId);
+      const account = checked.find((entry) => entry.instanceId === input.instanceId);
+      if (!account || !(yield* isCurrentInstance(instance))) return [];
+      // Muse's health probe already reads its allowance. Another refresh would repeat the whole probe.
+      if (account.driver !== "muse" && account.auth.status !== "unauthenticated") {
+        yield* refreshOneUsage(instance, true);
+      }
+      if (!(yield* isCurrentInstance(instance))) return [];
+      const latest = (yield* Ref.get(providersRef)).find(
+        (entry) => entry.instanceId === input.instanceId,
+      );
+      return latest ? [routingSnapshot(latest, input.models, input.cwd)] : [];
+    });
+
     return {
       getProviders: Ref.get(providersRef),
+      refreshForRouting: (input) =>
+        refreshForRouting(input).pipe(
+          Effect.catchCause((cause) =>
+            Cause.hasInterruptsOnly(cause)
+              ? Effect.interrupt
+              : Effect.logDebug("Provider routing check failed", {
+                  instanceId: input.instanceId,
+                  defect: Cause.hasDies(cause),
+                }).pipe(Effect.as([])),
+          ),
+        ),
       refresh: (provider?: ProviderDriverKind) =>
         refresh(provider).pipe(Effect.catchCause(recoverRefreshFailure)),
       refreshInstance: (instanceId: ProviderInstanceId) =>
@@ -1698,6 +1791,7 @@ export const layerEmpty: Layer.Layer<ProviderRegistry> = Layer.succeed(
     ),
     prepareUpdate: Effect.fn("ProviderRegistry.prepareUpdate")(() => Effect.void),
     refreshAfterUpdate: Effect.fn("ProviderRegistry.refreshAfterUpdate")(() => Effect.succeed([])),
+    refreshForRouting: Effect.fn("ProviderRegistry.refreshForRouting")(() => Effect.succeed([])),
     refreshWorkspaceSnapshot: Effect.fn("ProviderRegistry.refreshWorkspaceSnapshot")(() =>
       Effect.succeed([]),
     ),

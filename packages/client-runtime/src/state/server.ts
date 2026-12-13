@@ -2376,6 +2376,40 @@ export function createServerEnvironmentAtoms<R, E>(
         key: ({ environmentId, input }) => JSON.stringify([environmentId, input.runId]),
       },
     }),
+    verifyRoutingProvider: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:verify-routing-provider",
+      tag: WS_METHODS.serverRefreshProviders,
+      concurrency: {
+        mode: "singleFlight",
+        key: ({ environmentId, input }) =>
+          JSON.stringify([environmentId, input.instanceId, input.cwd, input.routingModels]),
+      },
+      execute: Effect.fn("Server.verifyRoutingProvider")(
+        function* (input, registry, environmentId) {
+          const { instanceId, cwd, routingModels } = input;
+          if (!instanceId || !routingModels?.length) return { providers: [] };
+          const supportsRouting =
+            registry.get(configValueAtom(environmentId))?.environment.capabilities
+              .providerRoutingCheck === true;
+          if (!supportsRouting) {
+            yield* requestGuarded(WS_METHODS.serverRefreshProviders, {
+              instanceId,
+              limitsOnly: true,
+              fresh: true,
+              omitProviders: true,
+            });
+          }
+          const result = yield* requestGuarded(WS_METHODS.serverRefreshProviders, {
+            instanceId,
+            ...(cwd ? { cwd } : {}),
+            ...(supportsRouting
+              ? { routingModels }
+              : { fresh: true, ...(!cwd ? { workspaceSnapshotsOnDemand: true } : {}) }),
+          });
+          return { providers: result.providers.filter((entry) => entry.instanceId === instanceId) };
+        },
+      ),
+    }),
     refreshProviders: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:refresh-providers",
       tag: WS_METHODS.serverRefreshProviders,

@@ -60,6 +60,26 @@ describe("placeHelper", () => {
     ).toMatchObject({ machine: { label: "Mac" } });
   });
 
+  it("keeps the requested model available by alias subject to its canonical quota", () => {
+    const choose = (outOfQuotaUntil?: null) =>
+      placeHelper({
+        named: undefined,
+        choices: [{ ...opus[0]!, model: "opus-old" }],
+        machines: [
+          machine({
+            providers: [
+              {
+                ...claude(),
+                models: [{ id: "claude-opus", matchedAlias: "opus-old", outOfQuotaUntil }],
+              },
+            ],
+          }),
+        ],
+      });
+    expect(choose()).toMatchObject({ type: "start", choice: { model: "opus-old" } });
+    expect(choose(null)).toMatchObject({ type: "refuse" });
+  });
+
   it("preserves an explicitly named account when balancing several instances of one driver", () => {
     const custom = { ...claude(), providerInstanceId: ProviderInstanceId.make("work") };
     const choices = [{ ...opus[0]!, providerInstanceId: custom.providerInstanceId }];

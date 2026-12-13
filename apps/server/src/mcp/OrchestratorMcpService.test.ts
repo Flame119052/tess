@@ -2248,6 +2248,32 @@ describe("OrchestratorMcpService provider resolution", () => {
       }),
     );
 
+    it.effect("confirms an exact alias without changing ids or exposing hidden models", () =>
+      Effect.gen(function* () {
+        const result = yield* capabilitiesWith("OC/M10-Previous");
+        assert.deepEqual(result.providers[1]?.models, [
+          { id: "oc/m10", favorite: true, matchedAlias: "OC/M10-Previous" },
+        ]);
+        assert.equal(result.providers[1]?.omittedModels, undefined);
+        const preview = yield* capabilitiesWith();
+        assert.equal(
+          preview.providers[1]?.models.some((item) => item.matchedAlias),
+          false,
+        );
+
+        const withHidden = catalog.map((provider) => ({
+          ...provider,
+          models: provider.models.map((item) =>
+            item.slug === "oc/m02" ? { ...item, aliases: ["hidden-previous"] } : item,
+          ),
+        }));
+        assert.deepEqual(
+          (yield* capabilitiesWith("hidden-previous", withHidden)).providers[1]?.models,
+          [],
+        );
+      }),
+    );
+
     it.effect("reports an empty provider as unavailable but keeps search misses distinct", () =>
       Effect.gen(function* () {
         const empty = yield* capabilitiesWith(undefined, [{ ...catalog[0]!, models: [] }]);
@@ -2342,16 +2368,28 @@ describe("OrchestratorMcpService provider resolution", () => {
     "newly advertised",
     "still unavailable",
     "newly advertised on a driver-only target",
+    "signed in since the last check on a driver-only target",
+    "signed in since the last check on a named model",
+    "restored on the second account after the first went offline",
   ] as const)("rechecks a delegated model that is %s", (availability) =>
     Effect.gen(function* () {
       const museInstanceId = ProviderInstanceId.make("muse");
+      const otherInstanceId = ProviderInstanceId.make("muse-other");
       const model = "muse-wonder-1.0";
+      const wasSignedOut = availability.startsWith("signed in since");
+      const twoAccounts = availability.startsWith("restored on the second");
       const provider = (advertisedModel: string) =>
         providerSnapshot({
           instanceId: museInstanceId,
           driver: ProviderDriverKind.make("muse"),
           model: advertisedModel,
         });
+      const signedOut: ServerProvider = {
+        ...provider(model),
+        status: "warning",
+        auth: { status: "unauthenticated" },
+      };
+      const other = { ...provider("muse-spark-1.3"), instanceId: otherInstanceId };
       const commands: Array<unknown> = [];
       const refreshedInstances: Array<ProviderInstanceId> = [];
       const task = {
@@ -2388,19 +2426,25 @@ describe("OrchestratorMcpService provider resolution", () => {
         ServerSettings.layerTest(),
         Layer.mock(ProviderRegistry.ProviderRegistry)({
           getProviders: Effect.succeed([
-            provider(availability === "already advertised" ? model : "muse-spark-1.3"),
+            ...(twoAccounts ? [other] : []),
+            wasSignedOut || twoAccounts
+              ? signedOut
+              : provider(availability === "already advertised" ? model : "muse-spark-1.3"),
           ]),
           refreshInstance: (instanceId) =>
             Effect.sync(() => {
               refreshedInstances.push(instanceId);
+              if (instanceId === otherInstanceId) return [{ ...signedOut, instanceId }, signedOut];
               return [provider(availability === "still unavailable" ? "muse-spark-1.3" : model)];
             }),
-          refreshWorkspaceSnapshot: () =>
-            Effect.succeed([
-              provider(availability === "still unavailable" ? "muse-spark-1.3" : model),
-            ]),
+          refreshWorkspaceSnapshot: ({ instanceId }) =>
+            Effect.succeed(
+              instanceId === otherInstanceId
+                ? [{ ...signedOut, instanceId }, signedOut]
+                : [provider(availability === "still unavailable" ? "muse-spark-1.3" : model)],
+            ),
         }),
-        adapterRegistryLayer([museInstanceId]),
+        adapterRegistryLayer([museInstanceId, otherInstanceId]),
         Layer.mock(ProjectService.ProjectService)({
           getById: () => Effect.succeedNone,
           workspaceScanDirectory: (cwd: string) => Effect.succeed(cwd),
@@ -2416,9 +2460,13 @@ describe("OrchestratorMcpService provider resolution", () => {
         const delegation = service.delegateTask(scope, {
           task: "Review the change.",
           target:
-            availability === "newly advertised on a driver-only target"
-              ? { driverKind: ProviderDriverKind.make("muse"), model }
-              : { providerInstanceId: museInstanceId, model },
+            availability === "signed in since the last check on a driver-only target"
+              ? { driverKind: ProviderDriverKind.make("muse") }
+              : wasSignedOut ||
+                  twoAccounts ||
+                  availability === "newly advertised on a driver-only target"
+                ? { driverKind: ProviderDriverKind.make("muse"), model }
+                : { providerInstanceId: museInstanceId, model },
           mode: "async",
           clientRequestId: availability,
         });
@@ -2437,7 +2485,11 @@ describe("OrchestratorMcpService provider resolution", () => {
         }
         assert.deepEqual(
           refreshedInstances,
-          availability === "already advertised" ? [] : [museInstanceId],
+          availability === "already advertised"
+            ? []
+            : twoAccounts
+              ? [otherInstanceId, museInstanceId]
+              : [museInstanceId],
         );
       }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(dependencies))));
     }),
@@ -3795,6 +3847,8 @@ describe("OrchestratorMcpService provider resolution", () => {
       resetsAt: "2026-12-13T08:00:00.000Z",
       refused: true,
     },
+    { name: "used-up model via alias", window: "gpt-5.4", resetsAt: undefined, refused: true },
+    { name: "learned block via alias", window: "learned", resetsAt: undefined, refused: true },
     { name: "used-up quota, reset unknown", window: "gpt-5.4", resetsAt: undefined, refused: true },
     { name: "another model's quota", window: "gpt-5.5", resetsAt: undefined, refused: false },
     {
@@ -3820,11 +3874,15 @@ describe("OrchestratorMcpService provider resolution", () => {
     Effect.gen(function* () {
       const dispatched = yield* Ref.make(0);
       const refreshed = yield* Ref.make(0);
-      const healthy = providerSnapshot({
+      const baseline = providerSnapshot({
         instanceId: codexInstanceId,
         driver: ProviderDriverKind.make("codex"),
         model: "gpt-5.4",
       });
+      const byAlias = scenario.name.endsWith("via alias");
+      const healthy = byAlias
+        ? { ...baseline, models: baseline.models.map((m) => ({ ...m, aliases: ["gpt-current"] })) }
+        : baseline;
       const unready: ServerProvider =
         scenario.window === null
           ? { ...healthy, status: "error", auth: { status: "unauthenticated" } }
@@ -3921,7 +3979,13 @@ describe("OrchestratorMcpService provider resolution", () => {
       yield* Effect.gen(function* () {
         const service = yield* OrchestratorMcpService.OrchestratorMcpService;
         const result = yield* service
-          .delegateTask(scope, { task: "Review the change.", mode: "async" })
+          .delegateTask(scope, {
+            task: "Review the change.",
+            mode: "async",
+            ...(byAlias
+              ? { target: { providerInstanceId: codexInstanceId, model: "gpt-current" } }
+              : {}),
+          })
           .pipe(Effect.result);
         if (scenario.refused) {
           assert.isTrue(Result.isFailure(result), "a helper started on an unusable provider");
@@ -4021,6 +4085,13 @@ describe("OrchestratorMcpService provider resolution", () => {
       dirty: true,
     },
     {
+      name: "uses its own default but a preferred peer has another default for the driver",
+      here: "always",
+      quota: false,
+      prefer: true,
+      driverDefault: true,
+    },
+    {
       name: "can only find the requested driver on a peer",
       here: "always",
       quota: false,
@@ -4062,7 +4133,11 @@ describe("OrchestratorMcpService provider resolution", () => {
       const remoteDefault = "otherDriver" in scenario || "pinned" in scenario;
       const offered = remoteDefault
         ? { driverKind: "claudeAgent", providerInstanceId: "claude-work", model: "claude-opus" }
-        : { driverKind: "codex", providerInstanceId: "codex-dell", model: "gpt-5.4" };
+        : {
+            driverKind: "codex",
+            providerInstanceId: "codex-dell",
+            model: "driverDefault" in scenario ? "peer-default" : "gpt-5.4",
+          };
       const dell = EnvironmentId.make("env-dell");
       const remoteTask = {
         id: taskId,
@@ -4197,7 +4272,7 @@ describe("OrchestratorMcpService provider resolution", () => {
         const result = yield* service.delegateTask(scope, {
           task: "Review the change.",
           mode: "async",
-          ...("otherDriver" in scenario
+          ...("otherDriver" in scenario || "driverDefault" in scenario
             ? { target: { driverKind: ProviderDriverKind.make(offered.driverKind) } }
             : "pinned" in scenario
               ? {

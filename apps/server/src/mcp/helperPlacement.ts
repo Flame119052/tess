@@ -116,6 +116,7 @@ export const placementModelForProvider = (
     readonly providerInstanceId: ProviderInstanceId;
     readonly models: ReadonlyArray<{
       readonly id: string;
+      readonly matchedAlias?: string | undefined;
       readonly outOfQuotaUntil?: string | null | undefined;
       readonly favorite?: boolean | undefined;
     }>;
@@ -129,7 +130,9 @@ export const placementModelForProvider = (
 ): string | undefined => {
   const usableNamed = (name: string) =>
     provider.models.some(
-      (candidate) => candidate.id === name && candidate.outOfQuotaUntil === undefined,
+      (candidate) =>
+        (candidate.id === name || candidate.matchedAlias === name) &&
+        candidate.outOfQuotaUntil === undefined,
     );
   if (wanted.model !== undefined) return usableNamed(wanted.model) ? wanted.model : undefined;
   if (provider.providerInstanceId === wanted.inheritedInstanceId) {
@@ -193,8 +196,12 @@ export function selectPlacementProvider(
             ? choice.inheritedModel
             : placementModelForProvider(provider, choice)))
         : choice.model;
-    const advertised = provider.models.find((candidate) => candidate.id === model);
-    if (advertised === undefined) {
+    const advertised =
+      model === undefined
+        ? undefined
+        : (provider.models.find((candidate) => candidate.id === model) ??
+          provider.models.find((candidate) => candidate.matchedAlias === model));
+    if (advertised === undefined || model === undefined) {
       problems.push(
         model !== undefined
           ? `${name} has no model ${model}`
@@ -214,7 +221,7 @@ export function selectPlacementProvider(
     }
     return {
       instanceId: provider.providerInstanceId,
-      choice: { driverKind: provider.driverKind, model: advertised.id },
+      choice: { driverKind: provider.driverKind, model },
     };
   }
   return { problem: [...new Set(problems)].join("; "), hasRunnableAccount };

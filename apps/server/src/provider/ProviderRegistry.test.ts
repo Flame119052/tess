@@ -174,6 +174,8 @@ const makeWorkspaceRescanHarness = Effect.gen(function* () {
     slashCommands: [],
     skills: [],
   } as const satisfies ServerProvider;
+  const health = yield* Ref.make<ServerProvider>(provider);
+  const checked = yield* Ref.make<ReadonlyArray<string>>([]);
   const scans = yield* Queue.unbounded<{
     readonly cwd: string;
     readonly result: Deferred.Deferred<ProviderWorkspaceSnapshot>;
@@ -195,8 +197,12 @@ const makeWorkspaceRescanHarness = Effect.gen(function* () {
               packageName: null,
             }),
           ),
-        getSnapshot: Effect.succeed(provider),
-        refresh: Effect.succeed(provider),
+        getSnapshot: Ref.get(health),
+        refresh: Ref.update(checked, (calls) => [...calls, "health"]).pipe(
+          Effect.andThen(Ref.get(health)),
+        ),
+        refreshUsage: (options) =>
+          Ref.update(checked, (calls) => [...calls, options?.fresh ? "fresh limits" : "limits"]),
         streamChanges: Stream.empty,
         applyUsageLimits: () => Effect.void,
       },
@@ -277,6 +283,9 @@ const makeWorkspaceRescanHarness = Effect.gen(function* () {
   );
   return {
     first,
+    health,
+    checked,
+    instanceId,
     makeInstance,
     instances,
     changes,
@@ -2441,6 +2450,72 @@ it.layer(
           Effect.provideService(WindowsShellEnvironment, () =>
             Effect.succeed({ PATH: "C:\\Windows;C:\\Tools" }),
           ),
+        );
+      }),
+    );
+
+    it.effect("rechecks the one account and its selected workspace before Auto sends", () =>
+      Effect.gen(function* () {
+        const h = yield* makeWorkspaceRescanHarness;
+        yield* h.seed("/workspace");
+        yield* Ref.set(h.checked, []);
+        const input = {
+          instanceId: h.instanceId,
+          cwd: "/workspace",
+          scanCwd: "/scan",
+          models: ["favourite"],
+        };
+        const pending = yield* h.registry.refreshForRouting(input).pipe(Effect.forkChild);
+        const complete = yield* h.nextScan("/scan");
+        const projectModel = {
+          slug: "project",
+          aliases: ["favourite"],
+          name: "Project",
+          isCustom: false,
+          capabilities: null,
+        };
+        yield* complete("unrelated-skill", [
+          projectModel,
+          { ...projectModel, slug: "other", aliases: [] },
+        ]);
+        const [checked] = yield* Fiber.join(pending);
+        assert.deepEqual(yield* Ref.get(h.checked), ["health", "fresh limits"]);
+        assert.deepEqual(checked?.skills, []);
+        assert.deepEqual(
+          checked?.workspaceSnapshots?.map((entry) => entry.cwd),
+          ["/workspace"],
+        );
+        assert.deepEqual(
+          checked?.workspaceSnapshots?.[0]?.models?.map((model) => model.slug),
+          ["project"],
+        );
+        assert.deepEqual(checked?.workspaceSnapshots?.[0]?.skills, []);
+        assert.equal(
+          (yield* h.registry.getProviders)[0]?.workspaceSnapshots?.[0]?.models?.length,
+          2,
+        );
+      }),
+    );
+
+    it.effect("uses an updated signed-out snapshot and refuses a missing routing account", () =>
+      Effect.gen(function* () {
+        const h = yield* makeWorkspaceRescanHarness;
+        yield* Ref.update(h.health, (provider): ServerProvider => ({
+          ...provider,
+          status: "warning",
+          auth: { status: "unauthenticated" },
+        }));
+        const [checked] = yield* h.registry.refreshForRouting({
+          instanceId: h.instanceId,
+          models: ["model"],
+        });
+        assert.equal(checked?.auth.status, "unauthenticated");
+        assert.deepEqual(
+          yield* h.registry.refreshForRouting({
+            instanceId: ProviderInstanceId.make("missing"),
+            models: ["model"],
+          }),
+          [],
         );
       }),
     );

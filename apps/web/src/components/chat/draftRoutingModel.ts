@@ -1,5 +1,5 @@
 import {
-  DEFAULT_MODEL_BY_PROVIDER,
+  isProviderWorkspaceSnapshotCurrent,
   type ModelSelection,
   type ProjectId,
   resolveProjectProviderInstanceEnabled,
@@ -8,7 +8,6 @@ import {
 } from "@t3tools/contracts";
 import { resolveSelectableModel } from "@t3tools/shared/model";
 import { exhaustedUsageWindow } from "@t3tools/shared/usageLimits";
-import { isRuntimeModelDefaultAlias } from "../../providerModels";
 
 type RoutingSettings = Pick<
   ServerSettings,
@@ -32,15 +31,72 @@ export function providerCanRoute(
   );
 }
 
-// Only a provider that hands the choice to the runtime can use a default with no catalog.
+export function needsRoutingWorkspace(provider: ServerProvider, model: string) {
+  return (
+    provider.driver === "opencode" ||
+    provider.driver === "opendesign" ||
+    (provider.driver === "fx" && model === "default")
+  );
+}
+
+export function routingChecksForSelections(
+  providers: readonly ServerProvider[],
+  selections: readonly ModelSelection[],
+  cwd: string | undefined,
+) {
+  const groups = new Map<ModelSelection["instanceId"], Set<string>>();
+  for (const { instanceId, model } of selections) {
+    const group = groups.get(instanceId) ?? new Set<string>();
+    group.add(model);
+    groups.set(instanceId, group);
+  }
+  return Array.from(groups, ([instanceId, models]) => {
+    const account = providers.find((candidate) => candidate.instanceId === instanceId);
+    const routingModels = Array.from(models);
+    const scoped = account && routingModels.some((model) => needsRoutingWorkspace(account, model));
+    return { instanceId, routingModels, ...(scoped && cwd ? { cwd } : {}) };
+  });
+}
+
+function routingProvider(
+  provider: ServerProvider,
+  selection: ModelSelection,
+  cwd: string | undefined,
+  now: number,
+) {
+  if (!cwd) return provider;
+  const scoped = provider.workspaceSnapshots?.find((snapshot) => snapshot.cwd === cwd);
+  if (!needsRoutingWorkspace(provider, selection.model)) {
+    return scoped?.models ? { ...provider, models: scoped.models } : provider;
+  }
+  if (!scoped || scoped.modelsPending || !isProviderWorkspaceSnapshotCurrent(scoped, now))
+    return undefined;
+  if (provider.driver === "fx" && !scoped.runtimeDefaultModel) return undefined;
+  return {
+    ...provider,
+    models: scoped.models ?? provider.models,
+    ...(scoped.runtimeDefaultModel ? { runtimeDefaultModel: scoped.runtimeDefaultModel } : {}),
+  };
+}
+
 function providerListsModel(provider: ServerProvider, model: string) {
-  if (isRuntimeModelDefaultAlias(provider.driver, model)) return model;
-  if (
-    model === "default" &&
-    DEFAULT_MODEL_BY_PROVIDER[provider.driver] === model &&
-    (provider.driver === "pi" || provider.models.length > 0)
-  )
-    return model;
+  if (model === "default") {
+    if (provider.driver === "pi" || provider.driver === "fx") {
+      return (
+        provider.models.find(
+          (candidate) =>
+            candidate.slug !== "default" && candidate.slug === provider.runtimeDefaultModel,
+        )?.slug ?? null
+      );
+    }
+    if (provider.driver === "muse" || provider.driver === "acpRegistry") {
+      return (
+        provider.models.find(
+          (candidate) => candidate.isDefault && !candidate.isCustom && candidate.slug !== "default",
+        )?.slug ?? null
+      );
+    }
+  }
   return resolveSelectableModel(provider.driver, model, provider.models);
 }
 
@@ -55,7 +111,11 @@ export function providerCanRunSelection(
   const slug = providerListsModel(provider, selection.model);
   if (slug === null) return false;
   const listed = provider.models.find((model) => model.slug === slug);
-  if (!listed?.isCustom && hiddenModels?.includes(slug)) return false;
+  if (
+    !listed?.isCustom &&
+    (hiddenModels?.includes(slug) || hiddenModels?.includes(selection.model))
+  )
+    return false;
   const subProvider = listed?.subProvider
     ? provider.subProviders?.find((entry) => entry.name === listed.subProvider)
     : undefined;
@@ -70,6 +130,7 @@ export function machineCanRunSelections(
   settings: RoutingSettings | undefined,
   projectId: ProjectId | null,
   sourceProviders?: readonly ServerProvider[],
+  cwd?: string,
 ) {
   const now = Date.now();
   return selections.every((selection) => {
@@ -80,7 +141,7 @@ export function machineCanRunSelections(
       (!source || provider.driver === source.driver) &&
       providerCanRoute(provider, settings, projectId) &&
       providerCanRunSelection(
-        provider,
+        routingProvider(provider, selection, cwd, now),
         selection,
         now,
         settings?.providerModelPreferences?.[selection.instanceId]?.hiddenModels,

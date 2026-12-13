@@ -1,6 +1,7 @@
 import {
   EnvironmentId,
   ServerSelfUpdateError,
+  AuthOrchestrationReadScope,
   ProviderInstanceId,
   UsageDay,
   type ServerConfig,
@@ -46,6 +47,7 @@ import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import { RpcPermissionGuard } from "../rpc/client.ts";
 import * as Persistence from "../platform/persistence.ts";
 import type { WsRpcProtocolClient } from "../rpc/protocol.ts";
+import { createEnvironmentSessionAtoms } from "./session.ts";
 import type { RpcSession } from "../rpc/session.ts";
 import {
   createServerEnvironmentAtoms,
@@ -163,6 +165,107 @@ describe("update restart reconnect nudges", () => {
 
       expect(yield* Ref.get(retries)).toBe(1);
     }),
+  );
+});
+
+describe("automatic send provider check", () => {
+  it.effect.each([true, false])(
+    "negotiates with routing support %s and only returns the selected provider",
+    (supported) =>
+      Effect.gen(function* () {
+        const instanceId = ProviderInstanceId.make("chosen");
+        const calls: Array<unknown> = [];
+        const config = {
+          ...CONFIG,
+          environment: {
+            ...CONFIG.environment,
+            capabilities: supported ? { providerRoutingCheck: true } : {},
+          },
+        } as ServerConfig;
+        const client = {
+          [WS_METHODS.subscribeServerConfig]: () => Stream.never,
+          [WS_METHODS.serverRefreshProviders]: (input: unknown) =>
+            Effect.sync(() => {
+              calls.push(input);
+              return { providers: [{ instanceId }, { instanceId: "unrelated" }] };
+            }),
+        } as unknown as WsRpcProtocolClient;
+        const supervisor = EnvironmentSupervisor.EnvironmentSupervisor.of({
+          target: TARGET,
+          state: yield* SubscriptionRef.make(AVAILABLE_CONNECTION_STATE),
+          session: yield* SubscriptionRef.make(Option.some(session(client))),
+          prepared: yield* SubscriptionRef.make(Option.none<PreparedConnection>()),
+          connect: Effect.void,
+          disconnect: Effect.void,
+          retryNow: Effect.void,
+        });
+        const run: EnvironmentRegistry.EnvironmentRegistry["Service"]["run"] = (_id, effect) =>
+          Effect.provideService(effect, EnvironmentSupervisor.EnvironmentSupervisor, supervisor);
+        const runStream: EnvironmentRegistry.EnvironmentRegistry["Service"]["runStream"] = (
+          _id,
+          stream,
+        ) => Stream.provideService(stream, EnvironmentSupervisor.EnvironmentSupervisor, supervisor);
+        const environmentRegistry = EnvironmentRegistry.EnvironmentRegistry.of({
+          run,
+          runStream,
+          followStream: runStream,
+          stateChanges: () => Stream.never,
+          retryNow: () => Effect.void,
+        } as unknown as EnvironmentRegistry.EnvironmentRegistry["Service"]);
+        const runtime = Atom.runtime(
+          Layer.mergeAll(
+            Layer.succeed(EnvironmentRegistry.EnvironmentRegistry, environmentRegistry),
+
+            Layer.succeed(Persistence.EnvironmentCacheStore, {
+              loadServerConfig: () => Effect.succeedNone,
+            } as unknown as Persistence.EnvironmentCacheStore["Service"]),
+          ),
+        );
+        const atoms = createServerEnvironmentAtoms(runtime, {
+          initialConfigValueAtom: () => Atom.make(config),
+        });
+        const registry = yield* Effect.acquireRelease(
+          Effect.sync(() =>
+            AtomRegistry.make({
+              initialValues: [
+                Atom.initialValue(
+                  createEnvironmentSessionAtoms(runtime).sessionStateAtom(TARGET.environmentId),
+                  AsyncResult.success({
+                    authenticated: true,
+                    auth: {
+                      policy: "remote-reachable",
+                      bootstrapMethods: [],
+                      sessionMethods: [],
+                      sessionCookieName: "test",
+                    },
+                    scopes: [AuthOrchestrationReadScope],
+                    permissions: [AuthOrchestrationReadScope],
+                  }),
+                ),
+              ],
+            }),
+          ),
+          (value) => Effect.sync(() => value.dispose()),
+        );
+        const input = { instanceId, cwd: "/project", routingModels: ["model-a", "model-b"] };
+        const checked = yield* Effect.promise(() =>
+          runAtomCommand(
+            registry,
+            atoms.verifyRoutingProvider,
+            { environmentId: TARGET.environmentId, input },
+            { reportFailure: false, reportDefect: false },
+          ),
+        );
+        expect(checked._tag === "Success" && checked.value.providers).toEqual([{ instanceId }]);
+        expect(calls).toEqual(
+          supported
+            ? [input]
+            : [
+                { instanceId, limitsOnly: true, fresh: true, omitProviders: true },
+                { instanceId, cwd: "/project", fresh: true },
+              ],
+        );
+      }),
   );
 });
 

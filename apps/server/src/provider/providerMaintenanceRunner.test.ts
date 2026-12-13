@@ -242,6 +242,7 @@ function makeRegistry(
           })),
         );
       },
+      refreshForRouting: () => Ref.get(providersRef),
       refreshWorkspaceSnapshot: () => Ref.get(providersRef),
       runtimeModeLimits: () => Effect.succeed([]),
       invalidateModelCaches: () => Effect.void,

@@ -80,6 +80,7 @@ const PI_DEFAULT_MODEL: ServerProviderModel = {
 
 interface PiDiscovery extends PiDiscoveredCommands {
   readonly models: ReadonlyArray<ServerProviderModel>;
+  readonly runtimeDefaultModel: string | undefined;
   readonly authenticated: boolean;
   /** Pi's active model when Pi lists no model of its provider, so it cannot start a turn. */
   readonly unavailableActiveModel: { readonly provider: string; readonly id: string } | undefined;
@@ -290,6 +291,9 @@ const discoverPiViaRpc = Effect.fn("PiProviderStatus.discoverPiViaRpc")(function
     slashCommands: withPiBuiltinSlashCommands(slashCommands),
     skills,
     authenticated: discoveredModels.length > 0,
+    runtimeDefaultModel: discoveredModels.find(
+      (model) => model.slug === `${activeProvider}/${activeModelId}`,
+    )?.slug,
     unavailableActiveModel:
       activeProvider !== undefined &&
       activeModelId !== undefined &&
@@ -655,6 +659,9 @@ export const checkPiProviderStatus = Effect.fn("checkPiProviderStatus")(function
         ...(message === undefined ? {} : { message }),
       },
     }),
+    ...(discovery.runtimeDefaultModel === undefined
+      ? {}
+      : { runtimeDefaultModel: discovery.runtimeDefaultModel }),
     ...(discovery.textGenerationUnavailable ? { supportsTextGeneration: false } : {}),
   };
 });

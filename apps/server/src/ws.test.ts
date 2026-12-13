@@ -2742,6 +2742,7 @@ it.effect("on-demand clients get provider config without workspace snapshots", (
         snapshotFor("/b", "2026-10-25T00:00:00.000Z"),
       ],
     };
+    const routingChecks: Array<unknown> = [];
     let scansCwd = true;
     let registryProviders: ReadonlyArray<ServerProvider> = [provider];
     const providerChanges = yield* Queue.unbounded<ReadonlyArray<ServerProvider>>();
@@ -2762,6 +2763,11 @@ it.effect("on-demand clients get provider config without workspace snapshots", (
         ),
         refresh: () => Effect.sync(() => registryProviders),
         refreshWorkspaceSnapshot: () => Effect.sync(() => registryProviders),
+        refreshForRouting: (input) =>
+          Effect.sync(() => {
+            routingChecks.push(input);
+            return [provider];
+          }),
       }),
       Layer.mock(ProjectService.ProjectService)({
         workspaceScanDirectory: (cwd) => Effect.succeed(cwd),
@@ -3035,6 +3041,23 @@ it.effect("on-demand clients get provider config without workspace snapshots", (
     }
     assert.notEqual(redescribed.payload.providers[0]?.catalogDigest, digest);
     yield* server.write(0, { _tag: "Ack", requestId: lightRequest });
+
+    yield* server.write(0, {
+      _tag: "Request",
+      id: RpcMessage.RequestId("refresh-routing"),
+      tag: WS_METHODS.serverRefreshProviders,
+      payload: {
+        instanceId,
+        cwd: "/b",
+        routingModels: ["asked"],
+        workspaceSnapshotsOnDemand: true,
+        omitProviders: true,
+      },
+      headers: Headers.empty,
+    });
+    const checked = yield* Queue.take(responses);
+    assert.deepEqual(routingChecks, [{ instanceId, cwd: "/b", scanCwd: "/b", models: ["asked"] }]);
+    assert.deepEqual(checked, { providers: [provider] });
 
     // A caller that only waits for a machine refresh gets no provider list back.
     yield* server.write(0, {

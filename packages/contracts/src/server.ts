@@ -160,6 +160,7 @@ export const ServerProviderWorkspaceSnapshot = Schema.Struct({
   // Absent means the provider's machine `models`, which keeps most snapshots small.
   models: Schema.optional(Schema.Array(ServerProviderModel)),
   modelsPending: Schema.optional(Schema.Boolean),
+  runtimeDefaultModel: Schema.optional(TrimmedNonEmptyString),
 });
 export type ServerProviderWorkspaceSnapshot = typeof ServerProviderWorkspaceSnapshot.Type;
 
@@ -333,6 +334,8 @@ export const ServerProvider = Schema.Struct({
   availability: Schema.optional(ServerProviderAvailability),
   unavailableReason: Schema.optional(TrimmedNonEmptyString),
   models: Schema.Array(ServerProviderModel),
+  // A concrete model behind a runtime-selected "default" such as Pi's active model.
+  runtimeDefaultModel: Schema.optional(TrimmedNonEmptyString),
   // Pickers group `models` under these, in order, by `subProvider`.
   subProviders: Schema.optional(Schema.Array(ServerProviderSubProvider)),
   // Set for the one failed check that follows a ready one: pickers keep offering `models`.

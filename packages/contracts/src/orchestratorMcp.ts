@@ -786,6 +786,8 @@ export const OrchestratorMcpProviderCapability = Schema.Struct({
   models: Schema.Array(
     Schema.Struct({
       id: Schema.String,
+      /** Only the exact alias requested by search, so short model previews stay small. */
+      matchedAlias: Schema.optional(Schema.String),
       /** Omitted when it only restates the id. */
       label: Schema.optional(Schema.String),
       options: Schema.optional(Schema.Array(OrchestratorMcpModelOption)),

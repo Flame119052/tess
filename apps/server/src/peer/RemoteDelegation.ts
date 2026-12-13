@@ -438,47 +438,57 @@ const make = Effect.gen(function* () {
     });
   });
 
+  const lookupCapabilities = Effect.fn("RemoteDelegation.lookupCapabilities")(function* (
+    scope: ThreadScope,
+    environmentId: EnvironmentId,
+    query: ReturnType<typeof placementModelQuery>,
+  ) {
+    const read = (params: typeof query) =>
+      forwarding.call(scope, RemoteCapabilitiesTool, environmentId, params);
+    if (!query.search) return yield* read(query);
+    // Older peers validate arguments before calling the tool and return the entire catalog.
+    return yield* read(query).pipe(
+      Effect.catchIf(
+        (error) =>
+          error.code === "invalid_request" &&
+          error.message.startsWith(
+            `Invalid parameters for tool 'orchestrator_capabilities': Unknown argument "search". Accepted arguments: `,
+          ),
+        () => read({}),
+      ),
+    );
+  });
+
   const capabilitiesForSelection = Effect.fn("RemoteDelegation.capabilitiesForSelection")(
     function* (scope: ThreadScope, environmentId: EnvironmentId, requested: RequestedProvider) {
       const { driverKind, providerInstanceId, inheritedInstanceId, inheritedModel } = requested;
       const model =
         requested.model ??
         (providerInstanceId === inheritedInstanceId ? inheritedModel : undefined);
-      const list = yield* forwarding.call(
-        scope,
-        RemoteCapabilitiesTool,
-        environmentId,
-        placementModelQuery(model),
-      );
+      const list = yield* lookupCapabilities(scope, environmentId, placementModelQuery(model));
       if (model !== undefined || providerInstanceId !== undefined || driverKind === undefined)
         return list;
 
       // A driver-only choice needs the other accounts' defaults as well as a
-      // confirmed match on the parent's account if its preview was incomplete.
+      // confirmed match on the parent's account. Even a full list omits aliases.
       const own = list.providers.find(
         (provider) =>
           provider.providerInstanceId === inheritedInstanceId && provider.driverKind === driverKind,
       );
-      if (
-        !own?.canRunChildTask ||
-        !own.omittedModels ||
-        own.models.some((item) => item.id === inheritedModel)
-      )
+      if (!own?.canRunChildTask || own.models.some((item) => item.id === inheritedModel))
         return list;
       const query = placementModelQuery(inheritedModel);
       if (!query.search) return list;
-      const exact = yield* forwarding
-        .call(scope, RemoteCapabilitiesTool, environmentId, query)
-        .pipe(
-          Effect.map((response) =>
-            response.providers.find(
-              (provider) =>
-                provider.providerInstanceId === inheritedInstanceId &&
-                provider.driverKind === driverKind,
-            ),
+      const exact = yield* lookupCapabilities(scope, environmentId, query).pipe(
+        Effect.map((response) =>
+          response.providers.find(
+            (provider) =>
+              provider.providerInstanceId === inheritedInstanceId &&
+              provider.driverKind === driverKind,
           ),
-          Effect.orElseSucceed(() => undefined),
-        );
+        ),
+        Effect.orElseSucceed(() => undefined),
+      );
       return !exact
         ? list
         : {

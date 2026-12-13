@@ -72,6 +72,7 @@ import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as PeerForwarding from "./PeerForwarding.ts";
 import * as PeerLinks from "./PeerLinks.ts";
 import { descriptorOf, layerLinkingEnvironment, linkTo, servePeer } from "./PeerLinks.testkit.ts";
+import * as PeerMcpClient from "./PeerMcpClient.ts";
 import * as RemoteDelegation from "./RemoteDelegation.ts";
 import { placementModelForProvider } from "../mcp/helperPlacement.ts";
 import * as PeerLinkRequests from "./PeerLinkRequests.ts";
@@ -1779,9 +1780,67 @@ it.effect("a driver-only task naming a model there tries instances until one can
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
-it.effect.each(["auto", "named"] as const)(
-  "%s placement skips a truncated instance and finds the exact model on its sibling",
-  (selection) =>
+it.effect.each([
+  { name: "unrecognized search", code: "invalid_request", fallback: true },
+  { name: "other invalid input", code: "invalid_request", fallback: false },
+  { name: "unavailable", code: "provider_unavailable", fallback: false },
+] as const)("legacy model lookup only retries an unrecognized search ($name)", (scenario) =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const thread = yield* makeBoxThread;
+      const b = yield* serveBox(thread, "always", [boxClaude]);
+      const offers = yield* SubscriptionRef.make<
+        ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+      >([]);
+      const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+      const linking = yield* layerLinkingEnvironment(laptop).pipe(Layer.build);
+      const client = Context.get(linking, PeerMcpClient.PeerMcpClient);
+      const queries: Array<Record<string, unknown>> = [];
+      const legacy = Context.add(linking, PeerMcpClient.PeerMcpClient, {
+        call: (input) => {
+          if (input.tool === "orchestrator_capabilities") {
+            queries.push(input.arguments);
+            if (input.arguments.search !== undefined)
+              return Effect.fail(
+                new OrchestratorMcpFailure({
+                  code: scenario.code,
+                  message:
+                    scenario.name === "other invalid input"
+                      ? "Invalid parameters for tool 'orchestrator_capabilities': Bad search."
+                      : "Invalid parameters for tool 'orchestrator_capabilities': Unknown argument \"search\". Accepted arguments: none.",
+                }),
+              );
+          }
+          return client.call(input);
+        },
+      });
+      const a = yield* makeLaptop(database, offers, legacy);
+      yield* linkTo(a.links, b, "full-access");
+      yield* seedParent(a);
+      const model = boxClaude.models[0]!.slug;
+      const result = yield* a.call("delegate_task", {
+        task: "Run the suite on the box.",
+        target: { environmentId: box.environmentId, driverKind: boxClaude.driver, model },
+      });
+      expect(queries).toEqual(scenario.fallback ? [{ search: model }, {}] : [{ search: model }]);
+      expect(result.isError).toBe(!scenario.fallback);
+      if (scenario.fallback)
+        expect(yield* Ref.get(thread.launchedWith)).toMatchObject({
+          modelSelection: { instanceId: boxClaude.instanceId, model },
+        });
+      else expect(yield* Ref.get(thread.launchedWith)).toBeNull();
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect.each([
+  { selection: "auto", model: "vendor/mini" },
+  { selection: "named", model: "vendor/mini" },
+  { selection: "auto", model: "MINI-FAST" },
+  { selection: "named", model: "mini-fast" },
+] as const)(
+  "$selection placement skips a truncated instance and finds $model on its sibling",
+  ({ selection, model }) =>
     Effect.scoped(
       Effect.gen(function* () {
         const thread = yield* makeBoxThread;
@@ -1801,7 +1860,13 @@ it.effect.each(["auto", "named"] as const)(
           instanceId: boxClaudeAlt.instanceId,
           models: [
             ...preview,
-            { slug: "vendor/mini", name: "Mini", isCustom: false, capabilities: null },
+            {
+              slug: "vendor/mini",
+              aliases: ["mini-fast"],
+              name: "Mini",
+              isCustom: false,
+              capabilities: null,
+            },
           ],
         };
         const b = yield* serveBox(thread, "always", [first, second]);
@@ -1819,31 +1884,38 @@ it.effect.each(["auto", "named"] as const)(
               ? { placement: "auto" }
               : { environmentId: box.environmentId }),
             driverKind: "opencode",
-            model: "vendor/mini",
+            model,
           },
         });
         expect(result.isError, JSON.stringify(result.content)).toBe(false);
         expect(yield* Ref.get(thread.launchedWith)).toMatchObject({
-          modelSelection: { instanceId: second.instanceId, model: "vendor/mini" },
+          modelSelection: { instanceId: second.instanceId, model },
         });
       }),
     ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
-it.effect.each(["auto", "named"] as const)(
-  "%s driver placement verifies an inherited model beyond the short list",
-  (selection) =>
+it.effect.each([
+  { selection: "auto", alias: false },
+  { selection: "named", alias: false },
+  { selection: "auto", alias: true },
+  { selection: "named", alias: true },
+] as const)(
+  "$selection driver confirms inherited models in large and aliased catalogs (alias=$alias)",
+  ({ selection, alias }) =>
     Effect.scoped(
       Effect.gen(function* () {
         const thread = yield* makeBoxThread;
+        const inheritedModel = alias ? "vendor-favorite" : "vendor/model-17";
         const inheritedId = ProviderInstanceId.make("opencode-parent");
         const first = { ...boxClaude, driver: ProviderDriverKind.make("opencode") };
         const own = {
           ...first,
           instanceId: inheritedId,
-          models: Array.from({ length: 20 }, (_, i) => ({
+          models: Array.from({ length: alias ? 2 : 20 }, (_, i) => ({
             slug: `vendor/model-${i}`,
             name: `Model ${i}`,
+            ...(alias && i === 1 ? { aliases: [inheritedModel] } : {}),
             isCustom: false,
             capabilities: null,
           })),
@@ -1855,7 +1927,7 @@ it.effect.each(["auto", "named"] as const)(
         const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
         const a = yield* makeLaptop(database, offers);
         yield* linkTo(a.links, b, "full-access");
-        yield* seedParent(a, { instanceId: inheritedId, model: "vendor/model-17" });
+        yield* seedParent(a, { instanceId: inheritedId, model: inheritedModel });
         const result = yield* a.call(
           "delegate_task",
           {
@@ -1871,7 +1943,7 @@ it.effect.each(["auto", "named"] as const)(
         );
         expect(result.isError, JSON.stringify(result.content)).toBe(false);
         expect(yield* Ref.get(thread.launchedWith)).toMatchObject({
-          modelSelection: { instanceId: inheritedId, model: "vendor/model-17" },
+          modelSelection: { instanceId: inheritedId, model: inheritedModel },
         });
       }),
     ).pipe(Effect.provide(NodeHttpServer.layerTest)),
