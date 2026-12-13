@@ -78,7 +78,11 @@ import {
   tessWakeAliases,
 } from "./tessVoiceProfile";
 import { matchTessConfirmation } from "./tessConfirmation";
-import { INITIAL_TESS_HUD_STATE, transitionTessHudState } from "./tessVoiceState";
+import {
+  INITIAL_TESS_HUD_STATE,
+  tessVoiceTogglePatch,
+  transitionTessHudState,
+} from "./tessVoiceState";
 import {
   interpretTessSessionReply,
   requestPinsSessionOpen,
@@ -1203,10 +1207,9 @@ export function useTessVoiceCoordinator() {
 
   const toggleWakeWord = useStableCallback(() => {
     const next = !settings.tessWakeWordEnabled;
-    void updateTessSettings({
-      tessWakeWordEnabled: next,
-      ...(next ? { tessVoiceHudEnabled: true } : {}),
-    });
+    void updateTessSettings(
+      tessVoiceTogglePatch(settings.tessEnvironmentOverrides, "tessWakeWordEnabled", next),
+    );
   });
 
   const openTessThread = useStableCallback(() => {

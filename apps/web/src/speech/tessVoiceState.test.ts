@@ -1,21 +1,25 @@
 import { describe, expect, it } from "vite-plus/test";
-import { INITIAL_TESS_HUD_STATE, transitionTessHudState } from "./tessVoiceState";
+import { INITIAL_TESS_HUD_STATE, tessVoiceBarMode, transitionTessHudState } from "./tessVoiceState";
 
 describe("transitionTessHudState", () => {
   it("walks the full wake-word -> listening -> thinking -> speaking -> standby lifecycle", () => {
     let state = transitionTessHudState(INITIAL_TESS_HUD_STATE, { type: "ARM_WAKE_WORD" });
     expect(state.phase).toBe("standby");
+    expect(tessVoiceBarMode(state.phase, false)).toBe("hidden");
     expect(state.wakeWordArmed).toBe(true);
+    expect(tessVoiceBarMode(state.phase, true)).toBe("dismissible");
 
     // Standalone "Tess" transitions to active listening.
     state = transitionTessHudState(state, { type: "WAKE_TRIGGERED", command: "" });
     expect(state.phase).toBe("listening");
+    expect(tessVoiceBarMode(state.phase, false)).toBe("active");
 
     state = transitionTessHudState(state, {
       type: "COMMAND_CAPTURED",
       command: "List active threads",
     });
     expect(state.phase).toBe("thinking");
+    expect(tessVoiceBarMode(state.phase, false)).toBe("hidden");
     expect(state.lastCommand).toBe("List active threads");
 
     state = transitionTessHudState(state, {
@@ -23,10 +27,12 @@ describe("transitionTessHudState", () => {
       snippet: "You have two active threads.",
     });
     expect(state.phase).toBe("speaking");
+    expect(tessVoiceBarMode(state.phase, false)).toBe("active");
     expect(state.lastSpokenSnippet).toBe("You have two active threads.");
 
     state = transitionTessHudState(state, { type: "SPEAKING_FINISHED" });
     expect(state.phase).toBe("standby");
+    expect(tessVoiceBarMode(state.phase, false)).toBe("hidden");
   });
 
   it("dispatches inline wake commands straight to thinking and supports instant barge-in", () => {

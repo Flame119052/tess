@@ -2,6 +2,12 @@
 
 Use the microphone in the composer, a citation comment, a diff or file annotation, a PR comment, or a desktop browser annotation. Tess adds the transcript to your draft. The agent receives it when you submit.
 
+## Hide the Tess voice bar
+
+On desktop and web, select **×** on the floating bar to hide it between conversations. Press **Command+Shift+V** on Mac or **Ctrl+Shift+V** on Windows and Linux to bring it back. You can also change **Tess Voice HUD** in **Settings → Voice**.
+
+Hiding the bar leaves the wake word as you set it. To stop listening for “Tess”, turn off the wake word in **Settings → Voice**. Stop controls appear during voice capture and spoken replies, then disappear again if you hid the bar.
+
 ## Choose where audio goes
 
 - **Web and desktop**: When Tess runs on the computer you are using (the desktop app, or a browser on `localhost`), the first microphone press picks that computer, downloads its speech model once, and keeps your audio there. Anywhere else, nothing is recorded or sent until you choose a destination in **Settings → Voice → Transcribe with**, which is also where you change it:

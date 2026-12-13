@@ -20,8 +20,10 @@ import {
   persistClientSettingsPatch,
   persistClientSettingsUpdate,
   prepareModelPreferencesPatch,
+  splitSettingsPatch,
 } from "./useSettings";
 import { applyServerSettingsPatch } from "@t3tools/shared/serverSettings";
+import { tessVoiceTogglePatch } from "../speech/tessVoiceState";
 
 beforeEach(() => {
   persistenceMocks.getClientSettings.mockReset().mockResolvedValue(null);
@@ -163,6 +165,32 @@ describe("persistClientSettingsPatch", () => {
       vi.unstubAllGlobals();
     }
   });
+});
+
+describe("machine-specific voice controls", () => {
+  it.each(["tessVoiceHudEnabled", "tessWakeWordEnabled"] as const)(
+    "writes the %s override on the server without changing the shared preference",
+    (key) => {
+      const settings = {
+        ...DEFAULT_SERVER_SETTINGS,
+        tessVoiceHudEnabled: true,
+        tessWakeWordEnabled: true,
+        tessEnvironmentOverrides: { tessVoiceHudEnabled: true, tessWakeWordEnabled: true },
+      };
+      expect(tessVoiceTogglePatch({}, key, false)).toEqual({ [key]: false });
+      const change = tessVoiceTogglePatch(settings.tessEnvironmentOverrides, key, false);
+      expect(tessVoiceTogglePatch({}, key, false, true)).toEqual(change);
+      const { serverPatch, clientPatch } = splitSettingsPatch(change);
+      const updated = applyServerSettingsPatch(settings, serverPatch);
+      expect(updated.tessEnvironmentOverrides).toEqual({
+        ...settings.tessEnvironmentOverrides,
+        [key]: false,
+      });
+      expect(updated[key]).toBe(true);
+      expect(mergeEnvironmentSettings(updated, DEFAULT_CLIENT_SETTINGS)[key]).toBe(false);
+      expect(clientPatch).toEqual({});
+    },
+  );
 });
 
 describe("mergeEnvironmentSettings", () => {
