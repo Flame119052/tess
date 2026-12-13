@@ -1,6 +1,6 @@
 ## Tess updates
 
-- **Sandboxes** Open Settings → Connections → Sandboxes to create an Instabox or connect one you already have. Select Set up Tess on this sandbox to connect during creation.
+- **Sandboxes** Open Settings → Environments → Sandboxes to create an Instabox or connect one you already have. Select Set up Tess on this sandbox to connect during creation.
 
 ## Using sandboxes
 

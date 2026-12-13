@@ -8,7 +8,7 @@ This fork needs no InstaADE changes — only a plant step on the Mac.
 
 ## Connecting from Tess
 
-**Settings → Connections → Sandboxes** uses the signed-in Instabox CLI on the primary
+**Settings → Environments → Sandboxes** uses the signed-in Instabox CLI on the primary
 machine. Creating a box and connecting it are separate choices. Setup installs the
 matching Linux Nightly under `~/.local/share/tess-sandbox` in the box, checks the archive
 against the release’s SHA-256 digest and starts Tess in `/data/workspace`. It publishes

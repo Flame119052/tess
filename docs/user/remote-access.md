@@ -13,7 +13,7 @@ Pair directly over a LAN, private network, Tailscale HTTPS, or an HTTPS endpoint
 
 ### Reach one machine several ways
 
-Set multiple routes in **Settings → Connections → Add route**, for example LAN, Tailscale, VPN, public HTTPS, or SSH. When network access is on, Tess learns LAN and Tailscale routes, uses a working route, and can return to one with higher priority. Reorder them to change preference.
+Set multiple routes in **Settings → Environments → Add route**, for example LAN, Tailscale, VPN, public HTTPS, or SSH. When network access is on, Tess learns LAN and Tailscale routes, uses a working route, and can return to one with higher priority. Reorder them to change preference.
 
 ### Tailscale HTTPS
 
@@ -24,7 +24,7 @@ Put both devices on a tailnet with [MagicDNS and HTTPS certificates](https://tai
 
 ### Balance new threads across machines
 
-Open **Settings → Connections → Load balancing** on the web or desktop. Set **Prefer**, **Normal**, **Less often**, or **Manual only** for each machine. The preferences guide new threads in shared projects and work your agents start. A machine reachable only through an agent link can still take delegated work.
+In Settings, open **Environments** under **Connections**. On web and desktop, **Load balancing** appears when you have at least two machines. Set **Prefer**, **Normal**, **Less often**, or **Manual only** for each machine. The preferences guide new threads in shared projects and work your agents start. A machine reachable only through an agent link can still take delegated work.
 
 To limit how many helpers run on a machine, open **Settings → Maintenance → Background activity**. Turn on **Queue new work when this machine is busy** and set **Most helpers at once**. Set it to zero to remove the limit. Your own messages and replies bypass the helper limit. A provider can still refuse work if it needs a sign-in or has run out of quota.
 
@@ -34,7 +34,7 @@ Tess learns which machines stay online. A machine that is online less than 22 ho
 
 ## Desktop-managed SSH
 
-Choose **SSH** under **Settings → Connections → Add environment** and enter an SSH host such as `user@example.com` or an alias. For Linux and Apple Silicon macOS, Tess installs its runtime in `~/.t3/runtime`, starts or reuses a server, and manages port forwarding.
+Choose **SSH** under **Settings → Environments → Add environment** and enter an SSH host such as `user@example.com` or an alias. For Linux and Apple Silicon macOS, Tess installs its runtime in `~/.t3/runtime`, starts or reuses a server, and manages port forwarding.
 
 - Provider CLIs must be on a non-interactive login shell's `PATH` (check with `ssh user@example.com 'sh -lc "command -v claude codex"'`).
 - For 2FA/Duo hosts on macOS/Linux, enable SSH `ControlMaster` in `~/.ssh/config` and open a terminal SSH session first.
@@ -66,14 +66,14 @@ Setup installs the AppArmor profile and needed libraries and fonts. Run the serv
 Link two Tess hosts to let agents on one start, message, delegate to, or manage threads on the other.
 
 1. Turn on **Settings → Labs → Linked environments** on both hosts. On a headless server set `"linkedEnvironmentsEnabled": true` in `userdata/settings.json`.
-2. On the source host, choose **Settings → Connections → Linked environments → Link**, drag between hosts on the map, or run `tess environment link <address> --pairing-code <code> --access <mode>`. Use **Link several…** or `--from <file>` for a batch.
+2. On the source host, choose **Settings → Environments → Linked environments → Link**, drag between hosts on the map, or run `tess environment link <address> --pairing-code <code> --access <mode>`. Use **Link several…** or `--from <file>` for a batch.
 3. Enable the link back option if you want a link in both directions. Links do not chain, and they expire after 30 idle days. Revoke a link under **Settings → Sharing & access** or forget it in the linked environments list.
 
 The receiving agent is limited by the link's access level and the originating thread's mode.
 
 ### Choose home machines and share sign-ins
 
-In **Settings → Connections → Home machines**, choose the computers you work from. They appear together in **Home**, with the machines they send work to below. Homes can link to one another in both directions. Workers receive links without needing a link back. Choosing homes leaves existing links in place. Forget any old links you no longer want. Clearing the home list lets any machine start new links again.
+In **Settings → Environments → Home machines**, choose the computers you work from. They appear together in **Home**, with the machines they send work to below. Homes can link to one another in both directions. Workers receive links without needing a link back. Choosing homes leaves existing links in place. Forget any old links you no longer want. Clearing the home list lets any machine start new links again.
 
 **App** shows whether this client can reach a machine. **Agents** shows whether other machines can work with it. If you can see a machine only through a link, use **Connect** or **Add** to pair it with this app. Use **All routes** to inspect individual connections. An unavailable route can coexist with a working connection over another route.
 
@@ -87,7 +87,7 @@ Turn off **Sync to my other machines** in a provider’s settings to stop future
 
 ### Connect a sandbox
 
-Install the Instabox command-line tool and sign in on the primary machine. Open **Settings → Connections → Sandboxes**. For a running box, choose **Connect to Tess**. For a new box, review the cost and select **Set up Tess on this sandbox** if you want a connection. If setup stops, retry on that same box to avoid paying for a second one.
+Install the Instabox command-line tool and sign in on the primary machine. Open **Settings → Environments → Sandboxes**. For a running box, choose **Connect to Tess**. For a new box, review the cost and select **Set up Tess on this sandbox** if you want a connection. If setup stops, retry on that same box to avoid paying for a second one.
 
 Setup starts Tess at a public HTTPS address protected by Tess sign-in and lets this computer send work using Auto access. It leaves provider sign-in sharing off. Wait for **Connected here** before sending work.
 
@@ -130,4 +130,4 @@ Use **Settings → Sharing & access** or `tess auth --help` to inspect and revok
 
 ## Desktop app as a remote only
 
-Disable **Settings → Connections → Local environment** to control other hosts without running a local server, WSL backend, or incoming connections. A separate local service using the same data directory can still provide local **Open in** actions.
+Disable **Settings → Environments → Local environment** to control other hosts without running a local server, WSL backend, or incoming connections. A separate local service using the same data directory can still provide local **Open in** actions.

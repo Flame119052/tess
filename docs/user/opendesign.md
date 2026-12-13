@@ -10,6 +10,6 @@ If the model list is unavailable, enter the exact **Model ID** from OpenDesign. 
 
 ## Use the same account on another computer
 
-On your home computer, allow [sign-in sharing](./remote-access.md) for the destination in **Settings → Connections**. Make sure both computers have the same OpenDesign account enabled for sharing. In **Providers** or **Usage**, expand OpenDesign and choose **Sync sign-in** for the destination account. Installation and sign-in can finish at different times. If no computer confirms delivery, check that the home computer still has a saved key and that the link allows sharing.
+On your home computer, allow [sign-in sharing](./remote-access.md) for the destination in **Settings → Environments**. Make sure both computers have the same OpenDesign account enabled for sharing. In **Providers** or **Usage**, expand OpenDesign and choose **Sync sign-in** for the destination account. Installation and sign-in can finish at different times. If no computer confirms delivery, check that the home computer still has a saved key and that the link allows sharing.
 
 Each OpenDesign account uses a separate Tess-managed OpenCode server. To stop sharing, turn off sign-in sharing. To remove copies already sent, use the account's removal action. To stop using the key everywhere, disable the account, clear the key and revoke it in OpenDesign.
