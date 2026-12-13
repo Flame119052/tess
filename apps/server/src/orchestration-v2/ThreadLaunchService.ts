@@ -74,6 +74,10 @@ import { DispatchModeLimit } from "./DispatchModeLimit.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
 import { isWithinRoot } from "../workspace/KnownWorkspaces.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
+import {
+  resolveStoredPathSync,
+  volumeRelocationBlockMessage,
+} from "../workspace/volumeRelocation.ts";
 
 // The agent waits for its branch name; a rate-limited provider would hold it for minutes.
 const BRANCH_NAME_TIMEOUT = "20 seconds";
@@ -490,7 +494,14 @@ const make = Effect.gen(function* () {
     if (Option.isSome(receipt) && receipt.value.status === "accepted") return;
     const project = Option.getOrUndefined(projectOption);
     if (project === undefined) return;
-    const cwd = project.workspaceRoot;
+    const workspaceRootResolution = resolveStoredPathSync(path.resolve(project.workspaceRoot));
+    if (workspaceRootResolution.status === "blocked") {
+      return yield* new TaskFolderError({
+        operation: "plan",
+        detail: volumeRelocationBlockMessage(workspaceRootResolution),
+      });
+    }
+    const cwd = workspaceRootResolution.path;
     const taskPlan = yield* taskFolders.plan({
       projectId: project.id,
       repositories: strategy.repositories,
@@ -545,11 +556,19 @@ const make = Effect.gen(function* () {
     // A selected repository with the base starts there; the project folder falls back to its default branch.
     for (const repository of taskPlan?.repositories ?? []) {
       if (baseResolves) break;
+      const repositoryResolution = resolveStoredPathSync(path.resolve(repository.path));
+      if (repositoryResolution.status === "blocked") {
+        return yield* new TaskFolderError({
+          operation: "plan",
+          detail: volumeRelocationBlockMessage(repositoryResolution),
+        });
+      }
+      const repositoryPath = repositoryResolution.path;
       baseResolves = yield* git
-        .hasCommit({ cwd: repository.path, refName: baseRef === "-" ? "@{-1}" : baseRef })
+        .hasCommit({ cwd: repositoryPath, refName: baseRef === "-" ? "@{-1}" : baseRef })
         .pipe(
           Effect.flatMap((hasCommit) =>
-            hasCommit ? Effect.succeed(true) : resolvesIn(repository.path),
+            hasCommit ? Effect.succeed(true) : resolvesIn(repositoryPath),
           ),
           Effect.orElseSucceed(() => true),
         );
@@ -589,8 +608,12 @@ const make = Effect.gen(function* () {
       .getById(projectId)
       .pipe(Effect.orElseSucceed(() => Option.none()));
     if (Option.isNone(project)) return false;
+    const workspaceRootResolution = resolveStoredPathSync(
+      path.resolve(project.value.workspaceRoot),
+    );
+    if (workspaceRootResolution.status === "blocked") return false;
     // Unlike `git.repositoryRoot`, this fails on a repository Git cannot read, which is not "no repository".
-    return yield* checkpointStore.isGitRepository(project.value.workspaceRoot).pipe(
+    return yield* checkpointStore.isGitRepository(workspaceRootResolution.path).pipe(
       Effect.map((isRepository) => !isRepository),
       Effect.orElseSucceed(() => false),
     );
@@ -649,13 +672,19 @@ const make = Effect.gen(function* () {
     root: string,
     owner: ThreadId,
   ) {
-    const realPath = (target: string) =>
-      fileSystem.realPath(target).pipe(Effect.orElseSucceed(() => path.resolve(target)));
+    const realPath = (target: string) => {
+      const resolution = resolveStoredPathSync(path.resolve(target));
+      if (resolution.status === "blocked") return Effect.succeed(null);
+      return fileSystem.realPath(resolution.path).pipe(Effect.orElseSucceed(() => resolution.path));
+    };
     const checkoutRoot = yield* realPath(root);
+    // A path that cannot be pinned to its volume is treated as shared rather than removed.
+    if (checkoutRoot === null) return true;
     const bindings = yield* projections.getThreadWorktreePaths({ includeArchived: true });
     for (const binding of bindings) {
       if (binding.threadId === owner) continue;
-      if (isWithinRoot(path, yield* realPath(binding.worktreePath), checkoutRoot)) return true;
+      const bindingPath = yield* realPath(binding.worktreePath);
+      if (bindingPath === null || isWithinRoot(path, bindingPath, checkoutRoot)) return true;
     }
     return false;
   });
@@ -666,7 +695,7 @@ const make = Effect.gen(function* () {
     runId: RunId | null,
     releaseWorkspace: Effect.Effect<void>,
   ) {
-    const project = yield* projects.getById(input.projectId).pipe(
+    const storedProject = yield* projects.getById(input.projectId).pipe(
       Effect.mapError(mapError(input, "resolve-project", threadId)),
       Effect.flatMap(
         Option.match({
@@ -676,6 +705,15 @@ const make = Effect.gen(function* () {
         }),
       ),
     );
+    const projectRootResolution = resolveStoredPathSync(path.resolve(storedProject.workspaceRoot));
+    if (projectRootResolution.status === "blocked") {
+      return yield* mapError(
+        input,
+        "resolve-project",
+        threadId,
+      )(volumeRelocationBlockMessage(projectRootResolution));
+    }
+    const project = { ...storedProject, workspaceRoot: projectRootResolution.path };
 
     const reused = input.reusedWorktree;
     const tracked = input.workspaceStrategy.type === "worktree" || reused !== undefined;
@@ -1007,15 +1045,30 @@ const make = Effect.gen(function* () {
           : setupTracker.stageStatus(threadId, "checkout", "warning", leftOutDetail);
       }
 
+      let operationalWorktreePath: string | null = null;
+      if (worktreePath !== null) {
+        const worktreeResolution = resolveStoredPathSync(path.resolve(worktreePath));
+        if (worktreeResolution.status === "blocked") {
+          return yield* mapError(
+            input,
+            "provision-worktree",
+            threadId,
+          )(volumeRelocationBlockMessage(worktreeResolution));
+        }
+        operationalWorktreePath = worktreeResolution.path;
+      }
+
       // Do not rewrite reused worktrees; that could undo the original branch rename.
       if (reused === undefined) {
         // An existing worktree launched without a branch records its checkout's. Kept out of
         // `branch` so a checkout on a temporary branch is not renamed below.
         const recordedBranch =
           branch ??
-          (worktreePath === null
+          (operationalWorktreePath === null
             ? null
-            : yield* git.currentBranch(worktreePath).pipe(Effect.orElseSucceed(() => null)));
+            : yield* git
+                .currentBranch(operationalWorktreePath)
+                .pipe(Effect.orElseSucceed(() => null)));
         yield* threads
           .dispatch({
             type: "thread.metadata.update",
@@ -1045,7 +1098,8 @@ const make = Effect.gen(function* () {
         (generatedTemporaryBranch || isTemporaryWorktreeBranch(branch))
       ) {
         const oldBranch = branch;
-        const worktreeCwd = worktreePath;
+        const storedWorktreeCwd = worktreePath;
+        const worktreeCwd = operationalWorktreePath ?? storedWorktreeCwd;
         const generatedName =
           branchName === null
             ? generateBranchNameFor(worktreeCwd, initialMessage)
@@ -1088,9 +1142,9 @@ const make = Effect.gen(function* () {
                   commandId: CommandId.make(`${input.commandId}:branch-rename`),
                   threadId,
                   branch: renamed.branch,
-                  worktreePath: worktreeCwd,
+                  worktreePath: storedWorktreeCwd,
                   expectedBranch: oldBranch,
-                  expectedWorktreePath: worktreeCwd,
+                  expectedWorktreePath: storedWorktreeCwd,
                 })
                 .pipe(
                   Effect.catchCause((cause) =>
@@ -1103,7 +1157,9 @@ const make = Effect.gen(function* () {
               // Update parents first so children inherit names; reread each pass for newly updated descendants.
               const visited = new Set([threadId]);
               while (true) {
-                const snapshot = yield* threads.getShellSnapshot({ worktreePath: worktreeCwd });
+                const snapshot = yield* threads.getShellSnapshot({
+                  worktreePath: storedWorktreeCwd,
+                });
                 const sharing = [...snapshot.threads, ...snapshot.archivedThreads].filter(
                   (thread) => !visited.has(thread.id) && thread.branch === oldBranch,
                 );
@@ -1117,7 +1173,7 @@ const make = Effect.gen(function* () {
                       threadId: thread.id,
                       branch: renamed.branch,
                       expectedBranch: oldBranch,
-                      expectedWorktreePath: worktreeCwd,
+                      expectedWorktreePath: storedWorktreeCwd,
                     })
                     .pipe(
                       Effect.catchCause((cause) =>
@@ -1171,7 +1227,7 @@ const make = Effect.gen(function* () {
                 threadId,
                 projectId: input.projectId,
                 projectCwd: project.workspaceRoot,
-                worktreePath,
+                worktreePath: operationalWorktreePath ?? worktreePath,
                 canWriteCommand: projectCommandsNow.pipe(
                   Effect.map((policy) => policy === "permitted"),
                 ),
@@ -1541,7 +1597,7 @@ const make = Effect.gen(function* () {
         type: "thread.create",
         projectId: input.projectId,
       }).pipe(Effect.mapError(mapError(input, "resolve-project")));
-      const project = yield* projects.getById(input.projectId).pipe(
+      const storedProject = yield* projects.getById(input.projectId).pipe(
         Effect.mapError(mapError(input, "resolve-project")),
         Effect.flatMap(
           Option.match({
@@ -1550,6 +1606,16 @@ const make = Effect.gen(function* () {
           }),
         ),
       );
+      const projectRootResolution = resolveStoredPathSync(
+        path.resolve(storedProject.workspaceRoot),
+      );
+      if (projectRootResolution.status === "blocked") {
+        return yield* mapError(
+          input,
+          "resolve-project",
+        )(volumeRelocationBlockMessage(projectRootResolution));
+      }
+      const project = { ...storedProject, workspaceRoot: projectRootResolution.path };
       if (input.reuseExistingThread === true && input.threadId === undefined) {
         return yield* mapError(
           input,

@@ -10,10 +10,11 @@ import {
   type ProjectSnapshot,
   type ThreadId,
 } from "@t3tools/contracts";
+import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import * as Clock from "effect/Clock";
-import { isWslSharePath, normalizeProjectPathForComparison } from "@t3tools/shared/path";
+import { isWslSharePath } from "@t3tools/shared/path";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -53,6 +54,14 @@ import {
   projectFolders,
   sameProjectFolders,
 } from "../workspace/WorkspaceFolders.ts";
+import {
+  isSameOrInsideVolumeAwarePathSync,
+  relocateStoredPathSync,
+  resolveStoredPathSync,
+  restoreStoredPathSpelling,
+  volumeAwareProjectPathKeySync,
+  volumeRelocationBlockMessage,
+} from "../workspace/volumeRelocation.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
 
 export interface ProjectCreateInput extends ProjectCreatePayload {
@@ -232,7 +241,7 @@ export const make = Effect.gen(function* () {
   ): Project => ({
     id: row.projectId,
     title: row.title,
-    workspaceRoot: row.workspaceRoot,
+    workspaceRoot: relocateStoredPathSync(row.workspaceRoot),
     repositoryIdentity: enrichment?.repositoryIdentity ?? null,
     faviconPath: row.faviconPath ?? enrichment?.faviconPath ?? null,
     defaultModelSelection: row.defaultModelSelection,
@@ -240,7 +249,10 @@ export const make = Effect.gen(function* () {
     autoPull: row.autoPull,
     projectIcon: row.projectIcon,
     scripts: row.scripts,
-    trackedFolders: row.trackedFolders,
+    trackedFolders: row.trackedFolders.map((folder) => ({
+      ...folder,
+      path: relocateStoredPathSync(folder.path),
+    })),
     pinnedAt: row.pinnedAt,
     archivedAt: row.archivedAt,
     createdAt: row.createdAt,
@@ -257,17 +269,25 @@ export const make = Effect.gen(function* () {
   const syncFolders = Effect.fn("ProjectService.syncFolders")(function* (
     row: ProjectStore.ProjectRow,
   ) {
+    const rootResolution = resolveStoredPathSync(row.workspaceRoot);
+    if (rootResolution.status === "blocked") return;
+    const scanKey = volumeAwareProjectPathKeySync(row.workspaceRoot);
     const now = yield* Clock.currentTimeMillis;
     // A pending filesystem read can outlive the refresh interval and still hold a libuv worker.
-    if ((folderSyncDue.get(row.projectId) ?? 0) > now || scanningRoots.has(row.workspaceRoot))
-      return;
-    scanningRoots.add(row.workspaceRoot);
+    if ((folderSyncDue.get(row.projectId) ?? 0) > now || scanningRoots.has(scanKey)) return;
+    scanningRoots.add(scanKey);
     folderSyncDue.set(row.projectId, now + FOLDER_SYNC_INTERVAL_MS);
-    const discovered = yield* discoverFolders(row.workspaceRoot).pipe(
+    const discovered = yield* discoverFolders(rootResolution.path).pipe(
+      Effect.map((folders) =>
+        folders.map((folder) => ({
+          ...folder,
+          path: restoreStoredPathSpelling(folder.path, rootResolution),
+        })),
+      ),
       Effect.provideService(FileSystem.FileSystem, fileSystem),
       Effect.provideService(Path.Path, path),
       folderScans.withPermits(1),
-      Effect.ensuring(Effect.sync(() => scanningRoots.delete(row.workspaceRoot))),
+      Effect.ensuring(Effect.sync(() => scanningRoots.delete(scanKey))),
     );
     if (sameProjectFolders(mergeProjectFolders(discovered, row.trackedFolders), row.trackedFolders))
       return;
@@ -293,9 +313,10 @@ export const make = Effect.gen(function* () {
     if (row.deletedAt === null) {
       yield* syncFolders(row).pipe(Effect.ignoreCause({ log: true }), Effect.forkIn(scope));
     }
+    const rootResolution = resolveStoredPathSync(row.workspaceRoot);
     const enrichment =
-      row.deletedAt === null
-        ? yield* projectEnrichment.getAvailable(row.workspaceRoot)
+      row.deletedAt === null && rootResolution.status !== "blocked"
+        ? yield* projectEnrichment.getAvailable(rootResolution.path)
         : yield* projectEnrichment.peek(row.workspaceRoot);
     return toProject(row, enrichment);
   });
@@ -309,17 +330,25 @@ export const make = Effect.gen(function* () {
         ),
       );
 
-  const normalizeWorkspaceRoot = (input: {
-    readonly projectId?: ProjectId;
-    readonly workspaceRoot: string;
-    readonly createIfMissing?: boolean;
-  }) =>
-    workspacePaths
-      // Project roots are stored trimmed (TrimmedNonEmptyString), so lookups and creates must match.
-      .normalizeWorkspaceRoot(input.workspaceRoot.trim(), {
-        createIfMissing: input.createIfMissing ?? false,
-      })
-      .pipe(
+  const normalizeWorkspaceRoot = Effect.fn("ProjectService.normalizeWorkspaceRoot")(
+    function* (input: {
+      readonly projectId?: ProjectId;
+      readonly workspaceRoot: string;
+      readonly createIfMissing?: boolean;
+    }) {
+      const trimmed = input.workspaceRoot.trim();
+      const storedRoot = path.resolve(expandHomePath(trimmed, yield* HostProcess.HomeDirectory));
+      const operationalRoot = yield* (
+        workspacePaths
+          // Project roots are stored trimmed (TrimmedNonEmptyString), so lookups and creates must match.
+          .normalizeWorkspaceRoot(trimmed, {
+            createIfMissing: input.createIfMissing ?? false,
+          })
+      );
+      return workspaceRootMatches(storedRoot, operationalRoot) ? storedRoot : operationalRoot;
+    },
+    (effect, input) =>
+      effect.pipe(
         Effect.mapError(
           (cause) =>
             new ProjectOperationError({
@@ -329,7 +358,38 @@ export const make = Effect.gen(function* () {
               cause,
             }),
         ),
+      ),
+  );
+
+  const workspaceRootMatches = (left: string, right: string) =>
+    volumeAwareProjectPathKeySync(left) === volumeAwareProjectPathKeySync(right);
+
+  const invalidateEnrichment = (workspaceRoots: Iterable<string>) =>
+    projectEnrichment.invalidate(
+      [...workspaceRoots].flatMap((workspaceRoot) => [
+        workspaceRoot,
+        relocateStoredPathSync(workspaceRoot),
+      ]),
+    );
+
+  const findWorkspaceRootRow = (workspaceRoot: string, includeDeleted = false) => {
+    const scanRows = projects
+      .list({ includeDeleted })
+      .pipe(
+        Effect.map((rows) =>
+          Option.fromUndefinedOr(
+            rows.find((row) => workspaceRootMatches(row.workspaceRoot, workspaceRoot)),
+          ),
+        ),
       );
+    if (includeDeleted) return scanRows;
+    if (!volumeAwareProjectPathKeySync(workspaceRoot).startsWith("volume:")) {
+      return projects.findActiveByWorkspaceRoot(workspaceRoot);
+    }
+    return projects
+      .findActiveByWorkspaceRoot(workspaceRoot)
+      .pipe(Effect.filterOrElse(Option.isSome, () => scanRows));
+  };
 
   const rejectWorktreeContainer = Effect.fn("ProjectService.rejectWorktreeContainer")(function* (
     projectId: ProjectId,
@@ -342,11 +402,21 @@ export const make = Effect.gen(function* () {
     });
   });
   // A folder may be missing from disk: it shows as missing until it is restored or removed.
-  const withDiscovered = (workspaceRoot: string, added: ReadonlyArray<ProjectTrackedFolder>) =>
-    projectFolders({ workspaceRoot, trackedFolders: added }).pipe(
+  const withDiscovered = (workspaceRoot: string, added: ReadonlyArray<ProjectTrackedFolder>) => {
+    const rootResolution = resolveStoredPathSync(workspaceRoot);
+    if (rootResolution.status === "blocked") return Effect.succeed(added);
+    return projectFolders({ workspaceRoot: rootResolution.path, trackedFolders: added }).pipe(
       Effect.provideService(FileSystem.FileSystem, fileSystem),
       Effect.provideService(Path.Path, path),
+      Effect.map((folders) =>
+        folders.map((folder) =>
+          folder.discovered === true
+            ? { ...folder, path: restoreStoredPathSpelling(folder.path, rootResolution) }
+            : folder,
+        ),
+      ),
     );
+  };
 
   const normalizeTrackedFolders = Effect.fn("ProjectService.normalizeTrackedFolders")(function* (
     projectId: ProjectId,
@@ -357,29 +427,49 @@ export const make = Effect.gen(function* () {
     const invalid = (detail: string) => Effect.fail(new ProjectInvalidError({ projectId, detail }));
     const realPath = (target: string) =>
       fileSystem.realPath(target).pipe(Effect.orElseSucceed(() => target));
+    const rootResolution = resolveStoredPathSync(path.resolve(workspaceRoot));
+    if (rootResolution.status === "blocked") {
+      return yield* invalid(volumeRelocationBlockMessage(rootResolution));
+    }
     // Compared by what a symlink points at, so an alias cannot pass for another folder.
-    const realRoot = yield* realPath(workspaceRoot);
+    const realRoot = yield* realPath(rootResolution.path);
     const normalized: Array<ProjectTrackedFolder> = [];
     const seen = new Set<string>();
+    const knownByPathKey = new Map(
+      known.map((folder) => [volumeAwareProjectPathKeySync(folder.path), folder] as const),
+    );
     // The server finds the repositories inside the project folder itself; callers add the rest.
     for (const folder of folders.filter((entry) => entry.discovered !== true)) {
       if (!path.isAbsolute(folder.path)) {
         return yield* invalid(`Tracked folder '${folder.path}' must be an absolute path.`);
       }
       const folderPath = path.resolve(folder.path);
-      const real = yield* realPath(folderPath);
-      if (isWithinRoot(path, workspaceRoot, folderPath) || isWithinRoot(path, realRoot, real)) {
+      const folderResolution = resolveStoredPathSync(folderPath);
+      if (folderResolution.status === "blocked") {
+        return yield* invalid(volumeRelocationBlockMessage(folderResolution));
+      }
+      const real = yield* realPath(folderResolution.path);
+      if (
+        isSameOrInsideVolumeAwarePathSync(folderPath, workspaceRoot) ||
+        isSameOrInsideVolumeAwarePathSync(real, realRoot)
+      ) {
         return yield* invalid(
-          folderPath === workspaceRoot || real === realRoot
+          volumeAwareProjectPathKeySync(folderPath) ===
+            volumeAwareProjectPathKeySync(workspaceRoot) ||
+            volumeAwareProjectPathKeySync(real) === volumeAwareProjectPathKeySync(realRoot)
             ? "The project's own folder is always part of it; track other folders."
             : `Tracked folder '${folderPath}' contains the project's own folder.`,
         );
       }
-      if (seen.has(real)) {
+      const realKey = volumeAwareProjectPathKeySync(real);
+      if (seen.has(realKey)) {
         return yield* invalid(`Tracked folder '${folderPath}' is listed twice.`);
       }
-      seen.add(real);
-      normalized.push({ path: folderPath, name: folder.name });
+      seen.add(realKey);
+      normalized.push({
+        path: knownByPathKey.get(volumeAwareProjectPathKeySync(folderPath))?.path ?? folderPath,
+        name: folder.name,
+      });
     }
     if (normalized.length > PROJECT_TRACKED_FOLDERS_MAX) {
       return yield* invalid(
@@ -388,15 +478,27 @@ export const make = Effect.gen(function* () {
     }
     // Only a folder being added has to be there: one already tracked may have gone missing since.
     return yield* Effect.forEach(
-      normalized.filter((folder) => !known.some((existing) => existing.path === folder.path)),
-      (folder) =>
-        fileSystem.stat(folder.path).pipe(
+      normalized.filter(
+        (folder) =>
+          !known.some(
+            (existing) =>
+              volumeAwareProjectPathKeySync(existing.path) ===
+              volumeAwareProjectPathKeySync(folder.path),
+          ),
+      ),
+      (folder) => {
+        const folderResolution = resolveStoredPathSync(folder.path);
+        if (folderResolution.status === "blocked") {
+          return invalid(volumeRelocationBlockMessage(folderResolution));
+        }
+        return fileSystem.stat(folderResolution.path).pipe(
           Effect.map((info) => info.type === "Directory"),
           Effect.orElseSucceed(() => false),
           Effect.flatMap((isFolder) =>
             isFolder ? Effect.void : invalid(`'${folder.path}' is not a folder on this machine.`),
           ),
-        ),
+        );
+      },
       { discard: true },
     ).pipe(Effect.andThen(withDiscovered(workspaceRoot, normalized)));
   });
@@ -442,9 +544,7 @@ export const make = Effect.gen(function* () {
         workspaceRoot === undefined
           ? undefined
           : Option.getOrUndefined(
-              yield* projects
-                .findActiveByWorkspaceRoot(workspaceRoot)
-                .pipe(Effect.mapError(dispatchError)),
+              yield* findWorkspaceRootRow(workspaceRoot).pipe(Effect.mapError(dispatchError)),
             );
       const now = yield* DateTime.now;
       const eventId = yield* idAllocator.allocate
@@ -495,10 +595,7 @@ export const make = Effect.gen(function* () {
         projectId,
         workspaceRoot === undefined
           ? planAndCommit
-          : workspaceLocks.withLock(
-              normalizeProjectPathForComparison(workspaceRoot),
-              planAndCommit,
-            ),
+          : workspaceLocks.withLock(volumeAwareProjectPathKeySync(workspaceRoot), planAndCommit),
       )
       .pipe(Effect.mapError(dispatchError));
     if (outcome === null) return;
@@ -551,16 +648,23 @@ export const make = Effect.gen(function* () {
 
   const workspaceScanDirectory = Effect.fn("ProjectService.workspaceScanDirectory")(
     function* (cwd: string) {
-      if (yield* fileSystem.exists(cwd).pipe(Effect.orElseSucceed(() => true))) return cwd;
-      if (!(yield* isManagedWorktreePath(cwd))) return cwd;
+      const cwdResolution = resolveStoredPathSync(path.resolve(cwd));
+      if (cwdResolution.status === "blocked") return cwd;
+      const operationalCwd = cwdResolution.path;
+      if (yield* fileSystem.exists(operationalCwd).pipe(Effect.orElseSucceed(() => true)))
+        return cwd;
+      if (!(yield* isManagedWorktreePath(operationalCwd))) return cwd;
       const snapshot = yield* Effect.flatten(
-        threadProjections.readShellSnapshot({ worktreePath: cwd }),
+        threadProjections.readShellSnapshot({ worktreePath: operationalCwd }),
       );
       const thread = [...snapshot.threads, ...snapshot.archivedThreads].find(
         (candidate) => candidate.branch !== null,
       );
       if (thread === undefined) return cwd;
-      return Option.getOrUndefined(yield* readRow(thread.projectId))?.workspaceRoot ?? cwd;
+      const projectRoot = Option.getOrUndefined(yield* readRow(thread.projectId))?.workspaceRoot;
+      if (projectRoot === undefined) return cwd;
+      const projectRootResolution = resolveStoredPathSync(path.resolve(projectRoot));
+      return projectRootResolution.status === "blocked" ? cwd : projectRootResolution.path;
     },
     (effect, cwd) => Effect.orElseSucceed(effect, () => cwd),
   );
@@ -569,24 +673,7 @@ export const make = Effect.gen(function* () {
     "ProjectService.getByWorkspaceRoot",
   )(function* (workspaceRoot, options) {
     const normalized = yield* normalizeWorkspaceRoot({ workspaceRoot });
-    const row = yield* (
-      options?.includeDeleted === true
-        ? projects
-            .list({ includeDeleted: true })
-            .pipe(
-              Effect.map((rows) =>
-                Option.fromUndefinedOr(
-                  rows.find((row) => row.workspaceRoot === normalized) ??
-                    rows.find(
-                      (row) =>
-                        normalizeProjectPathForComparison(row.workspaceRoot) ===
-                        normalizeProjectPathForComparison(normalized),
-                    ),
-                ),
-              ),
-            )
-        : projects.findActiveByWorkspaceRoot(normalized)
-    ).pipe(
+    const row = yield* findWorkspaceRootRow(normalized, options?.includeDeleted === true).pipe(
       Effect.mapError((cause) => new ProjectOperationError({ operation: "list-projects", cause })),
     );
     return Option.isNone(row) ? Option.none() : Option.some(yield* hydrate(row.value));
@@ -670,7 +757,7 @@ export const make = Effect.gen(function* () {
           defaultModelSelection: input.defaultModelSelection,
         }),
       );
-      yield* projectEnrichment.invalidate([workspaceRoot]);
+      yield* invalidateEnrichment([workspaceRoot]);
       return yield* readCommitted(input.projectId);
     },
   );
@@ -685,13 +772,16 @@ export const make = Effect.gen(function* () {
       if (input.workspaceRoot !== undefined && input.workspaceRoot !== previousRoot) {
         yield* rejectWslSharePath(input.projectId, input.workspaceRoot);
       }
-      const workspaceRoot =
+      const normalizedInputRoot =
         input.workspaceRoot === undefined
           ? previousRoot
           : yield* normalizeWorkspaceRoot({
               projectId: input.projectId,
               workspaceRoot: input.workspaceRoot,
             });
+      const workspaceRoot = workspaceRootMatches(normalizedInputRoot, previousRoot)
+        ? previousRoot
+        : normalizedInputRoot;
       if (workspaceRoot !== previousRoot) {
         yield* rejectWorktreeContainer(input.projectId, workspaceRoot);
       }
@@ -721,20 +811,27 @@ export const make = Effect.gen(function* () {
         Effect.fnUntraced(function* (current) {
           if (current === undefined || current.deletedAt !== null) return command;
           if (input.expectedMissingWorkspaceRoot !== undefined) {
-            const root = yield* fileSystem.stat(current.workspaceRoot).pipe(
-              Effect.map((stat) => (stat.type === "Directory" ? "present" : "missing")),
-              Effect.catch((error) =>
-                Effect.succeed(error.reason._tag === "NotFound" ? "missing" : "unreadable"),
-              ),
-            );
+            const currentRootResolution = resolveStoredPathSync(current.workspaceRoot);
+            const root =
+              currentRootResolution.status === "blocked"
+                ? "unreadable"
+                : yield* fileSystem.stat(currentRootResolution.path).pipe(
+                    Effect.map((stat) => (stat.type === "Directory" ? "present" : "missing")),
+                    Effect.catch((error) =>
+                      Effect.succeed(error.reason._tag === "NotFound" ? "missing" : "unreadable"),
+                    ),
+                  );
             if (root === "unreadable") {
               return yield* new ProjectInvalidError({
                 projectId: input.projectId,
-                detail: `Could not check the project directory: ${current.workspaceRoot}`,
+                detail:
+                  currentRootResolution.status === "blocked"
+                    ? volumeRelocationBlockMessage(currentRootResolution)
+                    : `Could not check the project directory: ${current.workspaceRoot}`,
               });
             }
             if (
-              current.workspaceRoot !== input.expectedMissingWorkspaceRoot ||
+              !workspaceRootMatches(current.workspaceRoot, input.expectedMissingWorkspaceRoot) ||
               root === "present"
             ) {
               return yield* new ProjectInvalidError({
@@ -746,7 +843,9 @@ export const make = Effect.gen(function* () {
           const root = command.workspaceRoot ?? current.workspaceRoot;
           // Moving the project's folder re-checks the folders it keeps tracking.
           const untracked = new Set(
-            (input.untrackFolders ?? []).map((entry) => path.resolve(entry)),
+            (input.untrackFolders ?? []).map((entry) =>
+              volumeAwareProjectPathKeySync(path.resolve(entry)),
+            ),
           );
           const tracking = input.trackFolders ?? [];
           if (
@@ -759,7 +858,9 @@ export const make = Effect.gen(function* () {
           const listed: ReadonlyArray<ProjectTrackedFolder> =
             input.trackedFolders ?? current.trackedFolders;
           const kept = listed.filter(
-            (folder) => folder.discovered !== true && !untracked.has(path.resolve(folder.path)),
+            (folder) =>
+              folder.discovered !== true &&
+              !untracked.has(volumeAwareProjectPathKeySync(path.resolve(folder.path))),
           );
           const trackedFolders = yield* normalizeTrackedFolders(
             input.projectId,
@@ -768,7 +869,11 @@ export const make = Effect.gen(function* () {
               ...kept,
               ...tracking.filter(
                 (folder) =>
-                  !kept.some((entry) => path.resolve(entry.path) === path.resolve(folder.path)),
+                  !kept.some(
+                    (entry) =>
+                      volumeAwareProjectPathKeySync(path.resolve(entry.path)) ===
+                      volumeAwareProjectPathKeySync(path.resolve(folder.path)),
+                  ),
               ),
             ],
             current.trackedFolders,
@@ -778,7 +883,7 @@ export const make = Effect.gen(function* () {
         saveProjectSettings(input.projectId, input),
       );
       if (workspaceRoot !== previousRoot || input.faviconPath !== undefined) {
-        yield* projectEnrichment.invalidate([previousRoot, workspaceRoot]);
+        yield* invalidateEnrichment([previousRoot, workspaceRoot]);
       }
       return yield* readCommitted(input.projectId);
     },
@@ -787,16 +892,23 @@ export const make = Effect.gen(function* () {
   const finishClone: ProjectService["Service"]["finishClone"] = Effect.fn(
     "ProjectService.finishClone",
   )(function* (input) {
-    const nested =
-      input.subdirectory === null ? null : path.join(input.workspaceRoot, input.subdirectory);
+    const inputRootResolution = resolveStoredPathSync(path.resolve(input.workspaceRoot));
+    if (inputRootResolution.status === "blocked") {
+      return yield* new ProjectInvalidError({
+        projectId: input.projectId,
+        detail: volumeRelocationBlockMessage(inputRootResolution),
+      });
+    }
+    const inputRoot = inputRootResolution.path;
+    const nested = input.subdirectory === null ? null : path.join(inputRoot, input.subdirectory);
     const inside =
       nested !== null &&
-      isWithinRoot(path, nested, input.workspaceRoot) &&
+      isWithinRoot(path, nested, inputRoot) &&
       (yield* fileSystem.stat(nested).pipe(
         Effect.map((stat) => stat.type === "Directory"),
         Effect.orElseSucceed(() => false),
       ));
-    const workspaceRoot = inside ? nested : input.workspaceRoot;
+    const workspaceRoot = inside ? nested : inputRoot;
     yield* projectEnrichment.refreshRepositoryIdentity(workspaceRoot);
     const project = yield* update({
       commandId: CommandId.make(`project-clone-done:${input.projectId}`),
@@ -805,7 +917,7 @@ export const make = Effect.gen(function* () {
     });
     // The folder was empty when the project was created, so the cached
     // enrichment says "no repository" and clients cannot group it yet.
-    yield* projectEnrichment.invalidate([workspaceRoot]);
+    yield* invalidateEnrichment([workspaceRoot]);
     yield* projectEnrichment.request(workspaceRoot);
     return project;
   });
@@ -936,18 +1048,34 @@ export const make = Effect.gen(function* () {
       if (isFirstDelete) {
         yield* clearProjectSettingsOverrides(projectId);
       }
-      yield* projectEnrichment.invalidate([existing.value.workspaceRoot]);
+      yield* invalidateEnrichment([existing.value.workspaceRoot]);
       return yield* readCommitted(projectId);
     },
   );
 
-  const enrichShell = (shell: OrchestrationProjectShell) =>
-    projectEnrichment.getAvailable(shell.workspaceRoot).pipe(
+  const enrichShell = (shell: OrchestrationProjectShell) => {
+    const rootResolution = resolveStoredPathSync(shell.workspaceRoot);
+    const workspaceRoot = relocateStoredPathSync(shell.workspaceRoot);
+    return (
+      rootResolution.status === "blocked"
+        ? projectEnrichment.peek(shell.workspaceRoot)
+        : projectEnrichment.getAvailable(rootResolution.path)
+    ).pipe(
       Effect.map((enrichment) => ({
         ...shell,
+        workspaceRoot,
+        ...(shell.trackedFolders === undefined
+          ? {}
+          : {
+              trackedFolders: shell.trackedFolders.map((folder) => ({
+                ...folder,
+                path: relocateStoredPathSync(folder.path),
+              })),
+            }),
         repositoryIdentity: enrichment.repositoryIdentity,
       })),
     );
+  };
 
   const getShell: ProjectService["Service"]["getShell"] = Effect.fn("ProjectService.getShell")(
     function* (projectId) {
@@ -999,10 +1127,16 @@ export const make = Effect.gen(function* () {
           hydrate(row).pipe(
             Effect.filterOrElse(
               (project) => project.repositoryIdentity !== null,
-              (project) =>
-                projectEnrichment
-                  .readRepositoryIdentity(project.workspaceRoot)
-                  .pipe(Effect.map((repositoryIdentity) => ({ ...project, repositoryIdentity }))),
+              (project) => {
+                const rootResolution = resolveStoredPathSync(path.resolve(project.workspaceRoot));
+                return rootResolution.status === "blocked"
+                  ? Effect.succeed(project)
+                  : projectEnrichment
+                      .readRepositoryIdentity(rootResolution.path)
+                      .pipe(
+                        Effect.map((repositoryIdentity) => ({ ...project, repositoryIdentity })),
+                      );
+              },
             ),
           ),
         { concurrency: 8 },

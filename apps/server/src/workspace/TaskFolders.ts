@@ -20,7 +20,7 @@ import {
   type WorktreeLayoutCommandKind,
   T3_PROJECT_FILE_NAME,
 } from "@t3tools/contracts";
-import { isNetworkPath, isSameOrInsideProjectPath, isWslSharePath } from "@t3tools/shared/path";
+import { isNetworkPath, isWslSharePath } from "@t3tools/shared/path";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { flattenTemporaryWorktreeBranchName, isTemporaryWorktreeBranch } from "@t3tools/shared/git";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -56,6 +56,13 @@ import { resolveWorktreesDirectory } from "../worktreesDirectory.ts";
 import { isWithinRoot } from "./KnownWorkspaces.ts";
 import * as LayoutCommandApprovals from "./LayoutCommandApprovals.ts";
 import * as TaskFolderStore from "./TaskFolderStore.ts";
+import {
+  isSameOrInsideVolumeAwarePathSync,
+  resolveStoredPathSync,
+  restoreStoredPathSpelling,
+  volumeAwareProjectPathKeySync,
+  volumeRelocationBlockMessage,
+} from "./volumeRelocation.ts";
 import { projectFolders, parseGitmodulesPaths } from "./WorkspaceFolders.ts";
 import { withWorkspaceLease } from "./workspaceLease.ts";
 
@@ -353,10 +360,13 @@ export const findWorktreeThreadIds = Effect.fn("TaskFolders.findWorktreeThreadId
 ) {
   const fileSystem = yield* FileSystem.FileSystem;
   // Touching a network path from Windows signs in to its host, so those stay as written.
-  const realPath = (target: string) =>
-    isNetworkPath(target)
-      ? Effect.succeed(target)
-      : fileSystem.realPath(target).pipe(Effect.orElseSucceed(() => target));
+  const realPath = (target: string): Effect.Effect<string | null> => {
+    const resolution = resolveStoredPathSync(target);
+    if (resolution.status === "blocked") return Effect.succeed(null);
+    return isNetworkPath(target)
+      ? Effect.succeed(resolution.path)
+      : fileSystem.realPath(resolution.path).pipe(Effect.orElseSucceed(() => resolution.path));
+  };
   const worktreeRealPath = yield* realPath(worktreePath);
   const storedPaths = [...new Set(bindings.map((binding) => binding.worktreePath))];
   const realPaths = new Map(
@@ -365,14 +375,15 @@ export const findWorktreeThreadIds = Effect.fn("TaskFolders.findWorktreeThreadId
     ),
   );
   return bindings
-    .filter(
-      (binding) =>
-        isSameOrInsideProjectPath(worktreePath, binding.worktreePath) ||
-        isSameOrInsideProjectPath(
-          worktreeRealPath,
-          realPaths.get(binding.worktreePath) ?? binding.worktreePath,
-        ),
-    )
+    .filter((binding) => {
+      const real = realPaths.get(binding.worktreePath) ?? null;
+      return (
+        isSameOrInsideVolumeAwarePathSync(worktreePath, binding.worktreePath) ||
+        (worktreeRealPath !== null &&
+          real !== null &&
+          isSameOrInsideVolumeAwarePathSync(worktreeRealPath, real))
+      );
+    })
     .map((binding) => binding.threadId);
 });
 
@@ -444,6 +455,66 @@ const make = Effect.gen(function* () {
 
   const exists = (target: string) =>
     fileSystem.exists(target).pipe(Effect.orElseSucceed(() => false));
+  const requireOperationalPath = (
+    target: string,
+    operation: TaskFolderError["operation"] = "create",
+  ): Effect.Effect<string, TaskFolderError> => {
+    const resolution = resolveStoredPathSync(path.resolve(target));
+    return resolution.status === "blocked"
+      ? Effect.fail(
+          new TaskFolderError({
+            operation,
+            detail: volumeRelocationBlockMessage(resolution),
+          }),
+        )
+      : Effect.succeed(resolution.path);
+  };
+  const requireOperationalTaskFolder = Effect.fnUntraced(function* (
+    taskFolder: TaskFolder,
+    operation: TaskFolderError["operation"] = "create",
+  ) {
+    const operational = TaskFolderStore.operationalTaskFolder(taskFolder, (target) =>
+      resolveStoredPathSync(path.resolve(target)),
+    );
+    if (!operational.ok) {
+      return yield* new TaskFolderError({
+        operation,
+        detail: volumeRelocationBlockMessage(operational.resolution),
+      });
+    }
+    return operational.value;
+  });
+  const operationalPlan = Effect.fnUntraced(function* (
+    taskPlan: TaskFolderPlan,
+    operation: TaskFolderError["operation"] = "create",
+  ) {
+    const folders = (entries: ReadonlyArray<ProjectTrackedFolder>) =>
+      Effect.forEach(entries, (folder) =>
+        requireOperationalPath(folder.path, operation).pipe(
+          Effect.map((operationalPath) => ({ ...folder, path: operationalPath })),
+        ),
+      );
+    const projectRoot = yield* requireOperationalPath(taskPlan.projectRoot, operation);
+    const anchor = yield* requireOperationalPath(taskPlan.anchor, operation);
+    const repositories = yield* folders(taskPlan.repositories);
+    const optionalRepositories =
+      taskPlan.optionalRepositories === undefined
+        ? undefined
+        : yield* Effect.forEach(taskPlan.optionalRepositories, (target) =>
+            requireOperationalPath(target, operation),
+          );
+    const trackedRepositories = yield* Effect.forEach(taskPlan.trackedRepositories, (target) =>
+      requireOperationalPath(target, operation),
+    );
+    return {
+      ...taskPlan,
+      projectRoot,
+      anchor,
+      repositories,
+      ...(optionalRepositories === undefined ? {} : { optionalRepositories }),
+      trackedRepositories,
+    } satisfies TaskFolderPlan;
+  });
   // Git needs a gitfile or a `.git` directory with HEAD; tools can leave just `.git/info/exclude`.
   const isRepository = Effect.fnUntraced(function* (folder: string) {
     const entry = path.join(folder, ".git");
@@ -699,15 +770,39 @@ const make = Effect.gen(function* () {
 
   const plan: TaskFolders["Service"]["plan"] = Effect.fn("TaskFolders.plan")(function* (input) {
     const project = yield* readProject("plan", input.projectId);
-    const projectRoot = path.resolve(project.workspaceRoot);
+    const storedProjectRoot = path.resolve(project.workspaceRoot);
+    const projectRootResolution = resolveStoredPathSync(storedProjectRoot);
+    if (projectRootResolution.status === "blocked") {
+      return yield* new TaskFolderError({
+        operation: "plan",
+        detail: volumeRelocationBlockMessage(projectRootResolution),
+      });
+    }
+    const projectRoot = projectRootResolution.path;
     const classified = yield* Effect.forEach(
       yield* trackedFolders(project),
       (folder) => {
-        const folderPath = path.resolve(folder.path);
-        return Effect.all([isRepository(folderPath), isSubmodule(folderPath)]).pipe(
+        const inputPath = path.resolve(folder.path);
+        const resolution = resolveStoredPathSync(inputPath);
+        if (resolution.status === "blocked") {
+          return Effect.fail(
+            new TaskFolderError({
+              operation: "plan",
+              detail: volumeRelocationBlockMessage(resolution),
+            }),
+          );
+        }
+        // Discovery can run at the volume's current numeric spelling. Restore the project's
+        // stored spelling before the plan is persisted through creation.
+        const storedPath = restoreStoredPathSpelling(
+          resolution.status === "relocated" ? resolution.storedPath : resolution.path,
+          projectRootResolution,
+        );
+        return Effect.all([isRepository(resolution.path), isSubmodule(resolution.path)]).pipe(
           Effect.map(([git, submodule]) => ({
             name: folder.name,
-            path: folderPath,
+            path: storedPath,
+            operationalPath: resolution.path,
             git,
             submodule,
             discovered: folder.discovered === true,
@@ -716,8 +811,12 @@ const make = Effect.gen(function* () {
       },
       { concurrency: 8 },
     );
+    const projectRootKey = volumeAwareProjectPathKeySync(projectRoot);
     const tracked = classified.filter(
-      (folder) => folder.git && !folder.submodule && folder.path !== projectRoot,
+      (folder) =>
+        folder.git &&
+        !folder.submodule &&
+        volumeAwareProjectPathKeySync(folder.operationalPath) !== projectRootKey,
     );
     const layout = yield* worktreeLayout(projectRoot);
     // A project that lays its own thread folder out gets one even with nothing else to check out.
@@ -725,23 +824,31 @@ const make = Effect.gen(function* () {
     if (tracked.length === 0 && (input.repositories ?? []).length === 0 && layout === null)
       return null;
     // A repository on another Windows drive has no place in the folder; only choosing it fails.
-    const { anchor, unreachable } = layoutAnchor(
+    const operationalAnchor = layoutAnchor(
       path,
       projectRoot,
+      tracked.map((folder) => folder.operationalPath),
+    );
+    const storedAnchor = layoutAnchor(
+      path,
+      storedProjectRoot,
       tracked.map((folder) => folder.path),
     );
-    const reachable = tracked.filter((folder) => !unreachable.includes(folder.path));
+    const unreachable = operationalAnchor.unreachable;
+    const reachable = tracked.filter((folder) => !unreachable.includes(folder.operationalPath));
     // A repository with no commit yet has nothing to branch from, so it is left out.
-    const withCommits = (folders: ReadonlyArray<ProjectTrackedFolder>) =>
+    const withCommits = <Folder extends { readonly operationalPath: string }>(
+      folders: ReadonlyArray<Folder>,
+    ) =>
       Effect.filter(
         folders,
         (folder) =>
           git
-            .hasCommit({ cwd: folder.path, refName: "HEAD" })
+            .hasCommit({ cwd: folder.operationalPath, refName: "HEAD" })
             .pipe(Effect.orElseSucceed(() => true)),
         { concurrency: REPOSITORY_CONCURRENCY },
       );
-    let repositories: ReadonlyArray<ProjectTrackedFolder>;
+    let repositories: ReadonlyArray<(typeof classified)[number]>;
     // Only a default selection has optional ones: a repository someone named must get its worktree.
     let optionalRepositories: ReadonlyArray<string> = [];
     if (input.repositories === undefined) {
@@ -753,17 +860,36 @@ const make = Effect.gen(function* () {
       optionalRepositories = reachable
         .filter(
           (folder) =>
-            folder.discovered && repositories.some((chosen) => chosen.path === folder.path),
+            folder.discovered &&
+            repositories.some(
+              (chosen) =>
+                volumeAwareProjectPathKeySync(chosen.operationalPath) ===
+                volumeAwareProjectPathKeySync(folder.operationalPath),
+            ),
         )
         .map((folder) => folder.path);
     } else {
-      const selected = new Map<string, ProjectTrackedFolder>();
+      const selected = new Map<string, (typeof classified)[number]>();
       for (const requested of input.repositories) {
-        const requestedPath = path.resolve(requested.path);
-        const folder = classified.find((candidate) => candidate.path === requestedPath);
+        const requestedInput = path.resolve(requested.path);
+        const requestedResolution = resolveStoredPathSync(requestedInput);
+        if (requestedResolution.status === "blocked") {
+          return yield* new TaskFolderError({
+            operation: "plan",
+            detail: volumeRelocationBlockMessage(requestedResolution),
+          });
+        }
+        const requestedKey = volumeAwareProjectPathKeySync(requestedResolution.path);
+        const folder = classified.find(
+          (candidate) => volumeAwareProjectPathKeySync(candidate.operationalPath) === requestedKey,
+        );
         // A submodule comes with its repository's worktree; clients cannot tell one apart.
         if (folder?.submodule === true) continue;
-        if (folder === undefined || !folder.git || folder.path === projectRoot) {
+        if (
+          folder === undefined ||
+          !folder.git ||
+          volumeAwareProjectPathKeySync(folder.operationalPath) === projectRootKey
+        ) {
           return yield* new TaskFolderError({
             operation: "plan",
             detail:
@@ -772,21 +898,21 @@ const make = Effect.gen(function* () {
                 : `"${requested.path}" is not a Git repository, so it cannot get a worktree.`,
           });
         }
-        if (unreachable.includes(folder.path)) {
+        if (unreachable.includes(folder.operationalPath)) {
           return yield* new TaskFolderError({
             operation: "plan",
-            detail: `"${folder.path}" shares no common root with the project folder ${projectRoot}, so the two cannot be laid out in one worktree folder.`,
+            detail: `"${folder.path}" shares no common root with the project folder ${storedProjectRoot}, so the two cannot be laid out in one worktree folder.`,
           });
         }
-        selected.set(folder.path, folder);
+        selected.set(volumeAwareProjectPathKeySync(folder.operationalPath), folder);
       }
       repositories = yield* withCommits([...selected.values()]);
     }
     return {
       projectId: project.projectId,
-      projectRoot,
+      projectRoot: storedProjectRoot,
       projectIsRepository: yield* isRepository(projectRoot),
-      anchor,
+      anchor: storedAnchor.anchor,
       repositories: repositories.map(({ name, path: folderPath }) => ({ name, path: folderPath })),
       optionalRepositories,
       trackedRepositories: reachable.map((folder) => folder.path),
@@ -947,20 +1073,28 @@ const make = Effect.gen(function* () {
     taskPlan: TaskFolderPlan,
     branch: string,
   ) {
-    const parent = resolveWorktreesDirectory(
+    const storedParent = resolveWorktreesDirectory(
       (yield* settings.getSettings.pipe(Effect.orElseSucceed(() => ({ worktreesDirectory: "" }))))
         .worktreesDirectory,
       config.worktreesDir,
       path,
       yield* HostProcess.HomeDirectory,
     );
-    if (parent === null) {
+    if (storedParent === null) {
       return yield* new TaskFolderError({
         operation: "create",
         detail:
           "The worktree location must be an absolute folder on this machine, not a drive root. Change it in Settings → Worktrees.",
       });
     }
+    const parentResolution = resolveStoredPathSync(storedParent);
+    if (parentResolution.status === "blocked") {
+      return yield* new TaskFolderError({
+        operation: "create",
+        detail: volumeRelocationBlockMessage(parentResolution),
+      });
+    }
+    const parent = parentResolution.path;
     const hash = yield* digest.digest(
       Digest.sha256,
       new TextEncoder().encode(`${taskPlan.projectId}\0${taskPlan.anchor}\0${branch}`),
@@ -971,11 +1105,10 @@ const make = Effect.gen(function* () {
       if (Buffer.byteLength(prefix + character) > 23) break;
       prefix += character;
     }
-    const base = path.join(
-      parent,
-      path.basename(taskPlan.anchor) || "workspace",
-      `${prefix}-${Hex.encode(hash).slice(0, 16)}`,
-    );
+    const directory = path.basename(taskPlan.anchor) || "workspace";
+    const suffixless = `${prefix}-${Hex.encode(hash).slice(0, 16)}`;
+    const base = path.join(parent, directory, suffixless);
+    const storedBase = path.join(storedParent, directory, suffixless);
     const allocateFailed = fail("create", "Could not create the worktree folder");
     yield* fileSystem
       .makeDirectory(path.dirname(base), { recursive: true })
@@ -983,6 +1116,7 @@ const make = Effect.gen(function* () {
     // Made here, not just found free: two creations on one branch must not share a folder.
     for (let suffix = 1; ; suffix++) {
       const root = suffix === 1 ? base : `${base}-${suffix}`;
+      const storedRoot = suffix === 1 ? storedBase : `${storedBase}-${suffix}`;
       const claimed = yield* fileSystem.makeDirectory(root).pipe(
         Effect.as(true),
         Effect.catchIf(
@@ -991,7 +1125,7 @@ const make = Effect.gen(function* () {
         ),
         Effect.mapError(allocateFailed),
       );
-      if (claimed) return root;
+      if (claimed) return { root, storedRoot };
     }
   });
 
@@ -1017,13 +1151,14 @@ const make = Effect.gen(function* () {
   const neverLaidOut = new Set<string>();
 
   const removeLocked = Effect.fn("TaskFolders.remove")(function* (
-    taskFolder: TaskFolder,
+    storedTaskFolder: TaskFolder,
     input: Omit<Parameters<TaskFolders["Service"]["remove"]>[0], "root">,
     /** Repositories whose `deleteBranch` is not this folder's to delete. */
     keepBranchIn: ReadonlySet<string> = new Set(),
     /** False when the folder's layout command never started: nothing to tear down. */
-    laidOut = !neverLaidOut.has(taskFolder.root),
+    laidOut = !neverLaidOut.has(storedTaskFolder.root),
   ) {
+    const taskFolder = yield* requireOperationalTaskFolder(storedTaskFolder);
     const removed: string[] = [];
     const kept: Array<{ path: string; reason: string }> = [];
     let remaining = taskFolder.repositories;
@@ -1171,8 +1306,8 @@ const make = Effect.gen(function* () {
       if (!rootGone) {
         kept.push({ path: taskFolder.root, reason: "has files that exist only in this folder" });
       } else if (input.forget) {
-        yield* store.remove(taskFolder.root);
-        neverLaidOut.delete(taskFolder.root);
+        yield* store.remove(storedTaskFolder.root);
+        neverLaidOut.delete(storedTaskFolder.root);
       }
     }
     return { removed, kept } satisfies TaskFolderRemoval;
@@ -1248,7 +1383,8 @@ const make = Effect.gen(function* () {
 
   const create: TaskFolders["Service"]["create"] = Effect.fn("TaskFolders.create")(
     function* (input) {
-      const taskPlan = input.plan;
+      const storedPlan = input.plan;
+      const taskPlan = yield* operationalPlan(storedPlan);
       const listFailed = fail("create", "Could not list branches");
       const names = yield* branchNames(
         taskPlan.repositories.map((repository) => repository.path),
@@ -1268,7 +1404,7 @@ const make = Effect.gen(function* () {
       const branch = projectNames.some((existing) => collides(existing, requested))
         ? requested
         : yield* freeBranchName("create", requested, [...names, projectNames]);
-      const root = yield* allocateRoot(taskPlan, branch);
+      const { root, storedRoot } = yield* allocateRoot(storedPlan, branch);
       const empty: TaskFolder = {
         root,
         projectId: taskPlan.projectId,
@@ -1278,9 +1414,49 @@ const make = Effect.gen(function* () {
         projectIsWorktree: taskPlan.projectIsRepository,
         repositories: [],
       };
+      const storedEmpty: TaskFolder = {
+        root: storedRoot,
+        projectId: storedPlan.projectId,
+        projectRoot: storedPlan.projectRoot,
+        anchor: storedPlan.anchor,
+        projectPath: path.join(
+          storedRoot,
+          path.relative(storedPlan.anchor, storedPlan.projectRoot),
+        ),
+        projectIsWorktree: storedPlan.projectIsRepository,
+        repositories: [],
+      };
+      const storedRepositoryPath = new Map(
+        taskPlan.trackedRepositories.map((operationalPath, index) => [
+          volumeAwareProjectPathKeySync(operationalPath),
+          storedPlan.trackedRepositories[index] ?? operationalPath,
+        ]),
+      );
+      const storedPathForRoot = (target: string) => {
+        const relative = path.relative(root, target);
+        if (relative === "") return storedRoot;
+        return !relative.startsWith("..") && !path.isAbsolute(relative)
+          ? path.join(storedRoot, relative)
+          : target;
+      };
       const created: TaskFolderRepository[] = [];
       let repositoriesStartedFromOrigin = false;
       const current = (): TaskFolder => ({ ...empty, repositories: [...created] });
+      const storedRecord = (record: TaskFolder): TaskFolder => ({
+        ...record,
+        root: storedRoot,
+        projectRoot: storedPlan.projectRoot,
+        anchor: storedPlan.anchor,
+        projectPath: storedEmpty.projectPath,
+        repositories: record.repositories.map((repository) => ({
+          ...repository,
+          repositoryPath:
+            storedRepositoryPath.get(volumeAwareProjectPathKeySync(repository.repositoryPath)) ??
+            repository.repositoryPath,
+          worktreePath: storedPathForRoot(repository.worktreePath),
+        })),
+      });
+      const storedCurrent = (): TaskFolder => storedRecord(current());
       const checkedOutFrom = [
         ...(taskPlan.projectIsRepository ? [taskPlan.projectRoot] : []),
         ...taskPlan.trackedRepositories,
@@ -1317,8 +1493,8 @@ const make = Effect.gen(function* () {
       return yield* Effect.gen(function* () {
         yield* fileSystem.makeDirectory(root, { recursive: true });
         // Recorded before any checkout, so an interrupted creation is still found and removed.
-        yield* store.put(empty);
-        if (input.onClaimed !== undefined) yield* input.onClaimed(empty, branch);
+        yield* store.put(storedCurrent());
+        if (input.onClaimed !== undefined) yield* input.onClaimed(storedCurrent(), branch);
         const layout = yield* layoutCommand(taskPlan, "create", input.projectCommands);
         if (layout !== null && "refusal" in layout) {
           return yield* new TaskFolderError({
@@ -1382,11 +1558,12 @@ const make = Effect.gen(function* () {
               detail: `The project's worktree layout command must make each checkout with git worktree add on the thread's branch: ${refused.join("; ")}.`,
             });
           }
-          const taskFolder: TaskFolder = {
+          const operationalFolder: TaskFolder = {
             ...current(),
             projectIsWorktree:
               taskPlan.projectIsRepository && (yield* isRepository(empty.projectPath)),
           };
+          const taskFolder = storedRecord(operationalFolder);
           yield* store.put(taskFolder);
           return {
             taskFolder,
@@ -1508,7 +1685,7 @@ const make = Effect.gen(function* () {
         ) {
           return yield* Effect.failCause(firstLeftOutCause);
         }
-        const taskFolder = current();
+        const taskFolder = storedCurrent();
         yield* store.put(taskFolder);
         return {
           taskFolder,
@@ -1524,11 +1701,11 @@ const make = Effect.gen(function* () {
             // So is whether the layout command started, for whoever removes what stays recorded.
             if (!layoutStarted) neverLaidOut.add(root);
           }).pipe(
-            Effect.andThen(store.put(current())),
+            Effect.andThen(store.put(storedCurrent())),
             Effect.ignoreCause({ log: true }),
             Effect.andThen(
               removeLocked(
-                current(),
+                storedCurrent(),
                 {
                   force: true,
                   forget: true,
@@ -1591,9 +1768,31 @@ const make = Effect.gen(function* () {
     "TaskFolders.createForProjectFolder",
   )(function* (input, { projectCommands }) {
     if (input.path !== null || input.newRefName === undefined) return null;
-    const project = yield* projects
+    const cwdResolution = resolveStoredPathSync(path.resolve(input.cwd));
+    if (cwdResolution.status === "blocked") {
+      return yield* new TaskFolderError({
+        operation: "plan",
+        detail: volumeRelocationBlockMessage(cwdResolution),
+      });
+    }
+    const cwdKey = volumeAwareProjectPathKeySync(cwdResolution.path);
+    const exact = yield* projects
       .findActiveByWorkspaceRoot(input.cwd)
       .pipe(Effect.mapError(fail("plan", "Could not read the project")));
+    const project = yield* Option.isSome(exact)
+      ? Effect.succeed(exact)
+      : projects.list().pipe(
+          Effect.mapError(fail("plan", "Could not read the project")),
+          Effect.map((rows) =>
+            Option.fromUndefinedOr(
+              rows.find(
+                (row) =>
+                  row.deletedAt === null &&
+                  volumeAwareProjectPathKeySync(row.workspaceRoot) === cwdKey,
+              ),
+            ),
+          ),
+        );
     if (Option.isNone(project)) return null;
     const { projectId } = project.value;
     const taskPlan = yield* plan({ projectId });
@@ -1627,7 +1826,8 @@ const make = Effect.gen(function* () {
       found,
       Effect.gen(function* () {
         // Read again under the lease: another add may have landed.
-        const taskFolder = yield* requireTaskFolder("add-repository", found.root);
+        const storedTaskFolder = yield* requireTaskFolder("add-repository", found.root);
+        const taskFolder = yield* requireOperationalTaskFolder(storedTaskFolder, "add-repository");
         // The thread's record lags a rename of its branch, so a checkout says which one it is.
         const checkedOut = taskFolder.projectIsWorktree
           ? taskFolder.projectPath
@@ -1638,9 +1838,22 @@ const make = Effect.gen(function* () {
             : yield* git.currentBranch(checkedOut).pipe(Effect.orElseSucceed(() => null))) ??
           recordedBranch;
         const project = yield* readProject("add-repository", taskFolder.projectId);
-        const repositoryPath = path.resolve(input.repositoryPath);
-        const folder = (yield* trackedFolders(project)).find(
-          (candidate) => path.resolve(candidate.path) === repositoryPath,
+        const repositoryResolution = resolveStoredPathSync(path.resolve(input.repositoryPath));
+        if (repositoryResolution.status === "blocked") {
+          return yield* refuse(volumeRelocationBlockMessage(repositoryResolution));
+        }
+        const repositoryPath = repositoryResolution.path;
+        const projectWorkspaceRoot = yield* requireOperationalPath(
+          project.workspaceRoot,
+          "add-repository",
+        );
+        const folder = (yield* trackedFolders({
+          ...project,
+          workspaceRoot: projectWorkspaceRoot,
+        })).find(
+          (candidate) =>
+            volumeAwareProjectPathKeySync(path.resolve(candidate.path)) ===
+            volumeAwareProjectPathKeySync(repositoryPath),
         );
         if (folder === undefined)
           return yield* refuse(`"${input.repositoryPath}" is not a tracked folder of the project.`);
@@ -1728,15 +1941,28 @@ const make = Effect.gen(function* () {
           ),
           Effect.mapError(fail("add-repository", `Could not create the ${folder.name} worktree`)),
         );
-        const updated: TaskFolder = {
-          ...taskFolder,
+        const storedWorktreePath = (() => {
+          const relative = path.relative(taskFolder.root, worktreePath);
+          return relative === "" ||
+            relative === ".." ||
+            relative.startsWith(`..${path.sep}`) ||
+            path.isAbsolute(relative)
+            ? worktreePath
+            : path.join(storedTaskFolder.root, relative);
+        })();
+        const storedUpdated: TaskFolder = {
+          ...storedTaskFolder,
           repositories: [
-            ...taskFolder.repositories,
-            { repositoryPath, worktreePath, name: folder.name },
+            ...storedTaskFolder.repositories,
+            {
+              repositoryPath: path.resolve(folder.path),
+              worktreePath: storedWorktreePath,
+              name: folder.name,
+            },
           ],
         };
         yield* store
-          .put(updated)
+          .put(storedUpdated)
           .pipe(
             Effect.onError(() =>
               removeCheckout(
@@ -1746,25 +1972,39 @@ const make = Effect.gen(function* () {
               ).pipe(Effect.ignoreCause({ log: true }), Effect.andThen(relink)),
             ),
           );
-        return updated;
+        return storedUpdated;
       }),
     );
   });
 
   const remove: TaskFolders["Service"]["remove"] = Effect.fnUntraced(function* (input) {
     const taskFolder = yield* store.findContaining(input.root);
-    if (taskFolder === null || taskFolder.root !== input.root) return { removed: [], kept: [] };
+    if (
+      taskFolder === null ||
+      volumeAwareProjectPathKeySync(taskFolder.root) !== volumeAwareProjectPathKeySync(input.root)
+    )
+      return { removed: [], kept: [] };
     return yield* removeLocked(taskFolder, input);
   });
 
   // Touching a WSL share from Windows goes through WSL, so those paths stay as written.
-  const withRealPath = (value: string) =>
-    isWslSharePath(value)
-      ? Effect.succeed([value])
-      : fileSystem.realPath(value).pipe(
-          Effect.map((real) => [value, real]),
-          Effect.orElseSucceed(() => [value]),
+  const withRealPath = (value: string) => {
+    const resolution = resolveStoredPathSync(path.resolve(value));
+    if (resolution.status === "blocked") {
+      return Effect.fail(
+        new TaskFolderError({
+          operation: "remove",
+          detail: volumeRelocationBlockMessage(resolution),
+        }),
+      );
+    }
+    return isWslSharePath(value)
+      ? Effect.succeed([resolution.path])
+      : fileSystem.realPath(resolution.path).pipe(
+          Effect.map((real) => [resolution.path, real]),
+          Effect.orElseSucceed(() => [resolution.path]),
         );
+  };
 
   const worktreeThreadIds: TaskFolders["Service"]["worktreeThreadIds"] = Effect.fn(
     "TaskFolders.worktreeThreadIds",
@@ -1780,10 +2020,30 @@ const make = Effect.gen(function* () {
   const removeWorktree: TaskFolders["Service"]["removeWorktree"] = Effect.fn(
     "TaskFolders.removeWorktree",
   )(function* (input) {
-    const target = path.resolve(input.cwd, input.path);
+    const cwdResolution = resolveStoredPathSync(path.resolve(input.cwd));
+    if (cwdResolution.status === "blocked") {
+      return yield* new TaskFolderError({
+        operation: "remove",
+        detail: volumeRelocationBlockMessage(cwdResolution),
+      });
+    }
+    const cwd = cwdResolution.path;
+    const targetResolution = resolveStoredPathSync(path.resolve(cwd, input.path));
+    if (targetResolution.status === "blocked") {
+      return yield* new TaskFolderError({
+        operation: "remove",
+        detail: volumeRelocationBlockMessage(targetResolution),
+      });
+    }
+    const target = targetResolution.path;
     const found = yield* store.findContaining(target);
+    const targetKey = volumeAwareProjectPathKeySync(target);
     const taskFolder =
-      found !== null && (target === found.root || target === found.projectPath) ? found : null;
+      found !== null &&
+      (targetKey === volumeAwareProjectPathKeySync(found.root) ||
+        targetKey === volumeAwareProjectPathKeySync(found.projectPath))
+        ? found
+        : null;
     // A project added through a symbolic link into the worktree only matches once resolved.
     const removedPaths = (yield* Effect.forEach(
       taskFolder === null
@@ -1797,7 +2057,9 @@ const make = Effect.gen(function* () {
     for (const project of shells) {
       const projectPaths = yield* withRealPath(path.resolve(project.workspaceRoot));
       const inside = removedPaths.some((removedPath) =>
-        projectPaths.some((projectPath) => isSameOrInsideProjectPath(removedPath, projectPath)),
+        projectPaths.some((projectPath) =>
+          isSameOrInsideVolumeAwarePathSync(removedPath, projectPath),
+        ),
       );
       if (inside) {
         return yield* new TaskFolderError({
@@ -1807,7 +2069,7 @@ const make = Effect.gen(function* () {
       }
     }
     if (taskFolder === null) {
-      return yield* git.removeWorktree({ cwd: input.cwd, path: input.path, force: input.force });
+      return yield* git.removeWorktree({ cwd, path: target, force: input.force });
     }
     const { kept } = yield* removeLocked(taskFolder, {
       force: input.force,
@@ -1825,7 +2087,10 @@ const make = Effect.gen(function* () {
   const renameBranch: TaskFolders["Service"]["renameBranch"] = Effect.fn(
     "TaskFolders.renameBranch",
   )(function* (input) {
-    const taskFolder = yield* requireTaskFolder("create", input.root);
+    const taskFolder = yield* requireOperationalTaskFolder(
+      yield* requireTaskFolder("create", input.root),
+      "create",
+    );
     const cwds = [
       ...(taskFolder.projectIsWorktree ? [taskFolder.projectPath] : []),
       ...taskFolder.repositories.map((repository) => repository.worktreePath),
@@ -1875,60 +2140,65 @@ const make = Effect.gen(function* () {
     recreate,
   }) {
     const restoreFailed = fail("create", "Could not restore the worktrees");
+    const folder = yield* requireOperationalTaskFolder(taskFolder);
     // A project that lays its own folder out rebuilds it; whatever is still missing after that
     // comes back as a plain checkout below.
-    const config = yield* projectFile(taskFolder.projectRoot);
+    const config = yield* projectFile(folder.projectRoot);
     // A package manager may replace an excluded dependency's worktree with its own clone. The
     // thread resumes without it instead of refusing the clone, unless the project tracks it by hand.
     const ignored = (config?.ignoreRepositories ?? []).map((entry) =>
-      path.resolve(taskFolder.projectRoot, entry),
+      path.resolve(folder.projectRoot, entry),
     );
-    const cloned = yield* Effect.filter(taskFolder.repositories, (repository) =>
+    const cloned = yield* Effect.filter(folder.repositories, (repository) =>
       ignored.some((root) => isWithinRoot(path, repository.repositoryPath, root)) &&
-      isWithinRoot(path, repository.repositoryPath, taskFolder.projectRoot) &&
-      isWithinRoot(path, repository.worktreePath, taskFolder.projectPath)
+      isWithinRoot(path, repository.repositoryPath, folder.projectRoot) &&
+      isWithinRoot(path, repository.worktreePath, folder.projectPath)
         ? fileSystem.lstat(path.join(repository.worktreePath, ".git")).pipe(
             Effect.map((stat) => stat.type === "Directory"),
             Effect.orElseSucceed(() => false),
           )
         : Effect.succeed(false),
     );
-    let repositories = taskFolder.repositories;
+    let repositories = folder.repositories;
     if (cloned.length > 0) {
-      const project = yield* readProject("create", taskFolder.projectId);
+      const project = yield* readProject("create", folder.projectId);
       const explicit = new Set(
         project.trackedFolders
-          .filter((folder) => !folder.discovered)
-          .map((folder) => path.resolve(folder.path)),
+          .filter((trackedFolder) => !trackedFolder.discovered)
+          .map((trackedFolder) => volumeAwareProjectPathKeySync(path.resolve(trackedFolder.path))),
       );
       const stale = cloned.filter(
-        (repository) => !explicit.has(path.resolve(repository.repositoryPath)),
+        (repository) =>
+          !explicit.has(volumeAwareProjectPathKeySync(path.resolve(repository.repositoryPath))),
       );
       if (stale.length > 0) {
         repositories = repositories.filter((repository) => !stale.includes(repository));
-        yield* store.put({ ...taskFolder, repositories });
+        const storedRepositories = taskFolder.repositories.filter(
+          (_, index) => !stale.includes(folder.repositories[index]!),
+        );
+        yield* store.put({ ...taskFolder, repositories: storedRepositories });
       }
     }
     const present = yield* Effect.forEach(
-      [taskFolder.projectPath, ...repositories.map((entry) => entry.worktreePath)],
+      [folder.projectPath, ...repositories.map((entry) => entry.worktreePath)],
       exists,
     );
     const layout = present.includes(false)
-      ? yield* layoutCommand(taskFolder, "create", projectCommands)
+      ? yield* layoutCommand(folder, "create", projectCommands)
       : null;
     if (layout !== null && "refusal" in layout) {
       yield* Effect.logInfo("Restoring plain checkouts in place of the project's worktree layout", {
-        root: taskFolder.root,
+        root: folder.root,
         reason: layout.refusal,
       });
     } else if (layout !== null) {
       yield* fileSystem
-        .makeDirectory(taskFolder.root, { recursive: true })
+        .makeDirectory(folder.root, { recursive: true })
         .pipe(Effect.mapError(restoreFailed));
       yield* runLayoutCommand(
         "create",
         layout.command,
-        taskFolder,
+        folder,
         branch,
         undefined,
         repositories.map((repository) => repository.repositoryPath),
@@ -1940,8 +2210,8 @@ const make = Effect.gen(function* () {
         if ((yield* linkedGitDir(checkout)) !== null) return;
         return yield* new TaskFolderCheckoutBlockedError({
           worktreePath: checkout.worktreePath,
-          folder: isWithinRoot(path, checkout.worktreePath, taskFolder.projectPath)
-            ? path.relative(taskFolder.projectPath, checkout.worktreePath)
+          folder: isWithinRoot(path, checkout.worktreePath, folder.projectPath)
+            ? path.relative(folder.projectPath, checkout.worktreePath)
             : checkout.worktreePath,
         });
       }
@@ -1951,19 +2221,26 @@ const make = Effect.gen(function* () {
         .pipe(Effect.ignore);
       yield* recreate(checkout);
     });
-    if (taskFolder.projectIsWorktree) {
+    if (folder.projectIsWorktree) {
       yield* recreateMissing({
-        worktreePath: taskFolder.projectPath,
-        repositoryPath: taskFolder.projectRoot,
+        worktreePath: folder.projectPath,
+        repositoryPath: folder.projectRoot,
       });
-    } else if (!(yield* exists(taskFolder.projectPath))) {
-      const project = yield* readProject("create", taskFolder.projectId);
-      const tracked = yield* Effect.filter(
-        (yield* trackedFolders(project)).map((folder) => path.resolve(folder.path)),
-        isRepository,
+    } else if (!(yield* exists(folder.projectPath))) {
+      const project = yield* readProject("create", folder.projectId);
+      const projectWorkspaceRoot = yield* requireOperationalPath(project.workspaceRoot);
+      const projectFoldersOperational = yield* trackedFolders({
+        ...project,
+        workspaceRoot: projectWorkspaceRoot,
+      });
+      const trackedPaths = yield* Effect.forEach(
+        projectFoldersOperational,
+        (trackedFolder) => requireOperationalPath(trackedFolder.path),
+        { concurrency: REPOSITORY_CONCURRENCY },
       );
+      const tracked = yield* Effect.filter(trackedPaths, isRepository);
       // A recorded repository the project no longer tracks still gets its worktree, never a link.
-      yield* linkFolder(taskFolder.projectRoot, taskFolder.projectPath, [
+      yield* linkFolder(folder.projectRoot, folder.projectPath, [
         ...tracked,
         ...repositories.map((repository) => repository.repositoryPath),
       ]).pipe(Effect.mapError(restoreFailed));
@@ -1979,7 +2256,8 @@ const make = Effect.gen(function* () {
     "TaskFolders.layoutCommands",
   )(function* (projectId) {
     const project = yield* readProject("read", projectId);
-    const layout = yield* worktreeLayout(path.resolve(project.workspaceRoot));
+    const workspaceRoot = yield* requireOperationalPath(project.workspaceRoot, "read");
+    const layout = yield* worktreeLayout(workspaceRoot);
     const declared = (["create", "remove"] as const).flatMap((kind) => {
       const command = layout?.[kind];
       return command === undefined ? [] : [{ kind, command }];

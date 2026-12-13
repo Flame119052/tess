@@ -32,6 +32,7 @@ import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as WorkspacePaths from "./WorkspacePaths.ts";
 import * as WorkspaceSearchIndex from "./WorkspaceSearchIndex.ts";
+import { resolveStoredPathSync, volumeRelocationBlockMessage } from "./volumeRelocation.ts";
 
 export class WorkspaceEntriesWindowsPathUnsupportedError extends Schema.TaggedError<WorkspaceEntriesWindowsPathUnsupportedError>()(
   "WorkspaceEntriesWindowsPathUnsupportedError",
@@ -203,6 +204,7 @@ export const make = Effect.gen(function* () {
 
   const refresh: WorkspaceEntries["Service"]["refresh"] = Effect.fn("WorkspaceEntries.refresh")(
     function* (cwd, mode) {
+      if (resolveStoredPathSync(path.resolve(cwd)).status === "blocked") return;
       const normalizedCwd = yield* normalizeWorkspaceRoot(cwd).pipe(
         Effect.orElseSucceed(() => cwd),
       );
@@ -248,9 +250,21 @@ export const make = Effect.gen(function* () {
   const browse: WorkspaceEntries["Service"]["browse"] = Effect.fn("WorkspaceEntries.browse")(
     function* (input) {
       const resolvedInputPath = yield* resolveBrowseTarget(input, path);
+      const relocation = resolveStoredPathSync(resolvedInputPath);
+      if (relocation.status === "blocked") {
+        return yield* new WorkspaceEntriesReadDirectoryError({
+          cwd: input.cwd,
+          partialPath: input.partialPath,
+          parentPath: resolvedInputPath,
+          cause: volumeRelocationBlockMessage(relocation),
+        });
+      }
+      const operationalInputPath = relocation.path;
       const endsWithSeparator = /[\\/]$/.test(input.partialPath) || input.partialPath === "~";
-      const parentPath = endsWithSeparator ? resolvedInputPath : path.dirname(resolvedInputPath);
-      const prefix = endsWithSeparator ? "" : path.basename(resolvedInputPath);
+      const parentPath = endsWithSeparator
+        ? operationalInputPath
+        : path.dirname(operationalInputPath);
+      const prefix = endsWithSeparator ? "" : path.basename(operationalInputPath);
 
       const dirents = yield* Effect.tryPromise({
         try: () => NodeFSP.readdir(parentPath, { withFileTypes: true }),

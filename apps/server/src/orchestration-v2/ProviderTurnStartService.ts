@@ -45,6 +45,10 @@ import {
   CLAUDE_PROVIDER,
   CLAUDE_QUERY_ENDED_BEFORE_TURN_DETAIL,
 } from "./Adapters/ClaudeAdapterV2.ts";
+import {
+  resolveStoredPathSync,
+  volumeRelocationBlockMessage,
+} from "../workspace/volumeRelocation.ts";
 import { withTurnStartReservation, withWorkspaceLease } from "../workspace/workspaceLease.ts";
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
@@ -1288,10 +1292,21 @@ export const layer: Layer.Layer<
           return;
         }
       }
+      const worktreeResolution =
+        projection.thread.worktreePath === null
+          ? null
+          : resolveStoredPathSync(path.resolve(projection.thread.worktreePath));
+      if (worktreeResolution?.status === "blocked") {
+        return yield* new ProviderTurnStartError({
+          runId,
+          cause: volumeRelocationBlockMessage(worktreeResolution),
+        });
+      }
+      const operationalWorktreePath = worktreeResolution?.path ?? null;
       const recreateResult = yield* Effect.result(restoreMissingWorktree(projection.thread));
       if (recreateResult._tag === "Failure") {
         if (input.willRetry === true) return yield* recreateResult.failure;
-        const { worktreePath } = projection.thread;
+        const worktreePath = operationalWorktreePath;
         // Git can refuse the checkout, e.g. while the branch is checked out in the project folder.
         // A folder still missing gets the same recovery as one the provider finds missing.
         const stillMissing =
@@ -1382,7 +1397,7 @@ export const layer: Layer.Layer<
         attemptId: attempt.id,
         providerThreadId: providerThread.id,
         runOrdinal: run.ordinal,
-        worktreePath: projection.thread.worktreePath,
+        worktreePath: operationalWorktreePath,
         inheritedBackgroundTurnItems,
       });
       const { isCurrentAttemptInStatus } = runControls;
@@ -3317,11 +3332,20 @@ export const layer: Layer.Layer<
           // Storage cleanup removes worktrees under the same lease. Only startup
           // holds it; the provider turn runs after it is released.
           const { thread } = yield* projectionStore.getThreadRecords(input.threadId, []);
-          const cwd =
+          const storedCwd =
             thread.worktreePath ??
             (yield* projects
               .getById(thread.projectId, { includeDeleted: true })
               .pipe(Effect.map((project) => Option.getOrUndefined(project)?.workspaceRoot)));
+          const cwdResolution =
+            storedCwd === undefined ? undefined : resolveStoredPathSync(path.resolve(storedCwd));
+          if (cwdResolution?.status === "blocked") {
+            return yield* new ProviderTurnStartError({
+              runId: input.runId,
+              cause: volumeRelocationBlockMessage(cwdResolution),
+            });
+          }
+          const cwd = cwdResolution?.path;
           // Settling a turn a restart cut off, or moving to a compacted session, changes what a
           // start reads, so it starts again; each can happen once.
           const startSettled = start(input, captureStartingRun).pipe(
@@ -3341,9 +3365,7 @@ export const layer: Layer.Layer<
                 fileSystem,
                 path,
                 path.resolve(cwd),
-                thread.worktreePath === null
-                  ? startSettled
-                  : withWorkspaceLease(path.resolve(thread.worktreePath), startSettled),
+                thread.worktreePath === null ? startSettled : withWorkspaceLease(cwd, startSettled),
               );
           if (providerTurn !== undefined && "worktreeSetup" in providerTurn) {
             yield* providerTurn.worktreeSetup;

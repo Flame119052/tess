@@ -68,6 +68,12 @@ import * as GitVcsDriver from "./vcs/GitVcsDriver.ts";
 import { isNonRepositoryGitStderr } from "./vcs/GitVcsDriverCore.ts";
 import { isLinkedWorktree, removeLinkedWorktree } from "./vcs/worktreeRemoval.ts";
 import * as TaskFolders from "./workspace/TaskFolders.ts";
+import { operationalTaskFolder } from "./workspace/TaskFolderStore.ts";
+import {
+  isSameOrInsideVolumeAwarePathSync,
+  resolveStoredPathSync,
+  volumeRelocationBlockMessage,
+} from "./workspace/volumeRelocation.ts";
 import { withWorkspaceLease } from "./workspace/workspaceLease.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
@@ -579,7 +585,11 @@ const make = Effect.gen(function* () {
           pathKey(projectPath) === pathKey(worktreePath) || inside(worktreePath, projectPath),
       );
     for (const project of projects) {
-      const projectPath = path.resolve(project.workspaceRoot);
+      const storedProjectPath = path.resolve(project.workspaceRoot);
+      const relocation = resolveStoredPathSync(storedProjectPath);
+      // When a pinned project root cannot be verified, treat the worktree as containing it.
+      if (relocation.status === "blocked") return true;
+      const projectPath = relocation.path;
       if (contains(projectPath)) return true;
       // Touching a WSL share from Windows goes through WSL, and opens its install prompt once WSL is removed.
       if (isWslSharePath(project.workspaceRoot)) continue;
@@ -598,6 +608,17 @@ const make = Effect.gen(function* () {
     scratchRoot: string | null,
     trigger: StorageCleanupReport["trigger"],
   ) {
+    const operationalRoots = roots.flatMap((root) => {
+      const resolution = resolveStoredPathSync(path.resolve(root));
+      return resolution.status === "blocked" ? [] : [resolution.path];
+    });
+    const operationalScratchRoot =
+      scratchRoot === null
+        ? null
+        : (() => {
+            const resolution = resolveStoredPathSync(path.resolve(scratchRoot));
+            return resolution.status === "blocked" ? null : resolution.path;
+          })();
     // Matches orchestration_v2_projection_threads_worktree_path_idx (migration 089).
     const rows = yield* sql<{ worktreePath: string }>`
       SELECT DISTINCT
@@ -609,7 +630,13 @@ const make = Effect.gen(function* () {
     `.pipe(NodeSqliteClient.readOnly);
     const referenced = new Set<string>();
     for (const row of rows) {
-      const resolved = path.resolve(row.worktreePath);
+      const stored = path.resolve(row.worktreePath);
+      const relocation = resolveStoredPathSync(stored);
+      if (relocation.status === "blocked") {
+        referenced.add(pathKey(stored));
+        continue;
+      }
+      const resolved = relocation.path;
       referenced.add(pathKey(resolved));
       if (isWslSharePath(row.worktreePath)) continue;
       referenced.add(
@@ -618,7 +645,7 @@ const make = Effect.gen(function* () {
     }
     const referencedAncestors = new Set<string>();
     for (let ancestor of referenced) {
-      while (roots.some((root) => inside(root, ancestor))) {
+      while (operationalRoots.some((root) => inside(root, ancestor))) {
         ancestor = pathKey(path.dirname(ancestor));
         referencedAncestors.add(ancestor);
       }
@@ -626,11 +653,20 @@ const make = Effect.gen(function* () {
     const resolvedProjects = yield* Effect.forEach(
       yield* Effect.filter(
         projects.filter((project) => !isWslSharePath(project.workspaceRoot)),
-        (project) =>
-          fs.exists(path.resolve(project.workspaceRoot)).pipe(Effect.orElseSucceed(() => true)),
+        (project) => {
+          const resolution = resolveStoredPathSync(path.resolve(project.workspaceRoot));
+          // A root that cannot be verified still suppresses orphan reports below it.
+          if (resolution.status === "blocked") return Effect.succeed(true);
+          return fs.exists(resolution.path).pipe(Effect.orElseSucceed(() => true));
+        },
       ),
       (project) => {
-        const resolved = path.resolve(project.workspaceRoot);
+        const stored = path.resolve(project.workspaceRoot);
+        const resolution = resolveStoredPathSync(stored);
+        if (resolution.status === "blocked") {
+          return Effect.succeed({ resolved: stored, realPath: stored });
+        }
+        const resolved = resolution.path;
         return fs.realPath(resolved).pipe(
           Effect.orElseSucceed(() => resolved),
           Effect.map((realPath) => ({ resolved, realPath })),
@@ -641,7 +677,8 @@ const make = Effect.gen(function* () {
     const inProject = (target: string, managedRoot: string) =>
       projectRoots.some(
         (root) =>
-          !inside(root, managedRoot) && (pathKey(root) === pathKey(target) || inside(root, target)),
+          !isSameOrInsideVolumeAwarePathSync(root, managedRoot) &&
+          isSameOrInsideVolumeAwarePathSync(root, target),
       );
     // The scratch root is itself a project, so its folders skip the project check.
     const directories = Effect.fnUntraced(function* (parent: string, managedRoot: string | null) {
@@ -668,7 +705,7 @@ const make = Effect.gen(function* () {
           reported.has(key) ||
           referenced.has(key) ||
           referencedAncestors.has(key) ||
-          projectRoots.some((root) => pathKey(root) === key || inside(worktreePath, root))
+          projectRoots.some((root) => isSameOrInsideVolumeAwarePathSync(worktreePath, root))
         )
           return;
         const modified = Option.getOrNull((yield* fs.stat(worktreePath)).mtime);
@@ -728,7 +765,7 @@ const make = Effect.gen(function* () {
           }).pipe(Effect.orElseSucceed(() => false)),
       );
     });
-    for (const root of roots) {
+    for (const root of operationalRoots) {
       // Worktrees can be <root>/<repository>/<branch> or explicitly <root>/<name>.
       for (const projectDirectory of yield* directories(root, root)) {
         yield* Effect.gen(function* () {
@@ -745,8 +782,9 @@ const make = Effect.gen(function* () {
         }).pipe(Effect.orElseSucceed(() => undefined));
       }
     }
-    if (scratchRoot !== null)
-      for (const folder of yield* directories(scratchRoot, null)) yield* report(folder, true);
+    if (operationalScratchRoot !== null)
+      for (const folder of yield* directories(operationalScratchRoot, null))
+        yield* report(folder, true);
 
     // Discovery runs git probes, so the measurement budget starts after it.
     const measurementDeadline = (yield* Clock.currentTimeMillis) + 30_000;
@@ -1501,7 +1539,15 @@ const make = Effect.gen(function* () {
       const resolved = path.resolve(target);
       const cached = canonicalPaths.get(resolved);
       if (cached !== undefined) return cached;
-      const realPath = yield* fs.realPath(resolved).pipe(Effect.orElseSucceed(() => resolved));
+      const relocation = resolveStoredPathSync(resolved);
+      if (relocation.status === "blocked") {
+        const key = pathKey(resolved);
+        canonicalPaths.set(resolved, key);
+        return key;
+      }
+      const realPath = yield* fs
+        .realPath(relocation.path)
+        .pipe(Effect.orElseSucceed(() => relocation.path));
       const key = pathKey(realPath);
       canonicalPaths.set(resolved, key);
       return key;
@@ -1587,9 +1633,8 @@ const make = Effect.gen(function* () {
     for (const thread of candidates) {
       const settings = resolveWorktreeCleanup(serverSettings, thread.projectId);
       if (!worktreeCleanupEnabled(settings) || isWslSharePath(thread.worktreePath!)) continue;
-      const worktreePath = path.resolve(thread.worktreePath!);
-      const worktreeKey = yield* canonical(worktreePath);
-      const worktreePaths = [worktreePath, worktreeKey];
+      const storedWorktreePath = path.resolve(thread.worktreePath!);
+      const worktreeKey = yield* canonical(storedWorktreePath);
       const group = groups.get(worktreeKey) ?? [];
       // No project threads have no branch; their folders sit directly in the scratch root.
       const scratch =
@@ -1610,7 +1655,7 @@ const make = Effect.gen(function* () {
         kind: "worktree",
         outcome: "kept",
         reason: "",
-        path: worktreePath,
+        path: storedWorktreePath,
         projectPath: project?.workspaceRoot ?? null,
         threadId: thread.id,
         threadTitle: thread.title,
@@ -1618,7 +1663,7 @@ const make = Effect.gen(function* () {
         files: null,
       };
       const keep = (reason: string) => {
-        if (deleted && settings.worktreeOnDelete) kept.push(worktreePath);
+        if (deleted && settings.worktreeOnDelete) kept.push(storedWorktreePath);
         entries.push({ ...entry, reason: sentence(reason) });
       };
       // Reasons a provider session stop or finished deletion work can clear.
@@ -1627,9 +1672,42 @@ const make = Effect.gen(function* () {
         return reason;
       };
       yield* Effect.gen(function* () {
-        const taskFolder = yield* taskFolders.find(worktreePath);
+        const worktreeResolution = resolveStoredPathSync(storedWorktreePath);
+        if (worktreeResolution.status === "blocked") {
+          return keep(volumeRelocationBlockMessage(worktreeResolution));
+        }
+        const worktreePath = worktreeResolution.path;
+        const worktreePaths = [worktreePath, yield* canonical(worktreePath)];
+        const projectRootResolution =
+          project === undefined
+            ? undefined
+            : resolveStoredPathSync(path.resolve(project.workspaceRoot));
+        if (projectRootResolution?.status === "blocked") {
+          return keep(volumeRelocationBlockMessage(projectRootResolution));
+        }
+        const operationalProject =
+          project === undefined || projectRootResolution === undefined
+            ? undefined
+            : { ...project, workspaceRoot: projectRootResolution.path };
+        const storedTaskFolder = yield* taskFolders.find(worktreePath);
+        let taskFolder: TaskFolder | null = null;
+        if (storedTaskFolder !== null) {
+          const operational = operationalTaskFolder(storedTaskFolder, (target) =>
+            resolveStoredPathSync(path.resolve(target)),
+          );
+          if (!operational.ok) {
+            return keep(volumeRelocationBlockMessage(operational.resolution));
+          }
+          taskFolder = operational.value;
+        }
+        const guardedResolution = resolveStoredPathSync(
+          path.resolve(taskFolder?.root ?? worktreePath),
+        );
+        if (guardedResolution.status === "blocked") {
+          return keep(volumeRelocationBlockMessage(guardedResolution));
+        }
         // Terminals, sessions and project folders anywhere in a task folder protect all of it.
-        const guardedPath = taskFolder?.root ?? worktreePath;
+        const guardedPath = guardedResolution.path;
         const guardedPaths =
           taskFolder === null ? worktreePaths : [guardedPath, yield* canonical(guardedPath)];
         const exists = yield* fs.exists(guardedPath).pipe(
@@ -1652,7 +1730,7 @@ const make = Effect.gen(function* () {
         const elsewhere = yield* threadsElsewhereInFolder(liveKeys);
         if (elsewhere > 0 || (members.length > 1 && worktreeOwner(members) === undefined))
           return keep(`shared by ${members.length + elsewhere} threads`);
-        if (project === undefined) return keep("project is unavailable");
+        if (operationalProject === undefined) return keep("project is unavailable");
         if (!group.every((member) => storageCleanupThreadIdle(member, now, serverSettings)))
           return keep(waitForStop("thread is running or has pending work"));
         if (thread.branch === null && !scratch) return keep("thread has no branch");
@@ -1718,7 +1796,7 @@ const make = Effect.gen(function* () {
         // Re-read this path's threads and sessions so new activity cancels removal; full per-worktree snapshots take seconds.
         const blockedSinceCheck = Effect.fnUntraced(function* () {
           const latestProjects = yield* projectStore.listShells();
-          if (yield* containsProjectRoot(guardedPaths, [project, ...latestProjects]))
+          if (yield* containsProjectRoot(guardedPaths, [operationalProject, ...latestProjects]))
             return "contains a project checkout";
           const bindings = yield* projections.getThreadWorktreePaths({ includeArchived: true });
           const bindingKeys = yield* Effect.forEach(bindings, (binding) =>
@@ -1935,7 +2013,7 @@ const make = Effect.gen(function* () {
               }
               if (result.kept.length > 0 && deleted && settings.worktreeOnDelete)
                 kept.push(worktreePath);
-              yield* gitManager.invalidateStatus(project.workspaceRoot);
+              yield* gitManager.invalidateStatus(operationalProject.workspaceRoot);
               yield* Effect.logInfo("storage cleanup removed task folder", {
                 threadId: thread.id,
                 removed: result.removed.length,
@@ -1951,7 +2029,7 @@ const make = Effect.gen(function* () {
         if (taskFolder !== null && !(yield* fs.exists(worktreePath))) return;
         const pathReason = yield* worktreePathReason(worktreePath);
         if (pathReason !== null) return keep(pathReason);
-        if (yield* containsProjectRoot(worktreePaths, [project, ...snapshot.projects]))
+        if (yield* containsProjectRoot(worktreePaths, [operationalProject, ...snapshot.projects]))
           return keep("contains a project checkout");
         const changed = yield* branchChanged(worktreePath, thread.branch);
         // Only the merge rule can show that a detached commit on no branch survives removal.
@@ -1966,7 +2044,7 @@ const make = Effect.gen(function* () {
           detached ? keepChanged : Effect.sync(() => keep(reason));
         const head = yield* git.resolveCommit({ cwd: worktreePath, revision: "HEAD" });
         if (!eligible) {
-          const repositoryCwd = path.resolve(project.workspaceRoot);
+          const repositoryCwd = path.resolve(operationalProject.workspaceRoot);
           const remotes = yield* git.execute({
             operation: "StorageCleanup.listRemotes",
             cwd: repositoryCwd,
@@ -2219,7 +2297,7 @@ const make = Effect.gen(function* () {
               run: (args, cwd) => cleanupGit(cwd, [...args], "git worktree remove"),
             }).pipe(Effect.tapError(() => noteLeftover(adminDir, entry)));
             entries.push({ ...entry, outcome: "removed", reason: sentence(removalReason), bytes });
-            yield* gitManager.invalidateStatus(project.workspaceRoot);
+            yield* gitManager.invalidateStatus(operationalProject.workspaceRoot);
             // Preserve branch/path so ProviderTurnStartService can recreate the checkout on resume.
             yield* Effect.logInfo("storage cleanup removed worktree", { threadId: thread.id });
           }),
@@ -2232,7 +2310,7 @@ const make = Effect.gen(function* () {
               outcome: "failed",
               reason: cleanupFailureReason(error),
             });
-            if (deleted && settings.worktreeOnDelete) kept.push(worktreePath);
+            if (deleted && settings.worktreeOnDelete) kept.push(storedWorktreePath);
             yield* Effect.logWarning("storage cleanup failed for worktree", {
               threadId: thread.id,
               error,

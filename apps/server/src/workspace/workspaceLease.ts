@@ -5,6 +5,8 @@ import type * as FileSystem from "effect/FileSystem";
 import type * as Path from "effect/Path";
 import * as Semaphore from "effect/Semaphore";
 
+import { resolveStoredPathSync, volumeAwareProjectPathKeySync } from "./volumeRelocation.ts";
+
 const EXCLUSIVE = Number.MAX_SAFE_INTEGER;
 
 const makeKeyedLease = () => {
@@ -15,8 +17,9 @@ const makeKeyedLease = () => {
     effect: Effect.Effect<A, E, R>,
   ): Effect.Effect<A, E, R> =>
     Effect.suspend(() => {
-      const lease = leases.get(cwd) ?? { semaphore: Semaphore.makeUnsafe(EXCLUSIVE), users: 0 };
-      leases.set(cwd, lease);
+      const key = volumeAwareProjectPathKeySync(cwd);
+      const lease = leases.get(key) ?? { semaphore: Semaphore.makeUnsafe(EXCLUSIVE), users: 0 };
+      leases.set(key, lease);
       lease.users++;
       return lease.semaphore
         .withPermits(permits)(effect)
@@ -24,7 +27,7 @@ const makeKeyedLease = () => {
           Effect.ensuring(
             Effect.sync(() => {
               lease.users--;
-              if (lease.users === 0) leases.delete(cwd);
+              if (lease.users === 0) leases.delete(key);
             }),
           ),
         );
@@ -119,18 +122,22 @@ const canonicalize = (
   fileSystem: FileSystem.FileSystem,
   path: Path.Path,
   target: string,
-): Effect.Effect<string> =>
-  fileSystem.realPath(target).pipe(
+): Effect.Effect<string> => {
+  const relocation = resolveStoredPathSync(target);
+  if (relocation.status === "blocked") return Effect.succeed(target);
+  const operational = relocation.path;
+  return fileSystem.realPath(operational).pipe(
     Effect.catchReason("PlatformError", "NotFound", () => {
-      const parent = path.dirname(target);
-      return parent === target
-        ? Effect.succeed(target)
+      const parent = path.dirname(operational);
+      return parent === operational
+        ? Effect.succeed(operational)
         : canonicalize(fileSystem, path, parent).pipe(
-            Effect.map((resolved) => path.join(resolved, path.basename(target))),
+            Effect.map((resolved) => path.join(resolved, path.basename(operational))),
           );
     }),
-    Effect.orElseSucceed(() => target),
+    Effect.orElseSucceed(() => operational),
   );
+};
 
 const withReservation =
   (kind: Reservation["kind"]) =>

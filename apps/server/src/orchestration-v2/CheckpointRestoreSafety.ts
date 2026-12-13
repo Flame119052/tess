@@ -13,6 +13,10 @@ import * as Option from "effect/Option";
 import type * as Path from "effect/Path";
 import type { ProjectionStoreV2 } from "./ProjectionStore.ts";
 import type * as ProjectStore from "./ProjectStore.ts";
+import {
+  resolveStoredPathSync,
+  volumeAwareProjectPathKeySync,
+} from "../workspace/volumeRelocation.ts";
 
 const UNFINISHED_RUN_STATUSES = new Set(["queued", "preparing", "starting", "running", "waiting"]);
 // Failed stays out: errored sessions can keep streaming into the worktree.
@@ -48,7 +52,10 @@ export const isCheckpointRestoreIsolated = Effect.fn("orchestrationV2.isCheckpoi
     if (!shared && worktreePath !== null) {
       // Storage cleanup may have removed the worktree; rollback recreates it.
       const resolve = Effect.fnUntraced(function* (target: string) {
-        let cursor = path.resolve(target);
+        const storedTarget = path.resolve(target);
+        const relocation = resolveStoredPathSync(storedTarget);
+        if (relocation.status === "blocked") return null;
+        let cursor = relocation.path;
         const trailing: Array<string> = [];
         for (;;) {
           const resolved = yield* fileSystem.realPath(cursor).pipe(
@@ -70,14 +77,21 @@ export const isCheckpointRestoreIsolated = Effect.fn("orchestrationV2.isCheckpoi
       });
       const cwd = yield* resolve(scope.cwd);
       const worktreeCwd = yield* resolve(worktreePath);
-      shared = cwd !== worktreeCwd;
-      if (!shared) {
+      shared = cwd === null || worktreeCwd === null || cwd !== worktreeCwd;
+      if (!shared && cwd !== null) {
+        let unresolvedRestoredPath = false;
         const restored = [
           cwd,
           ...(yield* Effect.forEach(taskFolder?.repositories ?? [], (repository) =>
-            resolve(repository.worktreePath),
+            resolve(repository.worktreePath).pipe(
+              Effect.map((resolved) => {
+                if (resolved === null) unresolvedRestoredPath = true;
+                return resolved;
+              }),
+            ),
           )),
-        ];
+        ].filter((value): value is string => value !== null);
+        if (unresolvedRestoredPath) return false;
         const shell = yield* projections.getShellSnapshot();
         const threads = [...shell.threads, ...shell.archivedThreads];
         const threadsById = new Map(threads.map((candidate) => [candidate.id, candidate]));
@@ -107,7 +121,9 @@ export const isCheckpointRestoreIsolated = Effect.fn("orchestrationV2.isCheckpoi
           if (
             otherThread.lineage.sideChat === true &&
             otherThread.activeRunId === null &&
-            otherThread.worktreePath === worktreePath
+            otherThread.worktreePath !== null &&
+            volumeAwareProjectPathKeySync(otherThread.worktreePath) ===
+              volumeAwareProjectPathKeySync(worktreePath)
           ) {
             const { turnItems } = yield* projections.getThreadRecords(
               otherThread.id,
@@ -123,7 +139,9 @@ export const isCheckpointRestoreIsolated = Effect.fn("orchestrationV2.isCheckpoi
           const ancestors = subagentAncestors(otherThread);
           // Native children can be runless; their completion lives on the parent's task record.
           if (
-            otherThread.worktreePath === worktreePath &&
+            otherThread.worktreePath !== null &&
+            volumeAwareProjectPathKeySync(otherThread.worktreePath) ===
+              volumeAwareProjectPathKeySync(worktreePath) &&
             (STOPPED_SUBAGENT_STATUSES.has(otherThread.status) ||
               (nativeSubagent && otherThread.status === "idle" && other.runs.length === 0)) &&
             otherThread.activeRunId === null &&
@@ -216,6 +234,10 @@ export const isCheckpointRestoreIsolated = Effect.fn("orchestrationV2.isCheckpoi
             if (checkedPaths.has(candidate)) continue;
             checkedPaths.add(candidate);
             const otherCwd = yield* resolve(candidate);
+            if (otherCwd === null) {
+              shared = true;
+              break;
+            }
             if (
               restored.some((folder) => contains(folder, otherCwd) || contains(otherCwd, folder))
             ) {

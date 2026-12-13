@@ -30,6 +30,7 @@ import * as WorkspaceEntries from "./WorkspaceEntries.ts";
 import * as WorkspacePaths from "./WorkspacePaths.ts";
 import { fileHeaderMimeType } from "./fileHeaderMimeType.ts";
 import { toHostDrivePath } from "./hostDrivePath.ts";
+import { resolveStoredPathSync, volumeRelocationBlockMessage } from "./volumeRelocation.ts";
 
 const PROJECT_READ_FILE_MAX_BYTES = 1024 * 1024;
 // Reading a file whose bytes never arrive (macOS evicted it to iCloud and the sync is stalled) holds a
@@ -207,18 +208,21 @@ export const make = Effect.gen(function* () {
     // Chips ask as soon as an agent's message renders, and touching a network
     // path makes Windows sign in to its host with the user's NTLM credentials.
     if (!path.isAbsolute(expandedPath) || isNetworkPath(expandedPath)) return null;
-    const stat = yield* fileSystem.stat(expandedPath).pipe(Effect.option);
+    const relocation = resolveStoredPathSync(expandedPath, "entry");
+    if (relocation.status === "blocked") return null;
+    const targetPath = relocation.path;
+    const stat = yield* fileSystem.stat(targetPath).pipe(Effect.option);
     // Server state files answer like missing paths, as readFile refuses them.
-    if (stat._tag === "None" || (yield* isServerInternalPath(expandedPath))) return null;
+    if (stat._tag === "None" || (yield* isServerInternalPath(targetPath))) return null;
     if (stat.value.type === "Directory") return { kind: "directory" } as const;
     if (stat.value.type !== "File") return { kind: "other" } as const;
     let mimeType: string | undefined;
-    if (path.extname(expandedPath) === "" && stat.value.size > 0) {
+    if (path.extname(targetPath) === "" && stat.value.size > 0) {
       mimeType = yield* inReadLane(
         Effect.tryPromise({
           try: async () => {
             const handle = await NodeFSP.open(
-              expandedPath,
+              targetPath,
               NodeFS.constants.O_RDONLY | NodeFS.constants.O_NONBLOCK,
             );
             try {
@@ -294,20 +298,50 @@ export const make = Effect.gen(function* () {
       requestedPath.startsWith("~/") || requestedPath.startsWith("~\\")
         ? expandHomePath(requestedPath, yield* HostProcess.HomeDirectory)
         : yield* toHostPath(requestedPath);
+    const hostResolution = resolveStoredPathSync(hostPath, "entry");
+    if (hostResolution.status === "blocked") {
+      return yield* new WorkspaceFileSystemOperationError({
+        workspaceRoot: input.cwd,
+        relativePath: input.relativePath,
+        resolvedPath: hostPath,
+        operationPath: hostPath,
+        operation: "realpath-target",
+        cause: volumeRelocationBlockMessage(hostResolution),
+      });
+    }
+    const operationalHostPath = hostResolution.path;
+    const cwdResolution = resolveStoredPathSync(path.resolve(input.cwd));
+    if (cwdResolution.status === "blocked") {
+      return yield* new WorkspaceFileSystemOperationError({
+        workspaceRoot: input.cwd,
+        relativePath: input.relativePath,
+        resolvedPath: input.cwd,
+        operationPath: input.cwd,
+        operation: "realpath-workspace-root",
+        cause: volumeRelocationBlockMessage(cwdResolution),
+      });
+    }
+    const operationalCwd = cwdResolution.path;
     if (
-      isNetworkPath(hostPath) &&
-      !KnownWorkspaces.isWithinRoot(path, path.resolve(hostPath), path.resolve(input.cwd))
+      isNetworkPath(operationalHostPath) &&
+      !KnownWorkspaces.isWithinRoot(
+        path,
+        path.resolve(operationalHostPath),
+        path.resolve(operationalCwd),
+      )
     ) {
       return yield* new WorkspacePaths.WorkspacePathOutsideRootError({
         workspaceRoot: input.cwd,
         relativePath: input.relativePath,
       });
     }
-    if (path.isAbsolute(hostPath)) {
+    if (path.isAbsolute(operationalHostPath)) {
       // Native realpath hands Windows a `\\?\` path as written, `..` included,
       // so a network path must be the resolved one the check above approved.
       // Others keep POSIX `link/..` semantics, which resolving first would change.
-      const absolutePath = isNetworkPath(hostPath) ? path.resolve(hostPath) : hostPath;
+      const absolutePath = isNetworkPath(operationalHostPath)
+        ? path.resolve(operationalHostPath)
+        : operationalHostPath;
       const realTargetPath = yield* Effect.tryPromise({
         try: () => realpathWithFallback(absolutePath),
         catch: (cause) =>
@@ -330,12 +364,12 @@ export const make = Effect.gen(function* () {
     }
 
     const target = yield* workspacePaths.resolveRelativePathWithinRoot({
-      workspaceRoot: input.cwd,
+      workspaceRoot: operationalCwd,
       relativePath: input.relativePath,
     });
 
     const realWorkspaceRoot = yield* Effect.tryPromise({
-      try: () => realpathWithFallback(path.resolve(input.cwd)),
+      try: () => realpathWithFallback(operationalCwd),
       catch: (cause) =>
         new WorkspaceFileSystemOperationError({
           workspaceRoot: input.cwd,
@@ -560,13 +594,25 @@ export const make = Effect.gen(function* () {
   const resolveWriteTarget = Effect.fn("WorkspaceFileSystem.resolveWriteTarget")(function* (
     input: ProjectWriteFileInput,
   ) {
+    const cwdResolution = resolveStoredPathSync(path.resolve(input.cwd));
+    if (cwdResolution.status === "blocked") {
+      return yield* new WorkspaceFileSystemOperationError({
+        workspaceRoot: input.cwd,
+        relativePath: input.relativePath,
+        resolvedPath: input.cwd,
+        operationPath: input.cwd,
+        operation: "realpath-workspace-root",
+        cause: volumeRelocationBlockMessage(cwdResolution),
+      });
+    }
+    const operationalCwd = cwdResolution.path;
     const target = yield* workspacePaths.resolveRelativePathWithinRoot({
-      workspaceRoot: input.cwd,
+      workspaceRoot: operationalCwd,
       relativePath: input.relativePath,
     });
     const realWorkspaceRoot = yield* Effect.tryPromise({
       // Resolve `..` in cwd the way the relative path was resolved, before following links.
-      try: () => NodeFSP.realpath(path.resolve(input.cwd)),
+      try: () => NodeFSP.realpath(operationalCwd),
       catch: (cause) =>
         new WorkspaceFileSystemOperationError({
           workspaceRoot: input.cwd,
@@ -579,7 +625,7 @@ export const make = Effect.gen(function* () {
     });
 
     // Split the host path, not the display relativePath: on POSIX `\` is a file name character.
-    const segments = path.relative(input.cwd, target.absolutePath).split(path.sep);
+    const segments = path.relative(operationalCwd, target.absolutePath).split(path.sep);
     const realTargetPath = yield* Effect.tryPromise({
       try: async () => {
         for (let depth = segments.length; depth > 0; depth--) {
@@ -635,7 +681,7 @@ export const make = Effect.gen(function* () {
         resolvedPath: realTargetPath,
       });
     }
-    return { relativePath: target.relativePath, realTargetPath };
+    return { relativePath: target.relativePath, realTargetPath, workspaceRoot: operationalCwd };
   });
 
   const writeFile: WorkspaceFileSystem["Service"]["writeFile"] = Effect.fn(
@@ -691,7 +737,7 @@ export const make = Effect.gen(function* () {
     // fff's watcher applies the new contents on its own. A forced rescan re-walks the whole
     // workspace, and the save would wait for it.
     if (!replacesFile) {
-      yield* workspaceEntries.refresh(input.cwd);
+      yield* workspaceEntries.refresh(target.workspaceRoot);
     }
     return { relativePath: target.relativePath };
   });

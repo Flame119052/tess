@@ -24,6 +24,10 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as TerminalManager from "../terminal/Manager.ts";
 import * as ProjectService from "./ProjectService.ts";
 import { cutGraphemes } from "./WorktreeSetupTracker.ts";
+import {
+  resolveStoredPathSync,
+  volumeRelocationBlockMessage,
+} from "../workspace/volumeRelocation.ts";
 
 export interface ProjectSetupScriptRunnerResultNoScript {
   readonly status: "no-script";
@@ -500,6 +504,23 @@ export const make = Effect.gen(function* () {
       return yield* new ProjectSetupScriptProjectNotFoundError(errorContext);
     }
 
+    const pathError = (cause: string) =>
+      new ProjectSetupScriptOperationError({
+        ...errorContext,
+        operation: "openTerminal",
+        cause,
+      });
+    const worktreeResolution = resolveStoredPathSync(input.worktreePath);
+    if (worktreeResolution.status === "blocked") {
+      return yield* pathError(volumeRelocationBlockMessage(worktreeResolution));
+    }
+    const projectRootResolution = resolveStoredPathSync(project.workspaceRoot);
+    if (projectRootResolution.status === "blocked") {
+      return yield* pathError(volumeRelocationBlockMessage(projectRootResolution));
+    }
+    const operationalWorktreePath = worktreeResolution.path;
+    const operationalProjectRoot = projectRootResolution.path;
+
     const settings = yield* serverSettings.getSettings.pipe(
       Effect.mapError(
         (cause) =>
@@ -538,11 +559,11 @@ export const make = Effect.gen(function* () {
         ),
       );
     }
-    const cwd = input.worktreePath;
+    const cwd = operationalWorktreePath;
     const env = {
       ...projectScriptRuntimeEnv({
-        project: { cwd: project.workspaceRoot },
-        worktreePath: input.worktreePath,
+        project: { cwd: operationalProjectRoot },
+        worktreePath: operationalWorktreePath,
       }),
       // Before client attachment, truecolor probes wait for terminal replies nobody can send.
       COLORTERM: "",
@@ -577,7 +598,7 @@ export const make = Effect.gen(function* () {
             terminalId,
             stopOnSettle: script.stopOnSettle ?? false,
             cwd,
-            worktreePath: input.worktreePath,
+            worktreePath: operationalWorktreePath,
             env: { ...env, NO_COLOR: "1", FORCE_COLOR: "0" },
           },
           { closeOnInterrupt: true },

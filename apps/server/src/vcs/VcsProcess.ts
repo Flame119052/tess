@@ -24,6 +24,10 @@ import type { SourceControlProcessInput } from "@t3tools/source-control-core/ser
 
 import { gitCommandDuration, gitCommandsTotal, withMetrics } from "../observability/Metrics.ts";
 import * as ProcessRunner from "../processRunner.ts";
+import {
+  resolveStoredPathSync,
+  volumeRelocationBlockMessage,
+} from "../workspace/volumeRelocation.ts";
 
 export interface VcsProcessInput {
   readonly operation: string;
@@ -333,6 +337,18 @@ export const make = Effect.gen(function* () {
   });
 
   const runUnbounded = Effect.fn("VcsProcess.runUnbounded")(function* (input: VcsProcessInput) {
+    const cwdResolution = resolveStoredPathSync(input.cwd);
+    if (cwdResolution.status === "blocked") {
+      return yield* new VcsProcessSpawnError({
+        operation: input.operation,
+        command: input.command,
+        cwd: input.cwd,
+        argumentCount: input.args.length,
+        cause: volumeRelocationBlockMessage(cwdResolution),
+      });
+    }
+    const operationalInput =
+      cwdResolution.path === input.cwd ? input : { ...input, cwd: cwdResolution.path };
     const baseError = {
       operation: input.operation,
       command: input.command,
@@ -340,7 +356,7 @@ export const make = Effect.gen(function* () {
       argumentCount: input.args.length,
     };
 
-    let result = yield* spawn(input, baseError);
+    let result = yield* spawn(operationalInput, baseError);
 
     if (
       hostPlatform === "darwin" &&
@@ -354,8 +370,8 @@ export const make = Effect.gen(function* () {
     ) {
       result = yield* spawn(
         {
-          ...input,
-          args: input.args.map((arg) =>
+          ...operationalInput,
+          args: operationalInput.args.map((arg) =>
             arg === FULL_FSYNC_ARG || arg === BATCH_FSYNC_ARG ? WRITEOUT_ONLY_FSYNC_ARG : arg,
           ),
         },

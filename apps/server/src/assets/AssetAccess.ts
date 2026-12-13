@@ -37,6 +37,7 @@ import {
   PROJECT_FAVICON_FALLBACK_MARKER,
 } from "@t3tools/shared/projectFavicon";
 import { isNetworkPath } from "@t3tools/shared/path";
+import { resolveStoredPathSync } from "../workspace/volumeRelocation.ts";
 import { MAX_TOOL_OUTPUT_IMAGE_BASE64_LENGTH, toolOutputImages } from "@t3tools/shared/toolOutput";
 import * as Clock from "effect/Clock";
 import * as Digest from "effect/crypto/Digest";
@@ -332,8 +333,10 @@ const resolveCanonicalFile = Effect.fn("AssetAccess.resolveCanonicalFile")(funct
   filePath: string,
 ) {
   const fileSystem = yield* FileSystem.FileSystem;
+  const relocation = resolveStoredPathSync(filePath, "entry");
+  if (relocation.status === "blocked") return null;
   const canonicalFile = Option.getOrNull(
-    yield* ProjectFaviconResolver.optionOnNotFound(canonicalPath(filePath)),
+    yield* ProjectFaviconResolver.optionOnNotFound(canonicalPath(relocation.path)),
   );
   if (canonicalFile === null) return null;
 
@@ -354,21 +357,29 @@ const resolveCanonicalWorkspaceFile = Effect.fn("AssetAccess.resolveCanonicalWor
   }) {
     const fileSystem = yield* FileSystem.FileSystem;
     const workspacePaths = yield* WorkspacePaths.WorkspacePaths;
-    const resolved = yield* workspacePaths.resolveRelativePathWithinRoot(input).pipe(
-      Effect.asSome,
-      Effect.catchTags({
-        WorkspacePathOutsideRootError: () => Effect.succeedNone,
-      }),
-    );
+    const path = yield* Path.Path;
+    const rootResolution = resolveStoredPathSync(path.resolve(input.workspaceRoot));
+    if (rootResolution.status === "blocked") return null;
+    const workspaceRoot = rootResolution.path;
+    const resolved = yield* workspacePaths
+      .resolveRelativePathWithinRoot({
+        ...input,
+        workspaceRoot,
+      })
+      .pipe(
+        Effect.asSome,
+        Effect.catchTags({
+          WorkspacePathOutsideRootError: () => Effect.succeedNone,
+        }),
+      );
     if (Option.isNone(resolved)) return null;
 
     const [canonicalRoot, canonicalFile] = yield* Effect.all([
-      ProjectFaviconResolver.optionOnNotFound(canonicalPath(input.workspaceRoot)),
+      ProjectFaviconResolver.optionOnNotFound(canonicalPath(workspaceRoot)),
       ProjectFaviconResolver.optionOnNotFound(canonicalPath(resolved.value.absolutePath)),
     ]);
     if (Option.isNone(canonicalRoot) || Option.isNone(canonicalFile)) return null;
 
-    const path = yield* Path.Path;
     const relative = path.relative(canonicalRoot.value, canonicalFile.value);
     if (relative === "" || relative.startsWith("..") || path.isAbsolute(relative)) return null;
 
@@ -443,11 +454,28 @@ const finalizeAbsoluteMediaFileAsset = Effect.fn("AssetAccess.finalizeAbsoluteMe
     // user's NTLM credentials, so only the thread's own project may be on a share.
     // Windows reads a `\\?\` path as written, `..` included, so the lookup gets
     // the resolved path this check approved.
-    const requestedPath = path.resolve(input.requestedPath);
+    const requestedResolution = resolveStoredPathSync(path.resolve(input.requestedPath), "entry");
+    if (requestedResolution.status === "blocked") {
+      return yield* new AssetWorkspaceAssetNotFoundError({
+        resource: input.resource,
+        checkedPath: input.requestedPath,
+      });
+    }
+    const requestedPath = requestedResolution.path;
+    const workspaceRootResolution =
+      input.workspaceRoot === undefined
+        ? undefined
+        : resolveStoredPathSync(path.resolve(input.workspaceRoot));
+    if (workspaceRootResolution?.status === "blocked") {
+      return yield* new AssetWorkspaceAssetNotFoundError({
+        resource: input.resource,
+        checkedPath: input.requestedPath,
+      });
+    }
     if (
       isNetworkPath(input.requestedPath) &&
-      (input.workspaceRoot === undefined ||
-        !isWithinRoot(path, requestedPath, path.resolve(input.workspaceRoot)))
+      (workspaceRootResolution === undefined ||
+        !isWithinRoot(path, requestedPath, workspaceRootResolution.path))
     ) {
       return yield* new AssetWorkspaceAssetNotFoundError({
         resource: input.resource,

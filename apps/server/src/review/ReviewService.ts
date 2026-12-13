@@ -21,6 +21,7 @@ import * as ServerConfig from "../config.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
 import * as KnownWorkspaces from "../workspace/KnownWorkspaces.ts";
+import { resolveStoredPathSync } from "../workspace/volumeRelocation.ts";
 
 const WORKSPACE_BOUND_SUBJECTS = {
   "ReviewService.getBranchCommits": "commit list",
@@ -54,11 +55,21 @@ export const make = Effect.gen(function* () {
 
   const canonicalizePath = (value: string) => {
     const resolvedPath = path.resolve(value);
-    return fileSystem.realPath(resolvedPath).pipe(
+    const relocation = resolveStoredPathSync(resolvedPath);
+    if (relocation.status === "blocked") {
+      return Effect.fail(
+        new VcsRepositoryDetectionError({
+          operation: "ReviewService.assertWorkspaceBoundCwd.canonicalizePath",
+          cwd: resolvedPath,
+          detail: "A pinned volume path cannot be verified while validating the review workspace.",
+        }),
+      );
+    }
+    return fileSystem.realPath(relocation.path).pipe(
       Effect.catchTags({
         PlatformError: (cause) =>
           cause.reason._tag === "NotFound"
-            ? Effect.succeed(resolvedPath)
+            ? Effect.succeed(relocation.path)
             : Effect.fail(
                 new VcsRepositoryDetectionError({
                   operation: "ReviewService.assertWorkspaceBoundCwd.canonicalizePath",
@@ -83,7 +94,7 @@ export const make = Effect.gen(function* () {
       KnownWorkspaces.isWithinRoot(path, candidate, workspaceRoot) ||
       (yield* knownWorkspaces.contains(candidate))
     ) {
-      return;
+      return candidate;
     }
 
     return yield* new VcsRepositoryDetectionError({
@@ -96,9 +107,12 @@ export const make = Effect.gen(function* () {
   const getBranchCommits: ReviewService["Service"]["getBranchCommits"] = Effect.fn(
     "ReviewService.getBranchCommits",
   )(function* (input) {
-    yield* assertWorkspaceBoundCwd("ReviewService.getBranchCommits", input.cwd);
+    const operationalCwd = yield* assertWorkspaceBoundCwd(
+      "ReviewService.getBranchCommits",
+      input.cwd,
+    );
 
-    const handle = yield* vcsRegistry.detect({ cwd: input.cwd, requestedKind: "auto" });
+    const handle = yield* vcsRegistry.detect({ cwd: operationalCwd, requestedKind: "auto" });
     if (!handle) return { commits: [], truncated: false };
     if (handle.kind !== "git") {
       return yield* new VcsUnsupportedOperationError({
@@ -107,15 +121,18 @@ export const make = Effect.gen(function* () {
         detail: "Review commit lists require a Git repository.",
       });
     }
-    return yield* git.getReviewBranchCommits(input);
+    return yield* git.getReviewBranchCommits({ ...input, cwd: operationalCwd });
   });
 
   const getDiffPreview: ReviewService["Service"]["getDiffPreview"] = Effect.fn(
     "ReviewService.getDiffPreview",
   )(function* (input) {
-    yield* assertWorkspaceBoundCwd("ReviewService.getDiffPreview", input.cwd);
+    const operationalCwd = yield* assertWorkspaceBoundCwd(
+      "ReviewService.getDiffPreview",
+      input.cwd,
+    );
 
-    const handle = yield* vcsRegistry.detect({ cwd: input.cwd, requestedKind: "auto" });
+    const handle = yield* vcsRegistry.detect({ cwd: operationalCwd, requestedKind: "auto" });
     if (!handle) {
       return {
         cwd: input.cwd,
@@ -124,15 +141,18 @@ export const make = Effect.gen(function* () {
       };
     }
 
-    return yield* git.getReviewDiffPreview(input);
+    return yield* git.getReviewDiffPreview({ ...input, cwd: operationalCwd });
   });
 
   const getDiffFileContents: ReviewService["Service"]["getDiffFileContents"] = Effect.fn(
     "ReviewService.getDiffFileContents",
   )(function* (input) {
-    yield* assertWorkspaceBoundCwd("ReviewService.getDiffFileContents", input.cwd);
+    const operationalCwd = yield* assertWorkspaceBoundCwd(
+      "ReviewService.getDiffFileContents",
+      input.cwd,
+    );
 
-    const handle = yield* vcsRegistry.detect({ cwd: input.cwd, requestedKind: "auto" });
+    const handle = yield* vcsRegistry.detect({ cwd: operationalCwd, requestedKind: "auto" });
     if (handle?.kind !== "git") {
       return yield* new VcsUnsupportedOperationError({
         operation: "ReviewService.getDiffFileContents",
@@ -141,7 +161,7 @@ export const make = Effect.gen(function* () {
       });
     }
 
-    return yield* git.getReviewDiffFileContents(input);
+    return yield* git.getReviewDiffFileContents({ ...input, cwd: operationalCwd });
   });
 
   return ReviewService.of({

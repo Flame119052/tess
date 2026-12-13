@@ -17,6 +17,7 @@ import {
   GitCommandError,
   VcsCheckpointStorageError,
   VcsProcessExitError,
+  VcsProcessSpawnError,
   VcsRepositoryDetectionError,
   VcsUnsupportedOperationError,
   type VcsSwitchRefInput,
@@ -53,6 +54,10 @@ import * as CheckoutCloner from "./CheckoutCloner.ts";
 import * as CheckpointCaptureIndex from "./checkpointCaptureIndex.ts";
 import * as VcsDriver from "./VcsDriver.ts";
 import * as VcsProcess from "./VcsProcess.ts";
+import {
+  resolveStoredPathSync,
+  volumeRelocationBlockMessage,
+} from "../workspace/volumeRelocation.ts";
 
 export interface ExecuteGitInput {
   readonly operation: string;
@@ -726,24 +731,39 @@ const gitCommand = Effect.fn("GitVcsDriver.gitCommand")(
       readonly appendTruncationMarker?: boolean;
     },
   ) =>
-    process.run({
-      operation,
-      command: "git",
-      args: ["-C", cwd, ...args],
-      cwd,
-      spawnCwd: globalThis.process.cwd(),
-      ...(options?.stdin !== undefined ? { stdin: options.stdin } : {}),
-      ...(options?.onSpawn !== undefined ? { onSpawn: options.onSpawn } : {}),
-      ...(options?.env !== undefined ? { env: options.env } : {}),
-      ...(options?.allowNonZeroExit !== undefined
-        ? { allowNonZeroExit: options.allowNonZeroExit }
-        : {}),
-      ...(options?.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
-      ...(options?.maxOutputBytes !== undefined ? { maxOutputBytes: options.maxOutputBytes } : {}),
-      ...(options?.outputMode !== undefined ? { outputMode: options.outputMode } : {}),
-      ...(options?.appendTruncationMarker !== undefined
-        ? { appendTruncationMarker: options.appendTruncationMarker }
-        : {}),
+    Effect.gen(function* () {
+      const cwdResolution = resolveStoredPathSync(cwd);
+      if (cwdResolution.status === "blocked") {
+        return yield* new VcsProcessSpawnError({
+          operation,
+          command: "git",
+          cwd,
+          argumentCount: args.length + 2,
+          cause: volumeRelocationBlockMessage(cwdResolution),
+        });
+      }
+      const operationalCwd = cwdResolution.path;
+      return yield* process.run({
+        operation,
+        command: "git",
+        args: ["-C", operationalCwd, ...args],
+        cwd: operationalCwd,
+        spawnCwd: globalThis.process.cwd(),
+        ...(options?.stdin !== undefined ? { stdin: options.stdin } : {}),
+        ...(options?.onSpawn !== undefined ? { onSpawn: options.onSpawn } : {}),
+        ...(options?.env !== undefined ? { env: options.env } : {}),
+        ...(options?.allowNonZeroExit !== undefined
+          ? { allowNonZeroExit: options.allowNonZeroExit }
+          : {}),
+        ...(options?.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
+        ...(options?.maxOutputBytes !== undefined
+          ? { maxOutputBytes: options.maxOutputBytes }
+          : {}),
+        ...(options?.outputMode !== undefined ? { outputMode: options.outputMode } : {}),
+        ...(options?.appendTruncationMarker !== undefined
+          ? { appendTruncationMarker: options.appendTruncationMarker }
+          : {}),
+      });
     }),
 );
 
