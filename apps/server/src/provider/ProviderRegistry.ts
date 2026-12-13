@@ -10,6 +10,7 @@ import {
   type ServerProvider,
   type ServerProviderUpdateState,
 } from "@t3tools/contracts";
+import { resolveServerBackgroundActivitySettings } from "@t3tools/shared/backgroundActivitySettings";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -571,7 +572,15 @@ export const layer = Layer.effect(
       yield* ProviderInstanceRegistryMutator.ProviderInstanceRegistryMutator;
     const manifestService = yield* ModelManifest.ModelManifest;
     const latestVersions = yield* ProviderLatestVersions.ProviderLatestVersions;
-    const updateChecksEnabled = (yield* ServerSettings.ServerSettingsService).getSettings.pipe(
+    const { getSettings } = yield* ServerSettings.ServerSettingsService;
+    const healthCheckInterval = getSettings.pipe(
+      Effect.map(
+        (settings) =>
+          resolveServerBackgroundActivitySettings(settings).providerHealthRefreshInterval,
+      ),
+      Effect.orElseSucceed(() => DEFAULT_PROVIDER_HEALTH_REFRESH_INTERVAL),
+    );
+    const updateChecksEnabled = getSettings.pipe(
       Effect.map((settings) => settings.enableProviderUpdateChecks),
       Effect.orElseSucceed(() => false),
     );
@@ -1742,12 +1751,19 @@ export const layer = Layer.effect(
       const limits = verified.usageLimits;
       if (verified.auth.status !== "unauthenticated" && limits) {
         if (limits.unavailable?.reason === "probeFailed") return [];
-        // Some adapters retain an old reading after a failed check. It is useful in Usage,
-        // but cannot confirm availability beyond a normal provider refresh interval.
-        if (instance.snapshot.refreshUsage && limits.windows.length > 0) {
-          const cutoff =
-            DateTime.toEpochMillis(yield* DateTime.now) -
-            Duration.toMillis(DEFAULT_PROVIDER_HEALTH_REFRESH_INTERVAL);
+        // A provider reporting usage during turns may have no newer reading until a turn runs.
+        // Keep its known limits in the check, including exhausted windows that haven't reset.
+        if (
+          instance.snapshot.refreshUsage &&
+          limits.windows.length > 0 &&
+          !verified.usageLimitsReportedDuringTurn
+        ) {
+          const interval = Duration.toMillis(yield* healthCheckInterval);
+          const maxAge =
+            interval > 0 && Number.isFinite(interval)
+              ? interval
+              : Duration.toMillis(DEFAULT_PROVIDER_HEALTH_REFRESH_INTERVAL);
+          const cutoff = DateTime.toEpochMillis(yield* DateTime.now) - maxAge;
           if (!(Date.parse(limits.checkedAt) >= cutoff)) return [];
         }
       }

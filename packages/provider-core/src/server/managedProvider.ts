@@ -136,7 +136,10 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
   const host = yield* ProviderHost.ProviderHost;
   const refreshSemaphore = yield* Semaphore.make(1);
   const usageRefreshSemaphore = yield* Semaphore.make(1);
-  const usageRefreshQueued = yield* Ref.make<symbol | null>(null);
+  const usageRefreshQueued = yield* Ref.make<{
+    readonly fresh: boolean;
+    readonly done: Deferred.Deferred<void | "probeFailed">;
+  } | null>(null);
   const changesPubSub = yield* Effect.acquireRelease(
     PubSub.unbounded<ServerProvider>(),
     PubSub.shutdown,
@@ -587,38 +590,50 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
   const refreshUsage = Effect.fn("ManagedServerProvider.refreshUsage")(function* (fresh: boolean) {
     const { snapshot } = yield* Ref.get(snapshotStateRef);
     if (!canRefreshUsage(snapshot)) return;
-    // An in-flight refresh may have read cached usage, so one refresh waits behind it.
-    const claim = Symbol();
-    const release = Ref.update(usageRefreshQueued, (queued) => (queued === claim ? null : queued));
+    const done = yield* Deferred.make<void | "probeFailed">();
     const checkUsageLimits = input.checkUsageLimits;
     return yield* Effect.uninterruptibleMask((restore) =>
-      Ref.modify(usageRefreshQueued, (queued) => [queued !== null, queued ?? claim]).pipe(
-        Effect.flatMap((held) =>
-          held
-            ? Effect.succeed(fresh ? ("probeFailed" as const) : undefined)
-            : restore(
-                checkUsageLimits
-                  ? usageRefreshSemaphore.withPermits(1)(
-                      release.pipe(
-                        Effect.andThen(
-                          fresh ? (input.invalidateUsageCache ?? Effect.void) : Effect.void,
-                        ),
-                        Effect.andThen(applyUsageLimitsProbe(checkUsageLimits)),
-                      ),
-                    )
-                  : refreshSemaphore.withPermits(1)(
-                      release.pipe(
-                        Effect.andThen(input.invalidateUsageCache ?? Effect.void),
-                        Effect.andThen(input.getSettings),
-                        Effect.flatMap((settings) =>
-                          applySnapshotBase(settings, { forceRefresh: true }),
-                        ),
-                        Effect.asVoid,
-                      ),
-                    ),
-              ).pipe(Effect.onInterrupt(() => release)),
-        ),
-      ),
+      Effect.gen(function* () {
+        // A queued background read can still bypass its cache. A read already in progress
+        // can satisfy another Send only if it started fresh.
+        const shared = yield* Ref.modify(usageRefreshQueued, (queued) => [
+          queued?.done,
+          queued ? { ...queued, fresh: queued.fresh || fresh } : { fresh, done },
+        ]);
+        if (shared) return fresh ? yield* restore(Deferred.await(shared)) : undefined;
+        const begin = Ref.modify(usageRefreshQueued, (queued) => [
+          queued?.fresh === true,
+          queued?.fresh ? queued : null,
+        ]);
+        const read = checkUsageLimits
+          ? usageRefreshSemaphore.withPermits(1)(
+              begin.pipe(
+                Effect.flatMap((invalidate) =>
+                  invalidate ? (input.invalidateUsageCache ?? Effect.void) : Effect.void,
+                ),
+                Effect.andThen(applyUsageLimitsProbe(checkUsageLimits)),
+              ),
+            )
+          : refreshSemaphore.withPermits(1)(
+              begin.pipe(
+                Effect.andThen(input.invalidateUsageCache ?? Effect.void),
+                Effect.andThen(input.getSettings),
+                Effect.flatMap((settings) => applySnapshotBase(settings, { forceRefresh: true })),
+                Effect.asVoid,
+              ),
+            );
+        return yield* restore(read).pipe(
+          Effect.onExit((exit) =>
+            Ref.update(usageRefreshQueued, (queued) =>
+              queued?.done === done ? null : queued,
+            ).pipe(
+              Effect.andThen(
+                Deferred.succeed(done, Exit.isSuccess(exit) ? exit.value : "probeFailed"),
+              ),
+            ),
+          ),
+        );
+      }),
     );
   });
 

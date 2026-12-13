@@ -2543,6 +2543,40 @@ it.layer(
     );
 
     it.effect(
+      "uses the configured usage refresh interval and permits turn-only reports after idle",
+      () =>
+        Effect.gen(function* () {
+          const settings = yield* makeMutableServerSettingsService();
+          const h = yield* makeWorkspaceRescanHarness.pipe(
+            Effect.provideService(ServerSettingsModule.ServerSettingsService, settings),
+          );
+          const opts = { instanceId: h.instanceId, models: ["chosen"] };
+          const health = yield* Ref.get(h.health);
+          const limits = {
+            checkedAt: DateTime.formatIso(DateTime.subtract(yield* DateTime.now, { minutes: 9 })),
+            windows: [{ id: "short", kind: "session", label: "Session", usedPercent: 20 }],
+          } as const;
+          yield* Ref.set(h.health, { ...health, usageLimits: limits });
+          yield* h.registry.refreshInstance(h.instanceId);
+          assert.deepEqual(yield* h.registry.refreshForRouting(opts), []);
+          yield* settings.updateSettings({
+            backgroundActivity: { schemaVersion: 1, profile: "battery-saver", overrides: {} },
+          });
+          assert.deepEqual((yield* h.registry.refreshForRouting(opts))[0]?.usageLimits, limits);
+          yield* settings.updateSettings({
+            backgroundActivity: { schemaVersion: 1, profile: "performance", overrides: {} },
+          });
+          assert.deepEqual(yield* h.registry.refreshForRouting(opts), []);
+          yield* Ref.set(h.health, {
+            ...health,
+            usageLimits: limits,
+            usageLimitsReportedDuringTurn: true,
+          });
+          assert.deepEqual((yield* h.registry.refreshForRouting(opts))[0]?.usageLimits, limits);
+        }),
+    );
+
+    it.effect(
       "keeps the last good limits for display but will not verify Auto from a failed or stale quota reading",
       () =>
         Effect.gen(function* () {

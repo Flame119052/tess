@@ -71,17 +71,68 @@ describe("ProviderBlockLedger", () => {
     );
   });
 
+  const opus = {
+    slug: "claude-opus",
+    aliases: ["opus", "latest-opus"],
+    name: "Opus",
+    capabilities: null,
+    isCustom: false,
+  };
+  const workspace = (cwd: string, model = opus) => ({
+    cwd,
+    checkedAt: DateTime.formatIso(DateTime.makeUnsafe(now)),
+    models: [model],
+    skills: [],
+    slashCommands: [],
+  });
+
+  it("remembers an alias when a later successful turn has no catalog at all", () => {
+    const ledger = new ProviderBlockLedger();
+    ledger.observe(runEvent("first", "running", "OPUS"), now, [opus]);
+    ledger.observe(errorEvent("first", { class: "usage_limit" }), now + 1);
+    ledger.observe(runEvent("first", "failed", "OPUS"), now + 2);
+    ledger.observe(runEvent("overlap", "completed", "opus", now), now + 3);
+    expect(ledger.find(claude, opus.slug, now + 3)).toBeDefined();
+    ledger.observe(runEvent("retry", "running", "opus", now + 4), now + 4, []);
+    ledger.observe(runEvent("retry", "completed", "opus", now + 4), now + 5);
+    expect(ledger.find(claude, opus.slug, now + 6)).toBeUndefined();
+  });
+
+  it("clears a failure recorded before a catalog was available when the alias succeeds", () => {
+    const ledger = new ProviderBlockLedger();
+    ledger.observe(runEvent("first", "running", "opus"), now);
+    ledger.observe(errorEvent("first", { class: "usage_limit" }), now + 1);
+    expect(ledger.find(claude, "opus", now + 2)).toBeDefined();
+    ledger.observe(runEvent("retry", "completed", "opus", now + 3), now + 4, [opus]);
+    expect(ledger.find(claude, "opus", now + 4)).toBeUndefined();
+  });
+
+  it("learns workspace-only names without guessing between conflicting projects", () => {
+    const ledger = new ProviderBlockLedger();
+    const other = { ...opus, slug: "other-model" };
+    const scopes = [workspace("/a"), workspace("/b")];
+    ledger.observe(runEvent("workspace", "running", "OPUS"), now, [], scopes);
+    ledger.observe(errorEvent("workspace", { class: "usage_limit" }), now + 1);
+    expect(ledger.find(claude, opus.slug, now + 2)).toBeDefined();
+    ledger.observe(runEvent("moved", "completed", "opus", now + 3), now + 3, [other]);
+    expect(ledger.find(claude, opus.slug, now + 3)).toBeDefined();
+    ledger.observe(runEvent("retry", "completed", "latest-opus", now + 4), now + 5, [], scopes);
+    expect(ledger.find(claude, opus.slug, now + 5)).toBeUndefined();
+    ledger.observe(
+      runEvent("ambiguous", "running", "opus"),
+      now + 6,
+      [],
+      [workspace("/a"), workspace("/b", other)],
+    );
+    ledger.observe(errorEvent("ambiguous", { class: "usage_limit" }), now + 7);
+    expect(ledger.find(claude, opus.slug, now + 8)).toBeUndefined();
+    expect(ledger.find(claude, other.slug, now + 8)).toBeUndefined();
+    expect(ledger.find(claude, "opus", now + 8)).toBeDefined();
+  });
+
   it("learns the advertised slug from a failed alias and clears it after another alias succeeds", () => {
     const ledger = new ProviderBlockLedger();
-    const models = [
-      {
-        slug: "claude-opus",
-        aliases: ["opus", "latest-opus"],
-        name: "Opus",
-        capabilities: null,
-        isCustom: false,
-      },
-    ];
+    const models = [opus];
     ledger.observe(runEvent("alias", "running", "OPUS"), now, models);
     // A transient empty catalog during the same turn must not change its identity.
     ledger.observe(runEvent("alias", "running", "OPUS"), now + 1, []);
@@ -94,6 +145,21 @@ describe("ProviderBlockLedger", () => {
     ledger.observe(runEvent("later", "completed", "latest-opus", now + 6), now + 7, models);
     expect(ledger.find(claude, "claude-opus", now + 8)).toBeUndefined();
     expect(ledger.find(claude, "OPUS", now + 8)).toBeUndefined();
+  });
+
+  it("does not clear two different models for a shared nickname during a rebuild", () => {
+    const ledger = new ProviderBlockLedger();
+    const other = { ...opus, slug: "other-model" };
+    for (const entry of [opus, other]) {
+      ledger.observe(runEvent(entry.slug, "running", "opus"), now, [entry]);
+      ledger.observe(errorEvent(entry.slug, { class: "usage_limit" }), now + 1);
+    }
+    ledger.observe(runEvent("ambiguous", "completed", "opus", now + 3), now + 4);
+    expect(ledger.find(claude, opus.slug, now + 5)).toBeDefined();
+    expect(ledger.find(claude, other.slug, now + 5)).toBeDefined();
+    ledger.observe(runEvent("confirmed", "completed", "opus", now + 6), now + 7, [other]);
+    expect(ledger.find(claude, opus.slug, now + 8)).toBeDefined();
+    expect(ledger.find(claude, other.slug, now + 8)).toBeUndefined();
   });
 
   it("prefers a real slug over the same alias on another model", () => {

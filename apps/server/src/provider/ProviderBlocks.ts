@@ -22,6 +22,23 @@ export const advertisedModel = (provider: Pick<ServerProvider, "models">, model:
     candidate.aliases?.some((alias) => alias.toLowerCase() === model.toLowerCase()),
   );
 
+// Run events carry no cwd. Only learn a workspace alias when its meaning is unambiguous.
+function runModel(
+  requested: string,
+  models: ServerProvider["models"] = [],
+  workspaces: ServerProvider["workspaceSnapshots"] = [],
+) {
+  let match = advertisedModel({ models }, requested);
+  for (const workspace of workspaces) {
+    if (workspace.modelsPending || !workspace.models) continue;
+    const scoped = advertisedModel({ models: workspace.models }, requested);
+    if (!scoped) continue;
+    if (match && match.slug !== scoped.slug) return undefined;
+    match = scoped;
+  }
+  return match;
+}
+
 /** A provider, or one of its models, that a recent turn showed cannot run work now. */
 export interface ProviderBlock {
   readonly instanceId: ProviderInstanceId;
@@ -82,24 +99,42 @@ const TERMINAL_RUN = new Set(["completed", "interrupted", "failed", "cancelled",
 
 /** Learns blocks from failed turns; a later turn that completes on the provider clears them. */
 export class ProviderBlockLedger {
-  readonly #blocks = new Map<string, ProviderBlock>();
+  readonly #blocks = new Map<
+    string,
+    { readonly block: ProviderBlock; readonly aliases: ReadonlyArray<string> | undefined }
+  >();
   readonly #runs = new Map<
     RunId,
-    { readonly instanceId: ProviderInstanceId; readonly model: string; readonly requested: string }
+    {
+      readonly instanceId: ProviderInstanceId;
+      readonly model: string;
+      readonly requested: string;
+      readonly aliases: ReadonlyArray<string> | undefined;
+    }
   >();
 
-  observe(event: OrchestrationV2DomainEvent, now: number, models?: ServerProvider["models"]): void {
+  observe(
+    event: OrchestrationV2DomainEvent,
+    now: number,
+    models?: ServerProvider["models"],
+    workspaces?: ServerProvider["workspaceSnapshots"],
+  ): void {
     if (event.type === "run.created" || event.type === "run.updated") {
       const run = event.payload;
       const instanceId = run.providerInstanceId;
       const requested = run.modelSelection.model;
       const seen = this.#runs.get(run.id);
       // The same run can finish after the provider lost its catalog. Keep the slug it started with.
-      const resolved =
-        seen?.instanceId === instanceId && seen.requested === requested && seen.model !== requested
-          ? seen.model
-          : models && advertisedModel({ models }, requested)?.slug;
-      const selection = { instanceId, requested, model: resolved ?? requested };
+      const advertised =
+        seen?.instanceId === instanceId && seen.requested === requested && seen.aliases
+          ? { slug: seen.model, aliases: seen.aliases }
+          : runModel(requested, models, workspaces);
+      const selection = {
+        instanceId,
+        requested,
+        model: advertised?.slug ?? requested,
+        aliases: advertised && (advertised.aliases ?? []),
+      };
       if (!TERMINAL_RUN.has(run.status)) {
         this.#runs.set(run.id, selection);
         return;
@@ -107,12 +142,20 @@ export class ProviderBlockLedger {
       this.#runs.delete(run.id);
       if (run.status !== "completed" || run.startedAt === null) return;
       const startedAt = DateTime.toEpochMillis(run.startedAt);
-      for (const candidate of [
-        key(selection.instanceId, selection.model),
-        key(selection.instanceId, null),
-      ]) {
-        const block = this.#blocks.get(candidate);
-        if (block !== undefined && startedAt > block.learnedAt) this.#blocks.delete(candidate);
+      const missingCatalog =
+        !advertised &&
+        !models?.length &&
+        !workspaces?.some((workspace) => workspace.models?.length);
+      const model = missingCatalog
+        ? (this.#rememberedAlias(instanceId, requested, now) ?? requested)
+        : selection.model;
+      for (const name of [null, model, requested]) {
+        const candidate = key(instanceId, name);
+        const entry = this.#blocks.get(candidate);
+        if (!entry || startedAt <= entry.block.learnedAt) continue;
+        // A failure recorded without a catalog may still be keyed by the requested name.
+        if (name !== null && name !== model && entry.aliases !== undefined) continue;
+        this.#blocks.delete(candidate);
       }
       return;
     }
@@ -123,12 +166,26 @@ export class ProviderBlockLedger {
     const selection = this.#runs.get(item.runId);
     if (selection === undefined) return;
     const block = blockFromFailure(item.failure, selection, now);
-    if (block !== undefined) this.#blocks.set(key(block.instanceId, block.model), block);
+    if (block !== undefined) {
+      this.#blocks.set(key(block.instanceId, block.model), { block, aliases: selection.aliases });
+    }
+  }
+
+  #rememberedAlias(instanceId: ProviderInstanceId, requested: string, now: number) {
+    let matched: string | undefined;
+    for (const { block, aliases } of this.#blocks.values()) {
+      if (block.instanceId !== instanceId || block.model === null || block.until <= now) continue;
+      if (block.model === requested) return requested;
+      if (!aliases?.some((alias) => alias.toLowerCase() === requested.toLowerCase())) continue;
+      if (matched !== undefined && matched !== block.model) return undefined;
+      matched = block.model;
+    }
+    return matched;
   }
 
   find(instanceId: ProviderInstanceId, model: string, now: number): ProviderBlock | undefined {
     for (const candidate of [key(instanceId, null), key(instanceId, model)]) {
-      const block = this.#blocks.get(candidate);
+      const block = this.#blocks.get(candidate)?.block;
       if (block === undefined) continue;
       if (block.until > now) return block;
       this.#blocks.delete(candidate);
@@ -160,7 +217,7 @@ export const layer = Layer.sync(ProviderBlocks, () => {
   const ledger = new ProviderBlockLedger();
   return {
     find: (instanceId, model, now) => ledger.find(instanceId, model, now),
-    observe: (event, now, models) => ledger.observe(event, now, models),
+    observe: (event, now, models, workspaces) => ledger.observe(event, now, models, workspaces),
   } satisfies ProviderBlocksService;
 });
 
@@ -178,13 +235,18 @@ export const layerLearning = Layer.effectDiscard(
             event.type !== "turn-item.updated"
           )
             return;
-          const models =
+          const provider =
             event.type === "turn-item.updated"
               ? undefined
               : (yield* registry.getProviders).find(
                   (entry) => entry.instanceId === event.payload.providerInstanceId,
-                )?.models;
-          blocks.observe(event, yield* Clock.currentTimeMillis, models);
+                );
+          blocks.observe(
+            event,
+            yield* Clock.currentTimeMillis,
+            provider?.models,
+            provider?.workspaceSnapshots,
+          );
         }),
       ),
     );

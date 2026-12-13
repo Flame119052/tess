@@ -744,6 +744,101 @@ describe("makeManagedServerProvider", () => {
   );
 
   it.effect(
+    "joins a queued refresh and upgrades it to a single fresh usage check for overlapping sends",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const reads = yield* Ref.make(0);
+          const invalidations = yield* Ref.make(0);
+          const started = yield* Deferred.make<void>();
+          const resume = yield* Deferred.make<void>();
+          const provider = yield* makeManagedServerProvider<TestSettings>({
+            resolveMaintenance: () => Effect.die("unexpected maintenance"),
+            getSettings: Effect.succeed({ enabled: true }),
+            streamSettings: Stream.empty,
+            haveSettingsChanged: () => false,
+            initialSnapshot: () => Effect.succeed(initialSnapshot),
+            checkProvider: Effect.succeed(refreshedSnapshot),
+            checkUsageLimits: Effect.gen(function* () {
+              yield* Ref.update(reads, (n) => n + 1);
+              yield* Deferred.succeed(started, undefined);
+              yield* Deferred.await(resume);
+              return {
+                checkedAt: "2026-04-10T00:05:00.000Z",
+                windows: [{ id: "hour", kind: "session", label: "Hour", usedPercent: 35 }],
+              } as const;
+            }),
+            invalidateUsageCache: Ref.update(invalidations, (n) => n + 1),
+            refreshOnInterval: false,
+          });
+          yield* Stream.take(provider.streamChanges, 1).pipe(Stream.runDrain);
+          const refresh = provider.refreshUsage!;
+          const first = yield* refresh().pipe(Effect.forkChild);
+          yield* Deferred.await(started);
+          const queued = yield* refresh().pipe(Effect.forkChild({ startImmediately: true }));
+          const sends = yield* Effect.forEach([1, 2], () =>
+            refresh({ fresh: true }).pipe(Effect.forkChild({ startImmediately: true })),
+          );
+          for (const send of sends) assert.isUndefined(send.pollUnsafe());
+          yield* Deferred.succeed(resume, undefined);
+          yield* Fiber.join(first);
+          yield* Fiber.join(queued);
+          for (const send of sends) assert.isUndefined(yield* Fiber.join(send));
+          assert.equal(yield* Ref.get(reads), 2);
+          assert.equal(yield* Ref.get(invalidations), 1);
+          assert.equal((yield* provider.getSnapshot).usageLimits?.windows[0]?.usedPercent, 35);
+        }),
+      ).pipe(Effect.provide(layerAlwaysRunTest)),
+  );
+
+  it.effect(
+    "shares a fresh usage failure with waiting sends and releases the claim on interruption",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const reads = yield* Ref.make(0);
+          const started = yield* Deferred.make<void>();
+          const resume = yield* Deferred.make<void>();
+          const provider = yield* makeManagedServerProvider<TestSettings>({
+            resolveMaintenance: () => Effect.die("unexpected maintenance"),
+            getSettings: Effect.succeed({ enabled: true }),
+            streamSettings: Stream.empty,
+            haveSettingsChanged: () => false,
+            initialSnapshot: () => Effect.succeed(initialSnapshot),
+            checkProvider: Effect.succeed(refreshedSnapshot),
+            checkUsageLimits: Effect.gen(function* () {
+              yield* Ref.update(reads, (n) => n + 1);
+              yield* Deferred.succeed(started, undefined);
+              yield* Deferred.await(resume);
+              return {
+                checkedAt: "2026-04-10T00:05:00.000Z",
+                windows: [],
+                unavailable: { reason: "probeFailed" },
+              } as const;
+            }),
+            refreshOnInterval: false,
+          });
+          yield* Stream.take(provider.streamChanges, 1).pipe(Stream.runDrain);
+          const send = provider.refreshUsage!({ fresh: true }).pipe(
+            Effect.forkChild({ startImmediately: true }),
+          );
+          const first = yield* send;
+          yield* Deferred.await(started);
+          const waiting = yield* send;
+          yield* Fiber.interrupt(first);
+          assert.equal(yield* Ref.get(reads), 1);
+          assert.equal(yield* Fiber.join(waiting), "probeFailed");
+          const retry = yield* send;
+          const other = yield* send;
+          yield* Deferred.succeed(resume, undefined);
+          assert.equal(yield* Fiber.join(retry), "probeFailed");
+          assert.equal(yield* Fiber.join(other), "probeFailed");
+          assert.equal(yield* Ref.get(reads), 2);
+        }),
+      ).pipe(Effect.provide(layerAlwaysRunTest)),
+  );
+
+  it.effect(
     "refreshUsage uses checkUsageLimits directly without probing provider or maintenance",
     () =>
       Effect.scoped(
