@@ -68,6 +68,7 @@ import {
   keychainWriteCommand,
   localCredentialChangedAtMs,
   makeProviderPushLedger,
+  makeProviderRefusalLedger,
   makeProviderSyncReceiver,
   makeNodeProviderCredentialFs,
   providerBinaryCandidateDirs,
@@ -514,6 +515,64 @@ describe("provider binary detection", () => {
       }
     }),
   );
+});
+
+describe("provider refusal history", () => {
+  it("persists only hashes and clears just the delivered destination and account", () => {
+    const root = tempDir();
+    try {
+      const file = NodePath.join(root, "provider-sync-refusals.json");
+      const initial = makeProviderRefusalLedger(root, fs);
+      expect(initial.record("studio", [], ["cursor:work"])).toBe(true);
+      expect(NodeFS.existsSync(file)).toBe(false);
+      initial.record("studio", ["cursor:work", "cursor:personal"], []);
+      initial.record("office", ["cursor:work"], []);
+      const stored = NodeFS.readFileSync(file, "utf8");
+      expect(stored).toMatch(/^\["[0-9a-f]{64}","[0-9a-f]{64}","[0-9a-f]{64}"\]$/);
+      const restored = makeProviderRefusalLedger(root, fs);
+      expect(restored.has("studio", "cursor:work")).toBe(true);
+      expect(restored.has("office", "cursor:personal")).toBe(false);
+      restored.record("studio", [], ["cursor:work"]);
+      const next = makeProviderRefusalLedger(root, fs);
+      expect(next.has("studio", "cursor:work")).toBe(false);
+      expect(next.has("studio", "cursor:personal")).toBe(true);
+      expect(next.has("office", "cursor:work")).toBe(true);
+    } finally {
+      cleanup(root);
+    }
+  });
+
+  it("checks first when history is unreadable or corrupt and leaves that history untouched", () => {
+    const root = tempDir();
+    try {
+      const file = NodePath.join(root, "provider-sync-refusals.json");
+      writeCredential(file, '["incomplete"]');
+      const ledger = makeProviderRefusalLedger(root, fs);
+      expect(ledger.has("studio", "cursor:work")).toBe(true);
+      ledger.record("studio", [], ["cursor:work"]);
+      expect(NodeFS.readFileSync(file, "utf8")).toBe('["incomplete"]');
+      const unavailable = makeProviderRefusalLedger(root, {
+        ...fs,
+        readFile: () => ({ status: "unreadable" }),
+      });
+      expect(unavailable.has("office", "codex:personal")).toBe(true);
+    } finally {
+      cleanup(root);
+    }
+  });
+
+  it("checks every subsequent offer if the history could not be saved", () => {
+    const ledger = makeProviderRefusalLedger("unused", {
+      ...fs,
+      readFile: () => ({ status: "missing" }),
+      writeFile0600: () => {
+        throw new Error("disk unavailable");
+      },
+    });
+    expect(ledger.record("studio", ["cursor:work"], [])).toBe(false);
+    expect(ledger.has("studio", "cursor:work")).toBe(true);
+    expect(ledger.has("other", "codex:personal")).toBe(true);
+  });
 });
 
 describe("provider credential copy", () => {
@@ -2028,6 +2087,51 @@ describe("ProviderCredentialSyncService peer sign-in transfers", () => {
       yield* service.syncNow;
       expect(pushes).toBe(2);
     }).pipe(Effect.scoped),
+  );
+
+  it.effect("checks a refused account without credentials after the sender restarts", () =>
+    Effect.gen(function* () {
+      const root = tempDir();
+      const receiver = makeProviderSyncReceiver(0);
+      const worker = peerLinkFixture("worker", { providerLoginSync: true });
+      const round = Effect.fnUntraced(function* (consent: boolean) {
+        const harness = yield* makeProviderSyncServiceHarness({
+          stateBaseDir: root,
+          links: [],
+          answer: (request) =>
+            Effect.sync(() => {
+              if (request.path === PROVIDER_SYNC_PEER_PREPARE_PATH)
+                return Response.json(exactInstancePrepareResponse(receiver));
+              return Response.json({
+                results: [{ ...syncedCursorResult, status: consent ? "synced" : "opted-out" }],
+              });
+            }),
+        });
+        const service = yield* buildProviderSyncService(harness);
+        yield* Deferred.await(harness.initialLinkListRead);
+        yield* Ref.set(harness.settingsRef, homeCursorSettings());
+        yield* Ref.set(harness.linksRef, [worker]);
+        const result = yield* service.syncNow;
+        expect(result.providersSynced).toBe(consent ? 1 : 0);
+        return (yield* Ref.get(harness.requests))
+          .filter((request) => request.path === PROVIDER_SYNC_PEER_APPLY_PATH)
+          .map((request) => {
+            const { providers } = decryptProviderSyncPayload(
+              decodeProviderSyncEnvelope(request.body),
+              receiver.privateKey,
+            );
+            expect(providers).toHaveLength(1);
+            return providers[0]!.keychain.length + providers[0]!.files.length;
+          });
+      });
+      try {
+        yield* Effect.scoped(round(false));
+        expect(yield* Effect.scoped(round(false))).toEqual([0]);
+        expect(yield* Effect.scoped(round(true))).toEqual([0, 1]);
+      } finally {
+        cleanup(root);
+      }
+    }),
   );
 
   it.effect("sends no credential material on retry until the receiver opts back in", () =>

@@ -83,6 +83,7 @@ import {
   findSyncedRecord,
   localCredentialChangedAtMs,
   makeProviderPushLedger,
+  makeProviderRefusalLedger,
   makeProviderSyncReceiver,
   makeNodeKeychainAccess,
   makeNodeProviderCredentialFs,
@@ -485,6 +486,7 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
     provider.files.length > 0 || provider.keychain.length > 0;
   const providerRetryKey = (provider: ProviderSyncDriverCredentials) =>
     `${provider.driver}:${provider.instance?.instanceId ?? ""}`;
+  const refusals = makeProviderRefusalLedger(config.stateDir, fs);
   const reconcilePendingKeys = (input: {
     readonly previous: ReadonlySet<string> | undefined;
     readonly current: ReadonlyArray<ProviderSyncDriverCredentials>;
@@ -854,7 +856,7 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
     // without an instance id (an older receiver) counts only when one provider for
     // its driver is still unmatched, so it is never guessed among siblings.
     const unmatched = [...input.payload.providers];
-    let providersSynced = 0;
+    const delivered: Array<string> = [];
     const installPending: Array<string> = [];
     const undelivered: Array<string> = [];
     const declined: Array<string> = [];
@@ -879,7 +881,7 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
       // tell converges on the manual-install answers and retries on refusal.
       if (hasCredentials(provider)) {
         if (result.status === "synced") {
-          providersSynced++;
+          delivered.push(providerRetryKey(provider));
         } else {
           undelivered.push(providerRetryKey(provider));
         }
@@ -888,8 +890,13 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
       }
     }
     if (unmatched.length > 0) return null;
+    if (!refusals.record(input.environmentId, declined, delivered)) {
+      yield* Effect.logWarning(
+        "Could not save sign-in refusals. Checking every account before sending.",
+      );
+    }
     return {
-      providersSynced,
+      providersSynced: delivered.length,
       installPending,
       undelivered,
       declined,
@@ -901,11 +908,12 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
     readonly payload: ProviderSyncPayload;
   }) {
     const pending = deliveriesPending.get(String(input.environmentId));
-    if (!pending?.size || input.payload.action !== "sync") return yield* sendBatch(input);
+    if (input.payload.action !== "sync") return yield* sendBatch(input);
     const retries = input.payload.providers.filter(
       (provider) =>
-        pending.has(providerRetryKey(provider)) &&
-        (provider.files.length || provider.keychain.length),
+        hasCredentials(provider) &&
+        (pending?.has(providerRetryKey(provider)) ||
+          refusals.has(input.environmentId, providerRetryKey(provider))),
     );
     if (!retries.length) return yield* sendBatch(input);
 

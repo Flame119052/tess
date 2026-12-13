@@ -1121,6 +1121,53 @@ export const credentialWatchTargets = (
   return namesByDir;
 };
 
+const decodeRefusals = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Array(Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u)))),
+);
+
+// A restart drops the push cache. Retain only hashes of refused destination/account
+// pairs so retries still check consent without sending any sign-in material.
+export const makeProviderRefusalLedger = (stateDir: string, fs: ProviderCredentialFs) => {
+  const file = NodePath.join(stateDir, "provider-sync-refusals.json");
+  const stored = fs.readFile(file);
+  const keys =
+    stored.status === "present"
+      ? decodeRefusals(Buffer.from(stored.bytes).toString("utf8"))
+      : stored.status === "missing"
+        ? Option.some([])
+        : Option.none<readonly string[]>();
+  const refused = new Set<string>(Option.getOrElse(keys, () => []));
+  let probeAll = Option.isNone(keys);
+  const digest = (destination: string, account: string) =>
+    credentialDigest(Buffer.from(JSON.stringify([destination, account])));
+  return {
+    has: (destination: string, account: string) =>
+      probeAll || refused.has(digest(destination, account)),
+    record: (destination: string, declined: readonly string[], delivered: readonly string[]) => {
+      if (probeAll) return true;
+      let changed = false;
+      for (const account of declined) {
+        const id = digest(destination, account);
+        if (!refused.has(id)) {
+          refused.add(id);
+          changed = true;
+        }
+      }
+      for (const account of delivered) {
+        if (refused.delete(digest(destination, account))) changed = true;
+      }
+      if (!changed) return true;
+      try {
+        fs.writeFile0600(file, Buffer.from(JSON.stringify([...refused])));
+        return true;
+      } catch {
+        probeAll = true;
+        return false;
+      }
+    },
+  };
+};
+
 /**
  * What each link last took. A link is keyed by when it was made, so linking
  * again sends everything again; an unchanged payload is never sent twice.
