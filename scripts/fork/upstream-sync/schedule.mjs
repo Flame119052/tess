@@ -3,7 +3,7 @@ import * as NodeTimersPromises from "node:timers/promises";
 import * as NodeURL from "node:url";
 
 const actions = "https://api.github.com/repos/Flame119052/tess/actions";
-const history = "/workflows/upstream-sync.yml/runs?branch=main&event=schedule&per_page=100";
+const history = "/workflows/upstream-sync.yml/runs?branch=main&per_page=100";
 
 export async function readHistory(path, request = fetch, token = process.env.GH_TOKEN) {
   const get = (auth) =>
@@ -24,23 +24,35 @@ export async function readHistory(path, request = fetch, token = process.env.GH_
 
 const indiaDate = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" });
 
-function syncDay(created) {
-  const time = Date.parse(created);
-  if (!Number.isFinite(time)) throw new Error("Invalid sync run timestamp.");
-  return indiaDate.format(time);
-}
+export async function scheduledAttempt(runId, get = readHistory, now = Date.now()) {
+  const start = `${indiaDate.format(now)}T04:17:00Z`;
+  const due = Date.parse(start);
+  if (now < due) return { skip: true, reason: "Today's 09:47 India sync is not due yet." };
 
-export async function scheduledAttempt(runId, get = readHistory) {
-  const { workflow_runs: runs } = await get(history);
+  const { workflow_runs, total_count } = await get(`${history}&created=%3E%3D${start}`);
+  if (workflow_runs.length !== total_count) throw new Error("Sync history is incomplete.");
+  // The runs API omits dispatch inputs. Only the clock dispatch gets this run title.
+  const runs = workflow_runs.filter((run) => {
+    if (
+      run.event !== "schedule" &&
+      !(run.event === "workflow_dispatch" && run.display_title === "Daily Upstream Sync (iMac)")
+    )
+      return false;
+    const created = Date.parse(run.created_at);
+    if (!Number.isFinite(created)) throw new Error("Invalid sync run timestamp.");
+    if (!Number.isSafeInteger(run.run_number)) throw new Error("Invalid sync run number.");
+    return created >= due;
+  });
   const current = runs.find((run) => String(run.id) === runId);
-  if (!current || current.run_number == null)
+  if (!current) {
+    // Checkout can cross 09:47 after an older event was queued. A stale event must leave today's slot free.
+    const queued = await get(`/runs/${runId}`);
+    if (String(queued.id) === runId && Date.parse(queued.created_at) < due)
+      return { skip: true, reason: "This run was queued before today's 09:47 India sync." };
     throw new Error("Scheduled run missing from history.");
-  const today = syncDay(current.created_at);
+  }
   const earlier = runs.find(
-    (run) =>
-      run.run_number < current.run_number &&
-      run.conclusion !== "skipped" &&
-      syncDay(run.created_at) === today,
+    (run) => run.run_number < current.run_number && run.conclusion !== "skipped",
   );
   return earlier
     ? { skip: true, reason: `Run ${earlier.id} already used today's scheduled attempt.` }

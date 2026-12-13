@@ -14,7 +14,7 @@
 #   tess-ship rollback         put the previous app back (T3 Code must be closed)
 #   tess-ship hold             stop checking for and installing updates
 #   tess-ship resume           allow them again, and forget a version that kept failing its launch check
-#   tess-ship setup            install this tool, its signing certificate and its 5-minute launchd check
+#   tess-ship setup [--daily-sync]  install the 5-minute check, optionally requesting the 09:47 India sync
 #   tess-ship instabox [box]   plant the installed Tess in instabox sandbox(es) now (all running ones, or one named)
 #
 # When the user presses Update, Nightly quits and a waiter installs the selected build and reopens it.
@@ -624,7 +624,39 @@ check_for_update() {
   RELEASE_DIR=""
 }
 
+daily_github() {
+  GH_PROMPT_DISABLED=1 GH_HOST=github.com /usr/bin/timeout 20 gh "$@"
+}
+
+check_daily_sync() {
+  local now day seen marker="$STATE/daily-sync"
+  now=$(TZ=Asia/Kolkata date '+%F %H%M') || return 1
+  day=${now% *}
+  [[ "${now#* }" < 0947 ]] && return 0
+  [[ -f "$marker" && "$(<"$marker")" == "$day "* ]] && return 0
+
+  # A lost dispatch reply is ambiguous. Only an actual run in GitHub's history consumes the day.
+  seen=$(daily_github api "repos/$GH_REPO/actions/workflows/upstream-sync.yml/runs?branch=main&per_page=100&created=%3E%3D${day}T04:17:00Z" --jq '
+    if (.workflow_runs | length) == .total_count then
+      [.workflow_runs[] | select(.conclusion != "skipped" and
+        (.event == "schedule" or (.event == "workflow_dispatch" and .display_title == "Daily Upstream Sync (iMac)"))) | .id][0] // "none"
+    else "incomplete" end') || return 1
+  if [[ "$seen" == <-> ]]; then
+    print -r -- "$day $seen" >"$marker" || return 1
+    say "$now IST confirmed daily upstream sync https://github.com/$GH_REPO/actions/runs/$seen"
+  elif [[ "$seen" == none ]]; then
+    daily_github workflow run upstream-sync.yml -R "$GH_REPO" --ref main -f dry_run=false -f daily=true || return 1
+    say "$now IST requested the daily upstream sync. Checking for its run on the next update check."
+  else
+    return 1
+  fi
+}
+
 cmd_check() {
+  # The remote sync is independent of local install locks, holds and storage checks.
+  if [[ "${1:-}" == --daily-sync ]]; then
+    check_daily_sync || say "Could not confirm the daily upstream sync. Checking again in five minutes."
+  fi
   take_lock quiet || return 0
   recover_pending
   [[ -f "$STATE/hold" ]] && { say "updates are on hold; nothing was staged."; return 0; }
@@ -1509,8 +1541,23 @@ rm -f "$2"
   say "moving the 5-minute check to $LAUNCHD_LABEL."
 }
 
-render_plist() { # $1=path to write
-  local stage_env=""
+render_plist() { # $1=path to write, $2=optional --daily-sync
+  local stage_env="" clock_arg="" minute
+  local interval='  <key>StartInterval</key>
+  <integer>300</integer>'
+  if [[ "${2:-}" == --daily-sync ]]; then
+    clock_arg='
+    <string>--daily-sync</string>'
+    # Anchor the same five-minute check to :47. Calendar events coalesce on wake.
+    interval='  <key>StartCalendarInterval</key>
+  <array>'
+    for minute in {2..57..5}; do
+      interval+="
+    <dict><key>Minute</key><integer>$minute</integer></dict>"
+    done
+    interval+='
+  </array>'
+  fi
   if [[ "$STAGE_ROOT" != "$STATE" ]]; then
     stage_env="  <key>EnvironmentVariables</key>
   <dict>
@@ -1530,10 +1577,9 @@ render_plist() { # $1=path to write
   <array>
     <string>/bin/zsh</string>
     <string>$BIN</string>
-    <string>check</string>
+    <string>check</string>${clock_arg}
   </array>
-  <key>StartInterval</key>
-  <integer>300</integer>
+${interval}
   <key>RunAtLoad</key>
   <true/>
   <key>AbandonProcessGroup</key>
@@ -1552,14 +1598,17 @@ PLIST
 }
 
 cmd_setup() {
+  [[ $# == 0 || ( $# == 1 && "$1" == --daily-sync ) ]] || die "usage: tess-ship setup [--daily-sync]"
   require_local_stage_root
   mkdir -p "$STATE" "${PLIST:h}"
   install_self
   ensure_signing_identity
-  render_plist "$PLIST"
+  render_plist "$PLIST" "$@"
+  /usr/bin/plutil -lint -s "$PLIST" || die "invalid update check configuration."
   /bin/launchctl bootout "gui/$(id -u)/$LAUNCHD_LABEL" 2>/dev/null || true
   /bin/launchctl bootstrap "gui/$(id -u)" "$PLIST"
   say "checks GitHub for a newer build every 5 minutes."
+  if [[ "${1:-}" == --daily-sync ]]; then say "checks for the daily upstream sync from 09:47 India time."; fi
 }
 
 main() {
@@ -1570,7 +1619,7 @@ main() {
     merge) cmd_merge "$@" ;;
     sync) cmd_sync ;;
     release) cmd_release "$@" ;;
-    check) cmd_check ;;
+    check) cmd_check "$@" ;;
     status) cmd_status ;;
     unshipped) cmd_unshipped ;;
     install) cmd_install "$@" ;;
@@ -1578,7 +1627,7 @@ main() {
     rollback) cmd_rollback ;;
     hold) cmd_hold ;;
     resume) cmd_resume ;;
-    setup) cmd_setup ;;
+    setup) cmd_setup "$@" ;;
     instabox) cmd_instabox "$@" ;;
     _plant-instaboxes) plant_all_running_instaboxes "${1:-}" ;;
     _wait-and-install)
