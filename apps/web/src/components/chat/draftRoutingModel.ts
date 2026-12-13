@@ -31,7 +31,7 @@ export function providerCanRoute(
   );
 }
 
-export function needsRoutingWorkspace(provider: ServerProvider, model: string) {
+function needsRoutingWorkspace(provider: ServerProvider, model: string) {
   return (
     provider.driver === "opencode" ||
     provider.driver === "opendesign" ||
@@ -64,9 +64,10 @@ function routingProvider(
   cwd: string | undefined,
   now: number,
 ) {
-  if (!cwd) return provider;
+  const needsWorkspace = needsRoutingWorkspace(provider, selection.model);
+  if (!cwd) return needsWorkspace ? undefined : provider;
   const scoped = provider.workspaceSnapshots?.find((snapshot) => snapshot.cwd === cwd);
-  if (!needsRoutingWorkspace(provider, selection.model)) {
+  if (!needsWorkspace) {
     return scoped?.models ? { ...provider, models: scoped.models } : provider;
   }
   if (!scoped || scoped.modelsPending || !isProviderWorkspaceSnapshotCurrent(scoped, now))

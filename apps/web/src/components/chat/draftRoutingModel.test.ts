@@ -228,6 +228,9 @@ describe("project-aware automatic moves", () => {
     for (const driver of ["opencode", "opendesign"]) {
       const machine = provider(driver, [{ slug: "global" }]);
       expect(matches(machine, "global")).toBe(false);
+      expect(
+        machineCanRunSelections([machine], [selection(driver, "global")], undefined, null),
+      ).toBe(false);
       for (const snapshot of [
         { ...workspace, cwd: "/other" },
         { ...workspace, modelsPending: true },
