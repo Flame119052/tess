@@ -239,18 +239,6 @@ export function collectExternalUsageLinks(
   return [...links.values()];
 }
 
-function accountKey(
-  driver: ServerProvider["driver"],
-  email: string | undefined,
-  limits?: ServerProviderUsageLimits,
-): string | null {
-  const normalizedEmail = email?.trim().toLowerCase();
-  if (normalizedEmail) return `${driver}:${normalizedEmail}`;
-  return limits?.credentialFingerprint
-    ? `${driver}:credential:${limits.credentialFingerprint}`
-    : null;
-}
-
 interface AccountReport {
   readonly driver: ServerProvider["driver"];
   readonly email?: string | undefined;
@@ -286,12 +274,32 @@ const nativeReport = (provider: ServerProvider): AccountReport => ({
   usageLimits: provider.usageLimits,
 });
 
+const credentialKey = ({ driver, usageLimits }: AccountReport) =>
+  usageLimits?.credentialFingerprint
+    ? `${driver}:credential:${usageLimits.credentialFingerprint}`
+    : null;
+
 // Include every enabled login, even unreadable workspaces.
-function accountKeyResolver(reports: Iterable<AccountReport>) {
+function accountKeyResolver(reports: readonly AccountReport[]) {
+  // Only some machines may know the email for a credential. Never guess between owners.
+  const credentialOwners = new Map<string, string | null>();
+  for (const report of reports) {
+    const credential = credentialKey(report);
+    const email = report.email?.trim().toLowerCase();
+    if (!credential || !email) continue;
+    const previous = credentialOwners.get(credential);
+    credentialOwners.set(credential, previous === undefined || previous === email ? email : null);
+  }
+  const accountKey = (report: AccountReport) => {
+    const credential = credentialKey(report);
+    const email =
+      report.email?.trim().toLowerCase() || (credential && credentialOwners.get(credential));
+    return email ? `${report.driver}:${email}` : credential;
+  };
   const workspaces = new Map<string, Set<string>>();
   const codexWorkspaceEmails = new Map<string, Set<string>>();
   for (const report of reports) {
-    const key = accountKey(report.driver, report.email, report.usageLimits);
+    const key = accountKey(report);
     if (key && report.workspaceId) {
       workspaces.set(key, (workspaces.get(key) ?? new Set()).add(report.workspaceId));
     }
@@ -314,7 +322,7 @@ function accountKeyResolver(reports: Iterable<AccountReport>) {
           ? `codex:account:${report.workspaceId}`
           : null;
     }
-    const key = accountKey(report.driver, report.email, report.usageLimits);
+    const key = accountKey(report);
     if (!key) return null;
     if (report.workspaceId) return `${key}:${report.workspaceId}`;
     const known = workspaces.get(key);
@@ -387,26 +395,21 @@ export interface LimitAccount {
 function qualifyRepeatedDefaultAccountNames(
   accounts: readonly LimitAccount[],
 ): readonly LimitAccount[] {
-  const defaultNamed = new Map<ServerProvider["driver"], LimitAccount[]>();
-  for (const account of accounts) {
-    const providerName = PROVIDER_DISPLAY_NAMES[account.driver];
-    const usesDefaultName =
-      account.displayName === null ||
-      account.displayName.toLowerCase() === providerName?.toLowerCase();
-    if (account.email !== undefined || !usesDefaultName) continue;
-    const list = defaultNamed.get(account.driver);
-    if (list) list.push(account);
-    else defaultNamed.set(account.driver, [account]);
-  }
+  const counts = new Map<ServerProvider["driver"], number>();
+  for (const { driver } of accounts) counts.set(driver, (counts.get(driver) ?? 0) + 1);
   return accounts.map((account) => {
-    const group = defaultNamed.get(account.driver);
-    if (!group?.includes(account) || group.length < 2) return account;
+    const providerName = PROVIDER_DISPLAY_NAMES[account.driver] ?? String(account.driver);
+    if (
+      account.email ||
+      (counts.get(account.driver) ?? 0) < 2 ||
+      (account.displayName && account.displayName.toLowerCase() !== providerName.toLowerCase())
+    )
+      return account;
     const place =
       account.environments.length > 0
         ? account.environments.map((environment) => environment.label).join(", ")
         : account.sourceLabel;
     if (!place) return account;
-    const providerName = PROVIDER_DISPLAY_NAMES[account.driver] ?? String(account.driver);
     return { ...account, displayName: `${providerName} · ${place}` };
   });
 }
@@ -516,6 +519,7 @@ export function collectLimitAccounts(presentations: LimitPresentations): readonl
     const displayName = previous.displayName ?? next.displayName;
     accounts.set(key, {
       ...previous,
+      email: previous.email?.trim() || next.email,
       displayName:
         hubEmail &&
         displayName?.toLowerCase() === PROVIDER_DISPLAY_NAMES[previous.driver]?.toLowerCase()

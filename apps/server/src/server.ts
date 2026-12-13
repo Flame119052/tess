@@ -183,6 +183,7 @@ import * as HandoffGit from "./peer/handoff/HandoffGit.ts";
 import * as HandoffImport from "./peer/handoff/HandoffImport.ts";
 import * as ThreadHandoff from "./peer/handoff/ThreadHandoff.ts";
 import * as PeerLinks from "./peer/PeerLinks.ts";
+import { layerSandboxOrigin } from "./requestUrl.ts";
 import * as SandboxConnection from "./peer/SandboxConnection.ts";
 import * as SandboxManagement from "./peer/SandboxManagement.ts";
 import * as SandboxLifecycle from "./peer/SandboxLifecycle.ts";
@@ -1492,10 +1493,17 @@ const layerMakeServer = Layer.unwrap(
       ).pipe(Effect.asVoid),
     }).pipe(Layer.provideMerge(layerRuntimeDependencies), Layer.provide(layerLauncher));
 
-    const layerRoutes = HttpRouter.serve(layerMakeRoutes.pipe(Layer.provide(layerLauncher)), {
-      disableLogger: !config.logWebSocketEvents,
-      routerConfig: HTTP_ROUTER_CONFIG,
-    }).pipe(
+    const origin = (yield* HostProcess.Environment).T3CODE_SANDBOX_PUBLIC_ORIGIN;
+    const layerRoutes = HttpRouter.serve(
+      layerMakeRoutes.pipe(
+        Layer.provide(layerLauncher),
+        Layer.provide(layerSandboxOrigin(origin, config.port)),
+      ),
+      {
+        disableLogger: !config.logWebSocketEvents,
+        routerConfig: HTTP_ROUTER_CONFIG,
+      },
+    ).pipe(
       withUntracedRequests,
       withRootRequestSpans,
       Layer.tap(() => Deferred.succeed(routesReady, undefined).pipe(Effect.orDie)),

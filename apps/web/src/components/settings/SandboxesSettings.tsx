@@ -33,6 +33,8 @@ import type {
   SandboxesRemoveInput,
   SandboxesRemoveResult,
 } from "@t3tools/contracts";
+import { SandboxOperationError } from "@t3tools/contracts";
+import * as Schema from "effect/Schema";
 import { T, useGT, Var } from "gt-react";
 import { useRef, useState } from "react";
 
@@ -66,14 +68,143 @@ const newRequestId = (): string | null => {
   }
 };
 
-const failureText = (result: Parameters<typeof squashAtomCommandFailure>[0]): string => {
-  const error = squashAtomCommandFailure(result);
-  return error instanceof Error ? error.message : String(error);
+type SandboxStage = SandboxOperationError["stage"];
+
+const isSandboxError = Schema.is(SandboxOperationError);
+
+/** Only the bounded stage crosses to the view; raw causes and secrets never render. */
+const sandboxStageFromFailure = (
+  result: Parameters<typeof squashAtomCommandFailure>[0],
+): SandboxStage | null => {
+  const error: unknown = squashAtomCommandFailure(result);
+  return isSandboxError(error) ? error.stage : null;
 };
+
+type Gt = ReturnType<typeof useGT>;
+
+function connectGuidance(stage: SandboxStage | null, gt: Gt): string {
+  switch (stage) {
+    case "pairing-failed":
+      return gt`Pairing didn't finish. Try Connect again for a fresh pairing code. No new sandbox is created.`;
+    case "version-mismatch":
+      return gt`This sandbox runs a different Tess version. Match the Tess versions on both machines, then try Connect again.`;
+    case "port-failed":
+      return gt`Instabox couldn't publish a verified HTTPS address. Use Connect on its row to try again. No new purchase.`;
+    case "setup-failed":
+      return gt`Tess couldn't install or start on this sandbox. Choose Connect to finish setup without another purchase.`;
+    case "link-unreachable":
+      return gt`This computer couldn't reach Tess on the sandbox. Check your connection, then try Connect again.`;
+    case "environment-mismatch":
+      return gt`Connect couldn't verify this sandbox. Refresh the list, then try Connect again on this same sandbox.`;
+    case "already-managed":
+      return gt`This sandbox already has a Tess connection. Refresh the list to see it.`;
+    case "not-found":
+      return gt`This sandbox is no longer on your Instabox account. Refresh the list.`;
+    case "state-unknown":
+      return gt`This sandbox isn't running. Refresh the list, wait for it to be running, then try Connect again.`;
+    case "account-mismatch":
+      return gt`The signed-in Instabox account doesn't match this sandbox. Check the account, refresh the list, then try again.`;
+    case "not-allowed":
+      return gt`Only a home machine can connect to a sandbox. Open Tess on your home machine and try Connect there.`;
+    case "confirmation-failed":
+      return gt`Connect couldn't be confirmed. Refresh the list. If this row says Connected, you're done. Otherwise try Connect again.`;
+    case "not-activated":
+      return gt`Your Instabox account isn't activated yet. Activate it, then try Connect again on this same sandbox.`;
+    case "invalid-input":
+      return gt`Connect was refused for this sandbox. Refresh the list, then try Connect again.`;
+    case "jobs-running":
+      return gt`Work is still running on this sandbox. Try Connect again when it finishes.`;
+    case "stale-revision":
+    case "not-managed":
+      return gt`This sandbox's connection changed. Refresh the list, then try Connect again.`;
+    case "state-unavailable":
+    case "state-corrupt":
+      return gt`Tess couldn't read or save sandbox connections on this machine. Restart Tess and try Connect again.`;
+    default:
+      return gt`Connect didn't finish. Refresh the list if needed, then try Connect again on this same sandbox. No new purchase.`;
+  }
+}
+
+function provisionFailureMessage(
+  stage: SandboxStage | null,
+  name: string,
+  gt: Gt,
+): SandboxActionError {
+  const unconfirmed = {
+    message: gt`We couldn't confirm ${{ name }} was created. Retry with ${{ name }} to reuse this request. If the sandbox appears after Refresh, choose Connect. Changing the name starts a new purchase.`,
+  };
+  switch (stage) {
+    case "invalid-input":
+      return {
+        message: gt`Creating was refused. Check the name and try again. No sandbox was created for this attempt.`,
+      };
+    case "not-activated":
+      return {
+        message: gt`Your Instabox account isn't activated yet. Activate it, then retry with ${{ name }}.`,
+      };
+    case "account-mismatch":
+      return {
+        message: gt`The signed-in Instabox account doesn't match. Check the account, then retry with ${{ name }}.`,
+      };
+    case "not-found":
+    case "ambiguous":
+    case "environment-mismatch":
+      return {
+        message: gt`Creating couldn't be verified. Refresh the list before trying again. A different name may create a second paid sandbox.`,
+      };
+    case "state-unavailable":
+    case "state-corrupt":
+      return {
+        message: gt`Tess couldn't save sandbox connections on this machine. Retry with ${{ name }} to reuse this request.`,
+      };
+    default:
+      return unconfirmed;
+  }
+}
+
+function removeFailureMessage(stage: SandboxStage | null, gt: Gt): SandboxActionError {
+  switch (stage) {
+    case "removal-unconfirmed":
+      return {
+        message: gt`Remove didn't finish. This sandbox is still listed. Refresh the list, then try Remove again if it's there.`,
+      };
+    case "not-found":
+      return {
+        message: gt`This sandbox is no longer on your Instabox account. Refresh the list.`,
+      };
+    case "state-unknown":
+      return {
+        message: gt`This sandbox's state is unknown, so removal is unavailable. Refresh the list to check again.`,
+      };
+    case "jobs-running":
+      return {
+        message: gt`Work is still running on this sandbox. Try Remove again when it finishes.`,
+      };
+    case "account-mismatch":
+      return {
+        message: gt`The signed-in Instabox account doesn't match this sandbox. Check the account and refresh the list.`,
+      };
+    default:
+      return {
+        message: gt`We couldn't confirm it was removed. Refresh the list and try Remove again if the sandbox is still there.`,
+      };
+  }
+}
+
+function retireFailureMessage(stage: SandboxStage | null, gt: Gt): string {
+  switch (stage) {
+    case "stale-revision":
+    case "not-managed":
+      return gt`This connection changed since it was shown. Refresh the list, then try again. Your threads and history stay.`;
+    case "not-found":
+      return gt`This sandbox is no longer listed. Refresh the list. Your threads and history stay.`;
+    default:
+      return gt`We couldn't retire this connection. Refresh the list, then try again. Your threads and history stay.`;
+  }
+}
 
 interface SandboxActionError {
   readonly message: string;
-  readonly detail?: string;
 }
 
 function SandboxActionAlert({ error }: { readonly error: SandboxActionError | null }) {
@@ -81,9 +212,6 @@ function SandboxActionAlert({ error }: { readonly error: SandboxActionError | nu
   return (
     <div role="alert" className="space-y-1">
       <p className="text-xs text-destructive">{error.message}</p>
-      {error.detail ? (
-        <p className="text-xs wrap-anywhere text-muted-foreground">{error.detail}</p>
-      ) : null}
     </div>
   );
 }
@@ -180,6 +308,9 @@ export function SandboxesSettingsView({
   );
   const nameValid = provisionNameIsValid(name);
   const nameErrorVisible = name.trim().length > 0 && !nameValid;
+  const validName = validProvisionName(name);
+  const newPurchaseName =
+    intent !== null && validName !== null && validName !== intent.name ? validName : null;
   const removeInput = removingBox === null ? null : sandboxRemoveInput(removingBox, confirmation);
 
   const openCreate = () => {
@@ -230,12 +361,14 @@ export function SandboxesSettingsView({
             ? {
                 type: "success",
                 title: gt`Created sandbox ${{ name: result.value.box.name }}`,
-                description: gt`Setup didn’t finish. Use Connect on its row to finish without creating another sandbox.`,
+                description: result.value.setupStage
+                  ? connectGuidance(result.value.setupStage, gt)
+                  : gt`Setup didn’t finish. Use Connect on its row to finish without creating another sandbox.`,
               }
             : {
                 type: "success",
                 title: gt`Created sandbox ${{ name: result.value.box.name }}`,
-                description: gt`You can connect this sandbox later with Connect to Tess.`,
+                description: gt`Created, but not connected. Use Connect on its row when you're ready. No new purchase is needed.`,
               },
       );
       setIntent(null);
@@ -244,10 +377,7 @@ export function SandboxesSettingsView({
       setConnectAfterCreate(false);
       setCreateOpen(false);
     } else if (!isAtomCommandInterrupted(result)) {
-      setCreateError({
-        message: gt`We couldn't confirm it was created. Retry with ${{ name: valid }} to reuse this request. A different name may create a second paid sandbox.`,
-        detail: failureText(result),
-      });
+      setCreateError(provisionFailureMessage(sandboxStageFromFailure(result), valid, gt));
     }
   };
 
@@ -285,10 +415,7 @@ export function SandboxesSettingsView({
       setRemovingBox(null);
       setConfirmation("");
     } else if (!isAtomCommandInterrupted(result)) {
-      setRemoveError({
-        message: gt`We couldn't confirm it was removed. If it's still listed, try again.`,
-        detail: failureText(result),
-      });
+      setRemoveError(removeFailureMessage(sandboxStageFromFailure(result), gt));
     }
   };
 
@@ -339,7 +466,7 @@ export function SandboxesSettingsView({
         );
       }
     } else if (!isAtomCommandInterrupted(result)) {
-      setConnectError(failureText(result));
+      setConnectError(connectGuidance(sandboxStageFromFailure(result), gt));
     }
   };
 
@@ -368,7 +495,7 @@ export function SandboxesSettingsView({
       });
       setRetiringLink(null);
     } else if (!isAtomCommandInterrupted(result)) {
-      setRetireError(failureText(result));
+      setRetireError(retireFailureMessage(sandboxStageFromFailure(result), gt));
     }
   };
 
@@ -511,7 +638,21 @@ export function SandboxesSettingsView({
                             </span>
                           ) : link !== null ? (
                             <span className="block text-muted-foreground">
-                              <T>Not connected yet. Connect to Tess to finish setup.</T>
+                              {adoptable ? (
+                                <T>
+                                  Not connected yet. Use Connect on this row to finish setup. No new
+                                  purchase.
+                                </T>
+                              ) : (
+                                <T>Not connected yet.</T>
+                              )}
+                            </span>
+                          ) : adoptable ? (
+                            <span className="block text-muted-foreground">
+                              <T>
+                                Created, but not connected here yet. Use Connect on this row. No new
+                                purchase is needed.
+                              </T>
                             </span>
                           ) : (
                             <span className="block text-muted-foreground">
@@ -525,7 +666,7 @@ export function SandboxesSettingsView({
                           {adoptable ? (
                             <Button
                               size="xs"
-                              variant="outline"
+                              variant="default"
                               disabled={connecting}
                               onClick={() => openConnect(box)}
                             >
@@ -615,6 +756,11 @@ export function SandboxesSettingsView({
                   </T>
                 </p>
               ) : null}
+              {newPurchaseName !== null && intent !== null ? (
+                <p className="text-xs font-medium text-destructive">
+                  {gt`“${{ newName: newPurchaseName }}” is different from the unconfirmed “${{ originalName: intent.name }}”. Creating with this name starts a new purchase and may cost extra.`}
+                </p>
+              ) : null}
               <label className="flex cursor-pointer items-start gap-2.5 text-sm has-data-disabled:cursor-default">
                 <Checkbox
                   checked={acknowledged}
@@ -686,9 +832,9 @@ export function SandboxesSettingsView({
             </DialogTitle>
             <DialogDescription>
               <T>
-                Tess will install and start on the sandbox at a public HTTPS address protected by
-                Tess sign-in. This computer can send work to the sandbox. Provider sign-ins stay
-                here.
+                Tess will install and start on this existing sandbox at a public HTTPS address
+                protected by Tess sign-in. No new purchase is made. This computer can send work to
+                the sandbox. Provider sign-ins stay here.
               </T>
             </DialogDescription>
           </DialogHeader>
@@ -788,7 +934,7 @@ export function SandboxesSettingsView({
             </DialogTitle>
             <DialogDescription>
               <T>
-                This box is no longer on your instabox account. Retiring its connection here only
+                This box is no longer on your Instabox account. Retiring its connection here only
                 removes this machine's managed record for it. Your threads, work and history stay.
               </T>
             </DialogDescription>

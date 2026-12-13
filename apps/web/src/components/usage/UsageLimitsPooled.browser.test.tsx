@@ -6,6 +6,7 @@ import {
 } from "@t3tools/contracts";
 import { CHATGPT_USAGE_URL } from "@t3tools/shared/usageLimits";
 import { describe, expect, it } from "vite-plus/test";
+import { page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
 
@@ -102,5 +103,65 @@ describe("UsageLimitsPooled next refill", () => {
       <UsageLimitsPooled presentations={presentations} now={Date.parse("2026-10-25T18:00:00Z")} />,
     );
     await expect.element(screen.getByText(/^↻ \+\d+%$/)).not.toBeInTheDocument();
+  });
+});
+
+describe("UsageLimitsPooled provider summary", () => {
+  it("shows the tightest limit first and keeps the other reset and account details reachable", async () => {
+    const provider: ServerProvider = {
+      ...managedChatGpt("go", "Go"),
+      driver: ProviderDriverKind.make("opencode"),
+      usageLimits: {
+        checkedAt,
+        windows: [
+          {
+            id: "rolling",
+            label: "Rolling",
+            kind: "session",
+            usedPercent: 10,
+            resetsAt: "2026-10-25T17:00:00.000Z",
+          },
+          {
+            id: "weekly",
+            label: "Weekly",
+            kind: "weekly",
+            usedPercent: 80,
+            resetsAt: "2026-10-25T20:00:00.000Z",
+          },
+          {
+            id: "monthly",
+            label: "Monthly",
+            kind: "monthly",
+            usedPercent: 80,
+            resetsAt: "2026-10-25T19:00:00.000Z",
+          },
+        ],
+      },
+    };
+    const presentations = new Map([
+      [
+        EnvironmentId.make("desk"),
+        { entry: { target: { label: "Desk" } }, serverConfig: { providers: [provider] } },
+      ],
+    ]);
+    await using screen = await render(
+      <UsageLimitsPooled presentations={presentations} now={Date.parse(checkedAt)} />,
+    );
+
+    const monthly = screen.getByRole("button", { name: /Go: 20% left, resets in 3h/ });
+    const weekly = screen.getByRole("button", { name: /Go: 20% left, resets in 4h/ });
+    const rolling = screen.getByRole("button", { name: /Go: 90% left, resets in 1h/ });
+    await expect.element(monthly).toBeVisible();
+    await expect.element(weekly).not.toBeInTheDocument();
+    await expect.element(rolling).not.toBeInTheDocument();
+    await screen.getByRole("button", { name: /Rolling.*90% left.*1h/ }).click();
+    await expect.element(weekly).toBeVisible();
+    await expect.element(rolling).toBeVisible();
+    await rolling.click();
+    await expect.element(page.getByText("Desk", { exact: true })).toBeVisible();
+    await userEvent.keyboard("{Escape}");
+    await screen.getByRole("button", { name: "Show less" }).click();
+    await expect.element(rolling).not.toBeInTheDocument();
+    await expect.element(monthly).toBeVisible();
   });
 });

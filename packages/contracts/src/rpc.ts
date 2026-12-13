@@ -1265,8 +1265,16 @@ const WsPeerLinksLinkRpc = Rpc.make(WS_METHODS.peerLinksLink, {
 });
 
 const WsPeerLinksSetProviderLoginSyncRpc = Rpc.make(WS_METHODS.peerLinksSetProviderLoginSync, {
-  payload: Schema.Struct({ environmentId: EnvironmentId, enabled: Schema.Boolean }),
-  success: Schema.Struct({ link: PeerLink }),
+  payload: Schema.Struct({
+    environmentId: EnvironmentId,
+    enabled: Schema.Boolean,
+    expectedLinkedAt: Schema.optionalKey(Schema.DateTimeUtc),
+  }),
+  success: Schema.Struct({
+    link: PeerLink,
+    providersSynced: Schema.optionalKey(Schema.Int),
+    providersDeclined: Schema.optionalKey(Schema.Int),
+  }),
   error: Schema.Union([PeerLinkError, EnvironmentAuthorizationError]),
 });
 

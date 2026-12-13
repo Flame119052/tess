@@ -3531,8 +3531,22 @@ export const layerWsRpc = (
         [WS_METHODS.peerLinksLink]: (input) => peerLinks.link(input),
         [WS_METHODS.peerLinksSetProviderLoginSync]: (input) =>
           peerLinks
-            .setProviderLoginSync(input.environmentId, input.enabled)
-            .pipe(Effect.map((link) => ({ link }))),
+            .setProviderLoginSync(input.environmentId, input.enabled, input.expectedLinkedAt)
+            .pipe(
+              Effect.flatMap((link) => {
+                if (!input.enabled || Option.isNone(providerCredentialSync)) {
+                  return Effect.succeed({ link });
+                }
+                return providerCredentialSync.value
+                  .syncNowToLinkedMachine(input.environmentId)
+                  .pipe(
+                    Effect.catchDefect(() => Effect.succeedNone),
+                    Effect.map((syncResult) =>
+                      Option.isSome(syncResult) ? { link, ...syncResult.value } : { link },
+                    ),
+                  );
+              }),
+            ),
         // Unlinking ends this machine's token there, so the sign-ins it sent are taken
         // back first; removeFromPeer is bounded by a short timeout so unlink never hangs on it.
         [WS_METHODS.peerLinksUnlink]: ({ environmentId }) =>
@@ -4737,6 +4751,7 @@ export const layer = Layer.unwrap(
     const issueTrackers = yield* IssueTrackerConnections.IssueTrackerConnections;
     const reviewGuides = yield* PullRequestReviewGuideService.PullRequestReviewGuideService;
     const peerLinks = yield* PeerLinks.PeerLinks;
+    const providerCredentialSync = yield* ProviderCredentialSyncService.ProviderCredentialSync;
     const sandboxes = yield* SandboxManagement.SandboxManagement;
     const tessActiveHost = yield* TessActiveHostProxy;
     const tessSettingsOutbox = yield* TessSettingsOutbox;
@@ -4848,6 +4863,10 @@ export const layer = Layer.unwrap(
               Layer.provide(
                 Layer.mergeAll(
                   Layer.succeed(PeerLinks.PeerLinks, peerLinks),
+                  Layer.succeed(
+                    ProviderCredentialSyncService.ProviderCredentialSync,
+                    providerCredentialSync,
+                  ),
                   Layer.succeed(SandboxManagement.SandboxManagement, sandboxes),
                   Layer.succeed(PeerLinkRequests.PeerLinkRequests, peerLinkRequests),
                   Layer.succeed(PeerThreadRelay.PeerThreadRelay, peerThreadRelay),

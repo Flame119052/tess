@@ -16,7 +16,7 @@ import {
 import { T, Var, useGT, useMessages, plural, part } from "gt-react";
 import type { Popover as PopoverPrimitive } from "@base-ui/react/popover";
 import { normalizeProviderAccentColor } from "@t3tools/client-runtime/state/provider-instance-display";
-import { ExternalLinkIcon, InfoIcon, TicketIcon } from "lucide-react";
+import { ChevronRightIcon, ExternalLinkIcon, InfoIcon, TicketIcon } from "lucide-react";
 import {
   createContext,
   Fragment,
@@ -37,6 +37,7 @@ import { providerClients } from "../settings/providerDriverMeta";
 import { providerOverviewLabel } from "../settings/providerOverview.logic";
 import { RedactedSensitiveText } from "../settings/RedactedSensitiveText";
 import { Button } from "../ui/button";
+import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
 import { OpenAI } from "../Icons";
 import { Popover, PopoverCreateHandle, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import { PaceIcon, ResetCreditDialog, barColor, usePaceMark, useResetCredit } from "./UsageLimits";
@@ -642,6 +643,10 @@ function PoolBar({
   );
 }
 
+function nextPoolRefill(pool: LimitPoolWindow, now: number) {
+  return pool.resets.find((reset) => reset.at > now && reset.member.refillPercent > 0);
+}
+
 function PoolWindowCard({
   pool,
   color,
@@ -657,7 +662,7 @@ function PoolWindowCard({
 }) {
   const showUsed = useClientSettings((settings) => settings.usageLimitsShowUsed);
   const m = useMessages();
-  const nextRefill = pool.resets.find((reset) => reset.at > now && reset.member.refillPercent > 0);
+  const nextRefill = nextPoolRefill(pool, now);
   return (
     <div className="grid items-center gap-x-6 gap-y-3 rounded-lg border border-border/60 p-4 md:grid-cols-[11rem_minmax(0,1fr)]">
       <div className="flex flex-col gap-1">
@@ -774,8 +779,35 @@ function PoolSection({
 }) {
   const color = barColor(pool.driver);
   const label = providerClients.get(pool.driver)?.label ?? String(pool.driver);
-  const windows = displayLimitWindows(pool);
+  const showUsed = useClientSettings((settings) => settings.usageLimitsShowUsed);
+  const gt = useGT();
   const m = useMessages();
+  const [primary, ...others] = displayLimitWindows(pool)
+    .map((window) => {
+      const details =
+        pool.driver === "cursor" ? cursorUsageWindowDetails(window.id, pool, m) : undefined;
+      return {
+        window,
+        details,
+        key: `${window.kind}:${window.id}`,
+        refill: nextPoolRefill(window, now),
+      };
+    })
+    .sort(
+      (a, b) =>
+        a.window.remainingPercent - b.window.remainingPercent ||
+        (a.refill?.at ?? Number.MAX_SAFE_INTEGER) - (b.refill?.at ?? Number.MAX_SAFE_INTEGER),
+    );
+  const renderCard = ({ window, key, details }: (typeof others)[number]) => (
+    <PoolWindowCard
+      key={key}
+      pool={window}
+      color={color}
+      now={now}
+      label={details?.label}
+      description={details?.description}
+    />
+  );
   return (
     <section className="flex flex-col gap-3">
       <div className="flex items-center gap-1">
@@ -793,20 +825,40 @@ function PoolSection({
           <ExternalUsageInfo key={`${link.driver}:${link.url}`} link={link} />
         ))}
       </div>
-      {windows.map((window) => {
-        const details =
-          pool.driver === "cursor" ? cursorUsageWindowDetails(window.id, pool, m) : undefined;
-        return (
-          <PoolWindowCard
-            key={`${window.kind}:${window.id}`}
-            pool={window}
-            color={color}
-            now={now}
-            label={details?.label}
-            description={details?.description}
-          />
-        );
-      })}
+      {primary && renderCard(primary)}
+      {others.length > 0 ? (
+        <Collapsible>
+          <CollapsibleTrigger className="group flex w-full items-start gap-2 rounded-md py-1 text-start text-xs text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">
+            <ChevronRightIcon
+              aria-hidden
+              className="size-4 shrink-0 group-data-panel-open:rotate-90"
+            />
+            <span className="flex min-w-0 flex-wrap gap-x-5 gap-y-1 tabular-nums group-data-panel-open:hidden">
+              {others.map(({ window, key, details, refill }) => {
+                const name = details ? details.label : window.label;
+                return (
+                  <span key={key} className="inline-flex flex-wrap items-baseline gap-x-1.5">
+                    <span className="font-medium text-foreground">
+                      {name === null
+                        ? showUsed
+                          ? gt`${{ used: usageLimitDisplayPercent(window.remainingPercent, true) }}% used`
+                          : gt`${{ remaining: window.remainingPercent }}% left`
+                        : showUsed
+                          ? gt`${{ name }}: ${{ used: usageLimitDisplayPercent(window.remainingPercent, true) }}% used`
+                          : gt`${{ name }}: ${{ remaining: window.remainingPercent }}% left`}
+                    </span>
+                    {refill ? formatResetsIn(refill.member.window, now, m, "refill") : null}
+                  </span>
+                );
+              })}
+            </span>
+            <span className="hidden group-data-panel-open:inline">{gt`Show less`}</span>
+          </CollapsibleTrigger>
+          <CollapsiblePanel animate={false}>
+            <div className="flex flex-col gap-3 pt-3">{others.map(renderCard)}</div>
+          </CollapsiblePanel>
+        </Collapsible>
+      ) : null}
     </section>
   );
 }

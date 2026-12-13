@@ -30,6 +30,7 @@ import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
+import * as TestClock from "effect/testing/TestClock";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
@@ -516,6 +517,73 @@ describe("provider binary detection", () => {
 });
 
 describe("provider credential copy", () => {
+  it("shares only the Mistral sign-in and never removes other settings", () => {
+    const source = tempDir();
+    const target = tempDir();
+    try {
+      const entry = providerSyncEntryFor("mistral");
+      const paths = pathsFor(target);
+      const local = NodePath.join(paths.homeDir, ".vibe", ".env");
+      const sourceFile = NodePath.join(pathsFor(source).homeDir, ".vibe", ".env");
+      const retained = "# keep here\r\nLOCAL_OPTION=enabled\r\n";
+      writeCredential(local, retained);
+      writeCredential(
+        sourceFile,
+        "# source only\nMISTRAL_API_KEY='fake-mistral'\nUNRELATED=private\n",
+      );
+      const snapshot = readProviderCredentials(entry, pathsFor(source), fs, noKeychain, undefined);
+      const file = snapshot.files[0]!;
+      expect(Buffer.from(file.bytesBase64, "base64").toString("utf8")).toBe(
+        "MISTRAL_API_KEY=fake-mistral\n",
+      );
+      const apply = (content: string) =>
+        applyProviderCredentials({
+          entry,
+          credentials: {
+            driver: ProviderDriverKind.make("mistral"),
+            files: [{ ...file, bytesBase64: Buffer.from(content).toString("base64") }],
+            keychain: [],
+          },
+          paths,
+          fs,
+          keychain: noKeychain,
+          synced: undefined,
+        });
+      const result = apply("MISTRAL_API_KEY=fake-mistral\nOTHER_SOURCE=private\n");
+      expect(result.appliedFiles).toEqual([local]);
+      expect(NodeFS.readFileSync(local, "utf8")).toBe(
+        retained + "MISTRAL_API_KEY=fake-mistral\r\n",
+      );
+      expect(apply("MISTRAL_API_KEY=fake-mistral\n").unchanged).toEqual([local]);
+      NodeFS.appendFileSync(local, "LATER=local\r\n");
+      expect(
+        removeSyncedCredentials({ records: result.written, fs, keychain: noKeychain }),
+      ).toEqual([local]);
+      expect(NodeFS.readFileSync(local, "utf8")).toBe(retained + "LATER=local\r\n");
+
+      const another = apply("MISTRAL_API_KEY=another\n");
+      expect(another.written).toHaveLength(1);
+      writeCredential(local, "MISTRAL_API_KEY=changed-on-worker\n");
+      expect(
+        removeSyncedCredentials({ records: another.written, fs, keychain: noKeychain }),
+      ).toEqual([]);
+      expect(NodeFS.readFileSync(local, "utf8")).toBe("MISTRAL_API_KEY=changed-on-worker\n");
+      const ambiguous = "MISTRAL_API_KEY=a\nMISTRAL_API_KEY=b\n";
+      writeCredential(local, ambiguous);
+      expect(apply("MISTRAL_API_KEY=unsafe\n").rejectedFiles).toEqual([local]);
+      expect(NodeFS.readFileSync(local, "utf8")).toBe(ambiguous);
+      const localExpression = 'MISTRAL_API_KEY="literal#custom"\n';
+      writeCredential(local, localExpression);
+      expect(apply("MISTRAL_API_KEY=unsafe\n").rejectedFiles).toEqual([local]);
+      expect(NodeFS.readFileSync(local, "utf8")).toBe(localExpression);
+      writeCredential(local, "MISTRAL_API_KEY=\n");
+      expect(apply("MISTRAL_API_KEY=first\n").appliedFiles).toEqual([local]);
+    } finally {
+      cleanup(source);
+      cleanup(target);
+    }
+  });
+
   it("copies Codex auth.json between temp homes at 0600", () => {
     const source = tempDir();
     const target = tempDir();
@@ -1532,6 +1600,257 @@ describe("ProviderCredentialSyncService peer sign-in transfers", () => {
     removedFiles: [],
   };
 
+  it.effect("syncs only the explicitly enabled target and counts only credential deliveries", () =>
+    Effect.gen(function* () {
+      const receiver = makeProviderSyncReceiver(0);
+      const target = peerLinkFixture("worker", { providerLoginSync: true });
+      const other = peerLinkFixture("other", { providerLoginSync: true });
+      const fxInstanceId = ProviderInstanceId.make("fx");
+      const harness = yield* makeProviderSyncServiceHarness({
+        links: [],
+        answer: (request) =>
+          Effect.sync(() => {
+            if (request.path === PROVIDER_SYNC_PEER_PREPARE_PATH) {
+              return Response.json(exactInstancePrepareResponse(receiver));
+            }
+            if (request.path !== PROVIDER_SYNC_PEER_APPLY_PATH) {
+              throw new Error(`unexpected provider-sync path ${request.path}`);
+            }
+            const payload = decryptProviderSyncPayload(
+              decodeProviderSyncEnvelope(request.body),
+              receiver.privateKey,
+            );
+            return Response.json({
+              results: payload.providers.map((provider) => ({
+                ...syncedCursorResult,
+                status: provider.driver === "fx" ? "opted-out" : "synced",
+                driver: provider.driver,
+                instanceId: provider.instance?.instanceId,
+              })),
+            });
+          }),
+      });
+      const service = yield* buildProviderSyncService(harness);
+      yield* Deferred.await(harness.initialLinkListRead);
+      yield* Ref.set(harness.settingsRef, {
+        ...homeCursorSettings(),
+        providerInstances: {
+          ...homeCursorSettings().providerInstances,
+          [fxInstanceId]: { driver: ProviderDriverKind.make("fx"), enabled: true },
+        },
+      });
+      yield* Ref.set(harness.linksRef, [target, other]);
+
+      const result = yield* service.syncNowToLinkedMachine(EnvironmentId.make("worker"));
+
+      expect(result).toEqual(Option.some({ providersSynced: 1 }));
+      const requests = yield* Ref.get(harness.requests);
+      expect(requests.map(({ path }) => path)).toEqual([
+        PROVIDER_SYNC_PEER_PREPARE_PATH,
+        PROVIDER_SYNC_PEER_APPLY_PATH,
+      ]);
+      expect(new Set(requests.map(({ origin }) => origin))).toEqual(
+        new Set(["http://worker.test"]),
+      );
+      const payload = decryptProviderSyncPayload(
+        decodeProviderSyncEnvelope(requests[1]!.body),
+        receiver.privateKey,
+      );
+      const cursor = payload.providers.find((provider) => provider.driver === "cursor");
+      const fx = payload.providers.find((provider) => provider.driver === "fx");
+      expect(cursor?.keychain.length).toBeGreaterThan(0);
+      expect(fx?.files).toEqual([]);
+      expect(fx?.keychain).toEqual([]);
+      yield* Ref.set(harness.requests, []);
+      const enabledAgain = yield* service.syncNowToLinkedMachine(EnvironmentId.make("worker"));
+      expect(enabledAgain).toEqual(Option.some({ providersSynced: 1 }));
+      expect((yield* Ref.get(harness.requests)).map(({ path }) => path)).toEqual([
+        PROVIDER_SYNC_PEER_PREPARE_PATH,
+        PROVIDER_SYNC_PEER_APPLY_PATH,
+      ]);
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect.each([
+    {
+      name: "the target is opted out",
+      access: "full-access" as const,
+      loginSync: false,
+      worker: false,
+    },
+    {
+      name: "the target is not full-access",
+      access: "read-only" as const,
+      loginSync: true,
+      worker: false,
+    },
+    {
+      name: "this machine is not an enrolled home",
+      access: "full-access" as const,
+      loginSync: true,
+      worker: true,
+    },
+  ])("withholds the targeted first sync when $name", ({ access, loginSync, worker }) =>
+    Effect.gen(function* () {
+      const harness = yield* makeProviderSyncServiceHarness({
+        links: [],
+        answer: () => Effect.die(new Error("a withheld targeted sync must not contact a peer")),
+      });
+      const service = yield* buildProviderSyncService(harness);
+      yield* Deferred.await(harness.initialLinkListRead);
+      yield* Ref.set(harness.settingsRef, worker ? workerCursorSettings() : homeCursorSettings());
+      yield* Ref.set(harness.linksRef, [
+        peerLinkFixture("worker", {
+          access,
+          providerLoginSync: loginSync,
+        }),
+      ]);
+
+      expect(yield* service.syncNowToLinkedMachine(EnvironmentId.make("worker"))).toEqual(
+        Option.none(),
+      );
+      expect(yield* Ref.get(harness.requests)).toEqual([]);
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("names a receiver refusal separately from an empty source", () =>
+    Effect.gen(function* () {
+      const receiver = makeProviderSyncReceiver(0);
+      const harness = yield* makeProviderSyncServiceHarness({
+        links: [],
+        answer: (request) =>
+          Effect.succeed(
+            Response.json(
+              request.path === PROVIDER_SYNC_PEER_PREPARE_PATH
+                ? exactInstancePrepareResponse(receiver)
+                : { results: [{ ...syncedCursorResult, status: "opted-out" }] },
+            ),
+          ),
+      });
+      const service = yield* buildProviderSyncService(harness);
+      yield* Deferred.await(harness.initialLinkListRead);
+      yield* Ref.set(harness.settingsRef, homeCursorSettings());
+      yield* Ref.set(harness.linksRef, [peerLinkFixture("worker", { providerLoginSync: true })]);
+
+      expect(yield* service.syncNowToLinkedMachine(EnvironmentId.make("worker"))).toEqual(
+        Option.some({ providersSynced: 0, providersDeclined: 1 }),
+      );
+      expect((yield* Ref.get(harness.requests)).map(({ path }) => path)).toEqual([
+        PROVIDER_SYNC_PEER_PREPARE_PATH,
+        PROVIDER_SYNC_PEER_APPLY_PATH,
+      ]);
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("omits the count when the target does not complete a transfer", () =>
+    Effect.gen(function* () {
+      const receiver = makeProviderSyncReceiver(0);
+      const harness = yield* makeProviderSyncServiceHarness({
+        links: [],
+        answer: (request) =>
+          Effect.succeed(
+            request.path === PROVIDER_SYNC_PEER_PREPARE_PATH
+              ? Response.json(exactInstancePrepareResponse(receiver))
+              : Response.json({ error: "failed" }, { status: 500 }),
+          ),
+      });
+      const service = yield* buildProviderSyncService(harness);
+      yield* Deferred.await(harness.initialLinkListRead);
+      yield* Ref.set(harness.settingsRef, homeCursorSettings());
+      yield* Ref.set(harness.linksRef, [peerLinkFixture("worker", { providerLoginSync: true })]);
+
+      expect(yield* service.syncNowToLinkedMachine(EnvironmentId.make("worker"))).toEqual(
+        Option.none(),
+      );
+      expect((yield* Ref.get(harness.requests)).map(({ path }) => path)).toEqual([
+        PROVIDER_SYNC_PEER_PREPARE_PATH,
+        PROVIDER_SYNC_PEER_APPLY_PATH,
+      ]);
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("finishes a queued activation when a slow unrelated pass releases the sync lock", () =>
+    Effect.gen(function* () {
+      const receiver = makeProviderSyncReceiver(0);
+      const started = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      const sent = yield* Deferred.make<void>();
+      const harness = yield* makeProviderSyncServiceHarness({
+        links: [],
+        answer: (request) =>
+          Effect.gen(function* () {
+            if (request.path === PROVIDER_SYNC_PEER_PREPARE_PATH)
+              return Response.json(exactInstancePrepareResponse(receiver));
+            if (request.origin === "http://slow.test") {
+              yield* Deferred.succeed(started, undefined);
+              yield* Deferred.await(release);
+            } else {
+              yield* Deferred.succeed(sent, undefined);
+            }
+            return Response.json({ results: [syncedCursorResult] });
+          }),
+      });
+      const service = yield* buildProviderSyncService(harness);
+      yield* Deferred.await(harness.initialLinkListRead);
+      yield* Ref.set(harness.settingsRef, homeCursorSettings());
+      const slow = peerLinkFixture("slow", { providerLoginSync: true });
+      yield* Ref.set(harness.linksRef, [slow]);
+      const inFlight = yield* service.syncNow.pipe(Effect.forkChild);
+      yield* Deferred.await(started);
+      yield* Ref.set(harness.linksRef, [
+        slow,
+        peerLinkFixture("worker", { providerLoginSync: true }),
+      ]);
+      const queued = yield* service
+        .syncNowToLinkedMachine(EnvironmentId.make("worker"))
+        .pipe(Effect.forkChild);
+      yield* TestClock.adjust("5 seconds");
+      expect(yield* Fiber.join(queued)).toEqual(Option.none());
+      expect(yield* Deferred.isDone(sent)).toBe(false);
+      yield* Deferred.succeed(release, undefined);
+      yield* Fiber.join(inFlight);
+      yield* TestClock.adjust("1 second");
+      expect(yield* Deferred.isDone(sent)).toBe(true);
+      expect(
+        (yield* Ref.get(harness.requests)).filter((item) => item.origin === "http://worker.test"),
+      ).toHaveLength(2);
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("bounds a targeted first sync the peer leaves unanswered", () =>
+    Effect.gen(function* () {
+      const receiver = makeProviderSyncReceiver(0);
+      const applyStarted = yield* Deferred.make<boolean>();
+      const harness = yield* makeProviderSyncServiceHarness({
+        links: [],
+        answer: (request) => {
+          if (request.path === PROVIDER_SYNC_PEER_PREPARE_PATH) {
+            return Effect.succeed(Response.json(exactInstancePrepareResponse(receiver)));
+          }
+          if (request.path === PROVIDER_SYNC_PEER_APPLY_PATH) {
+            return Effect.gen(function* () {
+              yield* Deferred.succeed(applyStarted, true);
+              return yield* Effect.never;
+            });
+          }
+          return Effect.die(new Error(`unexpected provider-sync path ${request.path}`));
+        },
+      });
+      const service = yield* buildProviderSyncService(harness);
+      yield* Deferred.await(harness.initialLinkListRead);
+      yield* Ref.set(harness.settingsRef, homeCursorSettings());
+      yield* Ref.set(harness.linksRef, [peerLinkFixture("worker", { providerLoginSync: true })]);
+
+      const fiber = yield* service
+        .syncNowToLinkedMachine(EnvironmentId.make("worker"))
+        .pipe(Effect.forkChild);
+      yield* Deferred.await(applyStarted);
+      yield* TestClock.adjust("5 seconds");
+
+      expect(yield* Fiber.join(fiber)).toEqual(Option.none());
+    }).pipe(Effect.scoped),
+  );
+
   it.effect("refuses redirects while contacting a provider-sync peer", () =>
     Effect.gen(function* () {
       const receiver = makeProviderSyncReceiver(0);
@@ -1665,7 +1984,7 @@ describe("ProviderCredentialSyncService peer sign-in transfers", () => {
     }).pipe(Effect.scoped),
   );
 
-  it.effect("retries a declined sign-in until the receiver takes it, then stops", () =>
+  it.effect("sends no credential material on retry until the receiver opts back in", () =>
     Effect.gen(function* () {
       const receiver = makeProviderSyncReceiver(0);
       let pushes = 0;
@@ -1675,7 +1994,7 @@ describe("ProviderCredentialSyncService peer sign-in transfers", () => {
           Effect.sync(() => {
             if (request.path === PROVIDER_SYNC_PEER_PREPARE_PATH)
               return Response.json(exactInstancePrepareResponse(receiver));
-            const declined = ++pushes === 1;
+            const declined = ++pushes <= 2;
             return Response.json({
               results: [{ ...syncedCursorResult, status: declined ? "opted-out" : "synced" }],
             });
@@ -1686,6 +2005,7 @@ describe("ProviderCredentialSyncService peer sign-in transfers", () => {
       yield* Ref.set(harness.settingsRef, homeCursorSettings());
       yield* Ref.set(harness.linksRef, [peerLinkFixture("worker", { providerLoginSync: true })]);
       expect(yield* service.syncNow).toEqual({ providersSynced: 0 });
+      expect(yield* service.syncNow).toEqual({ providersSynced: 0 });
       expect(yield* service.syncNow).toEqual({ providersSynced: 1 });
       expect(yield* service.syncNow).toEqual({ providersSynced: 0 });
       const requests = yield* Ref.get(harness.requests);
@@ -1694,9 +2014,22 @@ describe("ProviderCredentialSyncService peer sign-in transfers", () => {
         PROVIDER_SYNC_PEER_APPLY_PATH,
         PROVIDER_SYNC_PEER_PREPARE_PATH,
         PROVIDER_SYNC_PEER_APPLY_PATH,
+        PROVIDER_SYNC_PEER_PREPARE_PATH,
+        PROVIDER_SYNC_PEER_APPLY_PATH,
+        PROVIDER_SYNC_PEER_PREPARE_PATH,
+        PROVIDER_SYNC_PEER_APPLY_PATH,
       ]);
+      for (const request of [requests[3]!, requests[5]!]) {
+        const probe = decryptProviderSyncPayload(
+          decodeProviderSyncEnvelope(request.body),
+          receiver.privateKey,
+        );
+        expect(probe.providers).toHaveLength(1);
+        expect(probe.providers[0]?.files).toEqual([]);
+        expect(probe.providers[0]?.keychain).toEqual([]);
+      }
       const retry = decryptProviderSyncPayload(
-        decodeProviderSyncEnvelope(requests[3]!.body),
+        decodeProviderSyncEnvelope(requests[7]!.body),
         receiver.privateKey,
       );
       expect(retry.providers).toHaveLength(1);
@@ -1742,9 +2075,9 @@ describe("ProviderCredentialSyncService peer sign-in transfers", () => {
           driver: ProviderDriverKind.make("cursor"),
         }),
       ).toEqual({ outcome: "completed" });
-      expect(applies).toBe(2);
+      expect(applies).toBe(3);
       expect(yield* service.syncNow).toEqual({ providersSynced: 0 });
-      expect(applies).toBe(2);
+      expect(applies).toBe(3);
     }).pipe(Effect.scoped),
   );
 
@@ -1947,14 +2280,20 @@ describe("ProviderCredentialSyncService peer sign-in transfers", () => {
         expect(yield* service.syncNow).toEqual({ providersSynced: 1 });
         expect(yield* service.syncNow).toEqual({ providersSynced: 0 });
         const requests = yield* Ref.get(harness.requests);
-        const retry = decryptProviderSyncPayload(
+        const probe = decryptProviderSyncPayload(
           decodeProviderSyncEnvelope(requests[3]!.body),
+          receiver.privateKey,
+        );
+        expect(probe.providers).toHaveLength(1);
+        expect(probe.providers[0]?.keychain).toEqual([]);
+        const retry = decryptProviderSyncPayload(
+          decodeProviderSyncEnvelope(requests[5]!.body),
           receiver.privateKey,
         );
         expect(retry.providers).toHaveLength(1);
         expect(String(retry.providers[0]?.driver)).toBe("cursor");
         expect(retry.providers[0]?.keychain).toHaveLength(1);
-        expect(pushes).toBe(2);
+        expect(pushes).toBe(3);
       } finally {
         cleanup(root);
       }

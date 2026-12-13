@@ -3,6 +3,7 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 
 import * as ServerConfig from "../config.ts";
@@ -351,10 +352,24 @@ const make = Effect.gen(function* () {
   const listFromProvider = Effect.fn("SandboxProvider.listFromProvider")(function* (
     operation: SandboxOperation,
     account: string,
-    extraArgs: ReadonlyArray<string>,
+    requestId?: string,
   ) {
-    const output = yield* runCli(operation, ["ls", "--json", ...extraArgs], READ_TIMEOUT_MS);
+    const args = ["ls", "--json"];
+    if (requestId !== undefined) args.push("--meta", `${REQUEST_META_KEY}=${requestId}`);
+    const output = yield* runCli(operation, args, READ_TIMEOUT_MS);
     const decoded = yield* decodeOutput(operation, output.stdout, output.stdoutTruncated);
+    if (
+      requestId !== undefined &&
+      Array.isArray(decoded) &&
+      !decoded.every(
+        (value: unknown) =>
+          isRecord(value) &&
+          isRecord(value.metadata) &&
+          value.metadata[REQUEST_META_KEY] === requestId,
+      )
+    ) {
+      return yield* makeError(operation, "confirmation-failed");
+    }
     const boxes = parseList(decoded, account);
     if (boxes === null) return yield* makeError(operation, "invalid-output");
     return boxes;
@@ -378,7 +393,7 @@ const make = Effect.gen(function* () {
 
   const inventory = Effect.gen(function* () {
     const account = yield* accountId("list");
-    const boxes = yield* listFromProvider("list", account, []);
+    const boxes = yield* listFromProvider("list", account);
     if (new Set(boxes.map((box) => box.boxId)).size !== boxes.length) {
       return yield* makeError("list", "invalid-output");
     }
@@ -396,11 +411,10 @@ const make = Effect.gen(function* () {
     requestId: string,
   ) {
     const account = yield* accountId("provision");
-    const filterArgs = ["--meta", `${REQUEST_META_KEY}=${requestId}`];
 
     // A retry with the same request id adopts the box it already created
     // instead of creating a second one.
-    const existing = yield* listFromProvider("provision", account, filterArgs);
+    const existing = yield* listFromProvider("provision", account, requestId);
     if (existing.length > 1) return yield* makeError("provision", "ambiguous");
     const prior = existing[0];
     if (prior !== undefined) {
@@ -413,14 +427,19 @@ const make = Effect.gen(function* () {
     // create has no --json mode and its text output is not an identity:
     // confirmation is the filtered ls below, never the create output.
     // --no-vault keeps the box free of vault items from the start.
-    yield* runCli(
+    const creation = yield* runCli(
       "provision",
       ["create", "--name", name, "--meta", `${REQUEST_META_KEY}=${requestId}`, "--no-vault"],
       CREATE_TIMEOUT_MS,
-    );
+    ).pipe(Effect.asVoid, Effect.result);
 
-    const confirmed = yield* listFromProvider("provision", account, filterArgs);
+    // A dropped create response can still mean a paid box. Confirm it once, never repeat create.
+    if ((yield* accountId("provision")) !== account) {
+      return yield* makeError("provision", "account-mismatch");
+    }
+    const confirmed = yield* listFromProvider("provision", account, requestId);
     if (confirmed.length !== 1) {
+      if (Result.isFailure(creation)) return yield* creation.failure;
       return yield* makeError("provision", "confirmation-failed", confirmed[0]?.boxId);
     }
     const box = confirmed[0]!;
@@ -478,7 +497,7 @@ const make = Effect.gen(function* () {
       }
 
       // Select by immutable id, even when a name happens to match another box's id.
-      const boxes = yield* listFromProvider("remove", account, []);
+      const boxes = yield* listFromProvider("remove", account);
       const matches = boxes.filter((box) => box.boxId === boxId);
       if (matches.length === 0) return yield* makeError("remove", "not-found", boxId);
       if (matches.length > 1) return yield* makeError("remove", "ambiguous", boxId);
@@ -515,7 +534,7 @@ const make = Effect.gen(function* () {
       if ((yield* accountId("remove")) !== account) {
         return yield* makeError("remove", "removal-unconfirmed", fetched.boxId);
       }
-      const after = yield* listFromProvider("remove", account, []);
+      const after = yield* listFromProvider("remove", account);
       if (after.some((box) => box.boxId === fetched.boxId)) {
         return yield* makeError("remove", "removal-unconfirmed", fetched.boxId);
       }

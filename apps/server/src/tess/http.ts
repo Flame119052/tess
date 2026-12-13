@@ -3775,7 +3775,7 @@ const providerSyncPeerApplyRoute = (
       const session = yield* fullAccessPeerSession;
       if (!("sessionId" in session)) return session;
       const body = yield* readJsonWithLimit(5_000_000).pipe(
-        Effect.flatMap(Schema.decodeUnknownEffect(Schema.fromJsonString(ProviderSyncEnvelope))),
+        Effect.flatMap(Schema.decodeUnknownEffect(ProviderSyncEnvelope)),
         Effect.option,
       );
       if (Option.isNone(body)) return refusal(400, "invalid_request");
@@ -3796,14 +3796,12 @@ const providerSyncPeerApplyRoute = (
   );
 
 const decodeProviderSyncRequest = Schema.decodeUnknownEffect(
-  Schema.fromJsonString(
-    Schema.Struct({
-      drivers: Schema.optionalKey(Schema.Array(ProviderDriverKind)),
-    }),
-  ),
+  Schema.Struct({
+    drivers: Schema.optionalKey(Schema.Array(ProviderDriverKind)),
+  }),
 );
 const decodeProviderSyncInstanceRequest = Schema.decodeUnknownEffect(
-  Schema.fromJsonString(ProviderSyncInstancePullRequest),
+  ProviderSyncInstancePullRequest,
 );
 
 // Legacy clients cannot identify which account to send.

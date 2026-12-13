@@ -72,6 +72,7 @@ import {
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2ThreadShell,
   type OrchestrationProjectShell,
+  type PeerLink,
   type ProviderOptionDescriptor,
   type ServerProvider,
   UsageLimitSourceId,
@@ -167,6 +168,7 @@ import * as ProcessResourceMonitor from "./diagnostics/ProcessResourceMonitor.ts
 import * as ProjectCloneTracker from "./project/ProjectCloneTracker.ts";
 import * as ProjectSetupScriptRunner from "./project/ProjectSetupScriptRunner.ts";
 import * as ProviderAuthService from "./provider/ProviderAuthService.ts";
+import * as ProviderCredentialSyncService from "./provider/ProviderCredentialSyncService.ts";
 import * as AcpRegistrySessions from "./provider/AcpRegistrySessions.ts";
 import * as ProviderInstanceRegistry from "./provider/ProviderInstanceRegistry.ts";
 import * as ProviderLatestVersions from "@t3tools/provider-core/server/ProviderLatestVersions";
@@ -1889,6 +1891,127 @@ it.effect("guards sandbox RPCs on the server path with exact access and terminal
   }).pipe(Effect.scoped),
 );
 
+const decodeSocketResponse = Schema.decodeEffect(Schema.fromJsonString(Schema.Unknown));
+
+const openTestSocket = Effect.fn("openTestSocket")(function* (subject: string, framed: boolean) {
+  const services = Layer.mergeAll(
+    layerUnusedConfigRpcServices,
+    Layer.mock(ServerBrowser.ServerBrowser)({
+      profileReporter: Effect.succeed(() => Effect.void),
+    }),
+    Layer.mock(EnvironmentAuth.EnvironmentAuth)({
+      authenticateWebSocketUpgrade: () =>
+        Effect.succeed({
+          sessionId: AuthSessionId.make("compression-test"),
+          subject,
+          method: "bearer-access-token",
+          scopes: [AuthProvidersManageScope],
+        }),
+    }),
+    Layer.mock(SessionStore.SessionStore)({
+      cookieName: "compression-test",
+      legacyCookieName: undefined,
+      markConnected: () => Effect.void,
+      markDisconnected: () => Effect.void,
+      awaitInvalidation: () => Effect.never,
+    }),
+    Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+      namedProjectsRoot: process.cwd(),
+    }),
+    Layer.mock(ThreadWorkspaceService.ThreadWorkspaceService)({}),
+    Layer.mock(ProviderRegistry.ProviderRegistry)({}),
+    Layer.mock(UsageLimitSources.UsageLimitSources)({}),
+    Layer.mock(ExternalLauncher.ExternalLauncher)({}),
+    Layer.mock(RemoteOpenTargets.RemoteOpenTargets)({}),
+    Layer.mock(DirectEndpoints.DirectEndpoints)({}),
+    Layer.mock(ServerEnvironment.ServerEnvironment)({}),
+    Layer.mock(VcsProcess.VcsProcess)({
+      run: (input) =>
+        Effect.fail(
+          new VcsProcessSpawnError({
+            operation: input.operation,
+            command: input.command,
+            cwd: input.cwd,
+            cause: "No VCS commands in the compression fixture",
+          }),
+        ),
+    }),
+    ProviderInstallationGate.layer,
+    FetchHttpClient.layer,
+  );
+  // Production provides sync while building the routes, outside the upgraded request.
+  const routes = Ws.layer.pipe(
+    Layer.provide(
+      Layer.mock(ProviderCredentialSyncService.ProviderCredentialSync)({
+        syncNow: Effect.succeed({ providersSynced: 3 }),
+      }),
+    ),
+  );
+  const context = yield* Layer.build(
+    HttpRouter.serve(routes, { disableListenLog: true }).pipe(
+      Layer.provideMerge(
+        NodeHttpServer.layer(NodeHttp.createServer, {
+          host: "127.0.0.1",
+          port: 0,
+          websocket: { perMessageDeflate: true },
+        }),
+      ),
+      Layer.provide(services),
+      Layer.provide(layerConfigSources),
+    ),
+  );
+  const server = Context.get(context, HttpServer.HttpServer);
+  const origin = HttpServer.formatAddress(server.address).replace(/^http/, "ws");
+  const socket = yield* Effect.acquireRelease(
+    Effect.sync(
+      () =>
+        new WebSocket(
+          `${origin}/ws?${ORCHESTRATION_PROTOCOL_QUERY_PARAM}=${ORCHESTRATION_PROTOCOL_VERSION}${framed ? `&${SOCKET_FRAME_PARTS_QUERY_PARAM}=1` : ""}`,
+          {
+            origin: "t3code://app",
+          },
+        ),
+    ),
+    (socket) => Effect.sync(() => socket.terminate()),
+  );
+  yield* Effect.promise(
+    () =>
+      new Promise<void>((resolve, reject) => {
+        socket.once("open", resolve);
+        socket.once("error", reject);
+      }),
+  );
+  return socket;
+});
+
+it.live("forwards sign-in sync over an upgraded WebSocket", () =>
+  Effect.gen(function* () {
+    const socket = yield* openTestSocket("desktop-bootstrap", false);
+    const response = yield* Effect.promise(
+      () =>
+        new Promise<string>((resolve, reject) => {
+          socket.once("message", (bytes) => resolve(bytes.toString()));
+          socket.once("error", reject);
+          socket.send(
+            JSON.stringify({
+              _tag: "Request",
+              id: "1",
+              tag: WS_METHODS.providerCredentialSyncNow,
+              payload: {},
+              headers: [],
+            }),
+          );
+        }),
+    );
+    const result = yield* decodeSocketResponse(response);
+    assert.deepEqual(result, {
+      _tag: "Exit",
+      requestId: "1",
+      exit: { _tag: "Success", value: { providersSynced: 3 } },
+    });
+  }).pipe(Effect.scoped),
+);
+
 it.live.each([
   { subject: "desktop-bootstrap", extensions: "", framed: false },
   { subject: "one-time-token", extensions: "permessage-deflate", framed: false },
@@ -1896,85 +2019,7 @@ it.live.each([
   "negotiates compression for $subject sessions (framed=$framed)",
   ({ subject, extensions, framed }) =>
     Effect.gen(function* () {
-      const services = Layer.mergeAll(
-        layerUnusedConfigRpcServices,
-        Layer.mock(ServerBrowser.ServerBrowser)({
-          profileReporter: Effect.succeed(() => Effect.void),
-        }),
-        Layer.mock(EnvironmentAuth.EnvironmentAuth)({
-          authenticateWebSocketUpgrade: () =>
-            Effect.succeed({
-              sessionId: AuthSessionId.make("compression-test"),
-              subject,
-              method: "bearer-access-token",
-              scopes: [],
-            }),
-        }),
-        Layer.mock(SessionStore.SessionStore)({
-          cookieName: "compression-test",
-          legacyCookieName: undefined,
-          markConnected: () => Effect.void,
-          markDisconnected: () => Effect.void,
-          awaitInvalidation: () => Effect.never,
-        }),
-        Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
-          namedProjectsRoot: process.cwd(),
-        }),
-        Layer.mock(ThreadWorkspaceService.ThreadWorkspaceService)({}),
-        Layer.mock(ProviderRegistry.ProviderRegistry)({}),
-        Layer.mock(UsageLimitSources.UsageLimitSources)({}),
-        Layer.mock(ExternalLauncher.ExternalLauncher)({}),
-        Layer.mock(RemoteOpenTargets.RemoteOpenTargets)({}),
-        Layer.mock(DirectEndpoints.DirectEndpoints)({}),
-        Layer.mock(ServerEnvironment.ServerEnvironment)({}),
-        Layer.mock(VcsProcess.VcsProcess)({
-          run: (input) =>
-            Effect.fail(
-              new VcsProcessSpawnError({
-                operation: input.operation,
-                command: input.command,
-                cwd: input.cwd,
-                cause: "No VCS commands in the compression fixture",
-              }),
-            ),
-        }),
-        ProviderInstallationGate.layer,
-        FetchHttpClient.layer,
-      );
-      const context = yield* Layer.build(
-        HttpRouter.serve(Ws.layer, { disableListenLog: true }).pipe(
-          Layer.provideMerge(
-            NodeHttpServer.layer(NodeHttp.createServer, {
-              host: "127.0.0.1",
-              port: 0,
-              websocket: { perMessageDeflate: true },
-            }),
-          ),
-          Layer.provide(services),
-          Layer.provide(layerConfigSources),
-        ),
-      );
-      const server = Context.get(context, HttpServer.HttpServer);
-      const origin = HttpServer.formatAddress(server.address).replace(/^http/, "ws");
-      const socket = yield* Effect.acquireRelease(
-        Effect.sync(
-          () =>
-            new WebSocket(
-              `${origin}/ws?${ORCHESTRATION_PROTOCOL_QUERY_PARAM}=${ORCHESTRATION_PROTOCOL_VERSION}${framed ? `&${SOCKET_FRAME_PARTS_QUERY_PARAM}=1` : ""}`,
-              {
-                origin: "t3code://app",
-              },
-            ),
-        ),
-        (socket) => Effect.sync(() => socket.terminate()),
-      );
-      yield* Effect.promise(
-        () =>
-          new Promise<void>((resolve, reject) => {
-            socket.once("open", resolve);
-            socket.once("error", reject);
-          }),
-      );
+      const socket = yield* openTestSocket(subject, framed);
       assert.equal(socket.extensions, extensions);
     }).pipe(Effect.scoped),
 );
@@ -5316,6 +5361,138 @@ const layerWorkflowRpcTest = Layer.mergeAll(
   Layer.fresh(layerConfigSources),
   Layer.mock(PreviewAutomationBroker.PreviewAutomationBroker)({}),
   Layer.mock(ServerBrowser.ServerBrowser)({}),
+);
+
+const peerLinksSetProviderLoginSyncRpcs = WsRpcGroup.omit(
+  ...[...WsRpcGroup.requests.keys()].filter(
+    (
+      tag,
+    ): tag is Exclude<
+      keyof typeof RpcAuthorization.RPC_REQUIRED_SCOPES,
+      typeof WS_METHODS.peerLinksSetProviderLoginSync
+    > => tag !== WS_METHODS.peerLinksSetProviderLoginSync,
+  ),
+);
+
+it.effect.each([
+  {
+    name: "reports verified deliveries from the bounded first sync",
+    enabled: true,
+    outcome: "synced" as const,
+    expectedSyncCalls: 1,
+    expectedProvidersSynced: 2,
+  },
+  {
+    name: "omits the count when the bounded first sync does not finish",
+    enabled: true,
+    outcome: "unfinished" as const,
+    expectedSyncCalls: 1,
+    expectedProvidersSynced: undefined,
+  },
+  {
+    name: "keeps the saved state when the bounded first sync defects",
+    enabled: true,
+    outcome: "defect" as const,
+    expectedSyncCalls: 1,
+    expectedProvidersSynced: undefined,
+  },
+  {
+    name: "keeps the saved state when provider sync is unsupported here",
+    enabled: true,
+    outcome: "missing" as const,
+    expectedSyncCalls: 0,
+    expectedProvidersSynced: undefined,
+  },
+  {
+    name: "never starts a sync while turning sharing off",
+    enabled: false,
+    outcome: "synced" as const,
+    expectedSyncCalls: 0,
+    expectedProvidersSynced: undefined,
+  },
+])("peerLinks.setProviderLoginSync $name", (row) =>
+  Effect.gen(function* () {
+    const scopes = [AuthAccessWriteScope, AuthProvidersManageScope];
+    const environmentId = EnvironmentId.make("provider-sync-target");
+    const linkFor = (enabled: boolean): PeerLink => ({
+      environmentId,
+      label: "Provider sync target",
+      urls: ["http://provider-sync-target.test"],
+      access: "full-access",
+      linkedAt: DateTime.makeUnsafe("2026-01-01T00:00:00.000Z"),
+      expiresAt: DateTime.makeUnsafe("2100-01-01T00:00:00.000Z"),
+      lastReachedAt: null,
+      lastError: null,
+      providerLoginSync: enabled,
+    });
+    const expectedLinkedAt = linkFor(row.enabled).linkedAt;
+    const setCalls: Array<{
+      readonly environmentId: EnvironmentId;
+      readonly enabled: boolean;
+      readonly expectedLinkedAt: DateTime.Utc | undefined;
+    }> = [];
+    const syncCalls: Array<EnvironmentId> = [];
+    const services = Layer.mergeAll(
+      layerUnusedConfigRpcServices,
+      Layer.mock(ExternalLauncher.ExternalLauncher)({}),
+      Layer.mock(ProviderRegistry.ProviderRegistry)({}),
+      Layer.mock(UsageLimitSources.UsageLimitSources)({}),
+      Layer.mock(RemoteOpenTargets.RemoteOpenTargets)({}),
+      Layer.mock(DirectEndpoints.DirectEndpoints)({}),
+      Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({ namedProjectsRoot: "/unused" }),
+      Layer.mock(ThreadWorkspaceService.ThreadWorkspaceService)({}),
+      Layer.mock(ServerEnvironment.ServerEnvironment)({}),
+      Layer.mock(EnvironmentAuth.EnvironmentAuth)({}),
+      Layer.mock(PeerLinks.PeerLinks)({
+        setProviderLoginSync: (target, enabled, targetLinkedAt) => {
+          setCalls.push({ environmentId: target, enabled, expectedLinkedAt: targetLinkedAt });
+          return Effect.succeed(linkFor(enabled));
+        },
+      }),
+      row.outcome === "missing"
+        ? Layer.empty
+        : Layer.mock(ProviderCredentialSyncService.ProviderCredentialSync)({
+            syncNowToLinkedMachine: (target) => {
+              syncCalls.push(target);
+              if (row.outcome === "defect") return Effect.die(new Error("targeted sync defect"));
+              return Effect.succeed(
+                row.outcome === "synced" ? Option.some({ providersSynced: 2 }) : Option.none(),
+              );
+            },
+          }),
+    );
+    const client = yield* RpcTest.makeClient(peerLinksSetProviderLoginSyncRpcs).pipe(
+      Effect.provide(
+        layerWsRpc(
+          {
+            sessionId: AuthSessionId.make("peer-link-provider-sync-test"),
+            subject: "peer-link-provider-sync-test",
+            method: "browser-session-cookie",
+            scopes,
+          },
+          yield* ServerBrowser.ServerBrowser,
+          () => Effect.void,
+          { secretReferences: true },
+        ).pipe(Layer.provide(services), Layer.merge(RpcAuthorization.layer(scopes))),
+      ),
+    );
+
+    const result = yield* client[WS_METHODS.peerLinksSetProviderLoginSync]({
+      environmentId,
+      enabled: row.enabled,
+      expectedLinkedAt,
+    });
+
+    assert.deepEqual(setCalls, [{ environmentId, enabled: row.enabled, expectedLinkedAt }]);
+    assert.deepEqual(syncCalls, row.expectedSyncCalls === 0 ? [] : [environmentId]);
+    assert.equal(result.link.environmentId, environmentId);
+    assert.equal(result.link.providerLoginSync, row.enabled);
+    if (row.expectedProvidersSynced === undefined) {
+      assert.isUndefined(result.providersSynced);
+    } else {
+      assert.equal(result.providersSynced, row.expectedProvidersSynced);
+    }
+  }).pipe(Effect.provide(layerWorkflowRpcTest), Effect.scoped),
 );
 
 /** A client for the ACP Registry RPCs; `calls` records what reached the agent or the catalog. */

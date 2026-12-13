@@ -1,6 +1,7 @@
 import type { AtomCommandResult } from "@t3tools/client-runtime/state/runtime";
 import {
   EnvironmentId,
+  SandboxOperationError,
   type SandboxBox,
   type SandboxManagedLink,
   type SandboxesAdoptInput,
@@ -210,7 +211,9 @@ describe("SandboxesSettings", () => {
     boundary.provision
       .mockReset()
       .mockResolvedValueOnce(
-        AsyncResult.failure(Cause.fail(new Error("Provisioning a sandbox failed."))),
+        AsyncResult.failure(
+          Cause.fail(new Error("Provisioning a sandbox failed. SECRET-RAW-CAUSE token=abc")),
+        ),
       )
       .mockResolvedValueOnce(AsyncResult.success({ box: freshBox }));
     await using _screen = await render(<SandboxesHarness boundary={boundary} />);
@@ -223,11 +226,12 @@ describe("SandboxesSettings", () => {
     );
     await userEvent.click(page.getByRole("button", { name: "Create sandbox", exact: true }));
 
-    await expect.element(page.getByText(/couldn't confirm it was created/)).toBeVisible();
-    expect(page.getByRole("dialog").getByRole("alert").element().textContent).toContain(
-      "Provisioning a sandbox failed.",
-    );
-    expect(page.getByText("Provisioning a sandbox failed.").elements()).toHaveLength(1);
+    await expect.element(page.getByText(/couldn't confirm fresh-box was created/)).toBeVisible();
+    const alertText = page.getByRole("dialog").getByRole("alert").element().textContent ?? "";
+    expect(alertText).toContain("Retry with fresh-box");
+    expect(alertText).toContain("new purchase");
+    expect(alertText).not.toContain("SECRET-RAW-CAUSE");
+    expect(alertText).not.toContain("Provisioning a sandbox failed");
     await userEvent.click(page.getByRole("button", { name: "Create sandbox", exact: true }));
 
     await vi.waitFor(() => expect(boundary.provision).toHaveBeenCalledTimes(2));
@@ -255,16 +259,23 @@ describe("SandboxesSettings", () => {
     await userEvent.fill(name, "first-box");
     await userEvent.click(cost);
     await userEvent.click(create);
-    await expect.element(page.getByText(/couldn't confirm it was created/)).toBeVisible();
+    await expect.element(page.getByText(/couldn't confirm first-box was created/)).toBeVisible();
     await userEvent.fill(name, "another-box");
     const alert = page.getByRole("dialog").getByRole("alert");
     expect(alert.elements()).toHaveLength(1);
     expect(alert.element().textContent).toContain("first-box");
+    await expect.element(page.getByText(/is different from the unconfirmed/)).toBeVisible();
+    const warningText = page.getByText(/is different from the unconfirmed/).element().textContent;
+    expect(warningText).toContain("starts a new purchase");
+    expect(warningText).toContain("first-box");
+    expect(warningText).toContain("another-box");
     await expect.element(create).toBeDisabled();
     await userEvent.click(page.getByRole("button", { name: "Cancel", exact: true }));
     await userEvent.click(page.getByRole("button", { name: "Create a sandbox" }));
     await expect.element(alert).toBeVisible();
     expect(alert.element().textContent).toContain("first-box");
+    await userEvent.fill(name, "another-box");
+    await expect.element(page.getByText(/is different from the unconfirmed/)).toBeVisible();
     await expect.element(create).toBeDisabled();
     await userEvent.click(cost);
     await userEvent.click(create);
@@ -280,7 +291,7 @@ describe("SandboxesSettings", () => {
     boundary.remove
       .mockReset()
       .mockResolvedValueOnce(
-        AsyncResult.failure(Cause.fail(new Error("Removing a sandbox failed."))),
+        AsyncResult.failure(Cause.fail(new Error("Removing a sandbox failed. SECRET-RAW-CAUSE"))),
       )
       .mockResolvedValueOnce(AsyncResult.success({ box: alpha }));
     await using _screen = await render(<SandboxesHarness boundary={boundary} />);
@@ -294,10 +305,10 @@ describe("SandboxesSettings", () => {
     await userEvent.click(page.getByRole("button", { name: "Remove permanently" }));
 
     await expect.element(page.getByText(/couldn't confirm it was removed/)).toBeVisible();
-    expect(page.getByRole("dialog").getByRole("alert").element().textContent).toContain(
-      "Removing a sandbox failed.",
-    );
-    expect(page.getByText("Removing a sandbox failed.").elements()).toHaveLength(1);
+    const removeAlertText = page.getByRole("dialog").getByRole("alert").element().textContent ?? "";
+    expect(removeAlertText).toContain("Refresh the list");
+    expect(removeAlertText).not.toContain("SECRET-RAW-CAUSE");
+    expect(removeAlertText).not.toContain("Removing a sandbox failed");
     expect(boundary.remove).toHaveBeenCalledOnce();
     expect(boundary.remove.mock.calls[0]![0].input).toEqual({
       accountId: "123",
@@ -384,7 +395,10 @@ describe("SandboxesSettings", () => {
     );
     await userEvent.click(page.getByRole("button", { name: "Create sandbox", exact: true }));
 
-    await expect.element(page.getByText(/You can connect this sandbox later/)).toBeVisible();
+    await expect
+      .element(page.getByText(/Created, but not connected\. Use Connect on its row when/))
+      .toBeVisible();
+    await expect.element(page.getByText(/Use Connect on this row\. No new purchase/)).toBeVisible();
     await expect.element(page.getByText(/Created and connected sandbox/)).not.toBeInTheDocument();
     expect(boundary.provision.mock.calls[0]![0].input.connect).toBeUndefined();
   });
@@ -406,9 +420,11 @@ describe("SandboxesSettings", () => {
     await userEvent.click(page.getByRole("button", { name: "Show sandboxes" }));
     await expect.element(page.getByText("Connected here.")).toBeVisible();
     await expect
-      .element(page.getByText("Not connected yet. Connect to Tess to finish setup."))
+      .element(page.getByText(/Not connected yet\. Use Connect on this row to finish setup/))
       .toBeVisible();
-    await expect.element(page.getByRole("button", { name: "Connect to Tess" })).toBeVisible();
+    const connectButton = page.getByRole("button", { name: "Connect to Tess" });
+    await expect.element(connectButton).toBeVisible();
+    expect(connectButton.element().className).toContain("bg-primary");
 
     await userEvent.click(page.getByRole("button", { name: "Create a sandbox" }));
     await expect.element(page.getByPlaceholder("Sandbox name")).toBeVisible();
@@ -419,7 +435,9 @@ describe("SandboxesSettings", () => {
     await userEvent.click(page.getByRole("checkbox", { name: "Set up Tess on this sandbox" }));
     await userEvent.click(page.getByRole("button", { name: "Create sandbox", exact: true }));
 
-    await expect.element(page.getByText(/Use Connect on its row to finish/)).toBeVisible();
+    await expect
+      .element(page.getByText(/Use Connect on its row to finish without creating another/))
+      .toBeVisible();
     expect(boundary.provision).toHaveBeenCalledOnce();
 
     await userEvent.click(page.getByRole("button", { name: "Connect to Tess" }));
@@ -467,6 +485,100 @@ describe("SandboxesSettings", () => {
 
     await vi.waitFor(() => expect(boundary.provision).toHaveBeenCalledTimes(2));
     expect(boundary.provision.mock.calls[1]![0].input.connect).toBe(true);
+    await expect
+      .element(page.getByText(/This computer can now send work to the sandbox/))
+      .toBeVisible();
+  });
+
+  it("shows stage-specific next steps for a created but unconnected sandbox", async () => {
+    const boundary = setup({ boxes: [alpha] });
+    boundary.provision.mockReset().mockResolvedValueOnce(
+      AsyncResult.success({
+        box: freshRunningBox,
+        connection: "setup-needed",
+        setupStage: "port-failed",
+      }),
+    );
+    await using _screen = await render(<SandboxesHarness boundary={boundary} />);
+    await userEvent.click(page.getByRole("button", { name: "Show sandboxes" }));
+
+    await expect.element(page.getByText(/Created, but not connected here yet/)).toBeVisible();
+    expect(page.getByRole("button", { name: "Connect to Tess" }).element().className).toContain(
+      "bg-primary",
+    );
+
+    await userEvent.click(page.getByRole("button", { name: "Create a sandbox" }));
+    await expect.element(page.getByPlaceholder("Sandbox name")).toBeVisible();
+    await userEvent.fill(page.getByPlaceholder("Sandbox name"), "fresh-box");
+    await userEvent.click(
+      page.getByRole("checkbox", { name: "I understand creating this sandbox may incur cost" }),
+    );
+    await userEvent.click(page.getByRole("checkbox", { name: "Set up Tess on this sandbox" }));
+    await userEvent.click(page.getByRole("button", { name: "Create sandbox", exact: true }));
+
+    await expect.element(page.getByText(/couldn't publish a verified HTTPS address/)).toBeVisible();
+    await expect.element(page.getByText(/Use Connect on its row to try again/)).toBeVisible();
+    await expect.element(page.getByText(/No new purchase\./)).toBeVisible();
+    expect(boundary.provision).toHaveBeenCalledOnce();
+  });
+
+  it("maps each Connect failure stage to next steps without raw causes, retrying the same box", async () => {
+    const boundary = setup({ boxes: [alpha] });
+    const stages: ReadonlyArray<{
+      readonly stage: SandboxOperationError["stage"];
+      readonly pattern: RegExp;
+    }> = [
+      { stage: "pairing-failed", pattern: /fresh pairing code/ },
+      { stage: "version-mismatch", pattern: /Match the Tess version/ },
+      { stage: "port-failed", pattern: /couldn't publish a verified HTTPS address/ },
+      { stage: "setup-failed", pattern: /couldn't install or start/ },
+      { stage: "link-unreachable", pattern: /Check your connection/ },
+    ];
+    boundary.adopt.mockReset();
+    for (const { stage } of stages) {
+      boundary.adopt.mockResolvedValueOnce(
+        AsyncResult.failure(Cause.fail(new SandboxOperationError({ operation: "adopt", stage }))),
+      );
+    }
+    boundary.adopt.mockResolvedValueOnce(
+      AsyncResult.failure(Cause.fail(new Error("raw SECRET-RAW-CAUSE stack trace"))),
+    );
+    boundary.adopt.mockResolvedValueOnce(AsyncResult.success({ link: activeLink() }));
+
+    await using _screen = await render(<SandboxesHarness boundary={boundary} />);
+    await userEvent.click(page.getByRole("button", { name: "Show sandboxes" }));
+    await userEvent.click(page.getByRole("button", { name: "Connect to Tess" }));
+    await expect.element(page.getByText(/No new purchase is made/)).toBeVisible();
+    expect(boundary.adopt).not.toHaveBeenCalled();
+
+    for (const { pattern } of stages) {
+      await userEvent.click(page.getByRole("button", { name: "Connect sandbox" }));
+      await vi.waitFor(() =>
+        expect(page.getByRole("alert").element().textContent ?? "").toMatch(pattern),
+      );
+      expect(page.getByRole("alert").element().textContent ?? "").not.toContain("SECRET-RAW-CAUSE");
+    }
+    // An unknown failure still gets safe guidance, never the raw cause.
+    await userEvent.click(page.getByRole("button", { name: "Connect sandbox" }));
+    await vi.waitFor(() =>
+      expect(page.getByRole("alert").element().textContent ?? "").toContain(
+        "Connect again on this same sandbox",
+      ),
+    );
+    const fallback = page.getByRole("alert").element().textContent ?? "";
+    expect(fallback).not.toContain("SECRET-RAW-CAUSE");
+    expect(fallback).not.toContain("stack trace");
+
+    await userEvent.click(page.getByRole("button", { name: "Connect sandbox" }));
+    await vi.waitFor(() => expect(boundary.adopt).toHaveBeenCalledTimes(stages.length + 2));
+    for (const call of boundary.adopt.mock.calls) {
+      expect(call[0]!.input).toEqual({
+        accountId: "123",
+        boxId: "box-1",
+        connect: true,
+      } satisfies SandboxesAdoptInput);
+    }
+    expect(boundary.provision).not.toHaveBeenCalled();
     await expect
       .element(page.getByText(/This computer can now send work to the sandbox/))
       .toBeVisible();

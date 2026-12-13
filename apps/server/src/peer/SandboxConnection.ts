@@ -1,9 +1,12 @@
 import {
   type EnvironmentId,
   ExecutionEnvironmentDescriptor,
+  type PeerLinkError,
+  peerLinkFailureKind,
   SandboxOperationError,
   type SandboxBox,
 } from "@t3tools/contracts";
+import { compareSemverVersions } from "@t3tools/shared/semver";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -18,9 +21,17 @@ import * as PeerLinks from "./PeerLinks.ts";
 import { peerLinkMayCreate } from "./PeerTopology.ts";
 import * as SandboxProvider from "./SandboxProvider.ts";
 
-const port = "3774";
+const port = 3774;
 const releaseVersion = /^\d+\.\d+\.\d+(?:-[A-Za-z0-9]+(?:[.-][A-Za-z0-9]+)*)?$/;
-const safeBoxId = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+// Instabox keeps m_ in its CLI identifiers but omits it from the public hostname.
+const sandboxOrigin = (boxId: string) =>
+  boxId.length <= 58 && /^(?:m_[a-z0-9]{26}|[a-z0-9]+(?:-[a-z0-9]+)*)$/.test(boxId)
+    ? `https://${port}-${boxId.replace(/^m_/, "")}.instabox.tech`
+    : undefined;
+const isSandboxOrigin = (boxId: string, candidate: string) => {
+  const url = sandboxOrigin(boxId);
+  return url !== undefined && (candidate === url || candidate === url + "/");
+};
 const execArgs = (box: SandboxBox) => [
   "exec",
   box.boxId,
@@ -48,10 +59,7 @@ descriptor() {
 }
 `;
 
-// The sandbox receives a fixed program on stdin. Neither box names nor caller paths enter it.
-const setupScript =
-  environmentScript +
-  String.raw`
+const installScript = String.raw`
 mkdir -p "$root"
 exec 9>"$root/setup.lock"
 flock -w 60 9
@@ -79,10 +87,20 @@ if ! [[ -x "$cli" ]]; then
   if [[ ! -x "$cli" ]]; then cli="$dir/t3"; fi
 fi
 [[ -x "$cli" && ! -L "$cli" ]]
+`;
+
+// Only the origin derived from the validated box id enters the script, never a caller or CLI URL.
+const setupScript = (origin: string) =>
+  environmentScript +
+  String.raw`
+if details=$(descriptor); then printf '%s\n' "$details"; exit 0; fi
+` +
+  installScript +
+  String.raw`
 cd /data/workspace
 if ! descriptor >/dev/null; then
   mkdir -p "$base"
-  nohup "$cli" serve --host 0.0.0.0 --port 3774 --base-dir "$base" /data/workspace 9>&- </dev/null >>"$base/sandbox.log" 2>&1 &
+  T3CODE_SANDBOX_PUBLIC_ORIGIN='${origin}' nohup "$cli" serve --host 0.0.0.0 --port 3774 --base-dir "$base" /data/workspace 9>&- </dev/null >>"$base/sandbox.log" 2>&1 &
   server=$!
   for try in {1..60}; do
     kill -0 "$server" 2>/dev/null || exit 1
@@ -96,15 +114,28 @@ descriptor
 
 const pairScript =
   environmentScript +
+  installScript +
   String.raw`
+cd /data/workspace
 "$cli" pair --base-dir "$base" --label 'Tess sandbox' | awk '/^Token: [^[:space:]]+$/ { print $2 }'
 `;
 
 const decodeEnvironment = Schema.decodeUnknownEffect(
   Schema.fromJsonString(ExecutionEnvironmentDescriptor),
 );
-const decodePort = Schema.decodeUnknownEffect(
-  Schema.fromJsonString(Schema.Struct({ url: Schema.String })),
+const PublishedPort = Schema.Struct({
+  machineId: Schema.String,
+  port: Schema.Int,
+  url: Schema.String,
+});
+const decodePort = Schema.decodeUnknownEffect(Schema.fromJsonString(PublishedPort));
+const decodePorts = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(
+    Schema.Struct({
+      enabled: Schema.Boolean,
+      ports: Schema.NullOr(Schema.Array(PublishedPort)),
+    }),
+  ),
 );
 
 export class SandboxConnection extends Context.Service<
@@ -112,6 +143,7 @@ export class SandboxConnection extends Context.Service<
   {
     readonly connect: (
       box: SandboxBox,
+      operation: "adopt" | "provision",
       expected?: string,
     ) => Effect.Effect<EnvironmentId, SandboxOperationError>;
   }
@@ -126,29 +158,28 @@ const make = Effect.gen(function* () {
 
   const connect = Effect.fn("SandboxConnection.connect")(function* (
     box: SandboxBox,
+    operation: "adopt" | "provision",
     expected?: string,
   ) {
     const fail = (stage: SandboxOperationError["stage"]) =>
-      new SandboxOperationError({ operation: "adopt", stage });
-    if (
-      !releaseVersion.test(packageJson.version) ||
-      !safeBoxId.test(box.boxId) ||
-      box.boxId.length > 58 ||
-      box.state !== "running" ||
-      box.provider !== "instabox"
-    ) {
-      return yield* fail("state-unknown");
+      new SandboxOperationError({ operation, stage });
+    const url = sandboxOrigin(box.boxId);
+    if (url === undefined || box.provider !== "instabox") {
+      return yield* fail("invalid-input");
     }
+    if (box.state !== "running") return yield* fail("state-unknown");
+    if (!releaseVersion.test(packageJson.version)) return yield* fail("version-mismatch");
     const manager = yield* environment.getEnvironmentId;
     if (!peerLinkMayCreate(manager, yield* links.homeEnvironments)) {
       return yield* fail("not-allowed");
     }
 
     const run = Effect.fn("SandboxConnection.run")(function* (
+      stage: "setup-failed" | "pairing-failed" | "port-failed",
       args: ReadonlyArray<string>,
       stdin?: string,
     ) {
-      const current = yield* provider.inventory.pipe(Effect.mapError(() => fail("process-failed")));
+      const current = yield* provider.inventory.pipe(Effect.mapError((error) => fail(error.stage)));
       if (current.accountId !== box.accountId) return yield* fail("account-mismatch");
       if (
         !current.boxes.some(
@@ -167,42 +198,85 @@ const make = Effect.gen(function* () {
           timeoutMs: stdin === undefined ? 30_000 : 610_000,
           maxOutputBytes: 256 * 1024,
         })
-        .pipe(Effect.mapError(() => fail("process-failed")));
-      if (result.stdoutTruncated || result.exitCode !== 0) return yield* fail("invalid-output");
+        .pipe(
+          Effect.tapError((error) =>
+            Effect.logDebug("Sandbox command failed", { stage, tag: error._tag }),
+          ),
+          Effect.mapError(() => fail(stage)),
+        );
+      if (result.exitCode !== 0) return yield* fail(stage);
+      if (result.stdoutTruncated || result.stdoutInvalidUtf8) return yield* fail("invalid-output");
       return result.stdout.trim();
     });
     const mismatch = () => fail("environment-mismatch");
-    const details = yield* run(execArgs(box), setupScript).pipe(
+    const linkFailure = (error: PeerLinkError) => {
+      const kind = peerLinkFailureKind(error);
+      if (kind === "unreachable") return fail("link-unreachable");
+      if (kind === "code_refused") return fail("pairing-failed");
+      return mismatch();
+    };
+    const details = yield* run("setup-failed", execArgs(box), setupScript(url)).pipe(
       Effect.flatMap(decodeEnvironment),
       Effect.catchTags({ SchemaError: () => Effect.fail(fail("invalid-output")) }),
     );
     const id = details.environmentId;
-    if (
-      id === manager ||
-      details.serverVersion !== packageJson.version ||
-      (expected !== undefined && id !== expected)
-    ) {
+    if (id === manager || (expected !== undefined && id !== expected)) {
       return yield* mismatch();
     }
 
-    const url = `https://${port}-${box.boxId}.instabox.tech`;
-    const existing = yield* links.get(id).pipe(Effect.mapError(mismatch));
+    const sameVersion = details.serverVersion === packageJson.version;
     if (
-      Option.isSome(existing) &&
-      !existing.value.urls.some((item) => item === url || item === url + "/")
-    ) {
-      return yield* mismatch();
+      !sameVersion &&
+      (operation !== "adopt" ||
+        !releaseVersion.test(details.serverVersion) ||
+        compareSemverVersions(details.serverVersion, packageJson.version) >= 0)
+    )
+      return yield* fail("version-mismatch");
+
+    const matches = (candidate: string) => isSandboxOrigin(box.boxId, candidate);
+    const existing = yield* links.get(id).pipe(Effect.mapError(mismatch));
+    if (Option.isSome(existing)) {
+      if (existing.value.environmentId !== id || !existing.value.urls.some(matches)) {
+        return yield* mismatch();
+      }
+      const live = yield* Effect.option(links.resolve(id));
+      if (Option.isSome(live)) {
+        if (live.value.link.environmentId !== id || !matches(live.value.url))
+          return yield* mismatch();
+        return id;
+      }
     }
-    if (Option.isSome(existing) && (yield* Effect.isSuccess(links.resolve(id)))) return id;
+    // A compatible, verified link can survive a Nightly upgrade. New pairings require the exact build.
+    if (!sameVersion) return yield* fail("version-mismatch");
+
+    const published = yield* run("port-failed", ["port", "ls", box.boxId, "--json"]).pipe(
+      Effect.flatMap(decodePorts),
+      Effect.catchTags({ SchemaError: () => Effect.fail(fail("port-failed")) }),
+    );
+    if (!published.enabled) return yield* fail("port-failed");
+    const ports = (published.ports ?? []).filter(
+      (entry) => entry.port === port || matches(entry.url),
+    );
+    const verified = (entry: typeof PublishedPort.Type) =>
+      entry.machineId === box.boxId && entry.port === port && matches(entry.url);
+    if (ports.length > 1 || (ports[0] && !verified(ports[0]))) return yield* mismatch();
 
     // Verify pairing is available inside this very box before publishing any port.
-    const pairingCode = yield* run(execArgs(box), pairScript);
-    if (!/^[^\s]{6,4096}$/.test(pairingCode)) return yield* fail("invalid-output");
-    const published = yield* run(["port", "publish", box.boxId, port, "--json"]).pipe(
-      Effect.flatMap(decodePort),
-      Effect.catchTags({ SchemaError: () => Effect.fail(fail("invalid-output")) }),
-    );
-    if (published.url !== url && published.url !== url + "/") return yield* mismatch();
+    const pairingCode = yield* run("pairing-failed", execArgs(box), pairScript);
+    if (!/^[^\s]{6,4096}$/.test(pairingCode)) return yield* fail("pairing-failed");
+    if (ports.length === 0) {
+      const opened = yield* run("port-failed", [
+        "port",
+        "publish",
+        box.boxId,
+        String(port),
+        "--json",
+      ]).pipe(
+        Effect.flatMap(decodePort),
+        Effect.catchTags({ SchemaError: () => Effect.fail(fail("port-failed")) }),
+      );
+      if (!verified(opened)) return yield* mismatch();
+    }
     const result = yield* links
       .linkUnlessLinked({
         url,
@@ -211,14 +285,12 @@ const make = Effect.gen(function* () {
         pairingCode,
         access: "auto",
       })
-      .pipe(Effect.mapError(mismatch));
-    if (
-      result.link.environmentId !== id ||
-      !result.link.urls.some((item) => item === url || item === url + "/")
-    ) {
+      .pipe(Effect.mapError(linkFailure));
+    if (result.link.environmentId !== id || !result.link.urls.some(matches)) {
       return yield* mismatch();
     }
-    yield* links.resolve(id).pipe(Effect.mapError(mismatch));
+    const live = yield* links.resolve(id).pipe(Effect.mapError(linkFailure));
+    if (live.link.environmentId !== id || !matches(live.url)) return yield* mismatch();
     return id;
   });
 

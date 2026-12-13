@@ -5,6 +5,10 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodePath from "@effect/platform-node/NodePath";
 import {
   AuthOrchestrationReadScope,
+  PROVIDER_SYNC_PEER_APPLY_PATH,
+  PROVIDER_SYNC_PEER_PREPARE_PATH,
+  PROVIDER_SYNC_PEER_REQUEST_INSTANCE_PATH,
+  PROVIDER_SYNC_PEER_REQUEST_PATH,
   AuthSettingsWriteScope,
   AuthAccessWriteScope,
   AuthOrchestrationOperateScope,
@@ -117,6 +121,7 @@ import * as GitHubAppBroker from "../github/GitHubAppBroker.ts";
 import * as TessMachineSetupServiceModule from "./TessMachineSetupService.ts";
 import * as TessBrainService from "./TessBrainService.ts";
 import * as TessConnectorService from "./TessConnectorService.ts";
+import { ProviderCredentialSync } from "../provider/ProviderCredentialSyncService.ts";
 import * as TessHttp from "./http.ts";
 import * as TessKernel from "./TessKernelService.ts";
 import { TESS_OWNER_MEMORY_SCOPE } from "./TessMemoryService.ts";
@@ -452,6 +457,7 @@ const withServer = <A, E>(
     readonly enabled?: boolean;
     readonly unauthenticated?: boolean;
     readonly peerAccess?: AuthMcpClientAccess;
+    readonly providerSync?: Partial<ProviderCredentialSync["Service"]>;
     readonly peerEnvironmentId?: string;
     readonly refuseOwnerPresence?: boolean;
     readonly captureMemories?: boolean;
@@ -606,6 +612,9 @@ const withServer = <A, E>(
       Layer.provide(layerFacePassIdentity),
     );
     const layerRoutes = TessHttp.layer.pipe(
+      Layer.provide(
+        input.providerSync ? Layer.mock(ProviderCredentialSync)(input.providerSync) : Layer.empty,
+      ),
       Layer.provideMerge(
         input.entityStandby === true
           ? layerEntityTest(directory)
@@ -730,6 +739,99 @@ describe("Tailscale Tess discovery", () => {
       "https://paperclip-vps.tail56a61a.ts.net",
     ]);
   });
+});
+
+describe("provider sign-in routes", () => {
+  const key = { kty: "OKP", crv: "X25519", x: "test-public-key" } as const;
+  const envelope = {
+    handoffId: "handoff",
+    ephemeralPublicKey: key,
+    nonceBase64: "nonce",
+    ciphertextBase64: "encrypted",
+    tagBase64: "tag",
+  };
+  const account = { instanceId: "test-instance", driver: "mistral" };
+
+  it.effect("passes the posted envelope and authenticated sender to the receiver", () =>
+    withServer(
+      {
+        replies: [],
+        peerEnvironmentId: "env-caller",
+        providerSync: {
+          peerPrepare: Effect.succeed({ handoffId: envelope.handoffId, publicKey: key }),
+          peerReceive: (payload, sender) => {
+            expect(payload).toEqual(envelope);
+            expect(sender).toEqual({ environmentId: "env-caller", sessionId: "peer-session-1" });
+            return Effect.succeed({ results: [] });
+          },
+        },
+      },
+      ({ call }) =>
+        Effect.gen(function* () {
+          const ready = yield* Effect.promise(() =>
+            postJson(PROVIDER_SYNC_PEER_PREPARE_PATH, {}, call),
+          );
+          expect(ready.status).toBe(200);
+          const sent = yield* Effect.promise(() =>
+            postJson(PROVIDER_SYNC_PEER_APPLY_PATH, envelope, call),
+          );
+          expect(sent.status).toBe(200);
+          expect(yield* Effect.promise(() => sent.json())).toEqual({ results: [] });
+        }),
+    ),
+  );
+
+  it.effect("accepts a single exact account and refuses malformed or driver-wide pulls", () =>
+    withServer(
+      {
+        replies: [],
+        peerEnvironmentId: "env-caller",
+        providerSync: {
+          handlePeerSyncRequest: (sender, request) => {
+            expect(sender).toBe("env-caller");
+            expect(request).toEqual(account);
+            return Effect.succeed({ accepted: true, completed: true });
+          },
+        },
+      },
+      ({ call }) =>
+        Effect.gen(function* () {
+          const legacy = yield* Effect.promise(() =>
+            postJson(PROVIDER_SYNC_PEER_REQUEST_PATH, { drivers: ["mistral"] }, call),
+          );
+          expect(legacy.status).toBe(400);
+          expect(yield* Effect.promise(() => legacy.json())).toMatchObject({
+            error: "instance_required",
+          });
+          const pull = (body: unknown) =>
+            Effect.promise(() => postJson(PROVIDER_SYNC_PEER_REQUEST_INSTANCE_PATH, body, call));
+          expect((yield* pull({ driver: "mistral" })).status).toBe(400);
+          expect((yield* pull(JSON.stringify(account))).status).toBe(400);
+          const sent = yield* pull(account);
+          expect(sent.status).toBe(200);
+          expect(yield* Effect.promise(() => sent.json())).toEqual({
+            accepted: true,
+            completed: true,
+          });
+        }),
+    ),
+  );
+
+  it.effect("requires a named full-access peer before accepting a transfer", () =>
+    withServer(
+      { replies: [], peerEnvironmentId: "env-caller", peerAccess: "auto", providerSync: {} },
+      ({ call }) =>
+        Effect.gen(function* () {
+          for (const [route, body] of [
+            [PROVIDER_SYNC_PEER_APPLY_PATH, envelope],
+            [PROVIDER_SYNC_PEER_REQUEST_INSTANCE_PATH, account],
+          ] as const) {
+            const res = yield* Effect.promise(() => postJson(route, body, call));
+            expect(res.status).toBe(403);
+          }
+        }),
+    ),
+  );
 });
 
 describe("Tess runtime routes", () => {

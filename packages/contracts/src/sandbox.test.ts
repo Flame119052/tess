@@ -153,6 +153,12 @@ describe("sandbox contracts", () => {
     };
     expect(Exit.isSuccess(decodeProvisionInput(provision))).toBe(true);
     expect(Exit.isSuccess(decodeProvisionResult({ box }))).toBe(true);
+    const incomplete = { box, connection: "setup-needed", setupStage: "port-failed" };
+    const decoded = decodeProvisionResult(incomplete);
+    expect(Exit.isSuccess(decoded) && decoded.value).toEqual(incomplete);
+    expect(
+      Exit.isFailure(decodeProvisionResult({ ...incomplete, setupStage: "raw CLI output" })),
+    ).toBe(true);
     expect(Exit.isFailure(decodeProvisionInput({ ...provision, requestId: "req-123" }))).toBe(true);
     expect(Exit.isFailure(decodeProvisionInput({ ...provision, name: "" }))).toBe(true);
     expect(Exit.isFailure(decodeProvisionInput({ name: "gamma" }))).toBe(true);
@@ -219,6 +225,12 @@ describe("sandbox contracts", () => {
     expect(JSON.stringify(error)).not.toContain("SECRET-OUTPUT");
     expect(JSON.stringify(error)).not.toContain("alpha");
 
+    const uncertain = new SandboxOperationError({
+      operation: "provision",
+      stage: "confirmation-failed",
+    });
+    expect(uncertain.message).toContain("Refresh Sandboxes and use Connect");
+    expect(uncertain.message).toContain("cost extra");
     const bare = new SandboxOperationError({ operation: "list", stage: "not-activated" });
     expect(bare.message).toBe("Listing sandboxes failed: the instabox account is not activated.");
     expect(bare.boxId).toBeUndefined();

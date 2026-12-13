@@ -2,11 +2,12 @@ import { errorDisplayMessage, thrownErrorMessage } from "@t3tools/client-runtime
 import { m as resolveMessage } from "~/i18n/messages";
 import { managedCapabilityDenial } from "@t3tools/client-runtime/contract-labels";
 import { SessionPermissions } from "./SessionPermissions";
-import { useLocation, useSearch } from "@tanstack/react-router";
+import { useLocation, useNavigate, useSearch } from "@tanstack/react-router";
 import {
   ChevronRightIcon,
   EllipsisIcon,
   HouseIcon,
+  KeyRoundIcon,
   PencilIcon,
   PinIcon,
   PinOffIcon,
@@ -28,6 +29,7 @@ import {
   type DesktopServerExposureState,
   type DesktopWslState,
   EnvironmentId,
+  peerLinkProviderLoginSync,
   resolveEnvironmentMachineKind,
 } from "@t3tools/contracts";
 import { orderPinnedEnvironmentsFirst } from "@t3tools/client-runtime/state/presentation";
@@ -58,15 +60,23 @@ import { EnvironmentIconMenu } from "./EnvironmentIconPicker";
 import { RenameEnvironmentDialog } from "./RenameEnvironmentDialog";
 import { FoldedSettingsSection } from "./FoldedSettingsSection";
 import { EnvironmentsMap } from "./EnvironmentsMap";
-import { EnvironmentsHomeMap } from "./EnvironmentsHomeMap";
-import { HomeEnvironmentsDialog, useHomeEnvironmentSetting } from "./EnvironmentsHomeMapSettings";
+import { ConnectLinkedMachineAction, EnvironmentsHomeMap } from "./EnvironmentsHomeMap";
+import {
+  type HomeEditor,
+  HomeEnvironmentsDialog,
+  useHomeEnvironmentSetting,
+} from "./EnvironmentsHomeMapSettings";
 import { toggleHomeEnvironment } from "./environmentsHomeMap.logic";
-import { LinkedEnvironmentsSettings } from "./LinkedEnvironmentsSettings";
+import {
+  LinkedEnvironmentsSettings,
+  LinkEnvironmentAction,
+  ReconnectEnvironmentAction,
+} from "./LinkedEnvironmentsSettings";
 import { SandboxesSettings } from "./SandboxesSettings";
 import { type AddEnvironmentPrefill, addEnvironmentPrefillAtom } from "~/state/linkedThreadView";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import { useMediaQuery } from "~/hooks/useMediaQuery";
-import { usePeerLinkHosts } from "~/state/peerLinks";
+import { peerLinkListsAtom, usePeerLinkHosts } from "~/state/peerLinks";
 import { LoadBalancingSettings } from "./LoadBalancingSettings";
 import { PullRequestRoutingSettings } from "./PullRequestRoutingSettings";
 import { Input } from "../ui/input";
@@ -281,6 +291,7 @@ function ConnectionsSettingsContent({
   const setEnvironmentEnabled = useAtomCommand(environmentCatalog.setEnabled, {
     reportFailure: false,
   });
+  const retryConnection = useAtomCommand(environmentCatalog.retryNow);
   const handleSetEnvironmentPinned = useSetEnvironmentPinned();
   const primaryEnvironmentId = primaryEnvironment?.environmentId ?? null;
   const accessEnvironment = useEnvironment(accessEnvironmentId);
@@ -410,7 +421,16 @@ function ConnectionsSettingsContent({
   // Home machines, once chosen, make the home map the page's main view at any width; with none
   // chosen the page is as it was, and the full map keeps every route and diagnostic.
   const homeSetting = useHomeEnvironmentSetting();
-  const [homeDialogOpen, setHomeDialogOpen] = useState(false);
+  const navigate = useNavigate();
+  const [homeEditor, setHomeEditor] = useState<HomeEditor | null>(null);
+  const showSharing = locationHash === "provider-sign-ins";
+  const readingHomes = homeSetting.available && primaryEnvironment?.serverConfig == null;
+  const activeEditor = homeEditor ?? (showSharing ? { section: "sign-ins" as const } : null);
+  const closeEditor = () => {
+    setHomeEditor(null);
+    if (showSharing)
+      void navigate({ to: "/settings/connections", hash: "", search: true, replace: true });
+  };
   const hasHomes = homeSetting.ids.length > 0;
   const homeLinkSources = hasHomes ? new Set(homeSetting.ids) : null;
   const environmentsViews = [
@@ -1864,11 +1884,6 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
             {savedServerUpdateTargets.length > 0 ? (
               <ServerUpdatesAction targets={savedServerUpdateTargets} variant="ghost-muted" />
             ) : null}
-            <Button size="xs" variant="ghost-muted" onClick={() => setHomeDialogOpen(true)}>
-              <HouseIcon aria-hidden />
-              {gt`Home machines`}
-            </Button>
-            {/* Actions on several machines at once, such as linking several, go here. */}
             <AddEnvironmentDialog
               key={addPrefill?.environmentId ?? "any"}
               open={addBackendDialogOpen || addPrefill !== null}
@@ -1882,6 +1897,12 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
           </div>
         }
       >
+        <SharingActions
+          homes={homeSetting.ids}
+          hosts={peerLinkHosts}
+          environments={environments}
+          onOpen={setHomeEditor}
+        />
         {environmentsView === "home" ? (
           <EnvironmentsHomeMap
             homeEnvironmentIds={homeSetting.ids}
@@ -1891,31 +1912,20 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
             onSetHome={
               homeSetting.available
                 ? (environmentId, home) =>
-                    homeSetting.save(toggleHomeEnvironment(homeSetting.ids, environmentId, home))
+                    setHomeEditor({
+                      section: "homes",
+                      initialHomes: toggleHomeEnvironment(homeSetting.ids, environmentId, home),
+                    })
                 : null
             }
           />
         ) : environmentsView === "map" ? (
-          <>
-            {!hasHomes ? (
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/60 px-3 py-2 text-xs text-muted-foreground sm:px-4">
-                <T>
-                  Choose the machines you work from to see them in one row, linked to each other,
-                  with your workers below.
-                </T>
-                <Button size="xs" variant="outline" onClick={() => setHomeDialogOpen(true)}>
-                  <HouseIcon aria-hidden />
-                  <T>Choose home machines…</T>
-                </Button>
-              </div>
-            ) : null}
-            <EnvironmentsMap
-              footerId={showLinkedEnvironmentsSettings ? undefined : linkedEnvironmentsSearch.id}
-              onAddEnvironment={openAddEnvironment}
-              linkSources={homeLinkSources}
-              renderSavedEnvironment={renderMapSavedEnvironment}
-            />
-          </>
+          <EnvironmentsMap
+            footerId={showLinkedEnvironmentsSettings ? undefined : linkedEnvironmentsSearch.id}
+            onAddEnvironment={openAddEnvironment}
+            linkSources={homeLinkSources}
+            renderSavedEnvironment={renderMapSavedEnvironment}
+          />
         ) : (
           <>
             {listedEnvironments.map((environment, index) => {
@@ -1962,11 +1972,177 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
         : null}
       <LoadBalancingSettings environments={loadBalancingEnvironments} />
       <PullRequestRoutingSettings environments={loadBalancingEnvironments} />
-      <HomeEnvironmentsDialog
-        open={homeDialogOpen}
-        onOpenChange={setHomeDialogOpen}
-        setting={homeSetting}
-      />
+      {activeEditor && readingHomes ? (
+        <Dialog
+          open
+          onOpenChange={(next) => {
+            if (!next) closeEditor();
+          }}
+        >
+          <DialogPopup>
+            <DialogHeader>
+              <DialogTitle>{gt`Machine sharing`}</DialogTitle>
+              <DialogDescription>{gt`Waiting for this app’s server to load the home list.`}</DialogDescription>
+            </DialogHeader>
+            <DialogFooter>
+              <DialogClose
+                render={<Button variant="outline" type="button" />}
+              >{gt`Cancel`}</DialogClose>
+            </DialogFooter>
+          </DialogPopup>
+        </Dialog>
+      ) : activeEditor ? (
+        <HomeEnvironmentsDialog
+          editor={activeEditor}
+          onClose={closeEditor}
+          setting={homeSetting}
+          renderLink={(hostId, busy) =>
+            homeSetting.ids.includes(hostId) ? (
+              <LinkEnvironmentAction environmentId={hostId} disabled={busy} />
+            ) : (
+              <span className="text-xs text-muted-foreground">{gt`Save home machines first`}</span>
+            )
+          }
+          renderRecovery={(route, busy) => {
+            if (!homeSetting.ids.includes(route.hostId)) return null;
+            if (route.link.relinkRequired || route.link.status === "expired") {
+              return (
+                <ReconnectEnvironmentAction
+                  environmentId={route.hostId}
+                  link={route.link}
+                  disabled={busy}
+                />
+              );
+            }
+            const recipient = environments.find(
+              (machine) => machine.environmentId === route.targetId,
+            );
+            if (!recipient) {
+              return (
+                <ConnectLinkedMachineAction
+                  environmentId={route.targetId}
+                  label={route.targetLabel}
+                  viaEnvironmentId={route.hostId}
+                  disabled={busy}
+                  onManual={openAddEnvironment}
+                />
+              );
+            }
+            if (!recipient.entry.enabled) {
+              return (
+                <Button
+                  size="xs"
+                  variant="outline"
+                  disabled={busy}
+                  onClick={() => void handleSetSavedBackendEnabled(route.targetId, true)}
+                >
+                  {gt`Enable`}
+                </Button>
+              );
+            }
+            const { phase } = recipient.connection;
+            if (phase === "connected" || phase === "unsupported") return null;
+            return (
+              <Button
+                size="xs"
+                variant="outline"
+                disabled={busy || phase === "connecting"}
+                onClick={() => void retryConnection(route.targetId)}
+              >
+                {gt`Reconnect`}
+              </Button>
+            );
+          }}
+        />
+      ) : null}
     </SettingsPageContainer>
+  );
+}
+
+function SharingActions({
+  homes,
+  hosts,
+  environments,
+  onOpen,
+}: {
+  readonly homes: ReadonlyArray<EnvironmentId>;
+  readonly hosts: ReadonlyArray<{ readonly environmentId: EnvironmentId }>;
+  readonly environments: ReadonlyArray<{
+    readonly environmentId: EnvironmentId;
+    readonly label: string;
+  }>;
+  readonly onOpen: (editor: HomeEditor) => void;
+}) {
+  const gt = useGT();
+  const ids =
+    homes.length === 0
+      ? hosts.map((host) => host.environmentId)
+      : homes.filter((id) => environments.some((env) => env.environmentId === id));
+  const lists = useAtomValue(peerLinkListsAtom(environmentIdsKey(ids)));
+  const homeNames = homes.map(
+    (id) => environments.find((env) => env.environmentId === id)?.label ?? id,
+  );
+  const links = lists.flatMap((list) =>
+    list._tag === "Success" && !list.waiting ? list.value.links : [],
+  );
+  const expired = links.filter((link) => link.status === "expired" || link.relinkRequired).length;
+  const sending = links.filter(
+    (link) =>
+      peerLinkProviderLoginSync(link) && link.status === "reachable" && !link.relinkRequired,
+  );
+  const targets = [...new Set(sending.map((link) => link.label))];
+  const incomplete =
+    homes.length > ids.length ||
+    lists.some((list) => list._tag !== "Success" || list.waiting) ||
+    links.some(
+      (link) =>
+        peerLinkProviderLoginSync(link) && (link.status !== "reachable" || link.relinkRequired),
+    );
+  const summary =
+    targets.length > 0
+      ? [
+          gt`Sharing enabled for ${{ machines: targets.join(", ") }}`,
+          ...(incomplete ? [gt`Check connections`] : []),
+        ].join(" · ")
+      : incomplete
+        ? gt`Check connections`
+        : homes.length > 0
+          ? gt`Sharing off`
+          : gt`Choose a home to start`;
+  const action =
+    "group flex min-w-0 cursor-pointer items-center gap-3 px-3 py-3 text-left hover:bg-accent/50 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring sm:px-4";
+  return (
+    <div className="grid grid-cols-1 divide-y divide-border/60 border-b border-border/60 sm:grid-cols-2 sm:divide-x sm:divide-y-0">
+      <button type="button" className={action} onClick={() => onOpen({ section: "homes" })}>
+        <HouseIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+        <span className="min-w-0 flex-1">
+          <span className="block text-sm font-medium">{gt`Home machines`}</span>
+          <span className="block truncate text-xs text-muted-foreground">
+            {homeNames.length ? homeNames.join(", ") : gt`Choose the machines you work from`}
+          </span>
+        </span>
+        <ChevronRightIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+      </button>
+      <button
+        type="button"
+        id="provider-sign-ins"
+        className={action}
+        onClick={() => onOpen({ section: "sign-ins" })}
+      >
+        <KeyRoundIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+        <span className="min-w-0 flex-1">
+          <span className="block text-sm font-medium">{gt`Provider sign-ins`}</span>
+          <span className="flex gap-1.5 text-xs text-muted-foreground">
+            <span className="truncate">{summary}</span>
+            {expired > 0 && homes.length > 0 ? (
+              <span className="shrink-0 text-warning">
+                {gt`Reconnect`} · {expired}
+              </span>
+            ) : null}
+          </span>
+        </span>
+        <ChevronRightIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+      </button>
+    </div>
   );
 }

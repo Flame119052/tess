@@ -13,7 +13,7 @@ import {
   offersLinkedEnvironments,
 } from "@t3tools/client-runtime/link-request";
 import type { PeerLinkHealth } from "@t3tools/client-runtime/state/peerLinks";
-import { AuthAccessWriteScope, type EnvironmentId } from "@t3tools/contracts";
+import { AuthAccessWriteScope, type EnvironmentId, type PeerLinkSummary } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import { useGT, useMessages, plural, part, n } from "gt-react";
@@ -347,6 +347,7 @@ interface LinkRequest {
   readonly serial: number;
   readonly environmentId: EnvironmentId;
   readonly prefill: LinkEnvironmentPrefill;
+  readonly reconnect?: PeerLinkSummary;
   readonly open: boolean;
 }
 
@@ -438,6 +439,7 @@ export function EnvironmentsMap(
       environmentId,
       open: true,
       prefill: linkDialogPrefill(offer),
+      ...(offer?.reconnect ? { reconnect: offer.reconnect } : {}),
     }));
   };
   /** One link from `sourceId` to `targetId`, whatever is selected. */
@@ -530,6 +532,7 @@ export function EnvironmentsMap(
           environmentId={linkRequest.environmentId}
           open={linkRequest.open}
           prefill={linkRequest.prefill}
+          {...(linkRequest.reconnect ? { reconnect: linkRequest.reconnect } : {})}
           onOpenChange={(open) =>
             setLinkRequest((current) => (current === null ? null : { ...current, open }))
           }
@@ -1279,6 +1282,7 @@ function actionText(action: FleetLinkAction | null, target: string, gt: GT): str
   }
   const { offer } = action;
   if (offer === null) return gt`Cannot link to this`;
+  if (offer.reconnect) return gt`Reconnect to ${{ target }}`;
   if (offer.path === "code-less") {
     return offer.renews ? gt`Renew link to ${{ target }}` : gt`Link to ${{ target }}`;
   }

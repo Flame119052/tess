@@ -77,7 +77,15 @@ In **Settings → Environments → Home machines**, choose the computers you wor
 
 **App** shows whether this client can reach a machine. **Agents** shows whether other machines can work with it. If you can see a machine only through a link, use **Connect** or **Add** to pair it with this app. Use **All routes** to inspect individual connections. An unavailable route can coexist with a working connection over another route.
 
-To share provider sign-ins, update both machines, choose **Also send provider sign-ins to these machines**, and review the destinations. Mark **Don’t sync** beside any machine to exclude. Check the preview before choosing **Save home machines**. A full-access link is required. If a machine was unavailable, reconnect and save again to retry.
+Choosing a home leaves sign-in sharing off. To send supported sign-ins in one direction, update Tess on both machines, then open **Settings → Environments → Provider sign-ins**.
+
+1. Under **Send from**, select the home where you signed in. Each switch applies only to the machine in that row from this home.
+2. Choose **Connect** if the home knows the receiving machine but this app does not. **Reconnect** repairs an expired link using the same address and access. If the address changed, forget the old link in **List**, link the new address and review sharing again. Only a full-access link can carry sign-ins.
+3. Turn on the receiving machine and choose **Save changes**. Tess tries to sync immediately. A saved switch confirms permission. Wait for a delivery confirmation, or open **Providers** to check accounts on the receiving machine. A slow check can finish in the background.
+
+You can turn off one machine without affecting the others. Turning sharing off leaves existing sign-ins in place. A worker does not need a link back to its home.
+
+Settings sharing works separately. Changes to thread resuming, settling and snoozing, worktree defaults, source control writing style and compatible text generation choices go to connected machines that allow settings changes. An offline machine can miss an edit. Paths, machine access and provider-specific configuration stay local.
 
 Tess checks for missing provider tools and installs supported ones in the background. An installed tool can still require a separate login. For example, a Muse subscription may require browser approval on the receiving machine. Opening a provider’s model list alone does not verify its login.
 
@@ -87,7 +95,9 @@ Turn off **Sync to my other machines** in a provider’s settings to stop future
 
 ### Connect a sandbox
 
-Install the Instabox command-line tool and sign in on the primary machine. Open **Settings → Environments → Sandboxes**. For a running box, choose **Connect to Tess**. For a new box, review the cost and select **Set up Tess on this sandbox** if you want a connection. If setup stops, retry on that same box to avoid paying for a second one.
+Install the Instabox command-line tool and sign in on the primary machine. Open **Settings → Environments → Sandboxes**. For a running box, choose **Connect to Tess**. For a new box, review the cost and select **Set up Tess on this sandbox** if you want a connection. If setup stops, refresh the list and retry **Connect to Tess** on the same box. This uses the existing box at no additional purchase cost. If creation itself is unconfirmed, check the list before changing the name. A different name starts a new purchase.
+
+If Instabox paused the box for inactivity, run `instabox wake <box-id>` on the machine where you signed in to Instabox. Refresh **Sandboxes** after it wakes. A box you paused yourself stays paused until you resume it in Instabox.
 
 Setup starts Tess at a public HTTPS address protected by Tess sign-in and lets this computer send work using Auto access. It leaves provider sign-in sharing off. Wait for **Connected here** before sending work.
 
