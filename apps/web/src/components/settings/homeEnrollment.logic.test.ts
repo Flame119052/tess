@@ -4,6 +4,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   defaultExcludedSyncTargets,
+  matchesEnrollmentPreview,
   planHomeEnrollment,
   type EnrollmentHostLinks,
   type EnrollmentMachine,
@@ -59,6 +60,24 @@ const plan = (input: Partial<HomeEnrollmentInput> = {}) =>
     ...input,
   });
 
+describe("matchesEnrollmentPreview", () => {
+  it("requires the same settled link, access and sign-in choice at save", () => {
+    const preview = host("Desktop", [link("cloud"), link("Laptop")]);
+    expect(matchesEnrollmentPreview(preview, [link("Laptop"), link("cloud")])).toBe(true);
+    expect(matchesEnrollmentPreview(preview, [link("cloud")])).toBe(false);
+    expect(matchesEnrollmentPreview({ ...preview, state: "refreshing" }, preview.links)).toBe(
+      false,
+    );
+    for (const changed of [
+      link("cloud", { access: "approval-required" }),
+      link("cloud", { providerLoginSync: true }),
+      link("cloud", { linkedAt: DateTime.makeUnsafe("2026-12-03T00:00:00.000Z") }),
+    ]) {
+      expect(matchesEnrollmentPreview(preview, [link("Laptop"), changed])).toBe(false);
+    }
+  });
+});
+
 describe("planHomeEnrollment settings", () => {
   it("enrolls chosen homes and known full-access destinations with the same list, nothing unrelated", () => {
     const result = plan({
@@ -101,7 +120,7 @@ describe("planHomeEnrollment settings", () => {
         machine("cloud", { known: true, connected: false }),
       ],
       selectedHomes: [id("Desktop"), id("Laptop")],
-      linksByHost: [host("Desktop", [], { state: "uncertain" })],
+      linksByHost: [host("Desktop", [], { state: "error" })],
       shareConsent: true,
     });
 
@@ -116,6 +135,48 @@ describe("planHomeEnrollment settings", () => {
     expect(result.syncDisable).toEqual([]);
     // cloud was only reachable through Desktop's unreadable list: not enrolled, not claimed.
     expect(result.settings.map((item) => item.environmentId)).not.toContain(id("cloud"));
+  });
+
+  it("still writes a home's settings while its links load, but plans no link changes yet", () => {
+    const result = plan({
+      linksByHost: [host("Desktop", [link("cloud")], { state: "loading" })],
+      shareConsent: true,
+    });
+
+    // Direct settings update for the home itself is preserved...
+    expect(result.settings).toEqual([
+      { kind: "write", environmentId: id("Desktop"), label: "Desktop", homeIds: [id("Desktop")] },
+    ]);
+    // ...but nothing is enrolled or enabled from a list that is still loading.
+    expect(result.loadingHosts).toEqual([{ environmentId: id("Desktop"), label: "Desktop" }]);
+    expect(result.syncEnable).toEqual([]);
+    expect(result.syncDisable).toEqual([]);
+    expect(result.targets).toEqual([]);
+  });
+
+  it("plans no enables from a refreshing (stale) list, even when its links look enableable", () => {
+    const result = plan({
+      linksByHost: [host("Desktop", [link("cloud")], { state: "refreshing" })],
+      shareConsent: true,
+    });
+
+    expect(result.refreshingHosts).toEqual([{ environmentId: id("Desktop"), label: "Desktop" }]);
+    expect(result.syncEnable).toEqual([]);
+    expect(result.targets).toEqual([]);
+  });
+
+  it("does not let one offline host block an unrelated loaded host", () => {
+    const result = plan({
+      selectedHomes: [id("Desktop"), id("Laptop")],
+      linksByHost: [host("Desktop", [], { state: "error" }), host("Laptop", [link("cloud")])],
+      shareConsent: true,
+    });
+
+    expect(result.uncertainHosts).toEqual([{ environmentId: id("Desktop"), label: "Desktop" }]);
+    expect(result.syncEnable).toEqual([
+      { hostId: id("Laptop"), hostLabel: "Laptop", targetId: id("cloud"), targetLabel: "cloud" },
+    ]);
+    expect(result.settings.map((item) => item.environmentId)).toContain(id("Desktop"));
   });
 
   it("reports an unavailable destination instead of writing it", () => {

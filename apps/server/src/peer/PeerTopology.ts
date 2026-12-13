@@ -21,9 +21,6 @@ export const peerLinkMayCreate = (
   homeEnvironmentIds: ReadonlyArray<EnvironmentId>,
 ): boolean => peerTopologyKind(self, homeEnvironmentIds) !== "worker";
 
-/** Whether this machine may start an automatic introduction. */
-export const autoLinkMayIntroduce = peerLinkMayCreate;
-
 /**
  * Which machines of a pair an introduction delivers an offer to. The mesh
  * links both ways; in a configured fleet the enrolled side links to the

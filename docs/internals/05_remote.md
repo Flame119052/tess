@@ -27,15 +27,15 @@ side lists and revokes it in Sharing & access like any other session, and owns i
 
 - **Registration alone turns nothing on.** Public peer-link registration never enables Linked
   environments; only redeeming the pairing code for the link does, so the owner's off switch sticks.
-- **A newly linked machine is introduced to the mesh.** Linking a machine at full access offers
-  it, both ways, to every other machine linked at full access, without a pairing code per pair;
-  each receiving machine creates its link itself after its own checks (see
-  [environment auth](./04_environment-auth.md#non-standard-principals)). Both machines are
-  preflighted and both codes minted before either offer is delivered, so a refusal on either
-  side—its automatic-linking switch off, or its owner removed the other machine there—creates
-  neither link and delivers no code. Automatic links are marked with the introducing machine
-  in Connections. Unlinking a machine here also revokes the peer-link sessions it holds here,
-  and an undelivered introduction backs off, then stays visibly skipped.
+- **Home machines control the direction of introductions.** With an empty home list, two
+  full-access peers can still receive offers in both directions. With a home list, only homes
+  initiate links. An introduction between a home and a worker offers the worker to the home.
+  Two workers receive no offer. Check the current policy again when retrying a pending offer
+  and when saving a link, since membership can change while a pairing code is in flight.
+  Each recipient checks its own automatic-linking setting, the introducing home and any
+  earlier removal before linking (see [environment auth](./04_environment-auth.md#non-standard-principals)).
+  Removing a link also revokes that peer’s sessions here. Failed introductions back off
+  and eventually show as skipped.
 - **A host-held GitHub App brokers repository reads.** A machine the host approved may refresh
   short-lived installation tokens for the one repository through the host's broker
   (`/api/github-app/installation-token`, full-access peer links only—the one `mcp-client` route

@@ -3,6 +3,7 @@ import {
   type PeerLinkSummary,
   peerLinkProviderLoginSync,
 } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 
 export interface EnrollmentMachine {
   readonly environmentId: EnvironmentId;
@@ -20,9 +21,30 @@ export interface EnrollmentHostLinks {
   readonly hostLabel: string;
   /** The host's session may call the set-provider-login-sync command. */
   readonly canSetLoginSync: boolean;
-  /** Whether this host's link list was read. Uncertain lists plan nothing for that host. */
-  readonly state: "loaded" | "uncertain";
+  /**
+   * Whether this host's link list was read. Only "loaded" lists plan link changes or trusted
+   * destinations; "loading"/"refreshing"/"error" lists plan nothing for that host (its own
+   * settings are still planned through the machine entry).
+   */
+  readonly state: "loaded" | "loading" | "refreshing" | "error";
   readonly links: ReadonlyArray<PeerLinkSummary>;
+}
+
+export function matchesEnrollmentPreview(
+  preview: EnrollmentHostLinks,
+  current: ReadonlyArray<PeerLinkSummary>,
+) {
+  if (preview.state !== "loaded" || preview.links.length !== current.length) return false;
+  const links = new Map(current.map((link) => [link.environmentId, link]));
+  return preview.links.every((shown) => {
+    const now = links.get(shown.environmentId);
+    return (
+      now !== undefined &&
+      shown.access === now.access &&
+      DateTime.toEpochMillis(shown.linkedAt) === DateTime.toEpochMillis(now.linkedAt) &&
+      peerLinkProviderLoginSync(shown) === peerLinkProviderLoginSync(now)
+    );
+  });
 }
 
 export interface HomeEnrollmentInput {
@@ -93,7 +115,17 @@ export interface HomeEnrollmentPlan {
   readonly syncBlocked: ReadonlyArray<BlockedSyncEnrollmentItem>;
   /** The machines sign-ins could be sent to, for the per-machine "Don't sync" choice. */
   readonly targets: ReadonlyArray<SyncTarget>;
-  /** Hosts whose links could not be read: nothing will change for them. */
+  /** Hosts whose links are still being read for the first time: link changes wait. */
+  readonly loadingHosts: ReadonlyArray<{
+    readonly environmentId: EnvironmentId;
+    readonly label: string;
+  }>;
+  /** Hosts whose links are refreshing: stale lists plan no link changes. */
+  readonly refreshingHosts: ReadonlyArray<{
+    readonly environmentId: EnvironmentId;
+    readonly label: string;
+  }>;
+  /** Hosts whose links could not be read: link changes for them are skipped this save. */
   readonly uncertainHosts: ReadonlyArray<{
     readonly environmentId: EnvironmentId;
     readonly label: string;
@@ -167,10 +199,20 @@ export function planHomeEnrollment(input: HomeEnrollmentInput): HomeEnrollmentPl
   const syncEnable: SyncEnrollmentItem[] = [];
   const syncDisable: SyncEnrollmentItem[] = [];
   const syncBlocked: BlockedSyncEnrollmentItem[] = [];
+  const loadingHosts: HomeEnrollmentPlan["loadingHosts"][number][] = [];
+  const refreshingHosts: HomeEnrollmentPlan["refreshingHosts"][number][] = [];
   const uncertainHosts: HomeEnrollmentPlan["uncertainHosts"][number][] = [];
   const targetsById = new Map<EnvironmentId, SyncTarget>();
 
   for (const hostLinks of input.linksByHost) {
+    if (hostLinks.state === "loading") {
+      loadingHosts.push({ environmentId: hostLinks.hostId, label: hostLinks.hostLabel });
+      continue;
+    }
+    if (hostLinks.state === "refreshing") {
+      refreshingHosts.push({ environmentId: hostLinks.hostId, label: hostLinks.hostLabel });
+      continue;
+    }
     if (hostLinks.state !== "loaded") {
       uncertainHosts.push({ environmentId: hostLinks.hostId, label: hostLinks.hostLabel });
       continue;
@@ -249,6 +291,8 @@ export function planHomeEnrollment(input: HomeEnrollmentInput): HomeEnrollmentPl
     syncDisable,
     syncBlocked,
     targets: [...targetsById.values()],
+    loadingHosts,
+    refreshingHosts,
     uncertainHosts,
   };
 }

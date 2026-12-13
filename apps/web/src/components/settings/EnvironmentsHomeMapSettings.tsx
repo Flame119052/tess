@@ -38,6 +38,7 @@ import {
 } from "./environmentsHomeMap.logic";
 import {
   defaultExcludedSyncTargets,
+  matchesEnrollmentPreview,
   planHomeEnrollment,
   type BlockedSyncEnrollmentItem,
   type EnrollmentHostLinks,
@@ -137,9 +138,11 @@ export function HomeEnvironmentsDialog({
   const { environments } = useEnvironments();
   const primary = usePrimaryEnvironment();
   const linked = useLinkedEnvironments(open ? (primary?.environmentId ?? null) : null);
-  const savedIds = setting.ids;
+  // Keep the previous senders in the retry plan even after the primary has accepted a new list.
+  const [originalHomes, setOriginalHomes] = useState(setting.ids);
+  const savedIds = [...new Set([...originalHomes, ...setting.ids])];
   // Drafts only, reset each time the dialog opens. Nothing is written until Save.
-  const [draftHomes, setDraftHomes] = useState<ReadonlyArray<EnvironmentId>>(savedIds);
+  const [draftHomes, setDraftHomes] = useState<ReadonlyArray<EnvironmentId>>(setting.ids);
   const [syncChoices, setSyncChoices] = useState<ReadonlyMap<EnvironmentId, boolean>>(new Map());
   const [shareConsent, setShareConsent] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -149,7 +152,8 @@ export function HomeEnvironmentsDialog({
   if (open !== wasOpen) {
     setWasOpen(open);
     if (open) {
-      setDraftHomes(savedIds);
+      setOriginalHomes(setting.ids);
+      setDraftHomes(setting.ids);
       setSyncChoices(new Map());
       setShareConsent(false);
       setOutcomes([]);
@@ -183,12 +187,19 @@ export function HomeEnvironmentsDialog({
     registry.get(peerLinkEnvironment.setProviderLoginSync.permissionAtom(environmentId));
   const linksByHost: ReadonlyArray<EnrollmentHostLinks> = relevantHostIds.map((hostId, index) => {
     const list = lists[index];
+    const settled = list?._tag === "Success" && !list.waiting;
     return {
       hostId,
       hostLabel: savedById.get(hostId)?.label ?? hostId,
       canSetLoginSync: maySetLoginSync(hostId),
-      state: list?._tag === "Success" ? ("loaded" as const) : ("uncertain" as const),
-      links: list?._tag === "Success" ? list.value.links : [],
+      state: settled
+        ? ("loaded" as const)
+        : list?._tag === "Failure"
+          ? ("error" as const)
+          : list?._tag === "Success"
+            ? ("refreshing" as const)
+            : ("loading" as const),
+      links: settled ? list.value.links : [],
     };
   });
   const machineInputs = new Map<EnvironmentId, EnrollmentMachine>(
@@ -254,7 +265,7 @@ export function HomeEnvironmentsDialog({
   // A target sign-ins are not already sent to stays excluded in home mode until the owner
   // deliberately un-excludes it here; with no saved homes, consent alone may include it.
   const defaultExcluded = new Set(
-    defaultExcludedSyncTargets({ linksByHost, previouslyChosenHomes: savedIds }),
+    defaultExcludedSyncTargets({ linksByHost, previouslyChosenHomes: originalHomes }),
   );
   const basePlan = planHomeEnrollment({ ...enrollmentInput, excludedSyncTargets: [] });
   const excludedIds = basePlan.targets
@@ -268,7 +279,7 @@ export function HomeEnvironmentsDialog({
       ? basePlan
       : planHomeEnrollment({ ...enrollmentInput, excludedSyncTargets: excludedIds });
   const primaryId = primary?.environmentId ?? null;
-  const primaryChanged = !sameEnvironmentIds(draftHomes, savedIds);
+  const primaryChanged = !sameEnvironmentIds(draftHomes, setting.ids);
   const edited = () => setOutcomes([]);
 
   const save = async () => {
@@ -317,10 +328,47 @@ export function HomeEnvironmentsDialog({
       return ok;
     };
     let primaryOk = true;
-    try {
+    const applyPlan = async () => {
+      const currentLists = registry.get(peerLinkListsAtom(environmentIdsKey(relevantHostIds)));
+      const settledHosts = new Set(
+        relevantHostIds.filter((_, index) => {
+          const current = currentLists[index];
+          const preview = linksByHost[index];
+          return (
+            preview !== undefined &&
+            current?._tag === "Success" &&
+            !current.waiting &&
+            matchesEnrollmentPreview(preview, current.value.links)
+          );
+        }),
+      );
+      // Turn exclusions and former senders off first, and await each one.
+      const failedDisableHosts = new Set<EnvironmentId>();
+      for (const item of plan.syncDisable) {
+        if (!settledHosts.has(item.hostId)) {
+          record(`sync:${item.hostId}:${item.targetId}`, item.targetLabel, false);
+          failedDisableHosts.add(item.hostId);
+          continue;
+        }
+        if (!(await runSync(item.hostId, item.targetId, item.targetLabel, false))) {
+          failedDisableHosts.add(item.hostId);
+        }
+      }
+      for (const item of plan.syncBlocked.filter((blocked) => !blocked.enabled)) {
+        failedDisableHosts.add(item.hostId);
+      }
+      // An empty roster restores legacy sending. Clear a former sender only after
+      // confirming its outgoing opt-ins have been turned off.
+      const mayClear = (id: EnvironmentId) =>
+        draftHomes.length > 0 ||
+        !savedIds.includes(id) ||
+        (settledHosts.has(id) && !failedDisableHosts.has(id));
       // The primary roster goes through the same awaited scoped RPC as every other machine.
       if (primaryId !== null) {
-        if (primaryChanged) {
+        if (!mayClear(primaryId)) {
+          primaryOk = false;
+          record(`settings:${primaryId}`, primary?.label ?? primaryId, false);
+        } else if (primaryChanged) {
           primaryOk = await writeSettings(primaryId, primary?.label ?? primaryId);
         } else if (
           plan.settings.find((item) => item.environmentId === primaryId)?.kind === "blocked"
@@ -333,19 +381,19 @@ export function HomeEnvironmentsDialog({
         primaryOk = false;
         record("settings:primary", gt`This app's server`, false);
       }
-      // Turn exclusions and former senders off first, and await each one.
-      const failedDisableHosts = new Set<EnvironmentId>();
-      for (const item of plan.syncDisable) {
-        if (!(await runSync(item.hostId, item.targetId, item.targetLabel, false))) {
-          failedDisableHosts.add(item.hostId);
+      const eligible = new Set([...draftHomes, ...savedIds]);
+      for (const host of linksByHost) {
+        if (!settledHosts.has(host.hostId)) continue;
+        for (const link of host.links) {
+          if (link.access === "full-access") eligible.add(link.environmentId);
         }
       }
-      for (const item of plan.syncBlocked.filter((blocked) => !blocked.enabled)) {
-        failedDisableHosts.add(item.hostId);
-      }
-      // Then await each machine's own settings write.
       for (const item of plan.settings) {
         if (item.kind !== "write" || item.environmentId === primaryId) continue;
+        if (!eligible.has(item.environmentId) || !mayClear(item.environmentId)) {
+          record(`settings:${item.environmentId}`, item.label, false);
+          continue;
+        }
         await writeSettings(item.environmentId, item.label);
       }
       // Enables are dependent work: only when the roster and every turn-off succeeded for
@@ -353,6 +401,7 @@ export function HomeEnvironmentsDialog({
       for (const item of plan.syncEnable) {
         const dependent =
           primaryOk &&
+          settledHosts.has(item.hostId) &&
           settingsOk.get(item.hostId) === true &&
           settingsOk.get(item.targetId) === true &&
           !failedDisableHosts.has(item.hostId);
@@ -362,18 +411,24 @@ export function HomeEnvironmentsDialog({
         }
         await runSync(item.hostId, item.targetId, item.targetLabel, true);
       }
-    } catch {
-      primaryOk = false;
-      record("save", gt`Home enrollment`, false);
-    } finally {
-      inFlight.current = false;
-      setBusy(false);
-    }
+    };
+    await applyPlan()
+      .catch(() => {
+        primaryOk = false;
+        record("save", gt`Home enrollment`, false);
+      })
+      .finally(() => {
+        inFlight.current = false;
+        setBusy(false);
+      });
     setOutcomes(done);
+    const pendingLinkHosts =
+      plan.loadingHosts.length + plan.refreshingHosts.length + plan.uncertainHosts.length;
     const hasBlocked =
       plan.settings.some((item) => item.kind === "blocked") ||
       plan.syncBlocked.length > 0 ||
-      plan.uncertainHosts.length > 0;
+      (pendingLinkHosts > 0 &&
+        (shareConsent || syncChoices.size > 0 || savedIds.some((id) => !draftHomes.includes(id))));
     if (primaryOk && !hasBlocked && done.every((outcome) => outcome.ok)) onOpenChange(false);
   };
 
@@ -612,10 +667,8 @@ export function HomeEnvironmentsDialog({
                   </span>
                   <span className="block text-xs text-muted-foreground">
                     <T>
-                      Separate consent from choosing home machines. Only a home machine sends, only
-                      over a full-access link, and only to a machine you do not mark Don’t sync.
-                      Workers never send. In home mode, a machine sign-ins are not already sent to
-                      stays off until you turn its Don’t sync off.
+                      Choosing a home doesn’t share sign-ins. Only homes can send them over
+                      full-access links. Turn off Don’t sync for each machine you want to include.
                     </T>
                   </span>
                 </span>
@@ -665,7 +718,14 @@ export function HomeEnvironmentsDialog({
                 creates no new links and grants no new access.
               </T>
             </p>
+            {draftHomes.length === 0 && savedIds.length > 0 ? (
+              <p className="text-xs text-muted-foreground">
+                <T>Removing the last home lets every machine start links again.</T>
+              </p>
+            ) : null}
             {machinePreviews.length === 0 &&
+            plan.loadingHosts.length === 0 &&
+            plan.refreshingHosts.length === 0 &&
             plan.uncertainHosts.length === 0 &&
             !primaryUnavailable ? (
               <p className="text-sm text-muted-foreground" role="status">
@@ -705,9 +765,19 @@ export function HomeEnvironmentsDialog({
                     {gt`Can't save on this app's server here`}
                   </li>
                 ) : null}
+                {plan.loadingHosts.map((host) => (
+                  <li key={host.environmentId} className="text-muted-foreground">
+                    {gt`Reading links from ${{ label: host.label }}. Link changes will wait.`}
+                  </li>
+                ))}
+                {plan.refreshingHosts.map((host) => (
+                  <li key={host.environmentId} className="text-muted-foreground">
+                    {gt`Refreshing links from ${{ label: host.label }}. Link changes will wait.`}
+                  </li>
+                ))}
                 {plan.uncertainHosts.map((host) => (
                   <li key={host.environmentId} className="text-muted-foreground">
-                    {gt`Couldn't read links from ${{ label: host.label }}, so nothing will change there`}
+                    {gt`Couldn’t read links from ${{ label: host.label }}. Link changes will be skipped.`}
                   </li>
                 ))}
               </ul>

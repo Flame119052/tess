@@ -308,10 +308,7 @@ describe("runMigrations", () => {
       const exit = yield* Effect.exit(runMigrations());
 
       assert.isTrue(Exit.isFailure(exit));
-      assert.include(
-        String(exit),
-        "136_RefreshLinkLabelSearchText (recorded: PeerLinkLoginSync)",
-      );
+      assert.include(String(exit), "136_RefreshLinkLabelSearchText (recorded: PeerLinkLoginSync)");
       assert.deepStrictEqual(yield* history, before);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );

@@ -24,7 +24,7 @@ import type * as SqlClient from "effect/sql/SqlClient";
 
 import type * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import {
-  autoLinkMayIntroduce,
+  peerLinkMayCreate,
   autoLinkMayReceive,
   autoLinkOfferRecipients,
   type AutoLinkOfferRecipients,
@@ -387,7 +387,7 @@ export const makePeerAutoLink = (deps: {
       const self = yield* deps.environment.getDescriptor;
       const homeEnvironments = yield* links.homeEnvironments;
       // A worker starts no introductions; a home pairs only enrolled machines.
-      if (!autoLinkMayIntroduce(self.environmentId, homeEnvironments)) return;
+      if (!peerLinkMayCreate(self.environmentId, homeEnvironments)) return;
       const now = yield* DateTime.now;
       const stored = yield* links.storedLinks;
       const next = stored.find(
