@@ -217,10 +217,110 @@ it.effect("records a per-machine provider login sync choice that survives relist
       expect(on.providerLoginSync).toBe(true);
       expect((yield* a.links.list)[0]?.providerLoginSync).toBe(true);
 
+      yield* a.settings.updateSettings({ linkedEnvironmentsEnabled: false });
+      expect(
+        (yield* a.links.setProviderLoginSync(box.environmentId, false)).providerLoginSync,
+      ).toBe(false);
+      const disabled = yield* a.links
+        .setProviderLoginSync(box.environmentId, true)
+        .pipe(Effect.flip);
+      expect(disabled.reason).toBe("disabled");
+      yield* a.settings.updateSettings({ linkedEnvironmentsEnabled: true });
+      yield* a.links.setProviderLoginSync(box.environmentId, true);
+
+      yield* a.links.requireRelink(box.environmentId);
+      expect((yield* a.links.list)[0]).toMatchObject({ status: "expired", relinkRequired: true });
+      expect(
+        (yield* a.links.setProviderLoginSync(box.environmentId, false)).providerLoginSync,
+      ).toBe(false);
+      const invalid = yield* a.links
+        .setProviderLoginSync(box.environmentId, true)
+        .pipe(Effect.flip);
+      expect(invalid.reason).toBe("expired");
+      expect((yield* a.links.storedLinks)[0]?.providerLoginSync).toBe(false);
+      yield* TestClock.adjust(Duration.seconds(1));
+      const reconnect = yield* b.auth.issuePairingCredential({
+        access: "full-access",
+        purpose: "peer-link",
+      });
+      const renewed = yield* a.links.link({
+        url: b.url,
+        pairingCode: reconnect.credential,
+        access: linked.access,
+        expectedEnvironmentId: linked.environmentId,
+        renewLinkedAt: linked.linkedAt,
+      });
+      expect(renewed.providerLoginSync).toBe(false);
+      const staleEnable = yield* a.links
+        .setProviderLoginSync(box.environmentId, true, linked.linkedAt)
+        .pipe(Effect.flip);
+      expect(staleEnable.reason).toBe("pairing_rejected");
+      expect((yield* a.links.storedLinks)[0]?.providerLoginSync).toBe(false);
+      yield* a.links.setProviderLoginSync(box.environmentId, true, renewed.linkedAt);
+      const staleDisable = yield* a.links
+        .setProviderLoginSync(box.environmentId, false, linked.linkedAt)
+        .pipe(Effect.flip);
+      expect(staleDisable.reason).toBe("pairing_rejected");
+      expect((yield* a.links.storedLinks)[0]?.providerLoginSync).toBe(true);
+      yield* TestClock.adjust(Duration.days(31));
+      expect(
+        (yield* a.links.setProviderLoginSync(box.environmentId, false)).providerLoginSync,
+      ).toBe(false);
+      const elapsed = yield* a.links
+        .setProviderLoginSync(box.environmentId, true)
+        .pipe(Effect.flip);
+      expect(elapsed.reason).toBe("expired");
+
       const unknown = yield* a.links
         .setProviderLoginSync(EnvironmentId.make("environment-missing"), false)
         .pipe(Effect.flip);
       expect(unknown.reason).toBe("unknown_link");
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("reconnect requires the original expired link, addresses and access", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const b = yield* serveB(box);
+      const a = yield* makeA(laptop);
+      const linked = yield* a.links.link({
+        url: b.url,
+        pairingCode: (yield* b.auth.issuePairingCredential()).credential,
+        access: "auto",
+      });
+      yield* a.links.requireRelink(linked.environmentId);
+      const renewal = {
+        url: b.url,
+        pairingCode: (yield* b.auth.issuePairingCredential()).credential,
+        access: linked.access,
+        expectedEnvironmentId: linked.environmentId,
+        renewLinkedAt: linked.linkedAt,
+      };
+      const elevated = yield* b.auth.issuePairingCredential({
+        purpose: "peer-link",
+        access: "full-access",
+      });
+      for (const attempt of [
+        { ...renewal, access: "full-access" as const, pairingCode: elevated.credential },
+        { ...renewal, renewLinkedAt: DateTime.add(linked.linkedAt, { seconds: 1 }) },
+        { ...renewal, alternateUrls: ["https://not-saved.invalid"] },
+      ]) {
+        const denied = yield* a.links.link(attempt).pipe(Effect.flip);
+        expect(denied.reason).toBe("pairing_rejected");
+      }
+      expect(yield* linkedSessions(b)).toHaveLength(1);
+      const renewed = yield* a.links.link(renewal);
+      expect(renewed).toMatchObject({
+        environmentId: linked.environmentId,
+        access: "auto",
+        providerLoginSync: false,
+      });
+      expect((yield* a.links.list)[0]?.status).toBe("reachable");
+      const again = yield* a.links
+        .link({ ...renewal, pairingCode: (yield* b.auth.issuePairingCredential()).credential })
+        .pipe(Effect.flip);
+      expect(again.reason).toBe("pairing_rejected");
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
@@ -667,11 +767,24 @@ it.effect("a link the peer refuses as too old shows expired until it is linked a
       const environmentId = (yield* link()).environmentId;
       expect((yield* a.links.list).map((entry) => entry.status)).toEqual(["reachable"]);
 
+      const limited = yield* a.links.setProviderLoginSync(environmentId, true).pipe(Effect.flip);
+      expect(limited.reason).toBe("pairing_rejected");
+      expect((yield* a.links.storedLinks)[0]?.providerLoginSync).toBe(false);
+
       yield* a.links.requireRelink(environmentId);
-      expect((yield* a.links.list).map((entry) => entry.status)).toEqual(["expired"]);
+      expect((yield* a.links.list)[0]).toMatchObject({ status: "expired", relinkRequired: true });
 
       yield* link();
-      expect((yield* a.links.list).map((entry) => entry.status)).toEqual(["reachable"]);
+      const [renewed] = yield* a.links.list;
+      expect(renewed?.status).toBe("reachable");
+      expect(renewed?.relinkRequired).toBeUndefined();
+
+      yield* TestClock.adjust(Duration.days(31));
+      const [expired] = yield* a.links.list;
+      expect(expired?.status).toBe("expired");
+      expect(expired?.relinkRequired).toBeUndefined();
+      const invalid = yield* a.links.setProviderLoginSync(environmentId, true).pipe(Effect.flip);
+      expect(invalid.reason).toBe("expired");
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

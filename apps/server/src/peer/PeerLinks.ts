@@ -187,6 +187,7 @@ export class PeerLinks extends Context.Service<
     readonly setProviderLoginSync: (
       environmentId: EnvironmentId,
       enabled: boolean,
+      expectedLinkedAt?: DateTime.Utc,
     ) => Effect.Effect<PeerLink, PeerLinkError>;
     /** Records a later end the peer gives the link's session: using a link renews it there. */
     readonly recordExpiry: (
@@ -462,6 +463,7 @@ const make = Effect.gen(function* () {
       // Its token predates link fencing, so the peer would not fence its work:
       // like an expired link, only a new pairing code brings it back.
       expiresAt: DateTime.makeUnsafe(row.fenced === 1 ? row.expires_at : row.linked_at),
+      ...(row.fenced === 1 ? {} : { relinkRequired: true }),
       lastReachedAt: row.last_reached_at === null ? null : DateTime.makeUnsafe(row.last_reached_at),
       lastError: row.last_error,
       ...(row.auto_via_environment_id
@@ -703,6 +705,33 @@ const make = Effect.gen(function* () {
     );
   });
 
+  const staleLink = () =>
+    new PeerLinkError({
+      reason: "pairing_rejected",
+      message: "This link has changed. Refresh linked machines and try again.",
+    });
+
+  const renewalFor = Effect.fn("PeerLinks.renewalFor")(function* (
+    input: PeerLinkCreateInput,
+    urls: ReadonlyArray<string>,
+  ) {
+    if (input.renewLinkedAt === undefined) return undefined;
+    if (input.expectedEnvironmentId === undefined) return yield* staleLink();
+    const row = yield* readRow(input.expectedEnvironmentId);
+    if (Option.isNone(row)) return yield* staleLink();
+    const saved = yield* toLink(row.value);
+    if (
+      saved.access !== input.access ||
+      !DateTime.Equivalence(saved.linkedAt, input.renewLinkedAt) ||
+      saved.urls.length !== urls.length ||
+      saved.urls.some((url, index) => url !== urls[index]) ||
+      DateTime.isGreaterThan(saved.expiresAt, yield* DateTime.now)
+    ) {
+      return yield* staleLink();
+    }
+    return row.value;
+  });
+
   const linkWith = Effect.fn("PeerLinks.link")(function* (
     input: PeerLinkCreateInput,
     keepLinked: boolean,
@@ -733,9 +762,13 @@ const make = Effect.gen(function* () {
             "This machine is a worker, not an enrolled home machine, so it does not link to other machines.",
         });
       }
-      yield* enableForOnboarding();
+      if (input.renewLinkedAt === undefined) yield* enableForOnboarding();
     }
     const urls = [input.url, ...(input.alternateUrls ?? [])];
+    const renewal = yield* renewalFor(input, urls);
+    if (renewal !== undefined && !(yield* enabled)) {
+      return yield* new PeerLinkError({ reason: "disabled", message: LINKED_ENVIRONMENTS_OFF });
+    }
     // The user picked a machine: link through the addresses that answer as
     // it, so one that now answers as another never receives the pairing code.
     const { primary, peer, origins } =
@@ -835,7 +868,6 @@ const make = Effect.gen(function* () {
     // A token no row names could never be removed.
     const previous = yield* Effect.gen(function* () {
       const urlsJson = yield* encodeUrls(origins).pipe(Effect.catch(failStorage));
-      const previous = yield* readRow(peer.environmentId);
       // The fleet can be reconfigured while the peer is probed and signed in,
       // so the role checks run again where the link row commits.
       const homesNow = yield* homeEnvironments;
@@ -849,6 +881,23 @@ const make = Effect.gen(function* () {
           message: "This link no longer fits the enrolled home machines configured here.",
         });
       }
+      // Never recreate a forgotten link or replace a newer grant while reconnecting.
+      if (renewal !== undefined) {
+        const [updated] = yield* sql<PeerLinkRow>`
+          UPDATE peer_environment_links
+          SET secret_name = ${secretName}, fenced = 1, label = ${linked.label},
+              urls_json = ${urlsJson}, linked_at = ${DateTime.formatIso(now)},
+              expires_at = ${DateTime.formatIso(linked.expiresAt)},
+              last_reached_at = ${DateTime.formatIso(now)}, last_error = NULL
+          WHERE environment_id = ${linked.environmentId} AND secret_name = ${renewal.secret_name}
+            AND access = ${renewal.access} AND urls_json = ${renewal.urls_json}
+            AND (fenced = 0 OR expires_at <= ${DateTime.formatIso(now)})
+          RETURNING *
+        `.pipe(Effect.catch(failStorage));
+        if (updated === undefined) return yield* staleLink();
+        return Option.some({ ...renewal, provider_login_sync: updated.provider_login_sync ?? 0 });
+      }
+      const previous = yield* readRow(peer.environmentId);
       yield* sql`
         INSERT INTO peer_environment_links (
           environment_id, secret_name, label, urls_json, access, linked_at, expires_at,
@@ -890,7 +939,7 @@ const make = Effect.gen(function* () {
     // A machine linked by hand is offered to the rest of the mesh. Links made
     // from an introduction do not fan out again; the machine that introduced
     // them already offered them everywhere it links.
-    if (autoVia === undefined && linked.access === "full-access") {
+    if (renewal === undefined && autoVia === undefined && linked.access === "full-access") {
       const storedCount = yield* readRows.pipe(
         Effect.map((rows) => rows.length),
         Effect.orElseSucceed(() => 0),
@@ -1239,13 +1288,20 @@ const make = Effect.gen(function* () {
     `.pipe(Effect.asVoid, Effect.ignoreCause({ log: true }));
 
   const setProviderLoginSync = Effect.fn("PeerLinks.setProviderLoginSync")(
-    (environmentId: EnvironmentId, enabled: boolean) =>
+    (environmentId: EnvironmentId, enabled: boolean, expectedLinkedAt?: DateTime.Utc) =>
       Effect.gen(function* () {
         // A worker only receives provider sign-ins; sending them out would
         // pass its credentials along a link it was not meant to hold.
         if (enabled) {
           const selfDescriptor = yield* environment.getDescriptor;
-          if (!peerLinkMayCreate(selfDescriptor.environmentId, yield* homeEnvironments)) {
+          const settings = yield* serverSettings.getSettings.pipe(Effect.option);
+          if (Option.isNone(settings) || !settings.value.linkedEnvironmentsEnabled) {
+            return yield* new PeerLinkError({
+              reason: "disabled",
+              message: LINKED_ENVIRONMENTS_OFF,
+            });
+          }
+          if (!peerLinkMayCreate(selfDescriptor.environmentId, settings.value.homeEnvironmentIds)) {
             return yield* new PeerLinkError({
               reason: "pairing_rejected",
               message:
@@ -1253,11 +1309,20 @@ const make = Effect.gen(function* () {
             });
           }
         }
-        yield* sql`
-        UPDATE peer_environment_links
-        SET provider_login_sync = ${enabled ? 1 : 0}
-        WHERE environment_id = ${environmentId}
-      `.pipe(Effect.catch(failStorage));
+        const now = yield* DateTime.now;
+        const linkedAt =
+          expectedLinkedAt === undefined ? undefined : DateTime.formatIso(expectedLinkedAt);
+        const [updated] = yield* sql<PeerLinkRow>`
+          UPDATE peer_environment_links
+          SET provider_login_sync = ${enabled ? 1 : 0}
+          WHERE environment_id = ${environmentId}
+            ${linkedAt === undefined ? sql`` : sql`AND linked_at = ${linkedAt}`}
+            AND (${enabled ? 1 : 0} = 0 OR (
+              fenced = 1 AND access = 'full-access' AND expires_at > ${DateTime.formatIso(now)}
+            ))
+          RETURNING *
+        `.pipe(Effect.catch(failStorage));
+        if (updated !== undefined) return yield* toLink(updated);
         const row = yield* readRow(environmentId);
         if (Option.isNone(row)) {
           return yield* new PeerLinkError({
@@ -1265,7 +1330,20 @@ const make = Effect.gen(function* () {
             message: "That linked machine is not linked here anymore.",
           });
         }
-        return yield* toLink(row.value);
+        if (linkedAt !== undefined && row.value.linked_at !== linkedAt) return yield* staleLink();
+        if (
+          row.value.fenced !== 1 ||
+          DateTime.isLessThanOrEqualTo(DateTime.makeUnsafe(row.value.expires_at), now)
+        ) {
+          return yield* new PeerLinkError({
+            reason: "expired",
+            message: "Reconnect this machine before sharing provider sign-ins.",
+          });
+        }
+        return yield* new PeerLinkError({
+          reason: "pairing_rejected",
+          message: "Sharing provider sign-ins requires a full-access link.",
+        });
       }),
   );
 

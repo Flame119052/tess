@@ -441,6 +441,54 @@ const parseJsonObject = (bytes: Uint8Array): Readonly<Record<string, unknown>> |
 const nonEmptyString = (value: unknown): boolean =>
   typeof value === "string" && value.trim().length > 0;
 
+// Vibe shares its sign-in file with arbitrary local settings. Only a single
+// portable key may leave the host, including when an older peer sends a full file.
+const mistralLogin = (bytes: Uint8Array): Uint8Array | null => {
+  if (bytes.length > PROVIDER_CREDENTIAL_MAX_BYTES) return null;
+  try {
+    const key = NodeUtil.parseEnv(Buffer.from(bytes).toString("utf8")).MISTRAL_API_KEY;
+    return key && /^[A-Za-z0-9_./=+~-]+$/.test(key)
+      ? Buffer.from(`MISTRAL_API_KEY=${key}\n`)
+      : null;
+  } catch {
+    return null;
+  }
+};
+
+const editMistralLogin = (existing: Uint8Array, login: Uint8Array | null): Uint8Array | null => {
+  const text = Buffer.from(existing).toString("utf8");
+  if (!Buffer.from(text).equals(existing) || text.includes("\0")) return null;
+  const lines = text.split(/(?<=\n)/);
+  const eol = text.includes("\r\n") ? "\r\n" : "\n";
+  let match: number | undefined;
+  for (const [index, line] of lines.entries()) {
+    const value = line.trim();
+    if (value === "" || value.startsWith("#")) continue;
+    // Leave duplicate assignments and multiline values to the local editor.
+    const binding =
+      /^(?:export[ \t]+)?([a-zA-Z_][a-zA-Z_0-9]*)[ \t]*=[ \t]*(?:"[^"]*"|'[^']*'|[^"'\x60#]*)(?:#.*)?$/.exec(
+        value,
+      );
+    if (!binding) return null;
+    if (binding[1] !== "MISTRAL_API_KEY") continue;
+    if (match !== undefined) return null;
+    if (
+      !mistralLogin(existing) &&
+      !/^(?:export\s+)?MISTRAL_API_KEY\s*=\s*(?:""|'')?\s*(?:#.*)?$/.test(value)
+    ) {
+      return null;
+    }
+    match = index;
+  }
+  const next = login === null ? "" : Buffer.from(login).toString("utf8").trimEnd() + eol;
+  if (match === undefined)
+    return Buffer.from(text + (text && !text.endsWith("\n") ? eol : "") + next);
+  const line = lines[match]!;
+  const comment = line.indexOf("#");
+  lines[match] = next + (comment < 0 ? "" : line.slice(comment));
+  return Buffer.from(lines.join(""));
+};
+
 /**
  * Whether a credential can sign a CLI in. A logged-out, empty or corrupt
  * credential never crosses machines, however new it is: it would sign every
@@ -483,13 +531,7 @@ export const isUsableCredential = (driver: string, name: string, bytes: Uint8Arr
     }
     return false;
   }
-  if (driver === "mistral" && name === ".env") {
-    try {
-      return (NodeUtil.parseEnv(text).MISTRAL_API_KEY ?? "").trim().length > 0;
-    } catch {
-      return false;
-    }
-  }
+  if (driver === "mistral" && name === ".env") return mistralLogin(bytes) !== null;
   if (name.endsWith(".json")) {
     const parsed = parseJsonObject(bytes);
     return parsed !== null && Object.keys(parsed).length > 0;
@@ -499,7 +541,11 @@ export const isUsableCredential = (driver: string, name: string, bytes: Uint8Arr
 
 /** Where a credential this machine took from a peer was written, so only that one is ever removed. */
 const SyncedCredentialLocation = Schema.Union([
-  Schema.Struct({ kind: Schema.Literal("file"), path: Schema.String }),
+  Schema.Struct({
+    kind: Schema.Literal("file"),
+    path: Schema.String,
+    field: Schema.optionalKey(Schema.Literal("MISTRAL_API_KEY")),
+  }),
   Schema.Struct({
     kind: Schema.Literal("keychain"),
     service: Schema.String,
@@ -588,7 +634,11 @@ export const readProviderCredentials = (
       !isUsableCredential(entry.driver, spec.relativePath, read.bytes)
     )
       continue;
-    const bytes = read.bytes;
+    const bytes =
+      entry.driver === "mistral" && spec.relativePath === ".env"
+        ? mistralLogin(read.bytes)
+        : read.bytes;
+    if (!bytes) continue;
     files.push({
       relativePath: spec.relativePath,
       bytesBase64: Buffer.from(bytes).toString("base64"),
@@ -682,16 +732,29 @@ export const applyProviderCredentials = (input: {
       return;
     }
     const existing = existingRead.status === "present" ? existingRead.bytes : null;
-    const digest = credentialDigest(bytes);
+    const isMistral = input.entry.driver === "mistral" && name === ".env";
+    const incoming = isMistral ? mistralLogin(bytes) : bytes;
+    const contents = isMistral
+      ? editMistralLogin(existing ?? new Uint8Array(), incoming)
+      : incoming;
+    if (!incoming || !contents) {
+      rejectedFiles.push(absolute);
+      return;
+    }
+    const local = isMistral && existing ? mistralLogin(existing) : existing;
+    const location: SyncedCredentialLocation = isMistral
+      ? { kind: "file", path: absolute, field: "MISTRAL_API_KEY" }
+      : { kind: "file", path: absolute };
+    const digest = credentialDigest(incoming);
     const decision = shouldApplyIncomingCredential({
       local:
-        existing === null
+        local === null
           ? null
-          : { digest: credentialDigest(existing), changedAtMs: input.fs.mtimeMs(absolute) ?? 0 },
+          : { digest: credentialDigest(local), changedAtMs: input.fs.mtimeMs(absolute) ?? 0 },
       incoming: {
         digest,
         updatedAtMs,
-        usable: isUsableCredential(input.entry.driver, name, bytes),
+        usable: isUsableCredential(input.entry.driver, name, incoming),
       },
     });
     if (decision === "unusable") {
@@ -704,18 +767,18 @@ export const applyProviderCredentials = (input: {
     }
     if (decision === "same") {
       unchanged.push(absolute);
-      unchangedRecords.push({ location: { kind: "file", path: absolute }, digest, updatedAtMs });
+      unchangedRecords.push({ location, digest, updatedAtMs });
       return;
     }
     try {
-      input.fs.writeFile0600(absolute, bytes);
+      input.fs.writeFile0600(absolute, contents);
       input.fs.setMtimeMs(absolute, updatedAtMs);
     } catch {
       rejectedFiles.push(absolute);
       return;
     }
     appliedFiles.push(absolute);
-    written.push({ location: { kind: "file", path: absolute }, digest, updatedAtMs });
+    written.push({ location, digest, updatedAtMs });
   };
 
   const applyKeychainItem = (
@@ -869,12 +932,23 @@ export const removeSyncedCredentialsDetailed = (input: {
         removals.push({ record, outcome: "failed" });
         continue;
       }
-      if (current.status !== "present" || credentialDigest(current.bytes) !== record.digest) {
+      const existing = current.status === "present" ? current.bytes : null;
+      const tracked = location.field && existing ? mistralLogin(existing) : existing;
+      if (!existing || !tracked || credentialDigest(tracked) !== record.digest) {
         removals.push({ record, outcome: "not-matching" });
         continue;
       }
       try {
-        input.fs.removeFile(location.path);
+        const rest =
+          location.field || NodePath.basename(location.path) === ".env"
+            ? editMistralLogin(existing, null)
+            : new Uint8Array();
+        if (!rest) {
+          removals.push({ record, outcome: "failed" });
+          continue;
+        }
+        if (rest.length) input.fs.writeFile0600(location.path, rest);
+        else input.fs.removeFile(location.path);
         removals.push({ record, outcome: "removed" });
       } catch {
         removals.push({ record, outcome: "failed" });

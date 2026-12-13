@@ -17,6 +17,8 @@ export const PeerLink = Schema.Struct({
   access: AuthMcpClientAccess,
   linkedAt: Schema.DateTimeUtc,
   expiresAt: Schema.DateTimeUtc,
+  /** An older grant requires new pairing even before its original expiry. */
+  relinkRequired: Schema.optionalKey(Schema.Boolean),
   lastReachedAt: Schema.NullOr(Schema.DateTimeUtc),
   lastError: Schema.NullOr(Schema.String),
   /**
@@ -79,6 +81,8 @@ export const PeerLinkCreateInput = Schema.Struct({
   expectedEnvironmentId: Schema.optionalKey(EnvironmentId),
   /** What the user calls that environment, to name it when it cannot be reached. */
   expectedLabel: Schema.optionalKey(TrimmedNonEmptyString),
+  /** Renew only this saved grant, keeping its machine, addresses and access. */
+  renewLinkedAt: Schema.optionalKey(Schema.DateTimeUtc),
 });
 export type PeerLinkCreateInput = typeof PeerLinkCreateInput.Type;
 
