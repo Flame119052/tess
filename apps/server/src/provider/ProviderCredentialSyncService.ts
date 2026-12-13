@@ -492,9 +492,8 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
     readonly current: ReadonlyArray<ProviderSyncDriverCredentials>;
     readonly outgoing: ReadonlyArray<ProviderSyncDriverCredentials>;
     readonly latestPending: ReadonlyArray<string>;
-    readonly unchanged: boolean;
   }) => {
-    const next = input.unchanged ? new Set<string>(input.previous ?? []) : new Set<string>();
+    const next = new Set<string>(input.previous ?? []);
     const currentKeys = new Set(input.current.map(providerRetryKey));
     for (const key of next) {
       if (!currentKeys.has(key)) next.delete(key);
@@ -1194,7 +1193,7 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
   // credential folders never turns into a push per prompt.
   const syncLinksNow = Effect.fn("ProviderCredentialSync.syncLinksNow")(function* (input: {
     readonly links: ReadonlyArray<PeerLink>;
-    readonly requireLoginSync?: boolean;
+    readonly forceReceipt?: boolean;
   }) {
     // A worker stays silent: no peer contact, no secret reads, no install tells.
     const maySendAsSource = yield* canActAsHomeSource;
@@ -1209,7 +1208,7 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
       (link) =>
         link.access === "full-access" &&
         DateTime.isGreaterThan(link.expiresAt, now) &&
-        (input.requireLoginSync !== true || peerLinkProviderLoginSync(link)),
+        (input.forceReceipt !== true || peerLinkProviderLoginSync(link)),
     );
     if (Option.isNone(descriptor) || links.length === 0) {
       return { providersSynced: 0, providersDeclined: 0, completed: false };
@@ -1230,28 +1229,20 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
           const envKey = String(link.environmentId);
           const pendingInstalls = installsPending.get(envKey);
           const pendingDeliveries = deliveriesPending.get(envKey);
-          // Enabling a link requests a fresh receipt even if its previous opt-in sent the same bytes.
-          const unchanged =
-            input.requireLoginSync !== true && pushLedger.isUnchanged(link, providers);
-          // Retrying a CLI install never needs another copy of anyone's login;
-          // retrying an undelivered sign-in resends only that provider, whole.
-          const outgoing = unchanged
-            ? providers
-                .filter(
-                  (provider) =>
-                    pendingInstalls?.has(providerRetryKey(provider)) === true ||
-                    pendingDeliveries?.has(providerRetryKey(provider)) === true,
-                )
-                .map((provider) =>
-                  pendingDeliveries?.has(providerRetryKey(provider)) === true
-                    ? provider
-                    : { ...provider, files: [], keychain: [] },
-                )
-            : providers;
+          const batch = pushLedger.prepare(link, providers);
+          const outgoing = providers.flatMap((provider) => {
+            const key = providerRetryKey(provider);
+            if (input.forceReceipt || batch.changed.has(provider) || pendingDeliveries?.has(key)) {
+              return [provider];
+            }
+            // A pending CLI installation does not need another copy of the sign-in.
+            return pendingInstalls?.has(key) ? [{ ...provider, files: [], keychain: [] }] : [];
+          });
           if (outgoing.length === 0) {
             installsPending.delete(envKey);
             deliveriesPending.delete(envKey);
             if (providers.length === 0) pushLedger.forget(link.environmentId);
+            else batch.record();
             return { providersSynced: 0, providersDeclined: 0, completed: true };
           }
           const pushed = yield* pushToPeer({
@@ -1266,20 +1257,18 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
           });
           if (pushed === null)
             return { providersSynced: 0, providersDeclined: 0, completed: false };
-          if (!unchanged) pushLedger.record(link, providers);
+          batch.record();
           const nextInstalls = reconcilePendingKeys({
             previous: pendingInstalls,
             current: providers,
             outgoing,
             latestPending: pushed.installPending,
-            unchanged,
           });
           const nextDeliveries = reconcilePendingKeys({
             previous: pendingDeliveries,
             current: providers,
             outgoing,
             latestPending: pushed.undelivered,
-            unchanged,
           });
           if (nextInstalls.size === 0) installsPending.delete(envKey);
           else installsPending.set(envKey, nextInstalls);
@@ -1323,7 +1312,7 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
     if (Option.isNone(targetLink)) return Option.none<{ providersSynced: number }>();
     const result = yield* syncLinksNow({
       links: [targetLink.value],
-      requireLoginSync: true,
+      forceReceipt: true,
     });
     return result.completed
       ? Option.some({
@@ -2754,9 +2743,11 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
       const stored = yield* peers
         .get(environmentId)
         .pipe(Effect.option, Effect.map(Option.flatten));
-      if (Option.isSome(stored)) links.push(stored.value);
+      if (Option.isSome(stored) && peerLinkProviderLoginSync(stored.value)) {
+        links.push(stored.value);
+      }
     }
-    if (links.length > 0) yield* syncLinksNow({ links, requireLoginSync: true });
+    if (links.length > 0) yield* syncLinksNow({ links });
   });
 
   const providerCredentialSaves = yield* settings.subscribeProviderCredentialSaves;

@@ -1568,19 +1568,20 @@ describe("no ping-pong between linked machines", () => {
         keychain: [],
       },
     ];
-    expect(ledger.isUnchanged(link, providers)).toBe(false);
-    ledger.record(link, providers);
-    expect(ledger.isUnchanged(link, providers)).toBe(true);
-    expect(
-      ledger.isUnchanged(link, [
-        { ...providers[0]!, files: [{ ...providers[0]!.files[0]!, updatedAtMs: 2 }] },
-      ]),
-    ).toBe(false);
-    expect(ledger.isUnchanged({ ...link, linkedAt: "2026-12-02T00:00:00.000Z" }, providers)).toBe(
-      false,
-    );
+    const initial = ledger.prepare(link, providers);
+    expect(initial.changed.size).toBe(1);
+    expect(ledger.prepare(link, providers).changed.size).toBe(1);
+    initial.record();
+    expect(ledger.prepare(link, providers).changed.size).toBe(0);
+    const replacement = {
+      ...providers[0]!,
+      files: [{ ...providers[0]!.files[0]!, updatedAtMs: 2 }],
+    };
+    expect(ledger.prepare(link, [replacement]).changed.has(replacement)).toBe(true);
+    const relinked = { ...link, linkedAt: "2026-12-02T00:00:00.000Z" };
+    expect(ledger.prepare(relinked, providers).changed.size).toBe(1);
     ledger.forget("env-box");
-    expect(ledger.isUnchanged(link, providers)).toBe(false);
+    expect(ledger.prepare(link, providers).changed.size).toBe(1);
   });
 
   it("watches only the credential file, not the sessions and logs beside it", () => {
@@ -6196,13 +6197,26 @@ describe("ProviderCredentialSyncService instance identity", () => {
             );
             const target = Context.get(workerContext, ServerSettingsService.ServerSettingsService);
             yield* target.updateSettings({ homeEnvironmentIds: [senderEnvironmentId] });
+            const received: Array<ProviderInstanceId | undefined> = [];
             const harness = yield* makeProviderSyncServiceHarness({
               environmentId: String(senderEnvironmentId),
               links: [],
               persistedSettings: true,
               homeDir: NodePath.join(root, "source"),
               stateBaseDir: NodePath.join(root, "source-state"),
-              answer: deliverTo(receiver),
+              answer: deliverTo({
+                ...receiver,
+                peerReceive: (...args) =>
+                  receiver.peerReceive(...args).pipe(
+                    Effect.tap(({ results }) =>
+                      Effect.sync(() => {
+                        for (const result of results) {
+                          if (result.driver === driver) received.push(result.instanceId);
+                        }
+                      }),
+                    ),
+                  ),
+              }),
             });
             const context = yield* Layer.build(harness.layer);
             const settings = Context.get(context, ServerSettingsService.ServerSettingsService);
@@ -6280,6 +6294,42 @@ describe("ProviderCredentialSyncService instance identity", () => {
               },
             );
             expect(JSON.stringify(requests)).not.toContain("updated-fixture-key");
+            // Saving an unrelated, local-only key must not force another sign-in to this worker.
+            yield* settings.updateProviderInstance({
+              operation: "upsert",
+              instanceId: ProviderInstanceId.make("opendesign_local_only"),
+              instance: {
+                driver,
+                enabled: true,
+                syncToLinkedMachines: false,
+                config: { apiKey: "local-only-fixture-key", modelId: "test-model" },
+              },
+            });
+            yield* TestClock.adjust("2 seconds");
+            yield* sender.syncNowToLinkedMachine(EnvironmentId.make("revoked"));
+            expect((yield* Ref.get(harness.requests)).length).toBe(requests.length);
+            expect(
+              (yield* target.getSettings).providerInstances[
+                ProviderInstanceId.make("opendesign_local_only")
+              ],
+            ).toBeUndefined();
+            expect(received).toEqual([instanceId]);
+
+            const second = ProviderInstanceId.make("opendesign_work");
+            yield* settings.updateProviderInstance({
+              operation: "upsert",
+              instanceId: second,
+              instance: {
+                driver,
+                enabled: true,
+                syncToLinkedMachines: true,
+                config: { apiKey: "work-fixture-key", modelId: "test-model" },
+              },
+            });
+            yield* TestClock.adjust("2 seconds");
+            expect(yield* Queue.take(probe.reloadCalls)).toBe(second);
+            yield* sender.syncNowToLinkedMachine(EnvironmentId.make("revoked"));
+            expect(received).toEqual([instanceId, second]);
             expect(yield* Ref.get(worker.requests)).toEqual([]);
           } finally {
             cleanup(root);

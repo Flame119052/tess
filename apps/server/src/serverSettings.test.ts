@@ -1495,9 +1495,26 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
           yield* service.updateProviderInstance({
             operation: "create",
             instanceId,
-            instance: { driver, config: { apiKey: "first-fixture-key", modelId: "test-model" } },
+            instance: {
+              driver,
+              enabled: true,
+              config: { apiKey: "first-fixture-key", modelId: "test-model" },
+            },
           });
           yield* Queue.take(seen);
+
+          yield* service.updateProviderInstance({
+            operation: "create",
+            instanceId: ProviderInstanceId.make("opendesign_private"),
+            instance: {
+              driver,
+              enabled: true,
+              syncToLinkedMachines: false,
+              config: { apiKey: "local-fixture-key" },
+            },
+          });
+          yield* Effect.yieldNow;
+          assert.isTrue(Option.isNone(yield* Queue.poll(seen)));
 
           const client = ServerSettingsModule.redactServerSettingsForClient(
             yield* service.getSettings,
@@ -1543,6 +1560,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
               providerInstances: {
                 [ProviderInstanceId.make("opendesign_replayed")]: {
                   driver,
+                  enabled: true,
                   config: { apiKey: "replayed-fixture-key" },
                 },
               },
@@ -1557,6 +1575,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
               providerInstances: {
                 [ProviderInstanceId.make("opendesign_restored")]: {
                   driver,
+                  enabled: true,
                   config: { apiKey: "restored-fixture-key" },
                 },
               },
@@ -1582,7 +1601,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
           yield* service.updateProviderInstance({
             operation: "create",
             instanceId: ProviderInstanceId.make("opendesign_control"),
-            instance: { driver, config: { apiKey: "control-fixture-key" } },
+            instance: { driver, enabled: true, config: { apiKey: "control-fixture-key" } },
           });
           yield* Queue.take(seen);
           yield* Effect.yieldNow;
@@ -2508,6 +2527,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
           instanceId,
           instance: {
             driver: ProviderDriverKind.make("antigravity"),
+            enabled: true,
             environment: [{ name: "OPENROUTER_API_KEY", value: "sk-kept", sensitive: true }],
             config: { apiKey: "config-kept" },
           },
@@ -2522,6 +2542,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
             instanceId,
             instance: {
               driver: ProviderDriverKind.make("antigravity"),
+              enabled: true,
               environment: [{ name: "OPENROUTER_API_KEY", value: "sk-new", sensitive: true }],
               config: { apiKey: "config-new" },
             },

@@ -1349,25 +1349,26 @@ export const makeProviderRefusalLedger = (stateDir: string, fs: ProviderCredenti
 };
 
 /**
- * What each link last took. A link is keyed by when it was made, so linking
- * again sends everything again; an unchanged payload is never sent twice.
+ * Each digest covers one exact account, including its instance id. A new link or an explicit
+ * opt-in needs a full delivery, while a settings save must not resend unrelated sign-ins.
  */
 export const makeProviderPushLedger = () => {
-  const pushed = new Map<string, string>();
-  const keyOf = (link: { readonly environmentId: string; readonly linkedAt: unknown }) =>
-    `${link.environmentId}|${String(link.linkedAt)}`;
-  const digestOf = (providers: ReadonlyArray<ProviderSyncDriverCredentials>) =>
-    credentialDigest(Buffer.from(JSON.stringify(providers), "utf8"));
+  const pushed = new Map<string, ReadonlySet<string>>();
   return {
-    isUnchanged: (
-      link: { readonly environmentId: string; readonly linkedAt: unknown },
-      providers: ReadonlyArray<ProviderSyncDriverCredentials>,
-    ) => pushed.get(keyOf(link)) === digestOf(providers),
-    record: (
+    prepare: (
       link: { readonly environmentId: string; readonly linkedAt: unknown },
       providers: ReadonlyArray<ProviderSyncDriverCredentials>,
     ) => {
-      pushed.set(keyOf(link), digestOf(providers));
+      const key = `${link.environmentId}|${String(link.linkedAt)}`;
+      const previous = pushed.get(key);
+      const next = new Set<string>();
+      const changed = new Set<ProviderSyncDriverCredentials>();
+      for (const provider of providers) {
+        const digest = credentialDigest(Buffer.from(JSON.stringify(provider), "utf8"));
+        next.add(digest);
+        if (!previous?.has(digest)) changed.add(provider);
+      }
+      return { changed, record: () => pushed.set(key, next) };
     },
     forget: (environmentId: string) => {
       for (const key of pushed.keys()) {

@@ -19,6 +19,7 @@ import {
   ProviderInstanceId,
   providerInstanceConfigEnabledFlag,
   resolveProviderInstanceEnabled,
+  resolveProviderInstanceSyncToLinkedMachines,
   ResponseStreamingMode,
   ServerSettings,
   ServerSettingsError,
@@ -83,7 +84,7 @@ import {
   redactMcpServerSecrets,
 } from "./mcpServerSecrets.ts";
 
-import { isProviderSecretSlot } from "./provider/providerCredentialSync.ts";
+import { providerSecretSlotInstanceId } from "./provider/providerCredentialSync.ts";
 import {
   mapSettingsSecrets,
   mapSettingsSecretValues,
@@ -1506,6 +1507,12 @@ const make = Effect.gen(function* () {
       const keptSecretNames = new Set<string>();
       const writtenSecretNames = new Set<string>();
       const inlineWrites = new Map<string, SecretChange>();
+      const sharedInstances = Object.entries(next.providerInstances).flatMap(([id, instance]) =>
+        resolveProviderInstanceEnabled(instance) &&
+        resolveProviderInstanceSyncToLinkedMachines(instance)
+          ? [id]
+          : [],
+      );
       const settings = mapSettingsSecrets(withEchoedSecretReferences(current, next), (secret) => {
         const metadata = {
           secretName: secret.secretName,
@@ -1543,7 +1550,8 @@ const make = Effect.gen(function* () {
           ...metadata,
           kind: "write",
           value: textEncoder.encode(secret.value),
-          providerCredential: isProviderSecretSlot(secret.secretName),
+          providerCredential:
+            providerSecretSlotInstanceId(secret.secretName, sharedInstances) !== undefined,
         });
         return { value: "", redacted: true };
       });
