@@ -18,6 +18,8 @@ import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Equal from "effect/Equal";
+import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as FiberHandle from "effect/FiberHandle";
 import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
@@ -74,6 +76,9 @@ const isOtherAccount = (previous: string | undefined, next: string | undefined) 
 const PublishingUsage = Context.Reference<boolean>("t3/provider/AntigravityPublishingUsage", {
   defaultValue: () => false,
 });
+
+/** A genuine quota-read failure; the windows already on screen stay until a complete read lands. */
+type UsageReadOutcome = "probeFailed" | undefined;
 
 type SessionSetupResult = Pick<
   AcpSessionRuntime.AcpSessionRuntimeStartResult["sessionSetupResult"],
@@ -367,7 +372,7 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
 
   // The quota read runs outside readiness and session start so it never blocks them.
   // One read runs at a time; sign-in and sign-out interrupt it so a stale account never lands.
-  const usageRead = yield* FiberHandle.make();
+  const usageRead = yield* FiberHandle.make<UsageReadOutcome, never>();
   const republish = yield* Deferred.make<Effect.Effect<ServerProvider>>();
   const applyUsageLimits = yield* Deferred.make<ManagedServerProvider["applyUsageLimits"]>();
   const scope = yield* Effect.scope;
@@ -391,47 +396,63 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
   // Session starts whose account change has not yet published its cleared limits. A read that
   // fails before then would keep the previous account's windows, so reads wait for it.
   let pendingAccountClears = 0;
-  const refreshUsage = Effect.fn("AntigravityProvider.refreshUsage")(function* (throttled = false) {
-    if (!options.probeUsage || (yield* PublishingUsage)) return;
-    if (!(yield* usageAccess)) return yield* denyUsage;
-    if (pendingAccountClears > 0) return;
-    const now = yield* Clock.currentTimeMillis;
-    if (
-      throttled &&
-      lastUsageReadAt !== undefined &&
-      now - lastUsageReadAt < USAGE_REFRESH_INTERVAL_MS
-    ) {
-      return;
-    }
-    lastUsageReadAt = now;
-    yield* FiberHandle.run(
-      usageRead,
-      withUsageAccess(usageAccess, options.probeUsage).pipe(
-        Effect.flatMap((probed) =>
-          SubscriptionRef.update(metadata, (state) => ({
-            ...state,
-            draft: {
-              ...state.draft,
-              usageLimits: resolveUsageLimitsAfterProbe({
-                published: state.draft.usageLimits,
-                probed,
-              }),
-            },
-          })),
-        ),
+  const probeUsage = options.probeUsage;
+  const readUsage = probeUsage
+    ? Effect.fn("AntigravityProvider.readUsage")(function* () {
+        const probed = yield* withUsageAccess(usageAccess, probeUsage);
+        const failed = probed.unavailable?.reason === "probeFailed";
+        yield* SubscriptionRef.update(metadata, (state) => ({
+          ...state,
+          draft: {
+            ...state.draft,
+            usageLimits: resolveUsageLimitsAfterProbe({
+              published: state.draft.usageLimits,
+              probed,
+            }),
+          },
+        }));
         // Enrichment cannot change published limits; a health check publishes them.
-        Effect.andThen(
-          Deferred.await(republish).pipe(
-            Effect.flatten,
-            Effect.provideService(PublishingUsage, true),
-            Effect.ignoreCause({ log: true }),
-            Effect.forkIn(scope),
-          ),
-        ),
-      ),
-      // Store the fiber before it runs, so a sign-out during the read can interrupt it.
-      { onlyIfMissing: true, startImmediately: false },
+        yield* forkRepublishUsage;
+        return failed ? ("probeFailed" as const) : undefined;
+      })
+    : undefined;
+  // `fresh` skips the interval. Only an explicit user refresh waits for the read it starts or
+  // joins; a background check leaves the read running so a slow agy launch cannot hold it up.
+  const refreshUsage = Effect.fn("AntigravityProvider.refreshUsage")(function* (input: {
+    readonly fresh: boolean;
+    readonly wait: boolean;
+  }): Effect.fn.Return<void | "probeFailed"> {
+    if (!readUsage || !settings.enabled || (yield* PublishingUsage)) return;
+    if (!(yield* usageAccess)) return yield* denyUsage;
+    if (pendingAccountClears > 0) return input.wait ? "probeFailed" : undefined;
+    const running = yield* FiberHandle.get(usageRead).pipe(
+      Effect.flatMap((inFlight) => {
+        // A read already running belongs to this account; reuse it instead of launching agy again.
+        if (Option.isSome(inFlight)) return Effect.succeed(inFlight.value);
+        return Effect.gen(function* () {
+          const now = yield* Clock.currentTimeMillis;
+          if (
+            !input.fresh &&
+            lastUsageReadAt !== undefined &&
+            now - lastUsageReadAt < USAGE_REFRESH_INTERVAL_MS
+          ) {
+            return undefined;
+          }
+          lastUsageReadAt = now;
+          const fiber = yield* FiberHandle.run(usageRead, readUsage(), {
+            onlyIfMissing: true,
+            startImmediately: false,
+          });
+          // A concurrent refresh may have stored its read first, so join the one that won.
+          const stored = yield* FiberHandle.get(usageRead);
+          return Option.isSome(stored) ? stored.value : fiber;
+        });
+      }),
     );
+    if (!input.wait || running === undefined) return;
+    // Sign-out interrupts the shared reader. Its cancellation must not interrupt the caller's RPC.
+    const result = yield* Fiber.await(running);
+    return Exit.isSuccess(result) ? result.value : "probeFailed";
   });
   const resetUsage = Effect.gen(function* () {
     lastUsageReadAt = undefined;
@@ -565,7 +586,7 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
       const stored = deferFailure && state.draft.status === "ready" ? state : checked;
       return [checked, stored === state ? Option.none() : Option.some(stored)];
     });
-    if (initialized !== undefined) yield* refreshUsage(!accountChanged);
+    if (initialized !== undefined) yield* refreshUsage({ fresh: accountChanged, wait: false });
     return yield* options.stampIdentity(next.draft);
   });
 
@@ -694,7 +715,9 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
               Effect.ensuring(Effect.sync(() => void (pendingAccountClears -= 1))),
               Effect.andThen(SubscriptionRef.get(metadata)),
               Effect.flatMap((state) =>
-                state.draft.auth.status === "unauthenticated" ? Effect.void : refreshUsage(),
+                state.draft.auth.status === "unauthenticated"
+                  ? Effect.void
+                  : refreshUsage({ fresh: true, wait: false }),
               ),
               Effect.forkIn(scope),
             );
@@ -704,7 +727,7 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
       : storeSession;
     yield* rememberRuntimeModes(previousModes, supportedRuntimeModes);
     if (!accountChanged && (!before.draft.usageLimits || before.draft.usageLimits.unavailable)) {
-      yield* refreshUsage();
+      yield* refreshUsage({ fresh: true, wait: false });
     }
   });
 
@@ -906,16 +929,16 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
     snapshot: {
       ...managed,
       getSnapshot,
-      // A revoked grant clears limits without a health check, which can hang. Each read launches
-      // agy, so only a user's refresh skips the interval, and it joins a read already running.
       refreshUsage: ({ fresh = false } = {}) =>
-        usageAccess.pipe(
-          Effect.flatMap((allowed) => {
-            if (!allowed && options.probeUsage && settings.enabled) return denyUsage;
-            if (fresh) lastUsageReadAt = undefined;
-            return managed.refreshUsage?.() ?? Effect.void;
-          }),
-        ),
+        readUsage === undefined
+          ? (managed.refreshUsage?.({ fresh }) ?? Effect.void)
+          : Effect.gen(function* () {
+              if (!settings.enabled) return;
+              if (!(yield* usageAccess)) return yield* denyUsage;
+              const { draft } = yield* SubscriptionRef.get(metadata);
+              if (!draft.installed || draft.auth.status === "unauthenticated") return;
+              return yield* refreshUsage({ fresh, wait: fresh });
+            }),
     } satisfies ManagedServerProvider,
     onSessionStarted,
     onConfigOptionsUpdated,
