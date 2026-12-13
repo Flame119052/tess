@@ -39,6 +39,7 @@ import { useMergedSettings, useUpdateEnvironmentSettings } from "../../hooks/use
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { m } from "../../i18n/messages";
 import { runEnvironmentSpeech } from "../../speech/runEnvironmentSpeech";
+import { tessVoiceTogglePatch } from "../../speech/tessVoiceState";
 import { TtsPlaybackController } from "../../speech/ttsPlayback";
 import { useEnvironmentScope, usePreparedConnection } from "../../state/session";
 import { useEnvironment } from "../../state/environments";
@@ -71,7 +72,7 @@ export function TessVoiceSettingsSection({
     ? EnvironmentId.make(settingsScope.search.machine)
     : null;
   const scopedPrepared = Option.getOrNull(usePreparedConnection(overrideEnvironmentId));
-  const prepared = scopedPrepared ?? activePrepared;
+  const prepared = overrideEnvironmentId === null ? activePrepared : scopedPrepared;
   const tessEnvironment = useEnvironment(prepared?.environmentId ?? null);
   const serverSettings = tessEnvironment?.serverConfig?.settings ?? DEFAULT_SERVER_SETTINGS;
   const settings = useMergedSettings(serverSettings);
@@ -87,10 +88,18 @@ export function TessVoiceSettingsSection({
       tessEnvironmentOverrides: { ...serverSettings.tessEnvironmentOverrides, ...patch },
     });
   };
-  const resetTessOverride = (key: keyof TessEnvironmentOverrides) => {
-    const next = { ...serverSettings.tessEnvironmentOverrides };
-    delete next[key];
-    return updateServerSettings({ tessEnvironmentOverrides: next });
+  const resetTessOverride = (key: keyof TessEnvironmentOverrides) =>
+    updateServerSettings({ tessEnvironmentOverride: { operation: "reset", key } });
+  const setVoiceToggle = (key: "tessVoiceHudEnabled" | "tessWakeWordEnabled", value: boolean) => {
+    if (!prepared || !canManage) return;
+    return updateServerSettings(
+      tessVoiceTogglePatch(
+        serverSettings.tessEnvironmentOverrides,
+        key,
+        value,
+        machineOverrideActive,
+      ),
+    );
   };
   const withOverrideReset = (key: keyof TessEnvironmentOverrides, control: ReactNode) =>
     machineOverrideActive && overrideKey(key) ? (
@@ -289,15 +298,14 @@ export function TessVoiceSettingsSection({
         <SettingsRow
           {...setting("tess-wake-word")}
           title={gt`Tess Voice HUD`}
-          description={gt`Show the floating Tess coordinator bar (toggle anytime with Mod+Shift+V).`}
+          description={gt`Show the voice bar between conversations. Hiding it leaves the wake word unchanged. Toggle with Mod+Shift+V.`}
           control={withOverrideReset(
             "tessVoiceHudEnabled",
             <Switch
               aria-label={gt`Tess Voice HUD`}
+              disabled={!prepared || !canManage}
               checked={settings.tessVoiceHudEnabled}
-              onCheckedChange={(checked) =>
-                void writeTessSettings({ tessVoiceHudEnabled: checked })
-              }
+              onCheckedChange={(checked) => void setVoiceToggle("tessVoiceHudEnabled", checked)}
             />,
           )}
         />
@@ -308,13 +316,9 @@ export function TessVoiceSettingsSection({
             "tessWakeWordEnabled",
             <Switch
               aria-label={gt`Wake word “Tess”`}
+              disabled={!prepared || !canManage}
               checked={settings.tessWakeWordEnabled}
-              onCheckedChange={(checked) =>
-                void writeTessSettings({
-                  tessWakeWordEnabled: checked,
-                  ...(checked ? { tessVoiceHudEnabled: true } : {}),
-                })
-              }
+              onCheckedChange={(checked) => void setVoiceToggle("tessWakeWordEnabled", checked)}
             />,
           )}
         />

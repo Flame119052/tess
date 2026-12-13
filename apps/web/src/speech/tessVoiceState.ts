@@ -1,3 +1,5 @@
+import type { ServerSettingsPatch, TessEnvironmentOverrides } from "@t3tools/contracts";
+
 export type TessHudPhase = "idle" | "standby" | "listening" | "thinking" | "speaking" | "muted";
 
 export type TessHudState = {
@@ -32,6 +34,23 @@ export const INITIAL_TESS_HUD_STATE: TessHudState = {
   lastSpokenSnippet: "",
   error: null,
 };
+
+export function tessVoiceTogglePatch(
+  overrides: TessEnvironmentOverrides,
+  key: "tessVoiceHudEnabled" | "tessWakeWordEnabled",
+  value: boolean,
+  machineSelected = false,
+): ServerSettingsPatch {
+  if (machineSelected || overrides[key] !== undefined) {
+    return { tessEnvironmentOverride: { operation: "set", key, value } };
+  }
+  return { [key]: value };
+}
+
+export function tessVoiceBarMode(phase: TessHudPhase, enabled: boolean) {
+  if (phase === "listening" || phase === "speaking") return "active";
+  return enabled ? "dismissible" : "hidden";
+}
 
 function restingPhase(state: Pick<TessHudState, "wakeWordArmed" | "muted">): TessHudPhase {
   if (state.muted) return "muted";

@@ -19,6 +19,7 @@ import { createPortal } from "react-dom";
 
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { cn } from "../../lib/utils";
+import { tessVoiceBarMode, tessVoiceTogglePatch } from "../../speech/tessVoiceState";
 import { useTessVoiceCoordinator } from "../../speech/useTessVoiceCoordinator";
 import { VoiceWaveform } from "../chat/VoiceInputPill";
 import { Badge } from "../ui/badge";
@@ -40,6 +41,8 @@ export function TessVoiceHud({ hidden = false }: { readonly hidden?: boolean }) 
   const [popout, setPopout] = useState<Window | null>(null);
   const tess = useTessVoiceCoordinator();
   const settings = tess.settings;
+  const phase = tess.state.phase;
+  const barMode = tessVoiceBarMode(phase, settings.tessVoiceHudEnabled);
 
   const popOut = useStableCallback(async () => {
     const opened = await openTessPopout({
@@ -55,30 +58,40 @@ export function TessVoiceHud({ hidden = false }: { readonly hidden?: boolean }) 
     return () => popout.close();
   }, [popout]);
 
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- external settings changes must also close the floating window
+  useEffect(() => {
+    if (popout && barMode === "hidden") popout.close();
+  }, [barMode, popout]);
+
+  const setBarVisible = useStableCallback((show: boolean) => {
+    if (!show) {
+      setExpanded(false);
+      popout?.close();
+    }
+    void tess.updateTessSettings(
+      tessVoiceTogglePatch(settings.tessEnvironmentOverrides, "tessVoiceHudEnabled", show),
+    );
+  });
+
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers Mod+Shift+V global toggle shortcut for the Tess Voice HUD
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.repeat) return;
       if ((event.metaKey || event.ctrlKey) && event.shiftKey && event.code === "KeyV") {
         event.preventDefault();
-        void tess.updateTessSettings({ tessVoiceHudEnabled: !settings.tessVoiceHudEnabled });
+        setBarVisible(!settings.tessVoiceHudEnabled);
       }
     };
     window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [settings.tessVoiceHudEnabled, tess]);
+    popout?.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      popout?.removeEventListener("keydown", onKeyDown);
+    };
+  }, [settings.tessVoiceHudEnabled, setBarVisible, popout]);
 
-  const visible =
-    popout !== null ||
-    (!hidden &&
-      (settings.tessVoiceHudEnabled ||
-        settings.tessWakeWordEnabled ||
-        tess.state.phase === "listening" ||
-        tess.state.phase === "speaking"));
+  if (barMode === "hidden" || (!popout && hidden)) return null;
 
-  if (!visible) return null;
-
-  const phase = tess.state.phase;
   const micLive = phase === "standby" || phase === "listening";
   const statusLabel =
     phase === "listening"
@@ -395,6 +408,26 @@ export function TessVoiceHud({ hidden = false }: { readonly hidden?: boolean }) 
           label={expanded ? gt`Collapse Tess Voice` : gt`Expand Tess Voice`}
         />
       )}
+      {barMode === "dismissible" ? (
+        <SharedTooltipTrigger
+          render={
+            <Button
+              type="button"
+              size="icon-xs"
+              variant="ghost"
+              aria-label={gt`Hide voice bar`}
+              onClick={() => setBarVisible(false)}
+            >
+              <XIcon />
+            </Button>
+          }
+          label={
+            settings.tessWakeWordEnabled
+              ? gt`Hide voice bar. The wake word stays on.`
+              : gt`Hide voice bar`
+          }
+        />
+      ) : null}
     </>
   );
 
@@ -418,14 +451,14 @@ export function TessVoiceHud({ hidden = false }: { readonly hidden?: boolean }) 
   return (
     <div
       data-slot="tess-voice-hud"
-      className="pointer-events-none fixed right-4 bottom-4 z-90 flex max-w-[22rem] flex-col items-end gap-2 [-webkit-app-region:no-drag]"
+      className="pointer-events-none fixed right-4 bottom-4 z-90 flex max-w-[min(22rem,calc(100vw-2rem))] flex-col items-end gap-2 [-webkit-app-region:no-drag]"
     >
       {expanded ? (
-        <div className="pointer-events-auto w-80 rounded-xl border border-border/80 bg-popover/95 p-3 shadow-xl backdrop-blur-md">
+        <div className="pointer-events-auto w-80 max-w-full rounded-xl border border-border/80 bg-popover/95 p-3 shadow-xl backdrop-blur-md">
           {panelBody}
         </div>
       ) : null}
-      <div className="pointer-events-auto flex items-center gap-1 rounded-full border border-border/80 bg-popover/95 p-1 shadow-lg backdrop-blur-md">
+      <div className="pointer-events-auto flex max-w-full items-center gap-1 rounded-full border border-border/80 bg-popover/95 p-1 shadow-lg backdrop-blur-md">
         {controlBar}
       </div>
     </div>
