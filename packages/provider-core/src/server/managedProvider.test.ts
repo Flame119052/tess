@@ -707,6 +707,43 @@ describe("makeManagedServerProvider", () => {
   );
 
   it.effect(
+    "reports a failed fresh quota check even when the Usage page retains a good reading",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const cached = {
+            checkedAt: "2026-04-10T00:05:00.000Z",
+            windows: [{ id: "five_hour", kind: "session", label: "Session", usedPercent: 42 }],
+          } as const;
+          const invalidations = yield* Ref.make(0);
+          const limits = yield* Ref.make<ServerProvider["usageLimits"]>({
+            checkedAt: "2026-04-10T00:07:00.000Z",
+            windows: [],
+            unavailable: { reason: "probeFailed" },
+          });
+          const provider = yield* makeManagedServerProvider<TestSettings>({
+            resolveMaintenance: () => Effect.die("unexpected maintenance"),
+            getSettings: Effect.succeed({ enabled: true }),
+            streamSettings: Stream.empty,
+            haveSettingsChanged: () => false,
+            initialSnapshot: () => Effect.succeed(initialSnapshot),
+            checkProvider: Effect.succeed({ ...refreshedSnapshot, usageLimits: cached }),
+            checkUsageLimits: Ref.get(limits),
+            invalidateUsageCache: Ref.update(invalidations, (n) => n + 1),
+            refreshOnInterval: false,
+          });
+          yield* Stream.take(provider.streamChanges, 1).pipe(Stream.runDrain);
+          assert.equal(yield* provider.refreshUsage!({ fresh: true }), "probeFailed");
+          assert.deepEqual((yield* provider.getSnapshot).usageLimits, cached);
+          assert.equal(yield* Ref.get(invalidations), 1);
+          yield* Ref.set(limits, cached);
+          assert.equal(yield* provider.refreshUsage!(), undefined);
+          assert.equal(yield* Ref.get(invalidations), 1);
+        }),
+      ).pipe(Effect.provide(layerAlwaysRunTest)),
+  );
+
+  it.effect(
     "refreshUsage uses checkUsageLimits directly without probing provider or maintenance",
     () =>
       Effect.scoped(

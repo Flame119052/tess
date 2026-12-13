@@ -2542,6 +2542,59 @@ it.layer(
         }),
     );
 
+    it.effect(
+      "keeps the last good limits for display but will not verify Auto from a failed or stale quota reading",
+      () =>
+        Effect.gen(function* () {
+          const h = yield* makeWorkspaceRescanHarness;
+          const opts = { instanceId: h.instanceId, models: ["chosen"] };
+          const now = yield* DateTime.now;
+          const stale = {
+            checkedAt: DateTime.formatIso(DateTime.subtract(now, { hours: 1 })),
+            windows: [{ id: "short", kind: "session", label: "Session", usedPercent: 20 }],
+          } as const;
+          const health = yield* Ref.get(h.health);
+          yield* Ref.set(h.health, { ...health, usageLimits: stale });
+          yield* h.registry.refreshInstance(h.instanceId);
+          assert.deepEqual(yield* h.registry.refreshForRouting(opts), []);
+          assert.deepEqual((yield* h.registry.getProviders)[0]?.usageLimits, stale);
+          const recent = { ...stale, checkedAt: DateTime.formatIso(now) };
+          yield* Ref.set(h.health, { ...health, usageLimits: recent });
+          const withUsageCheck = (
+            refreshUsage: NonNullable<ProviderInstance["snapshot"]["refreshUsage"]>,
+          ) =>
+            Ref.set(h.instances, [
+              { ...h.first.instance, snapshot: { ...h.first.instance.snapshot, refreshUsage } },
+            ]);
+          yield* withUsageCheck(() => Effect.succeed("probeFailed" as const));
+          assert.deepEqual(yield* h.registry.refreshForRouting(opts), []);
+          yield* withUsageCheck(() => Effect.die("usage check failed"));
+          assert.deepEqual(yield* h.registry.refreshForRouting(opts), []);
+          yield* withUsageCheck(() => Effect.void);
+          assert.deepEqual((yield* h.registry.refreshForRouting(opts))[0]?.usageLimits, recent);
+          yield* Ref.set(h.health, {
+            ...health,
+            usageLimits: {
+              checkedAt: recent.checkedAt,
+              windows: [],
+              unavailable: { reason: "probeFailed" },
+            },
+          });
+          assert.deepEqual(yield* h.registry.refreshForRouting(opts), []);
+          yield* Ref.set(h.health, {
+            ...health,
+            usageLimits: {
+              checkedAt: stale.checkedAt,
+              windows: [],
+              unavailable: { reason: "unsupported" },
+            },
+          });
+          assert.equal((yield* h.registry.refreshForRouting(opts)).length, 1);
+          yield* Ref.set(h.health, health);
+          assert.equal((yield* h.registry.refreshForRouting(opts)).length, 1);
+        }),
+    );
+
     it.effect("uses an updated signed-out snapshot and refuses a missing routing account", () =>
       Effect.gen(function* () {
         const h = yield* makeWorkspaceRescanHarness;

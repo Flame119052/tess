@@ -581,24 +581,30 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
     if (next !== null) {
       yield* PubSub.publish(changesPubSub, next);
     }
+    return probed.unavailable?.reason === "probeFailed" ? ("probeFailed" as const) : undefined;
   });
 
-  const refreshUsage = Effect.fn("ManagedServerProvider.refreshUsage")(function* () {
+  const refreshUsage = Effect.fn("ManagedServerProvider.refreshUsage")(function* (fresh: boolean) {
     const { snapshot } = yield* Ref.get(snapshotStateRef);
     if (!canRefreshUsage(snapshot)) return;
     // An in-flight refresh may have read cached usage, so one refresh waits behind it.
     const claim = Symbol();
     const release = Ref.update(usageRefreshQueued, (queued) => (queued === claim ? null : queued));
     const checkUsageLimits = input.checkUsageLimits;
-    yield* Effect.uninterruptibleMask((restore) =>
+    return yield* Effect.uninterruptibleMask((restore) =>
       Ref.modify(usageRefreshQueued, (queued) => [queued !== null, queued ?? claim]).pipe(
         Effect.flatMap((held) =>
           held
-            ? Effect.void
+            ? Effect.succeed(fresh ? ("probeFailed" as const) : undefined)
             : restore(
                 checkUsageLimits
                   ? usageRefreshSemaphore.withPermits(1)(
-                      release.pipe(Effect.andThen(applyUsageLimitsProbe(checkUsageLimits))),
+                      release.pipe(
+                        Effect.andThen(
+                          fresh ? (input.invalidateUsageCache ?? Effect.void) : Effect.void,
+                        ),
+                        Effect.andThen(applyUsageLimitsProbe(checkUsageLimits)),
+                      ),
                     )
                   : refreshSemaphore.withPermits(1)(
                       release.pipe(
@@ -607,6 +613,7 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
                         Effect.flatMap((settings) =>
                           applySnapshotBase(settings, { forceRefresh: true }),
                         ),
+                        Effect.asVoid,
                       ),
                     ),
               ).pipe(Effect.onInterrupt(() => release)),
@@ -752,7 +759,7 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
       .resolveMaintenance({ fresh: true })
       .pipe(Effect.andThen(refreshSnapshot), Effect.tapError(Effect.logError), Effect.orDie),
     applyUsageLimits,
-    refreshUsage: () => refreshUsage(),
+    refreshUsage: ({ fresh = false } = {}) => refreshUsage(fresh),
     get streamChanges() {
       return Stream.fromPubSub(changesPubSub);
     },

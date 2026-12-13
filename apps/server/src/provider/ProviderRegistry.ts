@@ -1,4 +1,5 @@
 import {
+  DEFAULT_PROVIDER_HEALTH_REFRESH_INTERVAL,
   defaultInstanceIdForDriver,
   isProviderWorkspaceSnapshotCurrent,
   isProviderWorkspaceSnapshotPending,
@@ -1605,9 +1606,10 @@ export const layer = Layer.effect(
     ) {
       if (!instance.enabled || !instance.snapshot.refreshUsage) return;
       const providerSource = buildSnapshotSource(instance);
-      const result = yield* instance.snapshot
-        .refreshUsage({ fresh })
-        .pipe(Effect.andThen(providerSource.getSnapshot), Effect.exit);
+      const result = yield* instance.snapshot.refreshUsage({ fresh }).pipe(
+        Effect.zipWith(providerSource.getSnapshot, (outcome, snapshot) => ({ outcome, snapshot })),
+        Effect.exit,
+      );
       if (!(yield* isCurrentInstance(instance))) return;
       if (Exit.isFailure(result)) {
         if (Cause.hasInterruptsOnly(result.cause)) return yield* Effect.interrupt;
@@ -1617,11 +1619,12 @@ export const layer = Layer.effect(
             failure: Cause.hasDies(result.cause) ? "defect" : "error",
           }),
         );
-        return;
+        return "probeFailed" as const;
       }
-      yield* correlateSnapshotWithSource(providerSource, result.value).pipe(
+      yield* correlateSnapshotWithSource(providerSource, result.value.snapshot).pipe(
         Effect.flatMap(syncProvider),
       );
+      return result.value.outcome;
     });
 
     const refreshUsageLimitsInFlightRef = yield* Ref.make<Option.Option<Deferred.Deferred<void>>>(
@@ -1725,7 +1728,7 @@ export const layer = Layer.effect(
         return [];
       // Muse's health probe already reads its allowance. Another refresh would repeat the whole probe.
       if (account.driver !== "muse" && account.auth.status !== "unauthenticated") {
-        yield* refreshOneUsage(instance, true);
+        if ((yield* refreshOneUsage(instance, true)) === "probeFailed") return [];
       }
       if (!(yield* isCurrentInstance(instance))) return [];
       const latest = (yield* Ref.get(providersRef)).find(
@@ -1736,6 +1739,18 @@ export const layer = Layer.effect(
       const verified = session
         ? { ...account, usageLimits: latest.usageLimits ?? account.usageLimits }
         : latest;
+      const limits = verified.usageLimits;
+      if (verified.auth.status !== "unauthenticated" && limits) {
+        if (limits.unavailable?.reason === "probeFailed") return [];
+        // Some adapters retain an old reading after a failed check. It is useful in Usage,
+        // but cannot confirm availability beyond a normal provider refresh interval.
+        if (instance.snapshot.refreshUsage && limits.windows.length > 0) {
+          const cutoff =
+            DateTime.toEpochMillis(yield* DateTime.now) -
+            Duration.toMillis(DEFAULT_PROVIDER_HEALTH_REFRESH_INTERVAL);
+          if (!(Date.parse(limits.checkedAt) >= cutoff)) return [];
+        }
+      }
       return [routingSnapshot(verified, input.models, input.cwd)];
     });
 
