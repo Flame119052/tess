@@ -30,7 +30,6 @@ import { environmentLoadGuardAtom, environmentPresentations } from "../../state/
 import { useEnvironmentScope, readEnvironmentScope } from "../../state/session";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
-import { peerLinkEnvironment } from "../../state/peerLinks";
 import { formatUpcomingTimestamp } from "../../timestampFormat";
 import {
   AlertDialog,
@@ -42,8 +41,8 @@ import {
   AlertDialogTitle,
 } from "../ui/alert-dialog";
 import { Button } from "../ui/button";
-import { toastManager } from "../ui/toast";
 import { UsageLimitsPooled } from "./UsageLimitsPooled";
+import { useProviderSignInSync } from "./useProviderSignInSync";
 import { formatResetsIn, resetCreditChoices } from "@t3tools/shared/usageLimitsCopy";
 import { PROVIDER_PRESENTATION } from "./usageProviders";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
@@ -444,14 +443,6 @@ export function UsageLimitsSection({
       ];
     }),
   );
-  const gt = useGT();
-  const syncSignInFromLinked = useAtomCommand(peerLinkEnvironment.syncSignInFromLinkedMachines, {
-    label: "sync provider sign-in from linked machines",
-  });
-  const refreshProviders = useAtomCommand(serverEnvironment.refreshProviders, {
-    reportFailure: false,
-    label: "refresh provider limits after sign-in sync",
-  });
   const loadGuard = useAtomValue(environmentLoadGuardAtom);
   const queuedByEnvironment = new Map(
     [...selected].flatMap(([environmentId, presentation]) => {
@@ -466,45 +457,30 @@ export function UsageLimitsSection({
         : [];
     }),
   );
+  const requestSync = useProviderSignInSync();
+  const recheckProvider = useAtomCommand(serverEnvironment.refreshProviders, {
+    label: "check provider again from usage limits",
+  });
+
   return (
     <UsageLimitsPooled
       presentations={selected}
       now={now}
       queuedByEnvironment={queuedByEnvironment}
-      onRequestSync={(entry) => {
-        const environmentId = entry.environmentId as EnvironmentId;
-        const reportSyncFailure = () => {
-          toastManager.add({ type: "error", title: gt`Provider sign-in failed. Try again.` });
-        };
-        if (entry.instanceId === undefined || entry.driver === undefined) {
-          reportSyncFailure();
-          return;
-        }
-        void syncSignInFromLinked({
-          environmentId,
-          input: {
-            instanceId: ProviderInstanceId.make(entry.instanceId),
-            driver: entry.driver,
-          },
-        }).then((result) => {
-          if (result._tag !== "Success" || result.value.machinesAsked === 0) {
-            reportSyncFailure();
-            return;
-          }
-          // Reload secrets and scan only the row's instance. `fresh` keeps this scan from
-          // joining an ordinary scan that may have read the provider before the sign-in arrived.
-          void refreshProviders({
-            environmentId,
-            input: {
-              ...(entry.instanceId === undefined
-                ? {}
-                : { instanceId: ProviderInstanceId.make(entry.instanceId) }),
-              fresh: true,
-              reloadSecrets: true,
-            },
-          });
-        });
-      }}
+      onRequestSync={requestSync}
+      onRequestRetry={(entry) =>
+        entry.instanceId === undefined
+          ? undefined
+          : // A fresh scan of only this account, so it cannot reuse a check from before the failure.
+            recheckProvider({
+              environmentId: entry.environmentId as EnvironmentId,
+              input: {
+                instanceId: ProviderInstanceId.make(entry.instanceId),
+                fresh: true,
+                reloadSecrets: true,
+              },
+            })
+      }
     />
   );
 }

@@ -1,6 +1,7 @@
 import type {
   ProviderConsumeResetCreditInput,
   ProviderDriverKind,
+  ProviderInstanceConfig,
   ServerProvider,
   ServerProviderResetCredits,
   ServerProviderUsageLimits,
@@ -138,6 +139,18 @@ const LOGIN_SYNC_DRIVERS: ReadonlySet<string> = new Set([
   "mistral",
 ]);
 
+// OpenDesign needs the key to build its first snapshot. Without it the host reports the
+// enabled instance as unavailable, before a provider can return an authentication status.
+export function openDesignNeedsKey(instance: ProviderInstanceConfig | undefined): boolean {
+  if (instance?.driver !== "opendesign" || !resolveProviderInstanceEnabled(instance)) return false;
+  const config = instance.config;
+  return (
+    config == null ||
+    (typeof config === "object" &&
+      (!("apiKey" in config) || config.apiKey == null || config.apiKey === ""))
+  );
+}
+
 function missingLimitsKind(provider: ServerProvider): LimitNoticeKind {
   const available = provider.installed && isProviderAvailable(provider);
   if (available && provider.auth.status === "unauthenticated") return "signedOut";
@@ -196,7 +209,9 @@ export function collectLimitNoticeEntries(
         driver: provider.driver,
         subject: name,
         canInstall: provider.setup?.canInstall ?? false,
-        syncCovered: LOGIN_SYNC_DRIVERS.has(provider.driver),
+        syncCovered:
+          LOGIN_SYNC_DRIVERS.has(provider.driver) &&
+          configured[provider.instanceId]?.syncToLinkedMachines !== false,
       };
       if (!limits) {
         const message = missingLimitsNotice(provider, resolve);
@@ -246,7 +261,10 @@ export function collectLimitNoticeEntries(
         continue;
       }
       const name = instance.displayName ?? PROVIDER_DISPLAY_NAMES[instance.driver] ?? id;
-      const message = resolve(msg("Agent is unavailable on this environment."));
+      const needsKey = openDesignNeedsKey(instance);
+      const message = needsKey
+        ? resolve(msg("Add your OpenDesign Go API key in Settings → Providers."))
+        : resolve(msg("Agent is unavailable on this environment."));
       add({
         environmentId: String(environmentId),
         environmentLabel,
@@ -255,9 +273,10 @@ export function collectLimitNoticeEntries(
         subject: name,
         message,
         text: `${label(environmentLabel, name)}: ${message}`,
-        kind: "notSetUp",
+        kind: needsKey ? "signedOut" : "notSetUp",
         canInstall: false,
-        syncCovered: LOGIN_SYNC_DRIVERS.has(instance.driver),
+        syncCovered:
+          LOGIN_SYNC_DRIVERS.has(instance.driver) && instance.syncToLinkedMachines !== false,
       });
     }
     for (const source of presentation.serverConfig?.usageLimitSources ?? []) {

@@ -42,11 +42,11 @@ import * as Arr from "effect/Array";
 import * as Duration from "effect/Duration";
 import * as Result from "effect/Result";
 import { PlusIcon } from "lucide-react";
+import { useNavigate } from "@tanstack/react-router";
 import { useContext, useRef, useState, type ReactNode } from "react";
 import { msg, plural, T, useGT, useMessages, Var } from "gt-react";
-import { m as resolveNow, type MessageResolver } from "../../i18n/messages";
+import { m as resolveNow } from "../../i18n/messages";
 
-import { isDesktopLocalConnectionTarget } from "../../connection/desktopLocal";
 import {
   useEnvironmentSettings,
   usePersistEnvironmentProviderInstanceMutation,
@@ -78,11 +78,6 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { peerLinkEnvironment, useProviderCredentialSyncStatus } from "../../state/peerLinks";
 import { useRelativeTimeState } from "../../hooks/useRelativeTimeState";
 import {
-  ConnectionStatusDot,
-  connectionPhaseDotClassName,
-  connectionPhasePingClassName,
-} from "../ConnectionStatusDot";
-import {
   isProviderSettingsUpdateCandidate,
   isProviderUpdateActive,
   type ProviderSettingsUpdateCandidate,
@@ -98,13 +93,17 @@ import {
   EmptyTitle,
 } from "../ui/empty";
 import { ScrollArea } from "../ui/scroll-area";
-import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { AddProviderInstanceDialog } from "./AddProviderInstanceDialog";
 import { useManagedPolicy } from "~/state/managedPolicy";
 import { ExpandableText } from "./ExpandableText";
 import { IntervalSecondsField } from "./IntervalSecondsField";
 import { ProviderInstanceCard } from "./ProviderInstanceCard";
+import {
+  ProviderOverview,
+  type ProviderOverviewState,
+  useProviderOverviewState,
+} from "./ProviderOverview";
 import { useSecretSources } from "./SecretSourceInput";
 import { TextGeneratorsSettings } from "./TextGeneratorsSettings";
 import { UsageProviderSettings } from "./UsageProviderSettings";
@@ -222,54 +221,84 @@ function ProviderLastChecked({ environmentId }: { environmentId: EnvironmentId }
   );
 }
 
-function providerEnvironmentDetail(
-  environment: EnvironmentPresentation,
-  resolve: MessageResolver,
-): string {
-  if (environment.entry.target._tag === "PrimaryConnectionTarget")
-    return resolve(msg("Primary device"));
-  if (environment.entry.target._tag === "SshConnectionTarget") return "SSH";
-  if (isDesktopLocalConnectionTarget(environment.entry.target)) return resolve(msg("Local device"));
-  return environment.displayUrl ?? resolve(msg("Remote device"));
-}
-
 const providerCardHeightClassName =
   "@min-[48rem]/providers:h-[min(44rem,calc(100dvh-11rem))] @min-[48rem]/providers:min-h-[32rem]";
 
+const providerCardColumnsClassName =
+  "overflow-hidden @min-[48rem]/providers:grid @min-[48rem]/providers:grid-cols-[19rem_minmax(0,1fr)]";
+
+/** What the cross-machine provider list needs from the machine whose settings are open. */
+interface ProviderNavigatorView {
+  readonly selectedInstanceId: ProviderInstanceId | null;
+  readonly openAddDialog: (driver?: ProviderDriverKind) => void;
+  readonly canAddProvider: boolean;
+}
+
+type RenderProviderNavigator = (view: ProviderNavigatorView) => ReactNode;
+
+const NO_NAVIGATOR_ACTIONS: ProviderNavigatorView = {
+  selectedInstanceId: null,
+  openAddDialog: () => {},
+  canAddProvider: false,
+};
+
+function ProviderListColumn({ children }: { readonly children: ReactNode }) {
+  return (
+    <div className="border-b border-border/60 bg-muted/10 @min-[48rem]/providers:flex @min-[48rem]/providers:min-h-0 @min-[48rem]/providers:flex-col @min-[48rem]/providers:border-r @min-[48rem]/providers:border-b-0">
+      <ScrollArea
+        scrollFade
+        chainVerticalScroll
+        className="@min-[48rem]/providers:min-h-0 @min-[48rem]/providers:flex-1"
+      >
+        {children}
+      </ScrollArea>
+    </div>
+  );
+}
+
 function ProviderSettingsPlaceholder({
-  deviceTabs,
+  navigator,
   icon,
   title,
   description,
   children,
 }: {
-  readonly deviceTabs?: ReactNode;
+  readonly navigator?: ReactNode;
   readonly icon: ReactNode;
   readonly title: string;
   readonly description: string;
   readonly children?: ReactNode;
 }) {
   const searchableSetting = useSearchableSetting();
+  const empty = (
+    <Empty>
+      <EmptyMedia variant="icon">{icon}</EmptyMedia>
+      <EmptyHeader>
+        <EmptyTitle>{title}</EmptyTitle>
+        <EmptyDescription>{description}</EmptyDescription>
+      </EmptyHeader>
+      {children ? <EmptyContent className="max-w-xl">{children}</EmptyContent> : null}
+    </Empty>
+  );
   return (
     <SettingsSection {...searchableSetting("providers")} variant="plain">
-      {deviceTabs ? (
-        <div className="flex min-h-11 min-w-0 items-center px-3 sm:px-4">{deviceTabs}</div>
-      ) : null}
       <SettingsGroup
         divided={false}
         className={cn(
           providerCardHeightClassName,
-          "scrollbar-gutter-both flex overflow-x-hidden overflow-y-auto",
+          navigator
+            ? providerCardColumnsClassName
+            : "scrollbar-gutter-both flex overflow-x-hidden overflow-y-auto",
         )}
       >
-        <Empty>
-          <EmptyMedia variant="icon">{icon}</EmptyMedia>
-          <EmptyHeader>
-            <EmptyTitle>{title}</EmptyTitle>
-            <EmptyDescription>{description}</EmptyDescription>
-          </EmptyHeader>
-          {children ? <EmptyContent className="max-w-xl">{children}</EmptyContent> : null}
-        </Empty>
+        {navigator ? (
+          <>
+            <ProviderListColumn>{navigator}</ProviderListColumn>
+            <div className="flex min-w-0 overflow-y-auto">{empty}</div>
+          </>
+        ) : (
+          empty
+        )}
       </SettingsGroup>
     </SettingsSection>
   );
@@ -278,11 +307,11 @@ function ProviderSettingsPlaceholder({
 function EnvironmentUnavailablePlaceholder({
   environment,
   access,
-  deviceTabs,
+  renderNavigator,
 }: {
   readonly environment: EnvironmentPresentation;
   readonly access: Exclude<ProviderEnvironmentAccess, { kind: "editable" | "read-only" }>;
-  readonly deviceTabs?: ReactNode;
+  readonly renderNavigator?: RenderProviderNavigator | undefined;
 }) {
   const gt = useGT();
   const m = useMessages();
@@ -301,7 +330,7 @@ function EnvironmentUnavailablePlaceholder({
   // Wedged devices can remain here indefinitely; a spinner would continuously repaint.
   return (
     <ProviderSettingsPlaceholder
-      deviceTabs={deviceTabs}
+      navigator={renderNavigator?.(NO_NAVIGATOR_ACTIONS)}
       icon={
         <EnvironmentMachineIcon kind={resolveEnvironmentMachineKind(environment.serverConfig)} />
       }
@@ -328,20 +357,29 @@ interface ProviderSettingsTarget {
 }
 
 export function ProviderSettingsPanel(target: ProviderSettingsTarget) {
+  // Choosing another machine changes the route target and remounts the content below.
+  const overviewState = useProviderOverviewState();
   return (
     <SettingsPageContainer className="@container/providers gap-8">
       <ProviderSettingsPanelContent
         key={`${target.environmentId ?? ""}:${target.instanceId ?? ""}`}
-        {...target}
+        target={target}
+        overviewState={overviewState}
       />
     </SettingsPageContainer>
   );
 }
 
-function ProviderSettingsPanelContent(target: ProviderSettingsTarget) {
+function ProviderSettingsPanelContent({
+  target,
+  overviewState,
+}: {
+  readonly target: ProviderSettingsTarget;
+  readonly overviewState: ProviderOverviewState;
+}) {
+  const navigate = useNavigate();
   const searchableSetting = useSearchableSetting();
   const gt = useGT();
-  const m = useMessages();
   const { environments, isReady } = useEnvironments();
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const searchTargetId = useSettingsSearchTargetId();
@@ -352,6 +390,9 @@ function ProviderSettingsPanelContent(target: ProviderSettingsTarget) {
   );
   const [selectedEnvironmentId, setSelectedEnvironmentId] = useState<EnvironmentId | null>(
     target.environmentId ?? primaryEnvironmentId,
+  );
+  const [selectedInstanceId, setSelectedInstanceId] = useState<ProviderInstanceId | null>(
+    target.instanceId ?? null,
   );
   const targetEnvironmentMissing =
     target.environmentId !== undefined &&
@@ -396,65 +437,48 @@ function ProviderSettingsPanelContent(target: ProviderSettingsTarget) {
     searchRedirectEnvironmentId !== selectedEnvironmentId
   ) {
     setSelectedEnvironmentId(searchRedirectEnvironmentId);
+    setSelectedInstanceId(null);
   }
-  const onlyPrimaryDevice =
-    options.length === 1 && options[0]?.entry.target._tag === "PrimaryConnectionTarget";
-  const deviceTabs =
-    !target.scoped && !onlyPrimaryDevice && options.length > 0 ? (
-      <ScrollArea radius="none" hideScrollbars scrollFade className="h-11 min-w-0 flex-1">
-        <ToggleGroup
-          aria-label={gt`Devices`}
-          variant="segmented"
-          className="my-2"
-          value={effectiveEnvironmentId ? [effectiveEnvironmentId] : []}
-          onValueChange={(next) => {
-            const environment = options.find((option) => option.environmentId === next[0]);
-            if (environment) setSelectedEnvironmentId(environment.environmentId);
-          }}
-        >
-          {options.map((environment) => {
-            const machine = resolveEnvironmentMachineKind(environment.serverConfig);
-            const detail = providerEnvironmentDetail(environment, m);
-            const statusText = connectionStatusTitle(environment.connection, m);
-            return (
-              <SharedTooltipTrigger
-                key={environment.environmentId}
-                render={
-                  <Toggle value={environment.environmentId}>
-                    <EnvironmentMachineIcon
-                      kind={machine}
-                      className="size-3.5 shrink-0"
-                      aria-hidden
-                    />
-                    <span className="max-w-40 truncate">{environment.label}</span>
-                    {environment.connection.phase !== "connected" ? (
-                      <ConnectionStatusDot
-                        dotClassName={connectionPhaseDotClassName(environment.connection.phase)}
-                        pingClassName={connectionPhasePingClassName(environment.connection.phase)}
-                      />
-                    ) : null}
-                    <span className="sr-only">
-                      {detail}, {statusText}
-                    </span>
-                  </Toggle>
-                }
-                label={
-                  <>
-                    {detail} · {statusText}
-                  </>
-                }
-              />
-            );
-          })}
-        </ToggleGroup>
-      </ScrollArea>
-    ) : null;
+  const handleNavigatorSelect = (environmentId: EnvironmentId, instanceId: ProviderInstanceId) => {
+    if (environmentId !== effectiveEnvironmentId) {
+      // Another machine's settings remount the list; put focus back on the chosen account.
+      overviewState.requestSelectionFocus();
+      if (target.scoped) {
+        // The same link Usage opens, so the settings scope follows the chosen machine.
+        void navigate({ to: "/settings/providers", search: { environmentId, instanceId } });
+        return;
+      }
+      setSelectedEnvironmentId(environmentId);
+    }
+    setSelectedInstanceId(instanceId);
+  };
+  const renderNavigator: RenderProviderNavigator | undefined =
+    options.length === 0
+      ? undefined
+      : (view) => (
+          <ProviderOverview
+            state={overviewState}
+            environmentIds={options.map((environment) => environment.environmentId)}
+            selected={
+              effectiveEnvironmentId === undefined || effectiveEnvironmentId === null
+                ? null
+                : {
+                    environmentId: effectiveEnvironmentId,
+                    // A loading machine reports no selection; keep the chosen account's group open.
+                    instanceId: selectedInstanceId ?? view.selectedInstanceId,
+                  }
+            }
+            onSelect={handleNavigatorSelect}
+            onAddProvider={view.openAddDialog}
+            canAddProvider={view.canAddProvider}
+          />
+        );
 
   return (
     <>
       {targetEnvironmentMissing ? (
         <ProviderSettingsPlaceholder
-          deviceTabs={deviceTabs}
+          navigator={renderNavigator?.(NO_NAVIGATOR_ACTIONS)}
           icon={<EnvironmentMachineIcon kind={resolveEnvironmentMachineKind(null)} />}
           title={gt`Device unavailable`}
           description={gt`Reconnect this device to set up its provider, or select another device.`}
@@ -476,13 +500,11 @@ function ProviderSettingsPanelContent(target: ProviderSettingsTarget) {
         <RemoteSessionGatedProviderSettings
           key={selectedEnvironment.environmentId}
           environment={selectedEnvironment}
-          deviceTabs={deviceTabs}
-          targetInstanceId={
-            target.environmentId === undefined ||
-            selectedEnvironment.environmentId === target.environmentId
-              ? target.instanceId
-              : undefined
+          renderNavigator={renderNavigator}
+          onSelectInstance={(instanceId) =>
+            handleNavigatorSelect(selectedEnvironment.environmentId, instanceId)
           }
+          targetInstanceId={selectedInstanceId ?? undefined}
           projectIds={target.projectIds ?? []}
         />
       ) : null}
@@ -490,14 +512,20 @@ function ProviderSettingsPanelContent(target: ProviderSettingsTarget) {
   );
 }
 
+interface ProviderNavigatorProps {
+  readonly renderNavigator?: RenderProviderNavigator | undefined;
+  /** Given with renderNavigator: the parent owns which account is open. */
+  readonly onSelectInstance?: ((instanceId: ProviderInstanceId) => void) | undefined;
+}
+
 function RemoteSessionGatedProviderSettings({
   environment,
-  deviceTabs,
+  renderNavigator,
+  onSelectInstance,
   targetInstanceId,
   projectIds,
-}: {
+}: ProviderNavigatorProps & {
   readonly environment: EnvironmentPresentation;
-  readonly deviceTabs?: ReactNode;
   readonly targetInstanceId?: ProviderInstanceId | undefined;
   readonly projectIds: readonly ProjectId[];
 }) {
@@ -511,7 +539,8 @@ function RemoteSessionGatedProviderSettings({
     <AccessGatedProviderSettings
       environment={environment}
       operateAccess={operateAccess}
-      deviceTabs={deviceTabs}
+      renderNavigator={renderNavigator}
+      onSelectInstance={onSelectInstance}
       targetInstanceId={targetInstanceId}
       projectIds={projectIds}
     />
@@ -521,13 +550,13 @@ function RemoteSessionGatedProviderSettings({
 function AccessGatedProviderSettings({
   environment,
   operateAccess,
-  deviceTabs,
+  renderNavigator,
+  onSelectInstance,
   targetInstanceId,
   projectIds,
-}: {
+}: ProviderNavigatorProps & {
   readonly environment: EnvironmentPresentation;
   readonly operateAccess: ProviderOperateAccess;
-  readonly deviceTabs?: ReactNode;
   readonly targetInstanceId?: ProviderInstanceId | undefined;
   readonly projectIds: readonly ProjectId[];
 }) {
@@ -541,7 +570,7 @@ function AccessGatedProviderSettings({
       <EnvironmentUnavailablePlaceholder
         environment={environment}
         access={access}
-        deviceTabs={deviceTabs}
+        renderNavigator={renderNavigator}
       />
     );
   }
@@ -550,7 +579,8 @@ function AccessGatedProviderSettings({
       environmentId={environment.environmentId}
       environmentLabel={environment.label}
       readOnly={access.kind === "read-only"}
-      deviceTabs={deviceTabs}
+      renderNavigator={renderNavigator}
+      onSelectInstance={onSelectInstance}
       targetInstanceId={targetInstanceId}
       projectIds={projectIds}
     />
@@ -564,13 +594,13 @@ export function EnvironmentProviderSettings({
   environmentId,
   environmentLabel,
   readOnly = false,
-  deviceTabs,
+  renderNavigator,
+  onSelectInstance,
   targetInstanceId,
   projectIds = NO_PROJECT_IDS,
-}: {
+}: ProviderNavigatorProps & {
   readonly environmentId: EnvironmentId;
   readonly environmentLabel: string;
-  readonly deviceTabs?: ReactNode;
   readonly targetInstanceId?: ProviderInstanceId | undefined;
   readonly projectIds?: readonly ProjectId[];
   readonly readOnly?: boolean;
@@ -620,10 +650,16 @@ export function EnvironmentProviderSettings({
     reportFailure: false,
   });
   const [isRefreshingProviders, setIsRefreshingProviders] = useState(false);
-  const [isAddInstanceDialogOpen, setIsAddInstanceDialogOpen] = useState(false);
-  const [selectedInstanceId, setSelectedInstanceId] = useState<ProviderInstanceId | null>(
+  const [addInstance, setAddInstance] = useState<{ initialDriver?: ProviderDriverKind } | null>(
+    null,
+  );
+  const [localSelectedInstanceId, setLocalSelectedInstanceId] = useState<ProviderInstanceId | null>(
     targetInstanceId ?? null,
   );
+  const selectedInstanceId = onSelectInstance
+    ? (targetInstanceId ?? null)
+    : localSelectedInstanceId;
+  const selectInstance = onSelectInstance ?? setLocalSelectedInstanceId;
   const [updatingProviderInstanceIds, setUpdatingProviderInstanceIds] = useState<
     ReadonlySet<ProviderInstanceId>
   >(() => new Set());
@@ -999,7 +1035,7 @@ export function EnvironmentProviderSettings({
     writeProjectOverride,
     updateModelPreferences: stableUpdateModelPreferences,
     toggleModelFavorite: stableToggleModelFavorite,
-    selectInstance: setSelectedInstanceId,
+    selectInstance,
     credentialSyncStatusFor: (id) => credentialSyncByInstance.get(id),
     removeFromLinkedMachines: (id) => {
       void removeProviderFromLinkedCommand({ environmentId, input: { instanceId: id } });
@@ -1067,7 +1103,7 @@ export function EnvironmentProviderSettings({
                 <Button
                   size="icon-xs"
                   variant="ghost-muted"
-                  onClick={() => setIsAddInstanceDialogOpen(true)}
+                  onClick={() => setAddInstance({})}
                   aria-label={gt`Add provider`}
                 >
                   <PlusIcon />
@@ -1116,9 +1152,6 @@ export function EnvironmentProviderSettings({
           </div>
         }
       >
-        {deviceTabs ? (
-          <div className="flex min-h-11 min-w-0 items-center gap-2 px-3 sm:px-4">{deviceTabs}</div>
-        ) : null}
         {readOnly ? (
           <SettingsGroup divided={false} className="overflow-hidden">
             <SettingsRow
@@ -1129,32 +1162,31 @@ export function EnvironmentProviderSettings({
         ) : null}
         <SettingsGroup
           divided={false}
-          className={cn(
-            providerCardHeightClassName,
-            "overflow-hidden @min-[48rem]/providers:grid @min-[48rem]/providers:grid-cols-[17rem_minmax(0,1fr)]",
-          )}
+          className={cn(providerCardHeightClassName, providerCardColumnsClassName)}
         >
-          <div className="border-b border-border/60 bg-muted/10 @min-[48rem]/providers:flex @min-[48rem]/providers:min-h-0 @min-[48rem]/providers:flex-col @min-[48rem]/providers:border-r @min-[48rem]/providers:border-b-0">
-            <ScrollArea
-              scrollFade
-              chainVerticalScroll
-              className="@min-[48rem]/providers:min-h-0 @min-[48rem]/providers:flex-1"
-            >
+          <ProviderListColumn>
+            {renderNavigator ? (
+              renderNavigator({
+                selectedInstanceId: selectedRow?.instanceId ?? null,
+                openAddDialog: (driver) => setAddInstance(driver ? { initialDriver: driver } : {}),
+                canAddProvider,
+              })
+            ) : (
               <div className="divide-y divide-border/50">
                 {rows.map((row) => renderProviderInstance(row, "list"))}
                 {canAddProvider ? (
                   <button
                     type="button"
                     className="flex w-full cursor-pointer items-center gap-3 px-3 py-3 text-left text-sm text-muted-foreground transition-colors outline-none hover:bg-muted/25 hover:text-foreground focus-visible:bg-muted/25 focus-visible:text-foreground sm:px-4"
-                    onClick={() => setIsAddInstanceDialogOpen(true)}
+                    onClick={() => setAddInstance({})}
                   >
                     <PlusIcon className="size-4 shrink-0" />
                     <T>Add provider</T>
                   </button>
                 ) : null}
               </div>
-            </ScrollArea>
-          </div>
+            )}
+          </ProviderListColumn>
 
           <div data-provider-detail className="min-w-0 @min-[48rem]/providers:min-h-0">
             {selectedRow ? (
@@ -1268,13 +1300,16 @@ export function EnvironmentProviderSettings({
         <CompactIdleThreadsRow />
       </SettingsSection>
 
-      {isAddInstanceDialogOpen && !readOnly ? (
+      {addInstance && !readOnly ? (
         <AddProviderInstanceDialog
+          {...addInstance}
           open
           environmentId={environmentId}
           environmentLabel={environmentLabel}
-          onOpenChange={setIsAddInstanceDialogOpen}
-          onCreated={setSelectedInstanceId}
+          onOpenChange={(open) => {
+            if (!open) setAddInstance(null);
+          }}
+          onCreated={selectInstance}
         />
       ) : null}
     </>

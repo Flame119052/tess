@@ -14,10 +14,19 @@ function humanizeSlug(slug: string): string {
     .replace(/\b\w/g, (char) => char.toUpperCase());
 }
 
+// A legacy account label includes the OS username. Show permissions separately from session grants.
+const legacyClaudeAccount = /^claude \(limited t3agent\)$/iu;
+
+export function providerAccountLabel(name: string): string {
+  const trimmed = name.trim();
+  return legacyClaudeAccount.test(trimmed) ? "Claude" : trimmed;
+}
+
 export function resolveProviderInstanceDisplayName(
   snapshot: Pick<ServerProvider, "instanceId" | "driver" | "displayName">,
 ): string {
   const trimmedSnapshotName = snapshot.displayName?.trim();
+  if (trimmedSnapshotName && legacyClaudeAccount.test(trimmedSnapshotName)) return "Claude";
   const kindLabel = PROVIDER_DISPLAY_NAMES[snapshot.driver] ?? humanizeSlug(snapshot.driver);
   if (trimmedSnapshotName && trimmedSnapshotName !== kindLabel) return trimmedSnapshotName;
   if (snapshot.instanceId !== defaultInstanceIdForDriver(snapshot.driver)) {

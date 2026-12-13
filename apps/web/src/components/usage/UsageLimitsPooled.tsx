@@ -13,12 +13,10 @@ import {
   usageLimitDisplayPercent,
   type ResetCreditChoice,
 } from "@t3tools/shared/usageLimits";
-import { Link } from "@tanstack/react-router";
-import { EnvironmentId, ProviderInstanceId } from "@t3tools/contracts";
 import { T, Var, useGT, useMessages, plural, part } from "gt-react";
 import type { Popover as PopoverPrimitive } from "@base-ui/react/popover";
 import { normalizeProviderAccentColor } from "@t3tools/client-runtime/state/provider-instance-display";
-import { AlertTriangleIcon, ExternalLinkIcon, InfoIcon, TicketIcon } from "lucide-react";
+import { ExternalLinkIcon, InfoIcon, TicketIcon } from "lucide-react";
 import {
   createContext,
   Fragment,
@@ -36,17 +34,17 @@ import { cn } from "../../lib/utils";
 import { formatUpcomingTimestamp } from "../../timestampFormat";
 import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
 import { providerClients } from "../settings/providerDriverMeta";
+import { providerOverviewLabel } from "../settings/providerOverview.logic";
 import { RedactedSensitiveText } from "../settings/RedactedSensitiveText";
 import { Button } from "../ui/button";
 import { OpenAI } from "../Icons";
-import { AlertTitle } from "../ui/alert";
 import { Popover, PopoverCreateHandle, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import { PaceIcon, ResetCreditDialog, barColor, usePaceMark, useResetCredit } from "./UsageLimits";
+import { LimitNotices } from "./UsageLimitsNotices";
 import {
   collectExternalUsageLinks,
   collectLimitNoticeEntries,
   cursorUsageWindowDetails,
-  isVisibleLimitNoticeKind,
   type LimitNoticeEntry,
   formatDuration,
   formatResetsIn,
@@ -93,7 +91,7 @@ function AccountAvatar({
       <ProviderInstanceIcon
         driverKind={account.driver}
         displayName={
-          account.displayName ??
+          (account.displayName ? providerOverviewLabel(account.displayName) : null) ??
           providerClients.get(account.driver)?.label ??
           String(account.driver)
         }
@@ -115,7 +113,9 @@ function AccountName({
   readonly account: LimitAccount;
   readonly className?: string;
 }) {
-  if (account.displayName) return <span className={className}>{account.displayName}</span>;
+  if (account.displayName) {
+    return <span className={className}>{providerOverviewLabel(account.displayName)}</span>;
+  }
   if (account.email) {
     return (
       <span className={cn("inline-flex min-w-0 items-center", className)}>
@@ -815,11 +815,15 @@ export function UsageLimitsPooled({
   presentations,
   now,
   onRequestSync,
+  onRequestRetry,
   queuedByEnvironment,
 }: {
   readonly presentations: Parameters<typeof collectLimitAccounts>[0];
   readonly now: number;
-  readonly onRequestSync?: ((entry: LimitNoticeEntry) => void) | undefined;
+  /** Brings one account's sign-in to its own machine. */
+  readonly onRequestSync?: ((entry: LimitNoticeEntry) => void | Promise<unknown>) | undefined;
+  /** Checks one account on its own machine again after it failed to run. */
+  readonly onRequestRetry?: ((entry: LimitNoticeEntry) => void | Promise<unknown>) | undefined;
   /** Runs the load guard is holding, per machine. Only machines holding runs appear. */
   readonly queuedByEnvironment?:
     | ReadonlyMap<string, { readonly label: string; readonly count: number }>
@@ -922,7 +926,11 @@ export function UsageLimitsPooled({
         </section>
       ))}
       <QueuedLines queuedByEnvironment={queuedByEnvironment} />
-      <LimitNotices entries={noticeEntries} onRequestSync={onRequestSync} />
+      <LimitNotices
+        entries={noticeEntries}
+        onRequestSync={onRequestSync}
+        onRequestRetry={onRequestRetry}
+      />
     </div>
   );
 }
@@ -944,133 +952,6 @@ function QueuedLines({
           {gt`${{ label: queued.label }} · ${plural({ count: queued.count }, { one: part`${{ count: queued.count }} run queued`, other: part`${{ count: queued.count }} runs queued` })}`}
         </span>
       ))}
-    </div>
-  );
-}
-
-function LimitNotices({
-  entries,
-  onRequestSync,
-}: {
-  readonly entries: readonly LimitNoticeEntry[];
-  readonly onRequestSync?: ((entry: LimitNoticeEntry) => void) | undefined;
-}) {
-  const gt = useGT();
-  const visible = entries.filter((entry) => isVisibleLimitNoticeKind(entry.kind));
-  const quiet = entries.filter((entry) => !isVisibleLimitNoticeKind(entry.kind));
-  if (visible.length === 0 && quiet.length === 0) return null;
-  const groups: Array<{
-    readonly environmentId: string;
-    readonly label: string;
-    readonly entries: LimitNoticeEntry[];
-  }> = [];
-  for (const entry of visible) {
-    const group = groups.find((candidate) => candidate.environmentId === entry.environmentId);
-    if (group === undefined) {
-      groups.push({
-        environmentId: entry.environmentId,
-        label: entry.environmentLabel,
-        entries: [entry],
-      });
-    } else {
-      group.entries.push(entry);
-    }
-  }
-  const quietMachines = new Set(quiet.map((entry) => entry.environmentId)).size;
-  // Actions stay on the row's own machine: sync asks that machine's linked machines,
-  // and provider settings opens scoped to that machine and instance.
-  const actionsFor = (entry: LimitNoticeEntry) => {
-    const providerSettings = (
-      <Button
-        type="button"
-        size="xs"
-        variant="outline"
-        render={
-          <Link
-            to="/settings/providers"
-            search={{
-              environmentId: EnvironmentId.make(entry.environmentId),
-              ...(entry.instanceId === undefined
-                ? {}
-                : { instanceId: ProviderInstanceId.make(entry.instanceId) }),
-            }}
-          />
-        }
-      >
-        {gt`Provider settings`}
-      </Button>
-    );
-    if (entry.kind !== "signedOut" || !entry.syncCovered) return providerSettings;
-    return (
-      <>
-        <Button
-          type="button"
-          size="xs"
-          variant="outline"
-          disabled={onRequestSync === undefined}
-          onClick={() => onRequestSync?.(entry)}
-        >
-          {gt`Sync sign-in`}
-        </Button>
-        <Button
-          type="button"
-          size="xs"
-          variant="outline"
-          render={<Link to="/settings/connections" hash="linked-environments" />}
-        >
-          {gt`Linked machines`}
-        </Button>
-        {providerSettings}
-      </>
-    );
-  };
-  return (
-    <div className="flex flex-col gap-2">
-      {visible.length > 0 ? (
-        // Grouped by machine, so this cannot use Alert: Alert buckets only its direct
-        // title/description/action children and would clip the per-machine groups.
-        <div
-          role="alert"
-          className="flex gap-2 rounded-xl border border-warning/32 bg-warning-surface px-3.5 py-3 text-sm text-warning-foreground [&_[data-slot=alert-icon]]:text-warning-foreground"
-        >
-          <AlertTriangleIcon data-slot="alert-icon" className="mt-0.5 size-4 shrink-0" />
-          <div className="flex min-w-0 grow flex-col gap-3">
-            {groups.map((group) => (
-              <div key={group.environmentId} className="flex flex-col gap-1.5">
-                <div className="text-sm font-semibold">{group.label}</div>
-                {group.entries.map((entry) => (
-                  <div
-                    key={entry.text}
-                    className="flex flex-wrap items-start justify-between gap-2"
-                  >
-                    <AlertTitle className="min-w-0 flex-1 basis-48 break-words">
-                      {entry.subject}: {entry.message}
-                    </AlertTitle>
-                    <span className="flex max-w-full flex-wrap items-center justify-end gap-1.5">
-                      {actionsFor(entry)}
-                    </span>
-                  </div>
-                ))}
-              </div>
-            ))}
-          </div>
-        </div>
-      ) : null}
-      {quiet.length > 0 ? (
-        <details className="text-xs text-muted-foreground">
-          <summary className="cursor-pointer">
-            {gt`${plural({ count: quietMachines }, { one: part`Not set up on ${{ count: quietMachines }} machine`, other: part`Not set up on ${{ count: quietMachines }} machines` })}`}
-          </summary>
-          <ul className="mt-1 flex list-none flex-col gap-0.5 pl-0">
-            {quiet.map((entry) => (
-              <li key={entry.text} className="flex flex-wrap items-center justify-between gap-2">
-                <span className="min-w-0 break-words">{entry.text}</span>
-                {actionsFor(entry)}
-              </li>
-            ))}
-          </ul>
-        </details>
-      ) : null}
     </div>
   );
 }

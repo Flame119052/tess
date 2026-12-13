@@ -2163,7 +2163,7 @@ describe("limit notice entries", () => {
               displayName: "OpenDesign",
               status: "error",
               auth: { status: "unauthenticated" },
-              message: "Add an OpenDesign Cloud API key in Settings → Providers.",
+              message: "Add your OpenDesign Go API key in Settings → Providers.",
             }),
           ]),
         ],
@@ -2174,6 +2174,43 @@ describe("limit notice entries", () => {
     expect(visible.map((entry) => entry.subject)).toEqual(["Codex", "Muse Code"]);
     // The string wrapper keeps every entry for callers that still render plain text.
     expect(collectLimitNotices(presentations)).toHaveLength(entries.length);
+  });
+
+  it("offers sign-in sync when an enabled OpenDesign account could not start without a key", () => {
+    const driver = ProviderDriverKind.make("opendesign");
+    const instanceId = ProviderInstanceId.make("opendesign");
+    const notices = (config: unknown, syncToLinkedMachines = true) =>
+      collectLimitNoticeEntries(
+        new Map([
+          [
+            EnvironmentId.make("worker"),
+            {
+              entry: { target: { label: "Worker" } },
+              serverConfig: {
+                providers: [
+                  provider({
+                    driver,
+                    instanceId,
+                    enabled: false,
+                    installed: false,
+                    status: "error",
+                    availability: "unavailable",
+                    auth: { status: "unknown" },
+                  }),
+                ],
+                settings: {
+                  providerInstances: {
+                    [instanceId]: { driver, enabled: true, config, syncToLinkedMachines },
+                  },
+                },
+              },
+            },
+          ],
+        ]),
+      );
+    expect(notices({})[0]).toMatchObject({ kind: "signedOut", instanceId, syncCovered: true });
+    expect(notices({}, false)[0]).toMatchObject({ kind: "signedOut", syncCovered: false });
+    expect(notices({ apiKey: "[redacted]" })[0]?.kind).toBe("notSetUp");
   });
 
   it("classifies a configured but unavailable agent as not set up", () => {

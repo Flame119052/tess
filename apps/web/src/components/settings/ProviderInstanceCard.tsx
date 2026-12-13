@@ -73,6 +73,7 @@ import { SettingResetButton, SettingsRow, SettingsSection } from "./settingsLayo
 import { AcpSessionManagementSection } from "./AcpSessionManagementSection";
 import { FoldedSettingsSection } from "./FoldedSettingsSection";
 import { readCodexSetupMode } from "./CodexSetupSection.logic";
+import { providerOverviewLabel } from "./providerOverview.logic";
 import {
   type CustomModelSave,
   customModelsKey,
@@ -936,8 +937,10 @@ export function ProviderInstanceCard({
       ? onInstallRecommended
       : onRunUpdate;
   const urlAuthAction = liveProvider?.auth.action;
-  const displayName =
-    instance.displayName?.trim() || driverOption?.label || String(instance.driver);
+  // Display only: the rename field below still edits the stored name.
+  const displayName = providerOverviewLabel(
+    instance.displayName?.trim() || driverOption?.label || String(instance.driver),
+  );
   const accentColor = normalizeProviderAccentColor(instance.accentColor);
   const managedPolicy = useManagedPolicy(environmentId);
   const instanceLocks = managedInstanceLocks(managedPolicy, instance.driver, m);

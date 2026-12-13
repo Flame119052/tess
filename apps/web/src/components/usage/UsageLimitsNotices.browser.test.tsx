@@ -5,6 +5,7 @@ import {
   type ServerProvider,
 } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
+import { userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
 
@@ -83,13 +84,19 @@ const presentations = new Map([
 ]);
 
 describe("UsageLimitsPooled limit notices", () => {
-  it("groups real failures per machine with actions and keeps setup noise collapsed", async () => {
+  it("groups problems by provider, leads with one fix, and keeps every machine's fixes a click away", async () => {
     const synced: string[] = [];
+    const retried: string[] = [];
     await using screen = await render(
       <UsageLimitsPooled
         presentations={presentations}
         now={Date.parse(checkedAt)}
-        onRequestSync={(entry) => synced.push(`${entry.environmentId}:${entry.driver ?? ""}`)}
+        onRequestSync={(entry) => {
+          synced.push(`${entry.environmentId}:${entry.driver ?? ""}`);
+        }}
+        onRequestRetry={(entry) => {
+          retried.push(`${entry.environmentId}:${entry.instanceId ?? ""}`);
+        }}
         queuedByEnvironment={
           new Map([
             ["omarchy", { label: "omarchy", count: 2 }],
@@ -99,24 +106,43 @@ describe("UsageLimitsPooled limit notices", () => {
       />,
     );
 
-    // Visible failures are grouped under their machine, with per-row actions.
-    await expect.element(screen.getByText("omarchy", { exact: true })).toBeVisible();
+    // One row per provider: Codex is signed out on two machines, Muse failed on one.
+    await expect.element(screen.getByText("omarchy: Not signed in · 1 more")).toBeVisible();
+    await expect.element(screen.getByText("omarchy: Unavailable")).toBeVisible();
+    const alert = screen.container.querySelector<HTMLElement>("[role=alert]")!;
+    const rows = () => [...alert.querySelectorAll<HTMLElement>("[data-provider-row-trigger]")];
+    expect(rows()).toHaveLength(2);
+    // Details stay folded until asked for.
+    expect(screen.container.textContent).not.toContain("Codex CLI is not authenticated");
+    expect(screen.container.textContent).not.toContain("Install CLI");
+
+    // Each row leads with the fix for its first problem, on that problem's own machine.
+    await screen.getByRole("button", { name: "Sync sign-in" }).click();
+    expect(synced).toEqual(["omarchy:codex"]);
+    await screen.getByRole("button", { name: "Retry" }).click();
+    expect(retried).toEqual(["omarchy:muse"]);
+
+    // Expanding shows every machine and account with its own fix and settings link.
+    await userEvent.click(rows()[0]!);
     await expect.element(screen.getByText("EN", { exact: true })).toBeVisible();
     await expect.element(screen.getByText(/Codex CLI is not authenticated/).first()).toBeVisible();
+    const syncButtons = screen.getByRole("button", { name: "Sync sign-in" });
+    await expect.element(syncButtons).toHaveLength(3);
+    await syncButtons.last().click();
+    expect(synced).toEqual(["omarchy:codex", "en:codex"]);
+    await expect.element(screen.getByText("Linked machines")).toHaveLength(1);
+
+    await userEvent.click(rows()[1]!);
     await expect.element(screen.getByText(/Muse Code CLI version check timed out/)).toBeVisible();
-
-    // Each sync-covered row asks its own machine; only the machines involved know which
-    // links exist and which senders opted in. The settings remedy is always beside it.
-    // A failed-to-run row never offers "Install CLI" through the sign-in sync: its path
-    // is provider settings, scoped to its own machine and instance.
-    const syncButtons = screen.getByText("Sync sign-in");
-    await expect.element(syncButtons).toHaveLength(2);
-    await expect.element(screen.getByText("Linked machines")).toHaveLength(2);
-    expect(screen.container.textContent).not.toContain("Install CLI");
-    await expect.element(screen.getByText("Provider settings").first()).toBeVisible();
-
     const hrefs = [...screen.container.querySelectorAll("a")].map((link) => link.href);
-    expect(hrefs.some((href) => href.includes("/settings/providers"))).toBe(true);
+    expect(
+      hrefs.some(
+        (href) =>
+          href.includes("/settings/providers") &&
+          href.includes("environmentId=en") &&
+          href.includes("instanceId=codex"),
+      ),
+    ).toBe(true);
     expect(
       hrefs.some(
         (href) =>
@@ -131,31 +157,33 @@ describe("UsageLimitsPooled limit notices", () => {
       ),
     ).toBe(true);
 
-    // Sync asks each row's own machine, not the primary.
-    await syncButtons.first().click();
-    await syncButtons.nth(1).click();
-    expect(synced).toEqual(["omarchy:codex", "en:codex"]);
-
     // Queue info shows only machines actually holding runs.
     await expect.element(screen.getByText(/omarchy · 2 runs queued/)).toBeVisible();
     expect(screen.container.textContent).not.toContain("0 runs queued");
 
-    // Setup noise is behind the quiet collapsed line, not shown as warnings.
+    // Setup gaps sit behind the quiet collapsed line, in the same provider rows.
     await expect.element(screen.getByText("Not set up on 1 machine")).toBeVisible();
-    await expect.element(screen.getByText(/Devin CLI.*is not installed/)).not.toBeVisible();
+    await expect.element(screen.getByText("omarchy: Not installed")).not.toBeVisible();
     await screen.getByText("Not set up on 1 machine").click();
+    await expect.element(screen.getByText("omarchy: Not installed")).toBeVisible();
+    const devinRow = screen.container.querySelector<HTMLElement>(
+      "details [data-provider-row-trigger]",
+    )!;
+    await userEvent.click(devinRow);
     const setupLink = screen.container.querySelector<HTMLAnchorElement>("details a");
     expect(setupLink?.href).toContain("environmentId=omarchy");
     expect(setupLink?.href).toContain("instanceId=devin");
   });
 
-  it("names the machine above a single machine's failures", async () => {
+  it("names the machine with a single machine's failures", async () => {
     const omarchy = presentations.get(EnvironmentId.make("omarchy"))!;
     const single = new Map([[EnvironmentId.make("omarchy"), omarchy] as const]);
     await using screen = await render(
       <UsageLimitsPooled presentations={single} now={Date.parse(checkedAt)} />,
     );
-    await expect.element(screen.getByText("omarchy", { exact: true })).toBeVisible();
+    await expect.element(screen.getByText("omarchy: Unavailable")).toBeVisible();
+    await userEvent.click(screen.getByText("omarchy: Unavailable"));
+    await expect.element(screen.getByText("omarchy", { exact: true }).first()).toBeVisible();
     await expect.element(screen.getByText(/Muse Code CLI version check timed out/)).toBeVisible();
   });
 });

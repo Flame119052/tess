@@ -1,0 +1,522 @@
+import { useAtomValue } from "@effect/atom-react";
+import {
+  defaultInstanceIdForDriver,
+  type EnvironmentId,
+  type ProviderDriverKind,
+  type ProviderInstanceId,
+} from "@t3tools/contracts";
+import {
+  collectLimitAccounts,
+  collectLimitPools,
+  usageLimitDisplayPercent,
+} from "@t3tools/shared/usageLimits";
+import { collectLimitNoticeEntries } from "@t3tools/shared/usageLimitsCopy";
+import { PlusIcon, SearchIcon } from "lucide-react";
+import { T, useGT, useMessages } from "gt-react";
+import { useRef, useState } from "react";
+
+import { useClientSettings } from "../../hooks/useSettings";
+import { cn } from "../../lib/utils";
+import { environmentPresentations } from "../../state/presentation";
+import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
+import { Badge } from "../ui/badge";
+import { Button } from "../ui/button";
+import { Collapsible, CollapsiblePanel } from "../ui/collapsible";
+import { InputGroup, InputGroupAddon, InputGroupInput } from "../ui/input-group";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+import { useProviderSignInSync } from "../usage/useProviderSignInSync";
+import {
+  buildProviderOverview,
+  type ProviderAccountState,
+  type ProviderOverviewAccount,
+  type ProviderOverviewGroup,
+  type ProviderOverviewMachine,
+  type UnusedProvider,
+} from "./providerOverview.logic";
+import { providerClients } from "./providerDriverMeta";
+import {
+  moveProviderRowFocus,
+  ProviderMachineHeading,
+  providerProblemDotClassName,
+  ProviderProblemText,
+  ProviderRowTrigger,
+} from "./ProviderRow";
+import { getProviderSummary, PROVIDER_STATUS_STYLES } from "./providerStatus";
+
+const STATE_DOT: Record<ProviderAccountState, string> = {
+  ready: PROVIDER_STATUS_STYLES.ready.dot,
+  signedOut: PROVIDER_STATUS_STYLES.warning.dot,
+  notInstalled: PROVIDER_STATUS_STYLES.warning.dot,
+  warning: PROVIDER_STATUS_STYLES.warning.dot,
+  error: PROVIDER_STATUS_STYLES.error.dot,
+  disabled: PROVIDER_STATUS_STYLES.disabled.dot,
+  checking: PROVIDER_STATUS_STYLES.neutral.dot,
+};
+
+interface ProviderOverviewSelection {
+  readonly environmentId: EnvironmentId;
+  readonly instanceId: ProviderInstanceId | null;
+}
+
+function syncKey(environmentId: string, instanceId: string) {
+  return `${environmentId}\u0000${instanceId}`;
+}
+
+function matches(query: string, ...values: ReadonlyArray<string>) {
+  return values.some((value) => value.toLocaleLowerCase().includes(query));
+}
+
+/**
+ * Lives above the machine's settings, which remount when another machine is chosen, so the
+ * search, open rows and focus survive that switch.
+ */
+export function useProviderOverviewState() {
+  const [query, setQuery] = useState("");
+  const [openChoices, setOpenChoices] = useState<ReadonlyMap<string, boolean>>(() => new Map());
+  const focusRequested = useRef(false);
+  return {
+    query,
+    setQuery,
+    openChoices,
+    setOpen: (key: string, open: boolean) =>
+      setOpenChoices((previous) => new Map(previous).set(key, open)),
+    /** Focus the chosen account once the list remounts for its machine. */
+    requestSelectionFocus: () => {
+      focusRequested.current = true;
+    },
+    focusSelectionIfRequested: (element: HTMLElement | null) => {
+      if (element === null || !focusRequested.current) return;
+      focusRequested.current = false;
+      element.focus();
+    },
+  };
+}
+
+export type ProviderOverviewState = ReturnType<typeof useProviderOverviewState>;
+
+export function ProviderOverview({
+  state,
+  environmentIds,
+  selected,
+  onSelect,
+  onAddProvider,
+  canAddProvider,
+}: {
+  readonly state: ProviderOverviewState;
+  /** Machines in display order. */
+  readonly environmentIds: readonly EnvironmentId[];
+  readonly selected: ProviderOverviewSelection | null;
+  readonly onSelect: (environmentId: EnvironmentId, instanceId: ProviderInstanceId) => void;
+  readonly onAddProvider: (driver?: ProviderDriverKind) => void;
+  readonly canAddProvider: boolean;
+}) {
+  const m = useMessages();
+  const presentations = useAtomValue(environmentPresentations.presentationsWithProvidersAtom);
+  const showUsed = useClientSettings((settings) => settings.usageLimitsShowUsed);
+  const [now] = useState(() => Date.now());
+  const syncSignIn = useProviderSignInSync();
+
+  const shown = new Map(
+    environmentIds.flatMap((environmentId) => {
+      const presentation = presentations.get(environmentId);
+      return presentation ? [[environmentId, presentation] as const] : [];
+    }),
+  );
+  const usage = new Map<ProviderDriverKind, Array<{ label: string; remainingPercent: number }>>();
+  for (const pool of collectLimitPools(collectLimitAccounts(shown), now)) {
+    usage.set(
+      pool.driver,
+      pool.windows.map((window) => ({
+        label: window.label,
+        remainingPercent: window.remainingPercent,
+      })),
+    );
+  }
+  // Offer sync exactly where Usage does, so both pages agree on which sign-ins can be copied.
+  const syncable = new Set(
+    collectLimitNoticeEntries(shown, m).flatMap((entry) =>
+      entry.kind === "signedOut" && entry.syncCovered && entry.instanceId !== undefined
+        ? [syncKey(entry.environmentId, entry.instanceId)]
+        : [],
+    ),
+  );
+  const overview = buildProviderOverview({
+    machines: [...shown].map(([environmentId, presentation]) => ({
+      environmentId,
+      label: presentation.entry.target.label,
+      connected:
+        presentation.connection.phase === "connected" && presentation.serverConfig !== null,
+      providers: presentation.serverConfig?.providers ?? [],
+      instances: presentation.serverConfig?.settings.providerInstances ?? {},
+    })),
+    usage,
+  });
+  return (
+    <ProviderOverviewList
+      state={state}
+      overview={overview}
+      fallbackEnvironmentId={environmentIds[0]}
+      selected={selected}
+      onSelect={onSelect}
+      onAddProvider={onAddProvider}
+      canAddProvider={canAddProvider}
+      showUsed={showUsed}
+      canSyncSignIn={(account) => syncable.has(syncKey(account.environmentId, account.instanceId))}
+      onSyncSignIn={(account) =>
+        void syncSignIn({
+          environmentId: account.environmentId,
+          instanceId: account.instanceId,
+          driver: account.driver,
+        })
+      }
+    />
+  );
+}
+
+/** The list itself, fed with a built overview so it renders without the app's stores. */
+export function ProviderOverviewList({
+  state,
+  overview,
+  fallbackEnvironmentId,
+  selected,
+  onSelect,
+  onAddProvider,
+  canAddProvider,
+  showUsed,
+  canSyncSignIn,
+  onSyncSignIn,
+}: {
+  readonly state: ProviderOverviewState;
+  readonly overview: ReturnType<typeof buildProviderOverview>;
+  /** Where an unused provider is added when nothing is selected. */
+  readonly fallbackEnvironmentId: EnvironmentId | undefined;
+  readonly selected: ProviderOverviewSelection | null;
+  readonly onSelect: (environmentId: EnvironmentId, instanceId: ProviderInstanceId) => void;
+  readonly onAddProvider: (driver?: ProviderDriverKind) => void;
+  readonly canAddProvider: boolean;
+  readonly showUsed: boolean;
+  readonly canSyncSignIn: (account: ProviderOverviewAccount) => boolean;
+  readonly onSyncSignIn: (account: ProviderOverviewAccount) => void;
+}) {
+  const gt = useGT();
+  const { query, setQuery, openChoices, setOpen } = state;
+  const needle = query.trim().toLocaleLowerCase();
+  const groups = needle
+    ? overview.groups.filter((group) =>
+        matches(
+          needle,
+          group.label,
+          ...group.machines.flatMap((machine) => [
+            machine.label,
+            ...machine.accounts.map((account) => account.label),
+          ]),
+        ),
+      )
+    : overview.groups;
+  const unused = needle ? overview.unused.filter((entry) => matches(needle, entry.label)) : [];
+  const addEnvironmentId =
+    selected?.environmentId ??
+    overview.groups[0]?.machines.find((machine) => machine.state !== "offline")?.environmentId ??
+    fallbackEnvironmentId;
+  const selectedGroupKey =
+    selected === null
+      ? null
+      : (overview.groups.find((group) =>
+          group.machines.some(
+            (machine) =>
+              machine.environmentId === selected.environmentId &&
+              machine.accounts.some((account) => account.instanceId === selected.instanceId),
+          ),
+        )?.key ?? null);
+  const isExpanded = (key: string) => openChoices.get(key) ?? key === selectedGroupKey;
+
+  const addUnused = (entry: UnusedProvider) => {
+    if (entry.hasDefaultInstance && addEnvironmentId !== undefined) {
+      setQuery("");
+      onSelect(addEnvironmentId, defaultInstanceIdForDriver(entry.driver));
+      return;
+    }
+    onAddProvider(entry.driver);
+  };
+
+  return (
+    <div className="flex min-w-0 flex-col">
+      <div className="border-b border-border/50 px-3 py-2 sm:px-4">
+        <InputGroup className="w-full">
+          <InputGroupAddon>
+            <SearchIcon />
+          </InputGroupAddon>
+          <InputGroupInput
+            type="search"
+            aria-label={gt`Search providers`}
+            placeholder={gt`Search providers`}
+            value={query}
+            onChange={(event) => setQuery(event.currentTarget.value)}
+            onKeyDown={(event) => {
+              if (event.key !== "Escape" || query === "" || event.nativeEvent.isComposing) return;
+              event.preventDefault();
+              event.stopPropagation();
+              setQuery("");
+            }}
+          />
+        </InputGroup>
+      </div>
+      <div className="divide-y divide-border/50" onKeyDown={moveProviderRowFocus}>
+        {groups.map((group) => (
+          <ProviderOverviewRow
+            key={group.key}
+            group={group}
+            open={isExpanded(group.key)}
+            onOpenChange={(open) => setOpen(group.key, open)}
+            selected={selected}
+            selectedRef={state.focusSelectionIfRequested}
+            showUsed={showUsed}
+            canSyncSignIn={canSyncSignIn}
+            onSelect={onSelect}
+            onSyncSignIn={onSyncSignIn}
+            onSetUp={(environmentId) =>
+              onSelect(environmentId, defaultInstanceIdForDriver(group.driver))
+            }
+          />
+        ))}
+        {needle && groups.length === 0 && unused.length === 0 ? (
+          <p className="px-3 py-3 text-sm text-muted-foreground sm:px-4">
+            <T>No providers match your search.</T>
+          </p>
+        ) : null}
+        {canAddProvider
+          ? unused.map((entry) => (
+              <button
+                key={entry.driver}
+                type="button"
+                data-provider-row-trigger
+                className="flex w-full cursor-pointer items-center gap-3 px-3 py-2.5 text-left text-sm text-muted-foreground outline-none hover:bg-muted/25 hover:text-foreground focus-visible:bg-muted/25 focus-visible:text-foreground sm:px-4"
+                onClick={() => addUnused(entry)}
+              >
+                <ProviderInstanceIcon
+                  driverKind={entry.driver}
+                  displayName={entry.label}
+                  className="size-5"
+                  iconClassName="size-4 opacity-70"
+                />
+                <span className="min-w-0 flex-1 truncate">{entry.label}</span>
+                <span className="inline-flex items-center gap-1 text-xs">
+                  <PlusIcon className="size-3.5" aria-hidden />
+                  <T>Add provider</T>
+                </span>
+              </button>
+            ))
+          : null}
+        {canAddProvider ? (
+          <button
+            type="button"
+            data-provider-row-trigger
+            className="flex w-full cursor-pointer items-center gap-3 px-3 py-3 text-left text-sm text-muted-foreground transition-colors outline-none hover:bg-muted/25 hover:text-foreground focus-visible:bg-muted/25 focus-visible:text-foreground sm:px-4"
+            onClick={() => onAddProvider()}
+          >
+            <PlusIcon className="size-4 shrink-0" />
+            <T>Add provider</T>
+          </button>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+function ProviderOverviewRow({
+  group,
+  open,
+  onOpenChange,
+  selected,
+  selectedRef,
+  showUsed,
+  canSyncSignIn,
+  onSelect,
+  onSyncSignIn,
+  onSetUp,
+}: {
+  readonly group: ProviderOverviewGroup;
+  readonly showUsed: boolean;
+  readonly canSyncSignIn: (account: ProviderOverviewAccount) => boolean;
+  readonly open: boolean;
+  readonly onOpenChange: (open: boolean) => void;
+  readonly selected: ProviderOverviewSelection | null;
+  readonly selectedRef: (element: HTMLElement | null) => void;
+  readonly onSelect: (environmentId: EnvironmentId, instanceId: ProviderInstanceId) => void;
+  readonly onSyncSignIn: (account: ProviderOverviewAccount) => void;
+  readonly onSetUp: (environmentId: EnvironmentId) => void;
+}) {
+  const gt = useGT();
+  const m = useMessages();
+  return (
+    <Collapsible open={open} onOpenChange={onOpenChange}>
+      <ProviderRowTrigger
+        driver={group.driver}
+        label={group.label}
+        acpRegistryAgentId={
+          group.driver === "acpRegistry" ? group.key.slice("acpRegistry:".length) : undefined
+        }
+        open={open}
+        dotClassName={
+          group.problem === null && group.readyMachines === 0
+            ? PROVIDER_STATUS_STYLES.disabled.dot
+            : providerProblemDotClassName(group.problem?.kind ?? null)
+        }
+        detail={
+          group.problem ? (
+            <ProviderProblemText
+              machine={group.problem.environmentLabel}
+              kind={group.problem.kind}
+              more={group.otherProblems}
+            />
+          ) : (
+            <span className="truncate">
+              {group.activeMachines === 0
+                ? gt`Turned off`
+                : group.readyMachines < group.activeMachines
+                  ? getProviderSummary(undefined, m).headline
+                  : group.activeMachines === 1
+                    ? gt`Ready`
+                    : gt`Ready on ${{ ready: group.readyMachines }} of ${{ total: group.activeMachines }} machines`}
+            </span>
+          )
+        }
+        trailing={
+          group.usage ? (
+            <SharedTooltipTrigger
+              render={<span className="shrink-0 text-xs text-muted-foreground tabular-nums" />}
+              label={group.usage.label}
+            >
+              {showUsed
+                ? gt`${{ used: usageLimitDisplayPercent(group.usage.remainingPercent, true) }}% used`
+                : gt`${{ remaining: group.usage.remainingPercent }}% left`}
+              <span className="sr-only"> · {group.usage.label}</span>
+            </SharedTooltipTrigger>
+          ) : null
+        }
+      />
+      <CollapsiblePanel animate={false}>
+        <div className="space-y-2 pb-3 ps-9 pe-3 sm:pe-4">
+          {group.machines.map((machine) => (
+            <MachineDetails
+              key={machine.environmentId}
+              group={group}
+              machine={machine}
+              selected={selected}
+              selectedRef={selectedRef}
+              canSyncSignIn={canSyncSignIn}
+              onSelect={onSelect}
+              onSyncSignIn={onSyncSignIn}
+              onSetUp={onSetUp}
+            />
+          ))}
+        </div>
+      </CollapsiblePanel>
+    </Collapsible>
+  );
+}
+
+function MachineDetails({
+  group,
+  machine,
+  selected,
+  selectedRef,
+  canSyncSignIn,
+  onSelect,
+  onSyncSignIn,
+  onSetUp,
+}: {
+  readonly group: ProviderOverviewGroup;
+  readonly machine: ProviderOverviewMachine;
+  readonly selected: ProviderOverviewSelection | null;
+  readonly selectedRef: (element: HTMLElement | null) => void;
+  readonly canSyncSignIn: (account: ProviderOverviewAccount) => boolean;
+  readonly onSelect: (environmentId: EnvironmentId, instanceId: ProviderInstanceId) => void;
+  readonly onSyncSignIn: (account: ProviderOverviewAccount) => void;
+  readonly onSetUp: (environmentId: EnvironmentId) => void;
+}) {
+  const gt = useGT();
+  const m = useMessages();
+  if (machine.state === "notPresent") {
+    // Drivers without a default account are added through the add dialog instead.
+    const canSetUp = providerClients.get(group.driver)?.hasDefaultInstance !== false;
+    return (
+      <div className="flex min-w-0 items-center justify-between gap-2 text-xs text-muted-foreground">
+        <span className="truncate">
+          <span className="font-medium text-foreground/80">{machine.label}</span> · {gt`Not set up`}
+        </span>
+        {canSetUp ? (
+          <Button
+            type="button"
+            size="xs"
+            variant="ghost-muted"
+            onClick={() => onSetUp(machine.environmentId)}
+          >
+            {gt`Set up`}
+          </Button>
+        ) : null}
+      </div>
+    );
+  }
+  return (
+    <div className="min-w-0 space-y-1">
+      <ProviderMachineHeading
+        environmentId={machine.environmentId}
+        label={machine.label}
+        offline={machine.state === "offline"}
+      />
+      {machine.accounts.map((account) => {
+        const isSelected =
+          selected?.environmentId === account.environmentId &&
+          selected.instanceId === account.instanceId;
+        const canSync = machine.state === "connected" && canSyncSignIn(account);
+        return (
+          <div
+            key={account.instanceId}
+            className={cn(
+              "flex min-w-0 items-center gap-2 rounded-md ps-2",
+              isSelected && "bg-accent/60",
+            )}
+          >
+            <button
+              type="button"
+              ref={isSelected ? selectedRef : undefined}
+              aria-current={isSelected ? "true" : undefined}
+              className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 py-1 text-left text-xs outline-none focus-visible:underline"
+              onClick={() => onSelect(account.environmentId, account.instanceId)}
+            >
+              <span
+                className={cn("size-1.5 shrink-0 rounded-full", STATE_DOT[account.state])}
+                aria-hidden
+              />
+              <span className="min-w-0 truncate text-foreground">{account.label}</span>
+              <span className="min-w-0 truncate text-muted-foreground">
+                {account.state === "checking"
+                  ? machine.state === "offline"
+                    ? gt`Offline`
+                    : getProviderSummary(undefined, m).headline
+                  : getProviderSummary(account.provider, m).headline}
+              </span>
+            </button>
+            {account.syncExcluded ? (
+              <Badge variant="secondary" size="sm" className="shrink-0">
+                {gt`Not synced`}
+              </Badge>
+            ) : null}
+            {canSync ? (
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                className="shrink-0"
+                onClick={() => onSyncSignIn(account)}
+              >
+                {gt`Sync sign-in`}
+              </Button>
+            ) : null}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
