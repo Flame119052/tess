@@ -89,6 +89,7 @@ const makeHarness = (
         Layer.mock(ThreadTitles.ThreadTitleRegenerationService)({}),
         Layer.mock(ThreadManagement.ThreadManagementService)({}),
         Layer.mock(ProjectionStore.ProjectionStoreV2)({
+          findThread: () => Effect.succeed(null),
           getRun: (_thread, runId) =>
             Effect.succeed({
               id: runId,
