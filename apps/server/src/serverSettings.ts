@@ -13,7 +13,7 @@ import {
   defaultInstanceIdForDriver,
   isProviderDriverKind,
   isRetiredAcpRegistryAgent,
-  resolveProjectProviderInstanceEnabled,
+  isUnconfiguredDefaultInstanceEnabled,
   nativeDriverForAcpRegistryAgent,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -235,9 +235,9 @@ function migrateProviderUsageAccess(
     for (const driver of Object.keys(PROVIDER_DISPLAY_NAMES)) {
       const instanceId = ProviderInstanceId.make(driver);
       if (
+        isUnconfiguredDefaultInstanceEnabled(instanceId) &&
         !Object.hasOwn(providerInstances, instanceId) &&
-        !settings.removedProviderInstanceIds.includes(instanceId) &&
-        resolveProjectProviderInstanceEnabled(settings, null, instanceId)
+        !settings.removedProviderInstanceIds.includes(instanceId)
       ) {
         providerInstances[instanceId] = { driver: ProviderDriverKind.make(driver) };
       }
