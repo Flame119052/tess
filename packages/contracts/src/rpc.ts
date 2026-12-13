@@ -56,7 +56,12 @@ import {
   PeerLinkThreadItemInput,
   PeerLinkThreadReadError,
 } from "./peerLink.ts";
-import { ProviderCredentialSyncStatus, ProviderSyncInstancePullRequest } from "./providerSync.ts";
+import {
+  ProviderCredentialSyncStatus,
+  ProviderSyncInstancePullRequest,
+  ProviderSyncInstancePushRequest,
+  ProviderSyncInstancePushResult,
+} from "./providerSync.ts";
 import {
   SandboxOperationError,
   SandboxesAdoptInput,
@@ -758,6 +763,7 @@ export const WS_METHODS = {
   providerCredentialSyncNow: "providerCredentialSync.syncNow",
   providerCredentialSyncRemove: "providerCredentialSync.remove",
   providerCredentialSyncFromLinkedMachines: "providerCredentialSync.fromLinkedMachines",
+  providerCredentialSyncPushToLinkedMachine: "providerCredentialSync.pushToLinkedMachine",
   serverGetSettings: "server.getSettings",
   serverUpdateSettings: "server.updateSettings",
   serverDiscoverSourceControl: "server.discoverSourceControl",
@@ -1222,6 +1228,15 @@ const WsProviderCredentialSyncFromLinkedMachinesRpc = Rpc.make(
   {
     payload: ProviderSyncInstancePullRequest,
     success: Schema.Struct({ machinesAsked: Schema.Int }),
+    error: Schema.Union([EnvironmentAuthorizationError]),
+  },
+);
+
+const WsProviderCredentialSyncPushToLinkedMachineRpc = Rpc.make(
+  WS_METHODS.providerCredentialSyncPushToLinkedMachine,
+  {
+    payload: ProviderSyncInstancePushRequest,
+    success: ProviderSyncInstancePushResult,
     error: Schema.Union([EnvironmentAuthorizationError]),
   },
 );
@@ -3104,6 +3119,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsProviderCredentialSyncNowRpc,
   WsProviderCredentialSyncRemoveRpc,
   WsProviderCredentialSyncFromLinkedMachinesRpc,
+  WsProviderCredentialSyncPushToLinkedMachineRpc,
   WsPeerLinksNamesRpc,
   WsThreadHandoffOptionsRpc,
   WsThreadHandoffStartRpc,

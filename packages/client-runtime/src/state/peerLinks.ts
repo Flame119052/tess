@@ -26,6 +26,49 @@ import {
   followStreamInEnvironment,
 } from "./runtime.ts";
 
+export type ProviderSignInSyncPlan =
+  | { readonly kind: "legacy-pull" }
+  | { readonly kind: "home-push"; readonly candidates: ReadonlyArray<EnvironmentId> }
+  | { readonly kind: "unavailable" };
+
+// A hosted client may have no primary. The destination still has its own home policy.
+export function planProviderSignInSync(input: {
+  readonly targetEnvironmentId: EnvironmentId;
+  readonly machines: ReadonlyArray<{
+    readonly environmentId: EnvironmentId;
+    readonly available: boolean;
+    readonly canManageProviders: boolean;
+    readonly homeEnvironmentIds: ReadonlyArray<EnvironmentId> | null;
+  }>;
+}): ProviderSignInSyncPlan {
+  const machines = new Map(input.machines.map((machine) => [machine.environmentId, machine]));
+  const target = machines.get(input.targetEnvironmentId);
+  if (!target?.available || !target.canManageProviders || target.homeEnvironmentIds === null) {
+    return { kind: "unavailable" };
+  }
+  if (target.homeEnvironmentIds.length === 0) {
+    // During partial enrollment a worker may still report an empty list.
+    return input.machines.some((machine) => machine.homeEnvironmentIds?.length)
+      ? { kind: "unavailable" }
+      : { kind: "legacy-pull" };
+  }
+  const seen = new Set<EnvironmentId>();
+  const candidates: Array<EnvironmentId> = [];
+  for (const environmentId of target.homeEnvironmentIds) {
+    if (seen.has(environmentId) || environmentId === input.targetEnvironmentId) continue;
+    seen.add(environmentId);
+    const machine = machines.get(environmentId);
+    if (
+      machine?.available &&
+      machine.canManageProviders &&
+      machine.homeEnvironmentIds?.includes(environmentId)
+    ) {
+      candidates.push(environmentId);
+    }
+  }
+  return { kind: "home-push", candidates };
+}
+
 /** The environment a client reads through, and the linked environment's thread it reads. */
 export interface LinkedThreadViewTarget {
   readonly environmentId: EnvironmentId;
@@ -131,8 +174,21 @@ export function createPeerLinkEnvironmentAtoms<R, E>(
     syncSignInFromLinkedMachines: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:provider-sync:from-linked",
       tag: WS_METHODS.providerCredentialSyncFromLinkedMachines,
-      onSuccess: ({ environmentId }, registry) =>
-        refreshProviderSyncStatus(registry, environmentId),
+      onSuccess: ({ environmentId }, registry, result) =>
+        result.machinesAsked > 0 ? refreshProviderSyncStatus(registry, environmentId) : Effect.void,
+    }),
+    pushSignInToLinkedMachine: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:provider-sync:push-to-linked",
+      tag: WS_METHODS.providerCredentialSyncPushToLinkedMachine,
+      concurrency: {
+        mode: "singleFlight",
+        key: ({ input }) =>
+          JSON.stringify([input.targetEnvironmentId, input.instanceId, input.driver]),
+      },
+      onSuccess: ({ input }, registry, result) =>
+        result.outcome === "completed"
+          ? refreshProviderSyncStatus(registry, input.targetEnvironmentId)
+          : Effect.void,
     }),
     removeProviderFromLinkedMachines: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:provider-sync:remove",

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- provider credential files are plain OS files; sync reads and writes them directly.
+// oxlint-disable effecttsgo/node-builtin-import -- byte comparisons and atomic local file replacements use the Node APIs.
 import {
   ProviderSyncPayload,
   type ProviderSyncDriverCredentials,
@@ -12,6 +12,7 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
+import * as NodeUtil from "node:util";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -44,10 +45,15 @@ export interface ProviderSyncPaths {
   readonly env: Readonly<Record<string, string | undefined>>;
 }
 
+export type ProviderCredentialFileRead =
+  | { readonly status: "present"; readonly bytes: Uint8Array }
+  | { readonly status: "missing" }
+  | { readonly status: "unreadable" };
+
 export interface ProviderCredentialFs {
   readonly isExecutableFile: (path: string) => boolean;
   readonly hasExecutableUnder: (dir: string, names: ReadonlyArray<string>) => boolean;
-  readonly readFile: (path: string) => Uint8Array | null;
+  readonly readFile: (path: string) => ProviderCredentialFileRead;
   readonly mtimeMs: (path: string) => number | null;
   readonly writeFile0600: (path: string, bytes: Uint8Array) => void;
   readonly setMtimeMs: (path: string, mtimeMs: number) => void;
@@ -91,9 +97,13 @@ export const makeNodeProviderCredentialFs = (platform: string): ProviderCredenti
   },
   readFile: (path) => {
     try {
-      return NodeFS.readFileSync(path);
-    } catch {
-      return null;
+      return { status: "present" as const, bytes: NodeFS.readFileSync(path) };
+    } catch (cause) {
+      const code = (cause as { code?: unknown }).code;
+      return {
+        status:
+          code === "ENOENT" || code === "ENOTDIR" ? ("missing" as const) : ("unreadable" as const),
+      };
     }
   },
   mtimeMs: (path) => {
@@ -109,13 +119,22 @@ export const makeNodeProviderCredentialFs = (platform: string): ProviderCredenti
     const temp = `${path}.tmp-${process.pid}-${NodeCrypto.randomBytes(6).toString("hex")}`;
     const fd = NodeFS.openSync(temp, "w", 0o600);
     try {
-      NodeFS.writeFileSync(fd, bytes);
-      NodeFS.fsyncSync(fd);
-    } finally {
-      NodeFS.closeSync(fd);
+      try {
+        NodeFS.writeFileSync(fd, bytes);
+        NodeFS.fsyncSync(fd);
+      } finally {
+        NodeFS.closeSync(fd);
+      }
+      NodeFS.renameSync(temp, path);
+      NodeFS.chmodSync(path, 0o600);
+    } catch (error) {
+      try {
+        NodeFS.rmSync(temp, { force: true });
+      } catch {
+        // The original write failure is the useful error.
+      }
+      throw error;
     }
-    NodeFS.renameSync(temp, path);
-    NodeFS.chmodSync(path, 0o600);
   },
   setMtimeMs: (path, mtimeMs) => {
     const seconds = mtimeMs / 1_000;
@@ -132,8 +151,13 @@ export interface KeychainItem {
   readonly modifiedAtMs: number | null;
 }
 
+export type KeychainReadResult =
+  | { readonly status: "found"; readonly item: KeychainItem }
+  | { readonly status: "missing" }
+  | { readonly status: "error" };
+
 export interface KeychainAccess {
-  readonly read: (service: string, account: string) => KeychainItem | null;
+  readonly read: (service: string, account: string) => KeychainReadResult;
   readonly write: (service: string, account: string, value: string) => boolean;
   readonly remove: (service: string, account: string) => boolean;
 }
@@ -168,21 +192,32 @@ export const keychainWriteCommand = (
 
 export const makeNodeKeychainAccess = (platform: string): KeychainAccess => ({
   read: (service, account) => {
-    if (platform !== "darwin") return null;
+    if (platform !== "darwin") return { status: "missing" as const };
+    let value: string;
     try {
-      const value = NodeChildProcess.execFileSync(
+      value = NodeChildProcess.execFileSync(
         "/usr/bin/security",
         ["find-generic-password", "-s", service, "-a", account, "-w"],
-        { encoding: "utf8", timeout: 10_000 },
+        { encoding: "utf8", timeout: 10_000, stdio: ["ignore", "pipe", "ignore"] },
       ).replace(/\n$/, "");
+    } catch (cause) {
+      // macOS `security` exits 44 for errSecItemNotFound; every other failure is unreadable, not absence.
+      return (cause as { status?: unknown }).status === 44
+        ? { status: "missing" as const }
+        : { status: "error" as const };
+    }
+    try {
       const attributes = NodeChildProcess.execFileSync(
         "/usr/bin/security",
         ["find-generic-password", "-s", service, "-a", account],
         { encoding: "utf8", timeout: 10_000, stdio: ["ignore", "pipe", "ignore"] },
       );
-      return { value, modifiedAtMs: parseKeychainModifiedAtMs(attributes) };
+      return {
+        status: "found" as const,
+        item: { value, modifiedAtMs: parseKeychainModifiedAtMs(attributes) },
+      };
     } catch {
-      return null;
+      return { status: "error" as const };
     }
   },
   write: (service, account, value) => {
@@ -276,10 +311,12 @@ export interface ProviderBinaryDetection {
   readonly checked: ReadonlyArray<string>;
 }
 
-/**
- * Passive install check: file existence only, never a launched probe, and
- * never a reason to reinstall. A configured binaryPath is checked first.
- */
+// A package installer cannot supply an owner's custom executable.
+export const customProviderBinary = (entry: ProviderSyncEntry, binaryPath?: string) => {
+  const configured = binaryPath?.trim();
+  return configured && !entry.binaries.includes(configured) ? configured : undefined;
+};
+
 export const detectProviderBinary = (
   entry: ProviderSyncEntry,
   input: ProviderSyncPaths & { readonly pathEnv?: string; readonly binaryPath?: string },
@@ -292,16 +329,20 @@ export const detectProviderBinary = (
     names.push(name);
     if (input.platform === "win32" && !/\.(exe|cmd|bat)$/i.test(name)) names.push(`${name}.exe`);
   };
-  for (const name of entry.binaries) addName(name);
-
-  const configured = input.binaryPath?.trim();
-  if (configured !== undefined && configured.length > 0) {
+  const configured = customProviderBinary(entry, input.binaryPath);
+  if (configured === undefined) {
+    for (const name of entry.binaries) addName(name);
+  } else {
     const expanded = configured.startsWith("~/")
       ? joinRelative(input.homeDir, configured.slice(2))
       : configured;
     if (expanded.includes("/") || expanded.includes("\\")) {
       checked.push(expanded);
-      if (fs.isExecutableFile(expanded)) return { found: expanded, notApplicable: false, checked };
+      return {
+        found: fs.isExecutableFile(expanded) ? expanded : null,
+        notApplicable: false,
+        checked,
+      };
     } else {
       addName(expanded);
     }
@@ -351,7 +392,7 @@ export const ensureProviderBinary = Effect.fn("providerCredentialSync.ensureProv
     if (installedBefore) {
       return { installedBefore, installAttempted: false, installedAfter: true, detection: before };
     }
-    if (input.install === null) {
+    if (input.install === null || customProviderBinary(input.entry, input.detection.binaryPath)) {
       return { installedBefore, installAttempted: false, installedAfter: false, detection: before };
     }
     yield* input.install;
@@ -428,6 +469,29 @@ export const isUsableCredential = (driver: string, name: string, bytes: Uint8Arr
         typeof tokens === "object" &&
         Object.values(tokens as Record<string, unknown>).some(nonEmptyString))
     );
+  }
+  if (driver === "devin" && name === "credentials.toml") {
+    for (const line of text.split("\n")) {
+      const match = /^\s*([a-z_]+)\s*=\s*(?:"((?:[^"\\]|\\.)*)"|'([^']*)')/.exec(line);
+      if (
+        match !== null &&
+        (match[1] === "windsurf_api_key" ||
+          match[1] === "api_key" ||
+          match[1] === "session_token" ||
+          match[1] === "token") &&
+        (match[2] ?? match[3] ?? "").trim().length > 0
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+  if (driver === "mistral" && name === ".env") {
+    try {
+      return (NodeUtil.parseEnv(text).MISTRAL_API_KEY ?? "").trim().length > 0;
+    } catch {
+      return false;
+    }
   }
   if (name.endsWith(".json")) {
     const parsed = parseJsonObject(bytes);
@@ -521,8 +585,13 @@ export const readProviderCredentials = (
   const files: ProviderSyncDriverCredentials["files"][number][] = [];
   for (const spec of entry.credentialFiles) {
     const absolute = resolveCredentialFile(spec, paths);
-    const bytes = fs.readFile(absolute);
-    if (bytes === null || !isUsableCredential(entry.driver, spec.relativePath, bytes)) continue;
+    const read = fs.readFile(absolute);
+    if (
+      read.status !== "present" ||
+      !isUsableCredential(entry.driver, spec.relativePath, read.bytes)
+    )
+      continue;
+    const bytes = read.bytes;
     files.push({
       relativePath: spec.relativePath,
       bytesBase64: Buffer.from(bytes).toString("base64"),
@@ -533,8 +602,9 @@ export const readProviderCredentials = (
   if (paths.platform === "darwin") {
     for (const spec of entry.keychain) {
       const account = keychainAccount(spec.account, paths);
-      const item = keychain.read(spec.service, account);
-      if (item === null) continue;
+      const read = keychain.read(spec.service, account);
+      if (read.status !== "found") continue;
+      const { item } = read;
       const bytes = Buffer.from(item.value, "utf8");
       if (!isUsableCredential(entry.driver, spec.service, bytes)) continue;
       keychainEntries.push({
@@ -562,6 +632,10 @@ export interface ApplyCredentialsOutcome {
   readonly appliedFiles: ReadonlyArray<string>;
   readonly skippedNewerLocalFiles: ReadonlyArray<string>;
   readonly rejectedFiles: ReadonlyArray<string>;
+  /** Already-held items verified identical to what was offered. */
+  readonly unchanged: ReadonlyArray<string>;
+  /** Provenance records for those identical items: byte equality is ownership evidence. */
+  readonly unchangedRecords: ReadonlyArray<SyncedCredentialRecord>;
   readonly appliedKeychain: ReadonlyArray<string>;
   /** What was written, to record as coming from the sender. */
   readonly written: ReadonlyArray<SyncedCredentialRecord>;
@@ -583,6 +657,8 @@ export const applyProviderCredentials = (input: {
   const appliedFiles: Array<string> = [];
   const skippedNewerLocalFiles: Array<string> = [];
   const rejectedFiles: Array<string> = [];
+  const unchanged: Array<string> = [];
+  const unchangedRecords: Array<SyncedCredentialRecord> = [];
   const appliedKeychain: Array<string> = [];
   const written: Array<SyncedCredentialRecord> = [];
 
@@ -603,7 +679,12 @@ export const applyProviderCredentials = (input: {
     bytes: Uint8Array,
     updatedAtMs: number,
   ): void => {
-    const existing = input.fs.readFile(absolute);
+    const existingRead = input.fs.readFile(absolute);
+    if (existingRead.status === "unreadable") {
+      rejectedFiles.push(absolute);
+      return;
+    }
+    const existing = existingRead.status === "present" ? existingRead.bytes : null;
     const digest = credentialDigest(bytes);
     const decision = shouldApplyIncomingCredential({
       local:
@@ -624,9 +705,18 @@ export const applyProviderCredentials = (input: {
       skippedNewerLocalFiles.push(absolute);
       return;
     }
-    if (decision === "same") return;
-    input.fs.writeFile0600(absolute, bytes);
-    input.fs.setMtimeMs(absolute, updatedAtMs);
+    if (decision === "same") {
+      unchanged.push(absolute);
+      unchangedRecords.push({ location: { kind: "file", path: absolute }, digest, updatedAtMs });
+      return;
+    }
+    try {
+      input.fs.writeFile0600(absolute, bytes);
+      input.fs.setMtimeMs(absolute, updatedAtMs);
+    } catch {
+      rejectedFiles.push(absolute);
+      return;
+    }
     appliedFiles.push(absolute);
     written.push({ location: { kind: "file", path: absolute }, digest, updatedAtMs });
   };
@@ -639,7 +729,12 @@ export const applyProviderCredentials = (input: {
   ): void => {
     const key = `${spec.service}:${account}`;
     const location = { kind: "keychain" as const, service: spec.service, account };
-    const existing = input.keychain.read(spec.service, account);
+    const existingRead = input.keychain.read(spec.service, account);
+    if (existingRead.status === "error") {
+      rejectedFiles.push(key);
+      return;
+    }
+    const existing = existingRead.status === "found" ? existingRead.item : null;
     const existingDigest =
       existing === null ? null : credentialDigest(Buffer.from(existing.value, "utf8"));
     const digest = credentialDigest(bytes);
@@ -663,10 +758,16 @@ export const applyProviderCredentials = (input: {
     });
     if (decision === "unusable") rejectedFiles.push(key);
     if (decision === "local-newer") skippedNewerLocalFiles.push(key);
+    if (decision === "same") {
+      unchanged.push(key);
+      unchangedRecords.push({ location, digest, updatedAtMs });
+    }
     if (decision !== "apply") return;
     if (input.keychain.write(spec.service, account, Buffer.from(bytes).toString("utf8"))) {
       appliedKeychain.push(key);
       written.push({ location, digest, updatedAtMs });
+    } else {
+      rejectedFiles.push(key);
     }
   };
 
@@ -722,45 +823,112 @@ export const applyProviderCredentials = (input: {
         bytes,
         item.updatedAtMs,
       );
+    } else {
+      rejectedFiles.push(`${item.service}:${item.account}`);
     }
   }
 
-  return { appliedFiles, skippedNewerLocalFiles, rejectedFiles, appliedKeychain, written };
+  return {
+    appliedFiles,
+    skippedNewerLocalFiles,
+    rejectedFiles,
+    unchanged,
+    unchangedRecords,
+    appliedKeychain,
+    written,
+  };
 };
+
+export type SyncedCredentialRemovalOutcome = "removed" | "not-matching" | "failed";
+
+export interface SyncedCredentialRemoval {
+  readonly record: SyncedCredentialRecord;
+  readonly outcome: SyncedCredentialRemovalOutcome;
+}
 
 /**
  * Removes credentials a peer sent, and only while they still hold the bytes
- * it sent: a sign-in made here since is the user's own and stays.
+ * it sent: a sign-in made here since is the user's own and stays. A host
+ * removal failure is reported per record; it must not become a request defect.
  * Secret-store records are left to the caller, which owns that store.
  */
+export const removeSyncedCredentialsDetailed = (input: {
+  readonly records: ReadonlyArray<SyncedCredentialRecord>;
+  readonly fs: ProviderCredentialFs;
+  readonly keychain: KeychainAccess;
+}): ReadonlyArray<SyncedCredentialRemoval> => {
+  const removals: Array<SyncedCredentialRemoval> = [];
+  for (const record of input.records) {
+    const { location } = record;
+    if (location.kind === "file") {
+      let current: ProviderCredentialFileRead;
+      try {
+        current = input.fs.readFile(location.path);
+      } catch {
+        removals.push({ record, outcome: "failed" });
+        continue;
+      }
+      if (current.status === "unreadable") {
+        removals.push({ record, outcome: "failed" });
+        continue;
+      }
+      if (current.status !== "present" || credentialDigest(current.bytes) !== record.digest) {
+        removals.push({ record, outcome: "not-matching" });
+        continue;
+      }
+      try {
+        input.fs.removeFile(location.path);
+        removals.push({ record, outcome: "removed" });
+      } catch {
+        removals.push({ record, outcome: "failed" });
+      }
+    } else if (location.kind === "keychain") {
+      let current: KeychainReadResult;
+      try {
+        current = input.keychain.read(location.service, location.account);
+      } catch {
+        removals.push({ record, outcome: "failed" });
+        continue;
+      }
+      if (current.status === "error") {
+        removals.push({ record, outcome: "failed" });
+        continue;
+      }
+      if (
+        current.status !== "found" ||
+        credentialDigest(Buffer.from(current.item.value, "utf8")) !== record.digest
+      ) {
+        removals.push({ record, outcome: "not-matching" });
+        continue;
+      }
+      let removed = false;
+      try {
+        removed = input.keychain.remove(location.service, location.account);
+      } catch {
+        removed = false;
+      }
+      removals.push({ record, outcome: removed ? "removed" : "failed" });
+    }
+  }
+  return removals;
+};
+
 export const removeSyncedCredentials = (input: {
   readonly records: ReadonlyArray<SyncedCredentialRecord>;
   readonly fs: ProviderCredentialFs;
   readonly keychain: KeychainAccess;
-}): ReadonlyArray<string> => {
-  const removed: Array<string> = [];
-  for (const record of input.records) {
+}): ReadonlyArray<string> =>
+  removeSyncedCredentialsDetailed(input).flatMap(({ record, outcome }) => {
+    if (outcome !== "removed") return [];
     const { location } = record;
-    if (location.kind === "file") {
-      const current = input.fs.readFile(location.path);
-      if (current === null || credentialDigest(current) !== record.digest) continue;
-      input.fs.removeFile(location.path);
-      removed.push(location.path);
-    } else if (location.kind === "keychain") {
-      const current = input.keychain.read(location.service, location.account);
-      if (
-        current === null ||
-        credentialDigest(Buffer.from(current.value, "utf8")) !== record.digest
-      ) {
-        continue;
-      }
-      if (input.keychain.remove(location.service, location.account)) {
-        removed.push(`${location.service}:${location.account}`);
-      }
-    }
-  }
-  return removed;
-};
+    return [
+      location.kind === "file"
+        ? location.path
+        : location.kind === "keychain"
+          ? `${location.service}:${location.account}`
+          : location.name,
+    ];
+  });
 
 const ProviderSyncProvenanceEntry = Schema.Struct({
   sourceEnvironmentId: Schema.String,

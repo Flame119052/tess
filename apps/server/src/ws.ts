@@ -3533,6 +3533,10 @@ export const layerWsRpc = (
           Option.isSome(providerCredentialSync)
             ? providerCredentialSync.value.requestSyncFromLinkedMachines(input)
             : Effect.succeed({ machinesAsked: 0 }),
+        [WS_METHODS.providerCredentialSyncPushToLinkedMachine]: (input) =>
+          Option.isSome(providerCredentialSync)
+            ? providerCredentialSync.value.pushInstanceToLinkedMachine(input)
+            : Effect.succeed({ outcome: "unavailable" as const }),
         [WS_METHODS.providerCredentialSyncRemove]: (input) =>
           Option.isSome(providerCredentialSync)
             ? providerCredentialSync.value.removeFromLinkedMachines(input.instanceId)

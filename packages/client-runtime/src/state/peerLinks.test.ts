@@ -22,7 +22,12 @@ import { EnvironmentSupervisor } from "../connection/supervisor.ts";
 import type { LinkedThreadView } from "../linkedThread.ts";
 import type { RpcSession } from "../rpc/session.ts";
 import { v2MessageRow, v2Projection, v2ThreadId } from "./orchestrationV2TestFixtures.ts";
-import { createPeerLinkEnvironmentAtoms, linkThroughRoutes, peerLinkHealth } from "./peerLinks.ts";
+import {
+  createPeerLinkEnvironmentAtoms,
+  linkThroughRoutes,
+  peerLinkHealth,
+  planProviderSignInSync,
+} from "./peerLinks.ts";
 
 // regression: #40544 earlier messages vanished when a linked thread's view opened again
 it.effect(
@@ -197,5 +202,70 @@ describe("linkThroughRoutes", () => {
         urls: ["https://open.example"],
       },
     ]);
+  });
+});
+
+describe("planProviderSignInSync", () => {
+  const machine = (
+    name: string,
+    homes: ReadonlyArray<string> | null = [name],
+    overrides: Partial<{ available: boolean; canManageProviders: boolean }> = {},
+  ) => ({
+    environmentId: id(name),
+    homeEnvironmentIds: homes?.map(id) ?? null,
+    available: true,
+    canManageProviders: true,
+    ...overrides,
+  });
+  const plan = (...machines: Array<ReturnType<typeof machine>>) =>
+    planProviderSignInSync({ targetEnvironmentId: id("target"), machines });
+
+  it("uses legacy pull only when the destination explicitly has no homes and no home policy is active", () => {
+    expect(plan(machine("target", []), machine("peer", []))).toEqual({ kind: "legacy-pull" });
+    expect(plan(machine("target", []), machine("home"))).toEqual({ kind: "unavailable" });
+  });
+
+  it("requires a connected, known and authorized destination even on a hosted client", () => {
+    for (const target of [
+      machine("target", null),
+      machine("target", ["home"], { available: false }),
+      machine("target", ["home"], { canManageProviders: false }),
+    ]) {
+      expect(plan(target, machine("home"))).toEqual({ kind: "unavailable" });
+    }
+    expect(plan(machine("home"))).toEqual({ kind: "unavailable" });
+  });
+
+  it("follows the destination's order and skips unknown, unavailable or unapproved homes", () => {
+    expect(
+      plan(
+        machine("unrelated"),
+        machine("target", [
+          "target",
+          "offline",
+          "denied",
+          "home-b",
+          "missing",
+          "home-b",
+          "home-c",
+          "unknown",
+          "worker",
+          "old",
+        ]),
+        machine("offline", ["offline"], { available: false }),
+        machine("denied", ["denied"], { canManageProviders: false }),
+        machine("home-c"),
+        machine("home-b"),
+        machine("unknown", null),
+        machine("worker", ["home-b"]),
+        machine("old", []),
+      ),
+    ).toEqual({ kind: "home-push", candidates: [id("home-b"), id("home-c")] });
+    expect(
+      plan(
+        machine("target", ["denied"]),
+        machine("denied", ["denied"], { canManageProviders: false }),
+      ),
+    ).toEqual({ kind: "home-push", candidates: [] });
   });
 });

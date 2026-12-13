@@ -1,5 +1,6 @@
 import {
   planProviderInstanceSync,
+  type ProviderInstanceSyncEnvironment,
   type ProviderInstanceSyncWrite,
 } from "@t3tools/client-runtime/state/shared-settings";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
@@ -33,80 +34,120 @@ interface ProviderInstanceSyncTarget {
   readonly writable: boolean;
   readonly instances: ProviderInstanceConfigMap;
   readonly removedProviderInstanceIds: ReadonlyArray<ProviderInstanceId>;
-  /** This machine's own roster; only the primary's is authoritative for the fleet. */
+  /** This machine's own roster, from its loaded settings. */
   readonly homeEnvironmentIds: ReadonlyArray<EnvironmentId>;
 }
 
 interface ProviderInstanceSyncSnapshot {
+  /** Connected, settings-loaded machines: the only possible sources and recipients. */
   readonly targets: ReadonlyArray<ProviderInstanceSyncTarget>;
+  /** Targets plus unknown placeholders for connected machines whose settings have not loaded. */
+  readonly environments: ReadonlyArray<ProviderInstanceSyncEnvironment>;
   readonly primaryEnvironmentId: EnvironmentId | null;
   /** Generation of the primary's live connection, or null when it is not a readable target. */
   readonly primaryGeneration: number | null;
-  /**
-   * The primary's ordered roster, `[]` for a hosted client or an authoritative empty roster,
-   * and `null` while a desktop client's primary settings are unavailable or unknown. Unknown
-   * is not empty: assuming a legacy mesh before the primary loads could let a worker seed a
-   * configured fleet. Subscribers re-run once the primary becomes a readable target.
-   */
-  readonly homeEnvironmentIds: ReadonlyArray<EnvironmentId> | null;
+  /** Primary's roster; `null` = desktop primary unavailable (gate), `undefined` = none (hosted). */
+  readonly primaryHomeEnvironmentIds: ReadonlyArray<EnvironmentId> | null | undefined;
 }
 
 const providerInstanceSyncTargetsAtom = Atom.make((get): ProviderInstanceSyncSnapshot => {
-  const targets = [...get(environmentCatalog.catalogValueAtom).entries.keys()].flatMap(
-    (environmentId) => {
-      const generation = Option.match(
-        AsyncResult.value(get(environmentCatalog.stateAtom(environmentId))),
-        {
-          onNone: () => null,
-          onSome: (connection) => (connection.phase === "connected" ? connection.generation : null),
-        },
-      );
-      const settings = get(serverEnvironment.settingsValueAtom(environmentId));
-      return generation === null || settings === null
-        ? []
-        : [
-            {
-              environmentId,
-              generation,
-              writable: sessionHasScope(
-                get(environmentSession.sessionStateAtom(environmentId)),
-                AuthProvidersManageScope,
-              ),
-              instances: settings.providerInstances,
-              removedProviderInstanceIds: settings.removedProviderInstanceIds,
-              homeEnvironmentIds: settings.homeEnvironmentIds,
-            } satisfies ProviderInstanceSyncTarget,
-          ];
-    },
-  );
+  const catalogIds = [...get(environmentCatalog.catalogValueAtom).entries.keys()];
+  const connectedWithoutSettings: Array<EnvironmentId> = [];
+  const targets = catalogIds.flatMap((environmentId) => {
+    const generation = Option.match(
+      AsyncResult.value(get(environmentCatalog.stateAtom(environmentId))),
+      {
+        onNone: () => null,
+        onSome: (connection) => (connection.phase === "connected" ? connection.generation : null),
+      },
+    );
+    const settings = get(serverEnvironment.settingsValueAtom(environmentId));
+    if (generation !== null && settings === null) connectedWithoutSettings.push(environmentId);
+    return generation === null || settings === null
+      ? []
+      : [
+          {
+            environmentId,
+            generation,
+            writable: sessionHasScope(
+              get(environmentSession.sessionStateAtom(environmentId)),
+              AuthProvidersManageScope,
+            ),
+            instances: settings.providerInstances,
+            removedProviderInstanceIds: settings.removedProviderInstanceIds,
+            homeEnvironmentIds: settings.homeEnvironmentIds,
+          } satisfies ProviderInstanceSyncTarget,
+        ];
+  });
+  // Connected machines whose settings have not loaded carry an unknown roster into the plan,
+  // so they block the legacy mesh without ever seeding or receiving.
+  const environments: ReadonlyArray<ProviderInstanceSyncEnvironment> = [
+    ...targets,
+    ...connectedWithoutSettings.map((environmentId): ProviderInstanceSyncEnvironment => ({
+      environmentId,
+      instances: {} as ProviderInstanceConfigMap,
+      removedProviderInstanceIds: [],
+      homeEnvironmentIds: null,
+    })),
+  ];
   // Tracked here so a primary change re-runs sync even when every target is otherwise unchanged.
   const primaryEnvironmentId = get(primaryEnvironmentIdAtom);
   const primary = targets.find((target) => target.environmentId === primaryEnvironmentId);
   return {
     targets,
+    environments,
     primaryEnvironmentId,
     primaryGeneration: primary?.generation ?? null,
-    homeEnvironmentIds: isHostedStaticApp()
-      ? []
-      : primary === undefined
-        ? null
-        : primary.homeEnvironmentIds,
+    primaryHomeEnvironmentIds:
+      primary !== undefined ? primary.homeEnvironmentIds : isHostedStaticApp() ? undefined : null,
   };
 }).pipe(Atom.withLabel("web-provider-instance-sync-targets"));
 
-// One attempt per connection: a write that is refused must not be retried on every settings push.
-// The key carries the active primary and both generations, so a primary switch or reconnect
-// re-evaluates instead of being blocked by an attempt made under the previous roster.
+// One attempt per connection/roster/source state: unchanged state keeps the key stable,
+// so a refused write is not retried on every settings push; a source change replans.
 const attemptedWrites = new Set<string>();
+
+const acpAgentId = (instance: ProviderInstanceConfig): string | undefined => {
+  if (
+    instance.driver !== "acpRegistry" ||
+    instance.config === null ||
+    typeof instance.config !== "object" ||
+    Array.isArray(instance.config)
+  ) {
+    return undefined;
+  }
+  const agentId = (instance.config as { readonly agentId?: unknown }).agentId;
+  return typeof agentId === "string" ? agentId : undefined;
+};
 
 const writeKey = (
   snapshot: ProviderInstanceSyncSnapshot,
   write: ProviderInstanceSyncWrite,
 ): string =>
-  `${snapshot.primaryEnvironmentId ?? ""}\n${snapshot.primaryGeneration ?? ""}\n${
-    snapshot.targets.find((target) => target.environmentId === write.environmentId)?.generation ??
-    ""
-  }\n${write.environmentId}\n${write.instanceId}`;
+  JSON.stringify({
+    primary: snapshot.primaryEnvironmentId,
+    primaryGeneration: snapshot.primaryGeneration,
+    primaryRoster: snapshot.primaryHomeEnvironmentIds ?? null,
+    target: write.environmentId,
+    instanceId: write.instanceId,
+    sources: snapshot.targets.map((target) => {
+      const instance = target.instances[write.instanceId];
+      return [
+        target.environmentId,
+        target.generation,
+        target.homeEnvironmentIds,
+        instance
+          ? [
+              instance.driver,
+              instance.displayName,
+              instance.enabled,
+              instance.syncToLinkedMachines,
+              acpAgentId(instance),
+            ]
+          : null,
+      ];
+    }),
+  });
 
 const writableIds = (snapshot: ProviderInstanceSyncSnapshot): Set<EnvironmentId> =>
   new Set(
@@ -114,18 +155,16 @@ const writableIds = (snapshot: ProviderInstanceSyncSnapshot): Set<EnvironmentId>
   );
 
 /**
- * Switches on, in each writable environment, every provider instance another environment runs.
- * Resolves to the writes that landed, so a caller can name them; a second run with nothing left to
- * do resolves to an empty list. While the primary's roster is unknown on a non-hosted client,
- * nothing is sent; the subscription re-runs sync once the primary's settings are authoritative.
+ * Resolves to the writes that landed. Desktop with no readable primary sends nothing;
+ * a hosted client without one syncs only pairs whose settings are both known.
  */
 export async function syncProviderInstances(): Promise<ReadonlyArray<ProviderInstanceSyncWrite>> {
   const snapshot = appAtomRegistry.get(providerInstanceSyncTargetsAtom);
   // A single machine is its own source of truth, so there is nothing to compare it with.
-  if (snapshot.targets.length < 2 || snapshot.homeEnvironmentIds === null) return [];
+  if (snapshot.targets.length < 2 || snapshot.primaryHomeEnvironmentIds === null) return [];
 
-  const writes = planProviderInstanceSync(snapshot.targets, writableIds(snapshot), {
-    homeEnvironmentIds: snapshot.homeEnvironmentIds,
+  const writes = planProviderInstanceSync(snapshot.environments, writableIds(snapshot), {
+    primaryHomeEnvironmentIds: snapshot.primaryHomeEnvironmentIds,
   }).filter((write) => {
     const key = writeKey(snapshot, write);
     if (attemptedWrites.has(key)) return false;
@@ -138,17 +177,15 @@ export async function syncProviderInstances(): Promise<ReadonlyArray<ProviderIns
   await Promise.all(
     writes.map(async (write) => {
       const plannedKey = writeKey(snapshot, write);
-      // Everything can have moved since the plan was made — the primary, its roster, any
-      // source's opt-out or switch, and the target itself — so re-read the whole snapshot
-      // and plan again against what is current before issuing this write.
+      // Re-read and replan against the current snapshot before issuing this write.
       const fresh = appAtomRegistry.get(providerInstanceSyncTargetsAtom);
-      if (fresh.homeEnvironmentIds === null) {
+      if (fresh.primaryHomeEnvironmentIds === null) {
         // Not authoritative any more; leave the write retryable for when the primary returns.
         attemptedWrites.delete(plannedKey);
         return;
       }
-      const current = planProviderInstanceSync(fresh.targets, writableIds(fresh), {
-        homeEnvironmentIds: fresh.homeEnvironmentIds,
+      const current = planProviderInstanceSync(fresh.environments, writableIds(fresh), {
+        primaryHomeEnvironmentIds: fresh.primaryHomeEnvironmentIds,
       }).find(
         (candidate) =>
           candidate.environmentId === write.environmentId &&

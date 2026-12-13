@@ -1,12 +1,15 @@
 # OpenDesign
 
-OpenDesign Cloud supplies the model and bills your OpenDesign workspace. OpenCode runs the agent in your Tess project.
+With [OpenDesign Go](https://go.open-design.ai/blog/use-opendesign-go-in-opencode/), your subscription includes an API key. Tess uses that key to run OpenDesign models through OpenCode. An OpenCode Go subscription is a different service.
 
-1. Install [OpenCode](https://opencode.ai) on the machine that will run your threads.
-2. Create an API key in **OpenDesign Cloud → API keys**. [OpenDesign Cloud setup](https://open-design.ai/help/cloud-api/)
-3. In Tess on web or desktop, go to **Settings → Providers**, select that machine, and choose **Add provider → OpenDesign**. Paste the key into **API key** and enable the instance.
-4. Start a thread and choose an **OpenDesign** model. On mobile, connect to the same machine and select the model in the new thread picker.
+1. On your home computer, install [OpenCode](https://opencode.ai) if you don't already have it.
+2. In **Settings → Providers**, search for **OpenDesign**. Select the account on this computer, or add it if it's missing. Enter the key from your OpenDesign Go account in **API key** and enable the provider.
+3. Start a thread and select an OpenDesign model. On mobile, connect to the same computer and select the model when you start a thread.
 
-If the gateway catalog is unavailable, copy a model ID from your OpenDesign Cloud workspace into **Model ID** on the provider card. Use the exact ID shown in OpenDesign. To reload the gateway catalog, turn the provider off and back on when its threads are idle.
+If the model list is unavailable, enter the exact **Model ID** from OpenDesign. To reload the list, turn the provider off and back on when its threads are idle.
 
-Each OpenDesign instance runs a Tess-managed OpenCode server with its own configuration and session data. To stop using it, disable the instance, clear the saved key, and revoke it in OpenDesign Cloud.
+## Use the same account on another computer
+
+On your home computer, allow [sign-in sharing](./remote-access.md) for the destination in **Settings → Connections**. Make sure both computers have the same OpenDesign account enabled for sharing. In **Providers** or **Usage**, expand OpenDesign and choose **Sync sign-in** for the destination account. Installation and sign-in can finish at different times. If no computer confirms delivery, check that the home computer still has a saved key and that the link allows sharing.
+
+Each OpenDesign account uses a separate Tess-managed OpenCode server. To stop sharing, turn off sign-in sharing. To remove copies already sent, use the account's removal action. To stop using the key everywhere, disable the account, clear the key and revoke it in OpenDesign.

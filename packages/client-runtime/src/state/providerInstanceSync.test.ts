@@ -119,9 +119,13 @@ describe("portableProviderInstance for ACP agents", () => {
 describe("planProviderInstanceSync", () => {
   it("adds a machine's instance to the machines that lack it", () => {
     const writes = planProviderInstanceSync([
-      { environmentId: mac, instances: instances({ claudeAgent: macClaude }) },
-      { environmentId: vps, instances: instances({}) },
-      { environmentId: omarchy, instances: instances({}) },
+      {
+        environmentId: mac,
+        instances: instances({ claudeAgent: macClaude }),
+        homeEnvironmentIds: [],
+      },
+      { environmentId: vps, instances: instances({}), homeEnvironmentIds: [] },
+      { environmentId: omarchy, instances: instances({}), homeEnvironmentIds: [] },
     ]);
 
     expect(writes).toEqual([
@@ -149,8 +153,13 @@ describe("planProviderInstanceSync", () => {
         {
           environmentId: mac,
           instances: instances({ opencode: { driver: opencode, enabled: true } }),
+          homeEnvironmentIds: [],
         },
-        { environmentId: omarchy, instances: instances({ opencode: localOpenCode }) },
+        {
+          environmentId: omarchy,
+          instances: instances({ opencode: localOpenCode }),
+          homeEnvironmentIds: [],
+        },
       ]),
     ).toEqual([
       {
@@ -164,10 +173,15 @@ describe("planProviderInstanceSync", () => {
   it("leaves a provider off where someone switched it off on purpose", () => {
     expect(
       planProviderInstanceSync([
-        { environmentId: mac, instances: instances({ claudeAgent: macClaude }) },
+        {
+          environmentId: mac,
+          instances: instances({ claudeAgent: macClaude }),
+          homeEnvironmentIds: [],
+        },
         {
           environmentId: omarchy,
           instances: instances({ claudeAgent: { driver: claudeAgent, enabled: false } }),
+          homeEnvironmentIds: [],
         },
       ]),
     ).toEqual([]);
@@ -178,8 +192,8 @@ describe("planProviderInstanceSync", () => {
 
     expect(
       planProviderInstanceSync([
-        { environmentId: mac, instances: agreed },
-        { environmentId: vps, instances: agreed },
+        { environmentId: mac, instances: agreed, homeEnvironmentIds: [] },
+        { environmentId: vps, instances: agreed, homeEnvironmentIds: [] },
       ]),
     ).toEqual([]);
   });
@@ -187,8 +201,8 @@ describe("planProviderInstanceSync", () => {
   it("leaves a provider alone when no machine has it switched on", () => {
     expect(
       planProviderInstanceSync([
-        { environmentId: mac, instances: instances({}) },
-        { environmentId: vps, instances: instances({}) },
+        { environmentId: mac, instances: instances({}), homeEnvironmentIds: [] },
+        { environmentId: vps, instances: instances({}), homeEnvironmentIds: [] },
       ]),
     ).toEqual([]);
   });
@@ -196,8 +210,12 @@ describe("planProviderInstanceSync", () => {
   it("cannot be talked past a machine that has no permission to be written to", () => {
     const writes = planProviderInstanceSync(
       [
-        { environmentId: mac, instances: instances({ claudeAgent: macClaude }) },
-        { environmentId: vps, instances: instances({}) },
+        {
+          environmentId: mac,
+          instances: instances({ claudeAgent: macClaude }),
+          homeEnvironmentIds: [],
+        },
+        { environmentId: vps, instances: instances({}), homeEnvironmentIds: [] },
       ],
       new Set([mac]),
     );
@@ -210,11 +228,13 @@ describe("planProviderInstanceSync", () => {
       {
         environmentId: mac,
         instances: instances({ claudeAgent: macClaude, codex: { driver: codex } }),
+        homeEnvironmentIds: [],
       },
-      { environmentId: vps, instances: instances({}) },
+      { environmentId: vps, instances: instances({}), homeEnvironmentIds: [] },
       {
         environmentId: omarchy,
         instances: instances({ codex: { driver: codex, enabled: false } }),
+        homeEnvironmentIds: [],
       },
     ];
     const writes = planProviderInstanceSync(targets);
@@ -228,8 +248,9 @@ describe("planProviderInstanceSync", () => {
       {
         environmentId: mac,
         instances: instances({ claudeAgent: { driver: claudeAgent, enabled: true } }),
+        homeEnvironmentIds: [],
       },
-      { environmentId: vps, instances: instances({}) },
+      { environmentId: vps, instances: instances({}), homeEnvironmentIds: [] },
     ];
     const copied = applyWrites(before, planProviderInstanceSync(before));
     expect(copied[1]!.instances[instance("claudeAgent")]?.enabled).toBe(true);
@@ -239,6 +260,7 @@ describe("planProviderInstanceSync", () => {
       {
         environmentId: mac,
         instances: instances({ claudeAgent: { driver: claudeAgent, enabled: false } }),
+        homeEnvironmentIds: [],
       },
       copied[1]!,
     ];
@@ -247,8 +269,12 @@ describe("planProviderInstanceSync", () => {
 
   it("gives other machines a registry agent with the agent it runs", () => {
     const [write] = planProviderInstanceSync([
-      { environmentId: mac, instances: instances({ acpRegistry_devin: macDevin }) },
-      { environmentId: vps, instances: instances({}) },
+      {
+        environmentId: mac,
+        instances: instances({ acpRegistry_devin: macDevin }),
+        homeEnvironmentIds: [],
+      },
+      { environmentId: vps, instances: instances({}), homeEnvironmentIds: [] },
     ]);
     expect(write?.instance.config).toMatchObject({ agentId: "devin" });
     expect(write?.instance.config).not.toHaveProperty("distribution");
@@ -257,8 +283,8 @@ describe("planProviderInstanceSync", () => {
   it("leaves removed instances gone when another machine still runs them", () => {
     const installed = instances({ acpRegistry_devin: macDevin, claude_work: macClaude });
     const initial = [
-      { environmentId: mac, instances: installed },
-      { environmentId: vps, instances: instances({}) },
+      { environmentId: mac, instances: installed, homeEnvironmentIds: [] },
+      { environmentId: vps, instances: instances({}), homeEnvironmentIds: [] },
     ];
     const [owner, copy] = applyWrites(initial, planProviderInstanceSync(initial));
     const afterRemoval = {
@@ -277,27 +303,34 @@ describe("planProviderInstanceSync", () => {
           instances: instances({
             local_agent: { driver: acpRegistry, enabled: true, config: { source: "local" } },
           }),
+          homeEnvironmentIds: [],
         },
-        { environmentId: vps, instances: instances({}) },
+        { environmentId: vps, instances: instances({}), homeEnvironmentIds: [] },
       ]),
     ).toEqual([]);
   });
 
   it("does not let a worker seed a configured fleet, but a home still seeds the worker", () => {
     const workerOnly = [
-      { environmentId: mac, instances: instances({}) },
-      { environmentId: vps, instances: instances({}) },
-      { environmentId: omarchy, instances: instances({ claudeAgent: macClaude }) },
+      { environmentId: mac, instances: instances({}), homeEnvironmentIds: [mac, vps] },
+      { environmentId: vps, instances: instances({}), homeEnvironmentIds: [mac, vps] },
+      {
+        environmentId: omarchy,
+        instances: instances({ claudeAgent: macClaude }),
+        homeEnvironmentIds: [mac, vps],
+      },
     ];
-    expect(
-      planProviderInstanceSync(workerOnly, undefined, { homeEnvironmentIds: [mac, vps] }),
-    ).toEqual([]);
+    expect(planProviderInstanceSync(workerOnly)).toEqual([]);
 
     const homeSends = [
-      { environmentId: mac, instances: instances({ claudeAgent: macClaude }) },
-      { environmentId: omarchy, instances: instances({}) },
+      {
+        environmentId: mac,
+        instances: instances({ claudeAgent: macClaude }),
+        homeEnvironmentIds: [mac],
+      },
+      { environmentId: omarchy, instances: instances({}), homeEnvironmentIds: [mac] },
     ];
-    expect(planProviderInstanceSync(homeSends, undefined, { homeEnvironmentIds: [mac] })).toEqual([
+    expect(planProviderInstanceSync(homeSends)).toEqual([
       {
         environmentId: omarchy,
         instanceId: instance("claudeAgent"),
@@ -307,21 +340,19 @@ describe("planProviderInstanceSync", () => {
   });
 
   it("prefers the earliest home's copy when several homes hold the instance", () => {
-    const writes = planProviderInstanceSync(
-      [
-        {
-          environmentId: mac,
-          instances: instances({ claudeAgent: { ...macClaude, displayName: "Mac Claude" } }),
-        },
-        {
-          environmentId: vps,
-          instances: instances({ claudeAgent: { ...macClaude, displayName: "VPS Claude" } }),
-        },
-        { environmentId: omarchy, instances: instances({}) },
-      ],
-      undefined,
-      { homeEnvironmentIds: [vps, mac] },
-    );
+    const writes = planProviderInstanceSync([
+      {
+        environmentId: mac,
+        instances: instances({ claudeAgent: { ...macClaude, displayName: "Mac Claude" } }),
+        homeEnvironmentIds: [vps, mac],
+      },
+      {
+        environmentId: vps,
+        instances: instances({ claudeAgent: { ...macClaude, displayName: "VPS Claude" } }),
+        homeEnvironmentIds: [vps, mac],
+      },
+      { environmentId: omarchy, instances: instances({}), homeEnvironmentIds: [vps, mac] },
+    ]);
     expect(writes).toEqual([
       {
         environmentId: omarchy,
@@ -331,16 +362,16 @@ describe("planProviderInstanceSync", () => {
     ]);
   });
 
-  it("keeps the legacy mesh when the authoritative roster is empty", () => {
+  it("lets any machine seed in the legacy mesh when all rosters are empty", () => {
     expect(
-      planProviderInstanceSync(
-        [
-          { environmentId: omarchy, instances: instances({ claudeAgent: macClaude }) },
-          { environmentId: vps, instances: instances({}) },
-        ],
-        undefined,
-        { homeEnvironmentIds: [] },
-      ),
+      planProviderInstanceSync([
+        {
+          environmentId: omarchy,
+          instances: instances({ claudeAgent: macClaude }),
+          homeEnvironmentIds: [],
+        },
+        { environmentId: vps, instances: instances({}), homeEnvironmentIds: [] },
+      ]),
     ).toHaveLength(1);
   });
 
@@ -348,11 +379,15 @@ describe("planProviderInstanceSync", () => {
     expect(
       planProviderInstanceSync(
         [
-          { environmentId: mac, instances: instances({ claudeAgent: macClaude }) },
-          { environmentId: vps, instances: instances({}) },
+          {
+            environmentId: mac,
+            instances: instances({ claudeAgent: macClaude }),
+            homeEnvironmentIds: [mac],
+          },
+          { environmentId: vps, instances: instances({}), homeEnvironmentIds: [mac] },
         ],
         undefined,
-        { homeEnvironmentIds: null },
+        { primaryHomeEnvironmentIds: null },
       ),
     ).toEqual([]);
   });
@@ -364,12 +399,14 @@ describe("planProviderInstanceSync", () => {
         instances: instances({
           claudeAgent: { ...macClaude, displayName: "Mac Claude", syncToLinkedMachines: false },
         }),
+        homeEnvironmentIds: [],
       },
       {
         environmentId: vps,
         instances: instances({ claudeAgent: { ...macClaude, displayName: "VPS Claude" } }),
+        homeEnvironmentIds: [],
       },
-      { environmentId: omarchy, instances: instances({}) },
+      { environmentId: omarchy, instances: instances({}), homeEnvironmentIds: [] },
     ]);
 
     expect(writes).toEqual([
@@ -387,10 +424,12 @@ describe("planProviderInstanceSync", () => {
         {
           environmentId: mac,
           instances: instances({ opencode: { driver: opencode, enabled: true } }),
+          homeEnvironmentIds: [],
         },
         {
           environmentId: omarchy,
           instances: instances({ opencode: { driver: opencode, syncToLinkedMachines: false } }),
+          homeEnvironmentIds: [],
         },
       ]),
     ).toEqual([]);
@@ -399,8 +438,16 @@ describe("planProviderInstanceSync", () => {
   it("does not enable a local copy whose driver conflicts with the source identity", () => {
     expect(
       planProviderInstanceSync([
-        { environmentId: mac, instances: instances({ shared: { driver: codex, enabled: true } }) },
-        { environmentId: omarchy, instances: instances({ shared: { driver: opencode } }) },
+        {
+          environmentId: mac,
+          instances: instances({ shared: { driver: codex, enabled: true } }),
+          homeEnvironmentIds: [],
+        },
+        {
+          environmentId: omarchy,
+          instances: instances({ shared: { driver: opencode } }),
+          homeEnvironmentIds: [],
+        },
       ]),
     ).toEqual([]);
   });
@@ -411,18 +458,384 @@ describe("planProviderInstanceSync", () => {
       {
         environmentId: vps,
         instances: instances({ acpRegistry_devin: { driver: acpRegistry, enabled: true } }),
+        homeEnvironmentIds: [],
       },
-      { environmentId: mac, instances: instances({ acpRegistry_devin: macDevin }) },
-      { environmentId: omarchy, instances: instances({}) },
+      {
+        environmentId: mac,
+        instances: instances({ acpRegistry_devin: macDevin }),
+        homeEnvironmentIds: [],
+      },
+      { environmentId: omarchy, instances: instances({}), homeEnvironmentIds: [] },
     ]);
     expect(writes).toHaveLength(1);
     expect(writes[0]?.environmentId).toBe(omarchy);
     expect(writes[0]?.instance.config).toMatchObject({ agentId: "devin" });
   });
+
+  it("keeps the legacy mesh when every roster is explicitly empty", () => {
+    const writes = planProviderInstanceSync([
+      {
+        environmentId: mac,
+        instances: instances({ claudeAgent: macClaude }),
+        homeEnvironmentIds: [],
+      },
+      { environmentId: vps, instances: instances({}), homeEnvironmentIds: [] },
+      { environmentId: omarchy, instances: instances({}), homeEnvironmentIds: [] },
+    ]);
+    expect(writes.map(({ environmentId }) => environmentId)).toEqual([vps, omarchy]);
+  });
+
+  it("does not treat an unknown roster as empty, alone or mixed with empty ones", () => {
+    const source = {
+      environmentId: mac,
+      instances: instances({ claudeAgent: macClaude }),
+      homeEnvironmentIds: [],
+    };
+    expect(
+      planProviderInstanceSync([
+        { ...source, homeEnvironmentIds: null },
+        { environmentId: vps, instances: instances({}), homeEnvironmentIds: null },
+      ]),
+    ).toEqual([]);
+    expect(
+      planProviderInstanceSync([
+        { ...source, homeEnvironmentIds: [] },
+        { environmentId: vps, instances: instances({}), homeEnvironmentIds: null },
+      ]),
+    ).toEqual([]);
+    expect(
+      planProviderInstanceSync([
+        { ...source, homeEnvironmentIds: null },
+        { environmentId: vps, instances: instances({}), homeEnvironmentIds: [] },
+      ]),
+    ).toEqual([]);
+  });
+
+  it("seeds a known recipient from a known self-listed source, with no primary policy", () => {
+    // The hosted shape: no primary roster at all, and a third machine whose roster is unknown
+    // neither seeds nor receives, but does not block the known pair.
+    const writes = planProviderInstanceSync([
+      {
+        environmentId: mac,
+        instances: instances({ claudeAgent: macClaude }),
+        homeEnvironmentIds: [mac],
+      },
+      { environmentId: omarchy, instances: instances({}), homeEnvironmentIds: [mac] },
+      { environmentId: vps, instances: instances({}), homeEnvironmentIds: null },
+    ]);
+    expect(writes).toEqual([
+      {
+        environmentId: omarchy,
+        instanceId: instance("claudeAgent"),
+        instance: portableProviderInstance(macClaude),
+      },
+    ]);
+  });
+
+  it("requires both rosters: unknown or omitted source, and unknown recipient, seed nothing", () => {
+    const atOmarchy = {
+      environmentId: omarchy,
+      instances: instances({}),
+      homeEnvironmentIds: [mac],
+    };
+    expect(
+      planProviderInstanceSync([
+        {
+          environmentId: mac,
+          instances: instances({ claudeAgent: macClaude }),
+          homeEnvironmentIds: null,
+        },
+        atOmarchy,
+      ]),
+    ).toEqual([]);
+    // Omitted is unknown.
+    expect(
+      planProviderInstanceSync([
+        { environmentId: mac, instances: instances({ claudeAgent: macClaude }) },
+        atOmarchy,
+      ]),
+    ).toEqual([]);
+    expect(
+      planProviderInstanceSync([
+        {
+          environmentId: mac,
+          instances: instances({ claudeAgent: macClaude }),
+          homeEnvironmentIds: [mac],
+        },
+        { environmentId: omarchy, instances: instances({}), homeEnvironmentIds: null },
+      ]),
+    ).toEqual([]);
+  });
+
+  it("treats omitted rosters as unknown everywhere, never legacy", () => {
+    expect(
+      planProviderInstanceSync([
+        { environmentId: mac, instances: instances({ claudeAgent: macClaude }) },
+        { environmentId: vps, instances: instances({}) },
+      ]),
+    ).toEqual([]);
+  });
+
+  it("never lets a worker seed, even when the recipient lists it", () => {
+    // Omarchy knows a roster that does not list itself: it is a worker.
+    expect(
+      planProviderInstanceSync([
+        {
+          environmentId: omarchy,
+          instances: instances({ claudeAgent: macClaude }),
+          homeEnvironmentIds: [mac],
+        },
+        { environmentId: mac, instances: instances({}), homeEnvironmentIds: [mac, omarchy] },
+      ]),
+    ).toEqual([]);
+  });
+
+  it("never seeds a recipient that does not list the source", () => {
+    expect(
+      planProviderInstanceSync([
+        {
+          environmentId: mac,
+          instances: instances({ claudeAgent: macClaude }),
+          homeEnvironmentIds: [mac],
+        },
+        {
+          environmentId: omarchy,
+          instances: instances({}),
+          homeEnvironmentIds: [omarchy, vps],
+        },
+      ]),
+    ).toEqual([]);
+  });
+
+  it("follows the receiving machine's source order, ahead of fleet and primary order", () => {
+    const writes = planProviderInstanceSync(
+      [
+        {
+          environmentId: mac,
+          instances: instances({
+            claudeAgent: { ...macClaude, displayName: "Mac Claude" },
+          }),
+          homeEnvironmentIds: [mac, vps],
+        },
+        {
+          environmentId: vps,
+          instances: instances({
+            claudeAgent: { ...macClaude, displayName: "VPS Claude" },
+          }),
+          homeEnvironmentIds: [vps, mac],
+        },
+        { environmentId: omarchy, instances: instances({}), homeEnvironmentIds: [vps, mac] },
+      ],
+      undefined,
+      { primaryHomeEnvironmentIds: [mac, vps] },
+    );
+    expect(writes).toEqual([
+      {
+        environmentId: omarchy,
+        instanceId: instance("claudeAgent"),
+        instance: portableProviderInstance({ ...macClaude, displayName: "VPS Claude" }),
+      },
+    ]);
+  });
+
+  it("respects a known non-empty primary roster over a pair that agrees without it", () => {
+    const writes = planProviderInstanceSync(
+      [
+        {
+          environmentId: mac,
+          instances: instances({
+            claudeAgent: { ...macClaude, displayName: "Mac Claude" },
+          }),
+          homeEnvironmentIds: [mac],
+        },
+        {
+          environmentId: vps,
+          instances: instances({
+            claudeAgent: { ...macClaude, displayName: "VPS Claude" },
+          }),
+          homeEnvironmentIds: [vps, mac],
+        },
+        { environmentId: omarchy, instances: instances({}), homeEnvironmentIds: [vps, mac] },
+      ],
+      undefined,
+      { primaryHomeEnvironmentIds: [mac] },
+    );
+    expect(writes.length).toBeGreaterThan(0);
+    expect(writes.every((write) => write.instance.displayName === "Mac Claude")).toBe(true);
+  });
+
+  it("still honours both opt-outs in home mode", () => {
+    // Sending end: the opted-out top preference is skipped for the next home.
+    const sending = planProviderInstanceSync([
+      {
+        environmentId: mac,
+        instances: instances({
+          claudeAgent: { ...macClaude, displayName: "Mac Claude", syncToLinkedMachines: false },
+        }),
+        homeEnvironmentIds: [mac, vps],
+      },
+      {
+        environmentId: vps,
+        instances: instances({
+          claudeAgent: { ...macClaude, displayName: "VPS Claude" },
+        }),
+        homeEnvironmentIds: [vps, mac],
+      },
+      { environmentId: omarchy, instances: instances({}), homeEnvironmentIds: [mac, vps] },
+    ]);
+    expect(sending).toEqual([
+      {
+        environmentId: omarchy,
+        instanceId: instance("claudeAgent"),
+        instance: portableProviderInstance({ ...macClaude, displayName: "VPS Claude" }),
+      },
+    ]);
+
+    // Receiving end: no home may switch on a copy kept off linked machines.
+    expect(
+      planProviderInstanceSync([
+        {
+          environmentId: mac,
+          instances: instances({ claudeAgent: macClaude }),
+          homeEnvironmentIds: [mac],
+        },
+        {
+          environmentId: omarchy,
+          instances: instances({
+            claudeAgent: { driver: claudeAgent, syncToLinkedMachines: false },
+          }),
+          homeEnvironmentIds: [mac],
+        },
+      ]),
+    ).toEqual([]);
+  });
+
+  it("keeps exact driver and ACP identity in home mode, falling through to a matching source", () => {
+    const localOpenCode: ProviderInstanceConfig = { driver: opencode };
+    expect(
+      planProviderInstanceSync([
+        {
+          environmentId: mac,
+          instances: instances({ shared: { driver: codex, enabled: true } }),
+          homeEnvironmentIds: [mac, vps],
+        },
+        {
+          environmentId: vps,
+          instances: instances({ shared: { driver: opencode, enabled: true } }),
+          homeEnvironmentIds: [vps, mac],
+        },
+        {
+          environmentId: omarchy,
+          instances: instances({ shared: localOpenCode }),
+          homeEnvironmentIds: [mac, vps],
+        },
+      ]),
+    ).toEqual([
+      {
+        environmentId: omarchy,
+        instanceId: instance("shared"),
+        instance: { ...localOpenCode, enabled: true },
+      },
+    ]);
+
+    expect(
+      planProviderInstanceSync([
+        {
+          environmentId: mac,
+          instances: instances({ acpRegistry_devin: macDevin }),
+          homeEnvironmentIds: [mac],
+        },
+        {
+          environmentId: omarchy,
+          instances: instances({
+            acpRegistry_devin: {
+              driver: acpRegistry,
+              config: { agentId: "someone-else" },
+            },
+          }),
+          homeEnvironmentIds: [mac],
+        },
+      ]),
+    ).toEqual([]);
+  });
+
+  it("does not match an ACP copy when either side's agent id is missing", () => {
+    // Recipient copy names no agent; the source names devin. No defined pair, no write.
+    expect(
+      planProviderInstanceSync([
+        {
+          environmentId: mac,
+          instances: instances({ acpRegistry_devin: macDevin }),
+          homeEnvironmentIds: [mac],
+        },
+        {
+          environmentId: omarchy,
+          instances: instances({
+            acpRegistry_devin: {
+              driver: acpRegistry,
+              enabled: true,
+              config: { commandPath: "/opt/devin" },
+            },
+          }),
+          homeEnvironmentIds: [mac],
+        },
+      ]),
+    ).toEqual([]);
+
+    // Source copy names no agent, so it is not portable and cannot seed anyone.
+    expect(
+      planProviderInstanceSync([
+        {
+          environmentId: mac,
+          instances: instances({
+            acpRegistry_devin: { driver: acpRegistry, enabled: true },
+          }),
+          homeEnvironmentIds: [mac],
+        },
+        { environmentId: omarchy, instances: instances({}), homeEnvironmentIds: [mac] },
+      ]),
+    ).toEqual([]);
+  });
+
+  it("leaves a stale target's removed instance gone in home mode", () => {
+    expect(
+      planProviderInstanceSync([
+        {
+          environmentId: mac,
+          instances: instances({ claudeAgent: macClaude }),
+          homeEnvironmentIds: [mac],
+        },
+        {
+          environmentId: omarchy,
+          instances: instances({}),
+          removedProviderInstanceIds: [instance("claudeAgent")],
+          homeEnvironmentIds: [mac],
+        },
+      ]),
+    ).toEqual([]);
+  });
+
+  it("plans the same writes twice and settles after one round in home mode", () => {
+    const targets = [
+      {
+        environmentId: mac,
+        instances: instances({ claudeAgent: macClaude }),
+        homeEnvironmentIds: [mac],
+      },
+      { environmentId: vps, instances: instances({}), homeEnvironmentIds: [mac] },
+      { environmentId: omarchy, instances: instances({}), homeEnvironmentIds: [mac, omarchy] },
+    ];
+    const writes = planProviderInstanceSync(targets);
+    expect(writes).toHaveLength(2);
+    expect(planProviderInstanceSync(targets)).toEqual(writes);
+    expect(planProviderInstanceSync(applyWrites(targets, writes))).toEqual([]);
+  });
 });
 
-function applyWrites(
-  targets: ReadonlyArray<{ environmentId: EnvironmentId; instances: ProviderInstanceConfigMap }>,
+function applyWrites<
+  T extends { environmentId: EnvironmentId; instances: ProviderInstanceConfigMap },
+>(
+  targets: ReadonlyArray<T>,
   writes: ReadonlyArray<{
     environmentId: EnvironmentId;
     instanceId: ProviderInstanceId;

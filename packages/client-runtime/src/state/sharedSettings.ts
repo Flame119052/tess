@@ -82,10 +82,7 @@ export function supportsSharedSettingsSync(environment: {
 }
 
 /**
- * An instance's `config` names things that only exist on the machine that wrote it (`binaryPath`,
- * `commandPath`), and its credentials live in that machine's secret store. Both are left behind, so
- * a machine given an instance gets the provider itself and asks for its own sign-in. This path only
- * ever carries that safe discovery metadata, never credentials.
+ * `config` paths and credentials stay home; only safe discovery metadata travels.
  */
 const isPortableEnvironmentVariable = (
   variable: ProviderInstanceEnvironmentVariable,
@@ -147,6 +144,8 @@ export interface ProviderInstanceSyncEnvironment {
   readonly environmentId: EnvironmentId;
   readonly instances: ProviderInstanceConfigMap;
   readonly removedProviderInstanceIds?: ReadonlyArray<ProviderInstanceId>;
+  /** This machine's own roster: array known (`[]` explicitly empty), missing/`null` unknown. */
+  readonly homeEnvironmentIds?: ReadonlyArray<EnvironmentId> | null;
 }
 
 export interface ProviderInstanceSyncWrite {
@@ -156,8 +155,8 @@ export interface ProviderInstanceSyncWrite {
 }
 
 export interface ProviderInstanceSyncOptions {
-  /** Null blocks writes while the primary loads. An empty list allows legacy discovery. */
-  readonly homeEnvironmentIds?: ReadonlyArray<EnvironmentId> | null;
+  /** Primary's roster if present/known; `null` blocks all, `undefined` is no primary policy. */
+  readonly primaryHomeEnvironmentIds?: ReadonlyArray<EnvironmentId> | null | undefined;
 }
 
 // The registry agent an ACP instance runs, when its config names one. Two instances with different
@@ -176,8 +175,8 @@ const acpRegistryAgentId = (instance: ProviderInstanceConfig): string | undefine
 };
 
 /**
- * Homes seed missing providers in roster order. Respect opt-outs at both ends,
- * deliberate local changes and distinct accounts sharing the same instance ID.
+ * Both own rosters must be known and list the source (plus a known non-empty primary);
+ * all-explicitly-empty is legacy, missing/`null` is unknown. Order is the recipient's.
  */
 export function planProviderInstanceSync(
   environments: ReadonlyArray<ProviderInstanceSyncEnvironment>,
@@ -186,52 +185,85 @@ export function planProviderInstanceSync(
   ),
   options: ProviderInstanceSyncOptions = {},
 ): ReadonlyArray<ProviderInstanceSyncWrite> {
-  const { homeEnvironmentIds } = options;
-  if (homeEnvironmentIds === null) return [];
+  const primaryRoster = options.primaryHomeEnvironmentIds;
+  if (primaryRoster === null) return [];
 
-  const homes = homeEnvironmentIds === undefined ? [] : [...new Set(homeEnvironmentIds)];
-  const sources =
-    homes.length === 0
-      ? environments
-      : homes.flatMap((homeEnvironmentId) =>
-          environments.filter(({ environmentId }) => environmentId === homeEnvironmentId),
-        );
+  const legacy =
+    environments.length > 0 &&
+    (primaryRoster === undefined || primaryRoster.length === 0) &&
+    environments.every(
+      ({ homeEnvironmentIds }) =>
+        Array.isArray(homeEnvironmentIds) && homeEnvironmentIds.length === 0,
+    );
 
-  // Holds the copy each machine would receive; an instance that cannot be copied is never a source.
-  const switchedOn = new Map<ProviderInstanceId, ProviderInstanceConfig>();
-  for (const { instances } of sources) {
-    for (const [instanceId, instance] of Object.entries(instances) as Array<
-      [ProviderInstanceId, ProviderInstanceConfig]
-    >) {
-      if (!resolveProviderInstanceEnabled(instance) || switchedOn.has(instanceId)) continue;
+  const byId = new Map(environments.map((environment) => [environment.environmentId, environment]));
+  const primaryAllows = (environmentId: EnvironmentId): boolean =>
+    primaryRoster === undefined ||
+    primaryRoster.length === 0 ||
+    primaryRoster.includes(environmentId);
+
+  // The copies one source would send, in its own instance order. An instance that cannot be
+  // copied (or whose owner opted out of sending) is never a source.
+  const portableFrom = (
+    environment: ProviderInstanceSyncEnvironment,
+  ): Array<[ProviderInstanceId, ProviderInstanceConfig]> =>
+    (
+      Object.entries(environment.instances) as Array<[ProviderInstanceId, ProviderInstanceConfig]>
+    ).flatMap(([instanceId, instance]): Array<[ProviderInstanceId, ProviderInstanceConfig]> => {
+      if (!resolveProviderInstanceEnabled(instance)) return [];
       const portable = portableProviderInstance(instance);
-      if (portable !== undefined) switchedOn.set(instanceId, portable);
-    }
-  }
+      return portable === undefined ? [] : [[instanceId, portable]];
+    });
 
   return environments.flatMap(({ environmentId, instances, removedProviderInstanceIds }) => {
     if (!writable.has(environmentId)) return [];
+    const recipientRoster = byId.get(environmentId)!.homeEnvironmentIds;
+    // Source preference is the receiving machine's order, not the fleet's.
+    const sources: ReadonlyArray<ProviderInstanceSyncEnvironment> = legacy
+      ? environments
+      : recipientRoster == null
+        ? []
+        : [...new Set(recipientRoster)].flatMap((sourceId) => {
+            const source = byId.get(sourceId);
+            if (source === undefined) return [];
+            const sourceRoster = source.homeEnvironmentIds;
+            return sourceRoster != null &&
+              sourceRoster.includes(sourceId) &&
+              primaryAllows(sourceId)
+              ? [source]
+              : [];
+          });
+
+    const candidates = new Map<ProviderInstanceId, Array<ProviderInstanceConfig>>();
+    for (const source of sources) {
+      for (const [instanceId, portable] of portableFrom(source)) {
+        const list = candidates.get(instanceId);
+        if (list === undefined) candidates.set(instanceId, [portable]);
+        else list.push(portable);
+      }
+    }
+
     const removed = new Set(removedProviderInstanceIds);
-    return [...switchedOn].flatMap(
-      ([instanceId, source]): ReadonlyArray<ProviderInstanceSyncWrite> => {
+    return [...candidates].flatMap(
+      ([instanceId, copies]): ReadonlyArray<ProviderInstanceSyncWrite> => {
         if (removed.has(instanceId)) return [];
         const local = Object.hasOwn(instances, instanceId) ? instances[instanceId] : undefined;
+        const first = copies[0]!;
         if (local === undefined) {
-          return [{ environmentId, instanceId, instance: source }];
+          return [{ environmentId, instanceId, instance: first }];
         }
-        // Receiving end of the opt-out, plus conflicting identities: leave the copy alone.
+        // Receiving end of the opt-out: leave the copy alone, whichever source is preferred.
         if (!resolveProviderInstanceSyncToLinkedMachines(local)) return [];
-        if (local.driver !== source.driver) return [];
-        const localAgentId = acpRegistryAgentId(local);
-        const sourceAgentId = acpRegistryAgentId(source);
-        if (
-          localAgentId !== undefined &&
-          sourceAgentId !== undefined &&
-          localAgentId !== sourceAgentId
-        ) {
-          return [];
-        }
-        return resolveProviderInstanceEnabled(local) || switchedOffOnPurpose(local)
+        if (resolveProviderInstanceEnabled(local) || switchedOffOnPurpose(local)) return [];
+        // First preferred copy with exact identity: same driver, and for ACP two equal
+        // defined agentIds — one missing on either side is not a match.
+        const compatible = copies.find((source) => {
+          if (local.driver !== source.driver) return false;
+          if (local.driver !== ACP_REGISTRY_DRIVER) return true;
+          const localAgentId = acpRegistryAgentId(local);
+          return localAgentId !== undefined && localAgentId === acpRegistryAgentId(source);
+        });
+        return compatible === undefined
           ? []
           : [{ environmentId, instanceId, instance: enableInPlace(local) }];
       },

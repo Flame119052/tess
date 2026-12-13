@@ -1110,6 +1110,22 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
           "config-secret",
         );
 
+        const afterStaleDiscovery = yield* service.updateProviderInstance({
+          operation: "upsert",
+          fromSync: true,
+          instanceId,
+          instance: { driver: renamed.providerInstances[instanceId]!.driver, enabled: true },
+        });
+        assert.propertyVal(
+          afterStaleDiscovery.providerInstances[instanceId]?.config,
+          "apiKey",
+          "config-secret",
+        );
+        assert.propertyVal(
+          afterStaleDiscovery.providerInstances[instanceId],
+          "displayName",
+          "Renamed",
+        );
         for (const apiKey of ["replacement-secret", ""]) {
           const changed = yield* service.updateProviderInstance({
             operation: "upsert",

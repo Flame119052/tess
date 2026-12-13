@@ -10,6 +10,8 @@ export type ProviderSyncInstaller =
   | { readonly kind: "acpRegistry" }
   /** An official install command, argv only — never a shell pipeline. */
   | { readonly kind: "command"; readonly argv: ReadonlyArray<string> }
+  /** Tess's managed download installer wired per driver (Muse and Devin CLIs); others are never attempted. */
+  | { readonly kind: "local" }
   /** No safe automatic install; the person installs it with the provider's own installer. */
   | { readonly kind: "manual"; readonly reason: string };
 
@@ -181,10 +183,10 @@ const PROVIDER_SYNC_MAP: Readonly<Record<string, ProviderSyncEntry>> = {
   muse: {
     driver: "muse",
     binaries: ["muse"],
-    ownInstallDirs: [],
+    ownInstallDirs: ["tools/muse"],
     credentialFiles: [],
     keychain: [],
-    installer: { kind: "command", argv: ["mise", "install", "muse@latest"] },
+    installer: { kind: "local" },
     support: "sign-in-here",
     signInReason: "Muse Code's login is held by its launcher, not a credential file Tess can copy.",
   },
@@ -200,7 +202,7 @@ const PROVIDER_SYNC_MAP: Readonly<Record<string, ProviderSyncEntry>> = {
       },
     ],
     keychain: [],
-    installer: { kind: "manual", reason: "Install the Devin CLI with its official installer." },
+    installer: { kind: "local" },
     support: "synced",
     refreshNote:
       "Devin rotates its session token; a stale copy can be rejected after another machine refreshes, so the newest file wins.",

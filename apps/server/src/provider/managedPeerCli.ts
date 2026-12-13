@@ -30,7 +30,9 @@ const isCliError = Schema.is(ManagedPeerCliError);
 const wrapFailure = (operation: string, detail: string) => (cause: unknown) =>
   isCliError(cause) ? cause : cliError(operation, detail, cause);
 
-const MUSE_MANIFEST_URL = "https://api.meta.ai/muse-code/channels/muse-stable";
+const MUSE_CHANNEL_URL = "https://api.meta.ai/muse-code/channels/muse-stable";
+const museManifestUrl = (version: string) =>
+  `https://lookaside.facebook.com/lookaside/muse/download/?channel=muse&version=${version}&file=manifest.json`;
 const DEVIN_MANIFEST_URL = "https://static.devin.ai/cli/current/manifest.json";
 const MANIFEST_MAX_BYTES = 2 * 1024 * 1024;
 const DEFAULT_MAX_DOWNLOAD_BYTES = 1024 * 1024 * 1024;
@@ -39,7 +41,7 @@ const MAX_TAR_ENTRIES = 10_000;
 const VERSION_PATTERN = /^\d+\.\d+\.\d+(?:-[A-Za-z0-9][A-Za-z0-9.-]*)?$/u;
 const SHA256_PATTERN = /^[a-f0-9]{64}$/u;
 
-export const managedPeerCliBinaryName = (driver: ManagedPeerCliDriver): string =>
+const managedPeerCliBinaryName = (driver: ManagedPeerCliDriver): string =>
   driver === "muse" ? "muse" : "devin";
 
 const PLATFORM_KEYS: Readonly<Record<ManagedPeerCliDriver, Readonly<Record<string, string>>>> = {
@@ -96,7 +98,17 @@ const Manifest = Schema.Struct({
   artifacts: Schema.optional(Schema.Record(Schema.String, ArtifactFields)),
   platforms: Schema.optional(Schema.Record(Schema.String, ArtifactFields)),
 });
-const decodeManifest = Schema.decodeUnknownOption(Manifest);
+const decodeManifest = Schema.decodeUnknownOption(Schema.fromJsonString(Manifest));
+const decodeMuseChannel = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      channel: Schema.Literal("muse-stable"),
+      state: Schema.Literal("public"),
+      version: Schema.String,
+      manifest_url: Schema.String,
+    }),
+  ),
+);
 
 const museArtifactUrlOk = (raw: string, version: string, platformKey: string): boolean => {
   let url: URL;
@@ -128,13 +140,7 @@ export const resolveManagedPeerCliArtifact = (
 ): ManagedPeerCliArtifact | null => {
   const platformKey = managedPeerCliPlatformKey(driver, platform, arch);
   if (platformKey === null) return null;
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(manifestText) as unknown;
-  } catch {
-    return null;
-  }
-  const manifest = decodeManifest(parsed);
+  const manifest = decodeManifest(manifestText);
   if (Option.isNone(manifest) || !VERSION_PATTERN.test(manifest.value.version)) return null;
   const { version } = manifest.value;
   if (driver === "muse") {
@@ -159,7 +165,7 @@ export const resolveManagedPeerCliArtifact = (
       url: artifact.url,
       sha256,
       sizeBytes: size,
-      manifestUrl: MUSE_MANIFEST_URL,
+      manifestUrl: museManifestUrl(version),
     };
   }
   const artifact = manifest.value.platforms?.[platformKey];
@@ -288,6 +294,32 @@ const fetchManifestText = Effect.fn("ManagedPeerCli.fetchManifest")(function* (u
   ).toString("utf8");
 });
 
+const fetchRelease = Effect.fn("ManagedPeerCli.fetchRelease")(function* (
+  driver: ManagedPeerCliDriver,
+  platform: string,
+  arch: string,
+) {
+  if (driver === "devin") {
+    return resolveManagedPeerCliArtifact(
+      driver,
+      platform,
+      arch,
+      yield* fetchManifestText(DEVIN_MANIFEST_URL),
+    );
+  }
+  const channel = decodeMuseChannel(yield* fetchManifestText(MUSE_CHANNEL_URL));
+  if (Option.isNone(channel) || !VERSION_PATTERN.test(channel.value.version)) return null;
+  const manifestUrl = museManifestUrl(channel.value.version);
+  if (channel.value.manifest_url !== manifestUrl) return null;
+  const artifact = resolveManagedPeerCliArtifact(
+    driver,
+    platform,
+    arch,
+    yield* fetchManifestText(manifestUrl),
+  );
+  return artifact?.version === channel.value.version ? artifact : null;
+});
+
 const downloadArtifact = Effect.fn("ManagedPeerCli.download")(function* (input: {
   readonly url: string;
   readonly dest: string;
@@ -302,6 +334,7 @@ const downloadArtifact = Effect.fn("ManagedPeerCli.download")(function* (input: 
     .pipe(
       Effect.flatMap(HttpClientResponse.filterStatusOk),
       Effect.mapError(wrapFailure("download", "The provider CLI download failed.")),
+      Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
     );
   const hash = NodeCrypto.createHash("sha256");
   let downloaded = 0;
@@ -520,12 +553,7 @@ export const installManagedPeerCli = Effect.fn("ManagedPeerCli.install")(functio
   const toolsDir = path.join(options.baseDir, "tools");
   const driverDir = path.join(toolsDir, options.driver);
   yield* assertRealParents([path.join(options.baseDir, "tools"), driverDir]);
-  const artifact = resolveManagedPeerCliArtifact(
-    options.driver,
-    platform,
-    arch,
-    yield* fetchManifestText(options.driver === "muse" ? MUSE_MANIFEST_URL : DEVIN_MANIFEST_URL),
-  );
+  const artifact = yield* fetchRelease(options.driver, platform, arch);
   if (artifact === null) {
     return yield* cliError(
       "manifest",

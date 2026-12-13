@@ -1,6 +1,6 @@
 import {
   CommandId,
-  type GitCommandError,
+  GitCommandError,
   type TaskFolderError,
   MessageId,
   type ProjectId,
@@ -31,6 +31,10 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as VcsStatusBroadcaster from "../vcs/VcsStatusBroadcaster.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
+import {
+  resolveStoredPathSync,
+  volumeRelocationBlockMessage,
+} from "../workspace/volumeRelocation.ts";
 import type { McpInvocationScope, McpThreadInvocationScope } from "./McpInvocationContext.ts";
 
 export class WorktreeMcpService extends Context.Service<
@@ -557,9 +561,21 @@ const make = Effect.gen(function* () {
     "WorktreeMcpService.listRefs",
   )(function* ({ worktreePath, workspaceRoot, ...refs }) {
     // Storage cleanup removes a worktree but keeps its path on the thread.
+    const worktreeResolution =
+      worktreePath === null ? null : resolveStoredPathSync(worktreePath);
+    if (worktreeResolution?.status === "blocked") {
+      return yield* new GitCommandError({
+        operation: "WorktreeMcpService.listRefs",
+        command: "git refs",
+        cwd: worktreeResolution.path,
+        detail: volumeRelocationBlockMessage(worktreeResolution),
+      });
+    }
+    const operationalWorktreePath = worktreeResolution?.path ?? null;
     const cwd =
-      worktreePath !== null && (yield* fileSystem.exists(worktreePath))
-        ? worktreePath
+      operationalWorktreePath !== null &&
+      (yield* fileSystem.exists(operationalWorktreePath))
+        ? operationalWorktreePath
         : workspaceRoot;
     return yield* gitWorkflow.listRefs({ ...refs, cwd });
   });

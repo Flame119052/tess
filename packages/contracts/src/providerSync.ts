@@ -119,6 +119,30 @@ export const ProviderSyncInstancePullRequest = Schema.Struct({
 });
 export type ProviderSyncInstancePullRequest = typeof ProviderSyncInstancePullRequest.Type;
 
+/** One exact sign-in this machine may send to one linked machine, and nowhere else. */
+export const ProviderSyncInstancePushRequest = Schema.Struct({
+  targetEnvironmentId: EnvironmentId,
+  instanceId: ProviderInstanceId,
+  driver: ProviderDriverKind,
+});
+export type ProviderSyncInstancePushRequest = typeof ProviderSyncInstancePushRequest.Type;
+
+export const ProviderSyncInstancePushOutcome = Schema.Literals([
+  "completed",
+  "denied",
+  "unavailable",
+]);
+export type ProviderSyncInstancePushOutcome = typeof ProviderSyncInstancePushOutcome.Type;
+
+/**
+ * `denied` means local identity, roster, access, expiry, or consent checks stopped the push;
+ * `unavailable` means this machine had no deliverable sign-in or delivery could not be verified.
+ */
+export const ProviderSyncInstancePushResult = Schema.Struct({
+  outcome: ProviderSyncInstancePushOutcome,
+});
+export type ProviderSyncInstancePushResult = typeof ProviderSyncInstancePushResult.Type;
+
 export const ProviderSyncRequestResponse = Schema.Struct({
   accepted: Schema.Boolean,
   /** False means the accepted push did not finish or applied no sign-in; peers before this field omit it. */

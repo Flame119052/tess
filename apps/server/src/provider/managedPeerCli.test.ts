@@ -4,6 +4,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import { HttpClient, HttpClientResponse } from "effect/http";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
@@ -28,10 +29,17 @@ const DEVIN_VERSION = "3000.17.16";
 const MUSE_BINARY = new TextEncoder().encode("fake-muse-binary-bytes");
 const DEVIN_ARCHIVE = new TextEncoder().encode("fake-devin-tar-gz-bytes");
 const DEVIN_BINARY = "fake-devin-binary-bytes";
-const MUSE_MANIFEST_URL = "https://api.meta.ai/muse-code/channels/muse-stable";
+const MUSE_CHANNEL_URL = "https://api.meta.ai/muse-code/channels/muse-stable";
 const DEVIN_MANIFEST_URL = "https://static.devin.ai/cli/current/manifest.json";
 const museUrl = (file: string) =>
   `https://lookaside.facebook.com/lookaside/muse/download/?channel=muse&version=${MUSE_VERSION}&file=${file}`;
+const MUSE_MANIFEST_URL = museUrl("manifest.json");
+const museChannel = {
+  channel: "muse-stable",
+  version: MUSE_VERSION,
+  state: "public",
+  manifest_url: MUSE_MANIFEST_URL,
+};
 const devinUrl = (key: string) =>
   `https://static.devin.ai/cli/${DEVIN_VERSION}/devin-${DEVIN_VERSION}-${key}.tar.gz`;
 const DEVIN_KEYS = [
@@ -238,6 +246,7 @@ describe("managedPeerCli install", () => {
       const baseDir = tempDir();
       try {
         const http = fakeHttp({
+          [MUSE_CHANNEL_URL]: JSON.stringify(museChannel),
           [MUSE_MANIFEST_URL]: museManifest(MUSE_BINARY),
           [museUrl("muse-x86-linux")]: MUSE_BINARY,
         });
@@ -248,9 +257,51 @@ describe("managedPeerCli install", () => {
           arch: "x64",
         });
         expect(installed).toBe(true);
+        expect(http.requested).toEqual([
+          MUSE_CHANNEL_URL,
+          MUSE_MANIFEST_URL,
+          museUrl("muse-x86-linux"),
+        ]);
         expect(NodeFS.readFileSync(museTarget(baseDir))).toEqual(Buffer.from(MUSE_BINARY));
         expect(NodeFS.statSync(museTarget(baseDir)).mode & 0o111).not.toBe(0);
         expect(stagingLeftovers(baseDir, "muse")).toEqual([]);
+      } finally {
+        cleanup(baseDir);
+      }
+    }),
+  );
+
+  it.effect("refuses to follow a changed, non-public or mismatched Muse channel", () =>
+    Effect.gen(function* () {
+      const baseDir = tempDir();
+      try {
+        for (const change of [
+          { channel: "muse-canary" },
+          { state: "withdrawn" },
+          { version: "1.4.29" },
+          { manifest_url: "https://invalid.example/manifest.json" },
+          { manifest_url: museUrl("muse-x86-linux") },
+          { manifest_url: MUSE_MANIFEST_URL + "&extra=true" },
+        ]) {
+          const http = fakeHttp({
+            [MUSE_CHANNEL_URL]: JSON.stringify({ ...museChannel, ...change }),
+            [MUSE_MANIFEST_URL]: museManifest(MUSE_BINARY),
+            [museUrl("muse-x86-linux")]: MUSE_BINARY,
+          });
+          expect(
+            yield* runInstall(http, { driver: "muse", baseDir, platform: "linux", arch: "x64" }),
+          ).toBe(false);
+          expect(http.requested).toEqual([MUSE_CHANNEL_URL]);
+        }
+        const other = "1.4.29";
+        const http = fakeHttp({
+          [MUSE_CHANNEL_URL]: JSON.stringify(museChannel),
+          [MUSE_MANIFEST_URL]: museManifest(MUSE_BINARY).replaceAll(MUSE_VERSION, other),
+        });
+        expect(
+          yield* runInstall(http, { driver: "muse", baseDir, platform: "linux", arch: "x64" }),
+        ).toBe(false);
+        expect(http.requested).toEqual([MUSE_CHANNEL_URL, MUSE_MANIFEST_URL]);
       } finally {
         cleanup(baseDir);
       }
@@ -371,6 +422,7 @@ describe("managedPeerCli install", () => {
       const baseDir = tempDir();
       try {
         const corrupted = fakeHttp({
+          [MUSE_CHANNEL_URL]: JSON.stringify(museChannel),
           [MUSE_MANIFEST_URL]: museManifest(MUSE_BINARY),
           [museUrl("muse-x86-linux")]: new TextEncoder().encode("corrupted-muse-bytes!"),
         });
@@ -383,6 +435,7 @@ describe("managedPeerCli install", () => {
         };
         oversizedManifest.artifacts.x86_linux!.size = 4;
         const oversized = fakeHttp({
+          [MUSE_CHANNEL_URL]: JSON.stringify(museChannel),
           [MUSE_MANIFEST_URL]: JSON.stringify(oversizedManifest),
           [museUrl("muse-x86-linux")]: MUSE_BINARY,
         });
@@ -402,6 +455,7 @@ describe("managedPeerCli install", () => {
       const baseDir = tempDir();
       try {
         const http = fakeHttp({
+          [MUSE_CHANNEL_URL]: JSON.stringify(museChannel),
           [MUSE_MANIFEST_URL]: museManifest(MUSE_BINARY),
           [museUrl("muse-x86-linux")]: new Response(null, {
             status: 302,
@@ -412,6 +466,45 @@ describe("managedPeerCli install", () => {
           yield* runInstall(http, { driver: "muse", baseDir, platform: "linux", arch: "x64" }),
         ).toBe(false);
         expect(NodeFS.existsSync(museTarget(baseDir))).toBe(false);
+      } finally {
+        cleanup(baseDir);
+      }
+    }),
+  );
+
+  it.effect("passes the no-redirect policy to artifact downloads", () =>
+    Effect.gen(function* () {
+      const baseDir = tempDir();
+      try {
+        const redirectPolicies = new Map<string, RequestInit["redirect"] | undefined>();
+        const responses: Readonly<Record<string, Uint8Array | string>> = {
+          [MUSE_CHANNEL_URL]: JSON.stringify(museChannel),
+          [MUSE_MANIFEST_URL]: museManifest(MUSE_BINARY),
+          [museUrl("muse-x86-linux")]: MUSE_BINARY,
+        };
+        const fetch = ((input: unknown, init?: RequestInit) => {
+          const url = String(input);
+          redirectPolicies.set(url, init?.redirect);
+          const body = responses[url];
+          return Promise.resolve(
+            body === undefined
+              ? new Response("not found", { status: 404 })
+              : new Response(typeof body === "string" ? body : new Uint8Array(body)),
+          );
+        }) as typeof globalThis.fetch;
+        const installed = yield* ensureManagedPeerCliInstalled({
+          driver: "muse",
+          baseDir,
+          platform: "linux",
+          arch: "x64",
+        }).pipe(
+          Effect.provide(Layer.mergeAll(FetchHttpClient.layer, NodeServices.layer)),
+          Effect.provideService(FetchHttpClient.Fetch, fetch),
+        );
+        expect(installed).toBe(true);
+        expect(redirectPolicies.get(MUSE_CHANNEL_URL)).toBe("error");
+        expect(redirectPolicies.get(MUSE_MANIFEST_URL)).toBe("error");
+        expect(redirectPolicies.get(museUrl("muse-x86-linux"))).toBe("error");
       } finally {
         cleanup(baseDir);
       }
@@ -452,6 +545,7 @@ describe("managedPeerCli install", () => {
       const baseDir = tempDir();
       try {
         const http = fakeHttp({
+          [MUSE_CHANNEL_URL]: JSON.stringify(museChannel),
           [MUSE_MANIFEST_URL]: museManifest(MUSE_BINARY),
           [museUrl("muse-x86-linux")]: MUSE_BINARY,
         });
@@ -507,6 +601,7 @@ describe("managedPeerCli install", () => {
       const baseDir = tempDir();
       try {
         const http = fakeHttp({
+          [MUSE_CHANNEL_URL]: JSON.stringify(museChannel),
           [MUSE_MANIFEST_URL]: museManifest(MUSE_BINARY),
           [museUrl("muse-x86-linux")]: MUSE_BINARY,
         });

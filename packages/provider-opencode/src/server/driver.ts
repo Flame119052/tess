@@ -1017,7 +1017,7 @@ export const OpenDesignDriver: ProviderDriver<OpenDesignSettings, OpenCodeDriver
       return yield* new ProviderDriverError({
         driver: OPENDESIGN_DRIVER_KIND,
         instanceId,
-        detail: "Add an OpenDesign Cloud API key in Settings → Providers.",
+        detail: "Add your OpenDesign Go API key in Settings → Providers.",
       });
     }
     const modelIds = enabled ? yield* readOpenDesignModels(key, config.modelId) : [];
