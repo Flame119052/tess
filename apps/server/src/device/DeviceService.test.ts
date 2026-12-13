@@ -461,6 +461,7 @@ const fixture = Effect.fn("fixture")(function* (
               patch.deviceOnboardingCompleted ?? current.deviceOnboardingCompleted,
           })),
         streamChanges: Stream.empty,
+        subscribeProviderCredentialSaves: Effect.succeed(Stream.empty),
         subscribeChanges: Effect.succeed(Stream.empty),
       }),
     ),

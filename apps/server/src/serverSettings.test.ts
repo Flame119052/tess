@@ -2,6 +2,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   DEFAULT_SERVER_SETTINGS,
+  EnvironmentId,
   type ManagedPolicyDocument,
   ModelSelection,
   ProjectId,
@@ -25,6 +26,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
+import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as SchemaAST from "effect/SchemaAST";
@@ -1477,6 +1479,119 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
   );
 
   it.effect(
+    "signals only a local save that writes a provider key, never a redacted echo, replay or sync write",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const service = yield* ServerSettingsModule.ServerSettingsService;
+          const signals = yield* service.subscribeProviderCredentialSaves;
+          const seen = yield* Queue.unbounded<void>();
+          yield* Stream.runForEach(signals, () => Queue.offer(seen, undefined)).pipe(
+            Effect.forkScoped,
+          );
+          const instanceId = ProviderInstanceId.make("opendesign_local");
+          const driver = ProviderDriverKind.make("opendesign");
+
+          yield* service.updateProviderInstance({
+            operation: "create",
+            instanceId,
+            instance: { driver, config: { apiKey: "first-fixture-key", modelId: "test-model" } },
+          });
+          yield* Queue.take(seen);
+
+          const client = ServerSettingsModule.redactServerSettingsForClient(
+            yield* service.getSettings,
+            { secretReferences: true },
+          );
+          yield* service.updateProviderInstance({
+            operation: "upsert",
+            instanceId,
+            instance: {
+              ...client.providerInstances[instanceId]!,
+              config: { apiKey: "replacement-fixture-key", modelId: "test-model" },
+            },
+          });
+          yield* Queue.take(seen);
+
+          // Completing another field on receipt can write back the same materialized key.
+          yield* service.updateProviderInstance({
+            operation: "upsert",
+            instanceId,
+            instance: {
+              ...(yield* service.getSettings).providerInstances[instanceId]!,
+              displayName: "Same sign-in",
+            },
+          });
+          yield* Effect.yieldNow;
+          assert.isTrue(Option.isNone(yield* Queue.poll(seen)));
+
+          // The echoed marker carries no value: the stored key survives, so nothing was written.
+          yield* service.updateProviderInstance({
+            operation: "upsert",
+            instanceId,
+            instance: {
+              ...client.providerInstances[instanceId]!,
+              config: { apiKey: SECRET_REDACTED, modelId: "other-model" },
+            },
+          });
+          yield* Effect.yieldNow;
+          assert.isTrue(Option.isNone(yield* Queue.poll(seen)));
+
+          // A replay or restore writes real bytes, but the other environment already owns them.
+          yield* service.updateSettings(
+            {
+              providerInstances: {
+                [ProviderInstanceId.make("opendesign_replayed")]: {
+                  driver,
+                  config: { apiKey: "replayed-fixture-key" },
+                },
+              },
+            },
+            { replay: { source: EnvironmentId.make("worker"), sequence: 1 } },
+          );
+          yield* Effect.yieldNow;
+          assert.isTrue(Option.isNone(yield* Queue.poll(seen)));
+
+          yield* service.updateSettings(
+            {
+              providerInstances: {
+                [ProviderInstanceId.make("opendesign_restored")]: {
+                  driver,
+                  config: { apiKey: "restored-fixture-key" },
+                },
+              },
+            },
+            { restoreReplayReceipts: {} },
+          );
+          yield* service.updateSettings({ tessVoiceHudEnabled: false });
+          yield* Effect.yieldNow;
+          assert.isTrue(Option.isNone(yield* Queue.poll(seen)));
+
+          // A peer's own sync fills the store; the receiving machine must not push it onward.
+          yield* service.updateProviderInstance({
+            operation: "upsert",
+            instanceId: ProviderInstanceId.make("opendesign_synced"),
+            instance: { driver, enabled: true, config: { apiKey: "synced-fixture-key" } },
+            fromSync: true,
+          });
+          yield* Effect.yieldNow;
+          assert.isTrue(Option.isNone(yield* Queue.poll(seen)));
+
+          // A further local save must be the only next signal: a leaked one from above would
+          // still be queued behind it.
+          yield* service.updateProviderInstance({
+            operation: "create",
+            instanceId: ProviderInstanceId.make("opendesign_control"),
+            instance: { driver, config: { apiKey: "control-fixture-key" } },
+          });
+          yield* Queue.take(seen);
+          yield* Effect.yieldNow;
+          assert.isTrue(Option.isNone(yield* Queue.poll(seen)));
+        }),
+      ).pipe(Effect.provide(layerServerSettings())),
+  );
+
+  it.effect(
     "keeps source control host secrets in the secret store and tells clients only that one is set",
     () =>
       Effect.gen(function* () {
@@ -2382,6 +2497,11 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
 
       yield* Effect.gen(function* () {
         const serverSettings = yield* ServerSettingsModule.ServerSettingsService;
+        const signals = yield* serverSettings.subscribeProviderCredentialSaves;
+        const seen = yield* Queue.unbounded<void>();
+        yield* Stream.runForEach(signals, () => Queue.offer(seen, undefined)).pipe(
+          Effect.forkScoped,
+        );
         settingsPathToFail = (yield* ServerConfig.ServerConfig).settingsPath;
         yield* serverSettings.updateProviderInstance({
           operation: "upsert",
@@ -2393,6 +2513,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
           },
         });
 
+        yield* Queue.take(seen);
         failRename = true;
         readDuringWrite = Effect.ignore(serverSettings.getSettings);
         const failedUpdate = yield* serverSettings
@@ -2432,7 +2553,9 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
           "apiKey",
           "config-kept",
         );
-      }).pipe(Effect.provide(layerSettings));
+        yield* Effect.yieldNow;
+        assert.isTrue(Option.isNone(yield* Queue.poll(seen)));
+      }).pipe(Effect.scoped, Effect.provide(layerSettings));
     }),
   );
 

@@ -572,6 +572,7 @@ const makeHarness = Effect.fn("makeThreadSettlementHarness")(function* (options:
     withSettingsSnapshot: (use) => Ref.get(settings).pipe(Effect.flatMap(use)),
     refreshSettingsSecrets: Effect.void,
     streamChanges: Stream.fromPubSub(settingsChanges),
+    subscribeProviderCredentialSaves: Effect.succeed(Stream.empty),
     subscribeChanges: PubSub.subscribe(settingsChanges).pipe(
       Effect.map((subscription) => Stream.fromSubscription(subscription)),
     ),

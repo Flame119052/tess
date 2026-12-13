@@ -93,7 +93,7 @@ Settings sharing works separately. Changes to thread resuming, settling and snoo
 
 Tess checks for missing provider tools and installs supported ones in the background. An installed tool can still require a separate login. For a [Muse subscription](./providers-muse.md), run `muse login` on the receiving machine and approve the code in your browser. Then refresh the provider on that machine.
 
-Open **Settings → Providers** to search across computers. Expand a provider to see which account needs attention. In **Usage**, **Retry** checks that account again. **Sync sign-in** requests just that account on the computer named in the row. For OpenDesign Go, add the subscription API key to the OpenDesign account on a home computer first.
+Open **Settings → Providers** to search across computers. Expand a provider to see which account needs attention. In **Usage**, **Retry** checks that account again. **Sync sign-in** requests just that account on the computer named in the row. Saving or replacing a supported provider key on a home computer starts a sync to the machines you selected. For [OpenDesign Go](./opendesign.md), use the API key that came with your subscription.
 
 Turn off **Sync to my other machines** in a provider’s settings to stop future sharing of that account. To also remove unchanged copies sent from this machine, choose **Remove from other machines** while those machines are reachable. Local changes to the sign-in are kept.
 

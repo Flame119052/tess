@@ -2745,6 +2745,35 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
     );
   });
 
+  const syncSavedSignIns = Effect.fn("ProviderCredentialSync.syncSavedSignIns")(function* () {
+    if (Option.isNone(peerLinksOption) || !(yield* canActAsHomeSource)) return;
+    // Listing probes every machine. Read stored grants so a save contacts only sign-in recipients.
+    const peers = peerLinksOption.value;
+    const links: PeerLink[] = [];
+    for (const { environmentId } of yield* peers.names) {
+      const stored = yield* peers
+        .get(environmentId)
+        .pipe(Effect.option, Effect.map(Option.flatten));
+      if (Option.isSome(stored)) links.push(stored.value);
+    }
+    if (links.length > 0) yield* syncLinksNow({ links, requireLoginSync: true });
+  });
+
+  const providerCredentialSaves = yield* settings.subscribeProviderCredentialSaves;
+  yield* providerCredentialSaves.pipe(
+    Stream.debounce("2 seconds"),
+    Stream.runForEach(() =>
+      syncLock
+        .withPermits(1)(syncSavedSignIns())
+        .pipe(
+          withCapturedRequirements,
+          Effect.catchDefect(() => Effect.void),
+          Effect.ignore,
+        ),
+    ),
+    Effect.forkScoped,
+  );
+
   yield* provenanceLock
     .withPermits(1)(purgeStaleProvenance())
     .pipe(

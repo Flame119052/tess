@@ -83,6 +83,7 @@ import {
   redactMcpServerSecrets,
 } from "./mcpServerSecrets.ts";
 
+import { isProviderSecretSlot } from "./provider/providerCredentialSync.ts";
 import {
   mapSettingsSecrets,
   mapSettingsSecretValues,
@@ -551,6 +552,13 @@ export class ServerSettingsService extends Context.Service<
 
     /** Subscribe before reading a snapshot to retain changes before lazy stream startup. */
     readonly subscribeChanges: Effect.Effect<Stream.Stream<ServerSettings>, never, Scope.Scope>;
+
+    /** Sent after a local provider secret is committed. The listener re-reads the store under its lock. */
+    readonly subscribeProviderCredentialSaves: Effect.Effect<
+      Stream.Stream<void>,
+      never,
+      Scope.Scope
+    >;
   }
 >()("t3/serverSettings/ServerSettingsService") {
   static readonly layerTest = (
@@ -617,6 +625,7 @@ const makeTest = Effect.fn("serverSettings.makeTest")(function* (
       writeSemaphore.withPermits(1)(getSettings.pipe(Effect.flatMap(use))),
     streamChanges: Stream.empty,
     subscribeChanges: Effect.succeed(Stream.empty),
+    subscribeProviderCredentialSaves: Effect.succeed(Stream.empty),
   } satisfies ServerSettingsService["Service"];
 });
 
@@ -1123,6 +1132,9 @@ const make = Effect.gen(function* () {
   const writeSemaphore = yield* Semaphore.make(1);
   const cacheKey = "settings" as const;
   const changesPubSub = yield* PubSub.unbounded<ServerSettings>();
+  // A save that stored a provider credential wakes the credential sync. Sliding keeps a burst
+  // of saves to one pending wake-up, and the sync still re-reads everything before pushing.
+  const providerCredentialSavesPubSub = yield* PubSub.sliding<void>(1);
   const startedRef = yield* Ref.make(false);
   const startedDeferred = yield* Deferred.make<void, ServerSettingsError>();
   const watcherScope = yield* Scope.make("sequential");
@@ -1470,7 +1482,7 @@ const make = Effect.gen(function* () {
     readonly providerInstanceId?: string;
     readonly environmentVariable?: string;
   } & (
-    | { readonly kind: "write"; readonly value: Uint8Array }
+    | { readonly kind: "write"; readonly value: Uint8Array; readonly providerCredential?: boolean }
     // A renamed MCP server or variable: the value moves to the new name.
     | { readonly kind: "copy"; readonly from: string }
     | { readonly kind: "remove"; readonly operation: "remove-secret" | "remove-stale-secret" }
@@ -1527,7 +1539,12 @@ const make = Effect.gen(function* () {
         }
         nextSecretNames.add(secret.secretName);
         writtenSecretNames.add(secret.secretName);
-        changes.push({ ...metadata, kind: "write", value: textEncoder.encode(secret.value) });
+        changes.push({
+          ...metadata,
+          kind: "write",
+          value: textEncoder.encode(secret.value),
+          providerCredential: isProviderSecretSlot(secret.secretName),
+        });
         return { value: "", redacted: true };
       });
       // A legacy inline value only moves to the store when no row in this save replaces it.
@@ -1597,7 +1614,9 @@ const make = Effect.gen(function* () {
       { discard: true },
     );
 
-  const applySettingsSecretChanges = (changes: ReadonlyArray<SecretChange>) => {
+  const applySettingsSecretChanges = Effect.fn("ServerSettings.applySettingsSecretChanges")((
+    changes: ReadonlyArray<SecretChange>,
+  ) => {
     const applied: Array<{
       readonly secretName: string;
       readonly previousValue: Option.Option<Uint8Array>;
@@ -1605,6 +1624,7 @@ const make = Effect.gen(function* () {
       readonly environmentVariable?: string;
     }> = [];
     const rollback = Effect.suspend(() => rollbackSettingsSecretWrites(applied));
+    let providerCredentialChanged = false;
     const readSecret = (change: SecretChange, secretName: string) =>
       secretStore.get(secretName).pipe(
         Effect.mapError(
@@ -1631,6 +1651,14 @@ const make = Effect.gen(function* () {
               if (Option.isSome(source)) value = source.value;
             }
             const previousValue = yield* readSecret(change, change.secretName);
+            // A peer completing an account or a local rename can echo already stored fields.
+            if (
+              change.kind === "write" &&
+              change.providerCredential &&
+              (Option.isNone(previousValue) ||
+                Buffer.compare(previousValue.value, change.value) !== 0)
+            )
+              providerCredentialChanged = true;
             // A store operation may mutate before reporting an error (for example chmod after rename).
             applied.push({ ...change, previousValue });
             yield* (
@@ -1668,14 +1696,15 @@ const make = Effect.gen(function* () {
     ).pipe(
       Effect.flatMap((sources) => apply(new Map(sources))),
       Effect.tapError(() => rollback),
-      Effect.as(rollback),
+      Effect.map(() => ({ rollback, providerCredentialChanged })),
     );
-  };
+  });
 
   const updateAndPersistSettings = (
     patch: ServerSettingsPatch,
     update: (current: ServerSettings) => Effect.Effect<ServerSettings, ServerSettingsError>,
     writeOptions?: ServerSettingsWriteOptions,
+    fromSync = false,
   ): Effect.Effect<ServerSettings, ServerSettingsError> =>
     writeSemaphore.withPermits(1)(
       Effect.gen(function* () {
@@ -1731,10 +1760,11 @@ const make = Effect.gen(function* () {
           withoutRemovedSecretProviderReferences(current, vettedProviders.settings),
         );
         const next = yield* normalizeServerSettings(persisted.settings);
-        const resolved = yield* Effect.uninterruptibleMask(() =>
+        const { resolved, providerCredentialChanged } = yield* Effect.uninterruptibleMask(() =>
           Effect.gen(function* () {
             yield* bumpSecretWriteGeneration;
-            const rollbackSecretChanges = yield* applySettingsSecretChanges(persisted.changes);
+            const { rollback: rollbackSecretChanges, providerCredentialChanged } =
+              yield* applySettingsSecretChanges(persisted.changes);
             const materializedExit = yield* Effect.exit(materializeSettingsSecrets(next));
             if (Exit.isFailure(materializedExit)) {
               yield* rollbackSecretChanges;
@@ -1750,10 +1780,14 @@ const make = Effect.gen(function* () {
               parseFailure: Option.none(),
             });
             materialized = { source: next, value: toEffective(materializedExit.value) };
-            return materialized.value;
+            return { resolved: materialized.value, providerCredentialChanged };
           }).pipe(Effect.ensuring(bumpSecretWriteGeneration)),
         );
         yield* emitChange(resolved);
+        // A replay, restore or received sign-in must not trigger a push back to the sender.
+        if (writeOptions === undefined && !fromSync && providerCredentialChanged) {
+          yield* PubSub.publish(providerCredentialSavesPubSub, undefined);
+        }
         return resolved;
       }),
     );
@@ -1938,13 +1972,17 @@ const make = Effect.gen(function* () {
         options,
       ),
     updateProviderInstance: (mutation, patch = {}) =>
-      updateAndPersistSettings(patch, (current) =>
-        Effect.gen(function* () {
-          yield* ensureSecretProviderWritesAllowed(patch, settingsPath);
-          yield* ensureProviderInstanceMutationAllowed(current, mutation, settingsPath);
-          const patched = applyServerSettingsPatch(current, patch);
-          return applyProviderInstanceMutation(patched, mutation);
-        }),
+      updateAndPersistSettings(
+        patch,
+        (current) =>
+          Effect.gen(function* () {
+            yield* ensureSecretProviderWritesAllowed(patch, settingsPath);
+            yield* ensureProviderInstanceMutationAllowed(current, mutation, settingsPath);
+            const patched = applyServerSettingsPatch(current, patch);
+            return applyProviderInstanceMutation(patched, mutation);
+          }),
+        undefined,
+        mutation.operation === "upsert" && mutation.fromSync === true,
       ),
     updateProjectMcpServer: (projectId, name, server) =>
       updateAndPersistSettings({}, (current) =>
@@ -1956,6 +1994,11 @@ const make = Effect.gen(function* () {
     },
     get subscribeChanges() {
       return PubSub.subscribe(changesPubSub).pipe(
+        Effect.map((subscription) => Stream.fromSubscription(subscription)),
+      );
+    },
+    get subscribeProviderCredentialSaves() {
+      return PubSub.subscribe(providerCredentialSavesPubSub).pipe(
         Effect.map((subscription) => Stream.fromSubscription(subscription)),
       );
     },
