@@ -62,7 +62,6 @@ import { buildCodexAdditionalContext } from "./CodexDeveloperInstructions.ts";
 import { DocumentText } from "./DocumentText.ts";
 import { EnvironmentThemeService } from "../environmentTheme.ts";
 import { ProviderRegistry } from "./ProviderRegistry.ts";
-import budget from "./agentContextBudget.json" with { type: "json" };
 
 // Registration only stores tool definitions, so the handlers' services are never called.
 const toolHandlerServices = Layer.mergeAll(
@@ -193,9 +192,10 @@ it.effect("agent context matches the committed budget", () =>
       ),
     };
 
-    expect(
-      measured,
-      "Set agentContextBudget.json to the measured values. Before you cut text to fit, run the evals that cover it (evals/README.md).",
-    ).toEqual(budget);
+    yield* Effect.promise(() =>
+      expect(JSON.stringify(measured, null, 2) + "\n").toMatchFileSnapshot(
+        "./agentContextBudget.json",
+      ),
+    );
   }).pipe(Effect.provide(layerAdvertisedTools)),
 );

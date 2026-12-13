@@ -45,6 +45,8 @@ if (NodeFS.existsSync(report)) {
 }
 const regenerated = (path) =>
   (path === "pnpm-lock.yaml" && NodeFS.existsSync(local("refresh-lockfile"))) ||
+  (path === "apps/server/src/provider/agentContextBudget.json" &&
+    NodeFS.existsSync(local("refresh-budget"))) ||
   (NodeFS.existsSync(local("refresh-catalogs")) &&
     NodeFS.readFileSync(local("refresh-catalogs"), "utf8")
       .split("\n")
@@ -98,7 +100,7 @@ for (const path of new Set([...incoming, ...changed])) {
   if (!incoming.has(path) && !regenerated(path)) blocked.push(path);
   else if (!differs.has(path)) files.set(path, changed.has(path) ? "included" : "already present");
   else if (deleted.has(path)) blocked.push(path);
-  else if (changed.has(path)) files.set(path, "adapted");
+  else if (changed.has(path)) files.set(path, regenerated(path) ? "regenerated" : "adapted");
   else if (reserved.has(path)) files.set(path, "excluded by fork map");
   else if (omitted.has(path)) files.set(path, omitted.get(path));
   else if (regenerated(path)) files.set(path, "regenerated without changes");

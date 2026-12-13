@@ -408,6 +408,11 @@ Review the diff and focused tests when a behavior spans several files.
 
 ### How the run publishes
 
+When T3 changes its agent context budget, the sync measures the merged instructions and
+tool list with the server's budget test. It updates only that file, then runs the test
+again with updates disabled. The resolver never guesses the byte counts. A changed
+budget format or a failed measurement stops publication.
+
 The sync reconciles translation catalogs by message key.
 Competing edits to one key go to OpenCode with the remaining conflicts and fork-policy changes.
 The sync refreshes the lockfile from the merged workspace with scripts disabled,

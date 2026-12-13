@@ -372,6 +372,41 @@ PATH="$sync_dir/bin:$PATH" bash "$tools/merge.sh" "$sync_dir" finish "$base" "$u
 test "$(git show HEAD:pnpm-lock.yaml)" = 'reconciled lock'
 echo "PASS: pnpm resolves the lock from the fork, and a failed install cannot be published"
 
+fixture context-budget
+budget=apps/server/src/provider/agentContextBudget.json
+mkdir -p "$(dirname "$budget")"
+printf '// measurement fixture\n' > apps/server/src/provider/AgentContextBudget.test.ts
+printf '%s\n' '{"claudeSystemAppendBytes":60,"codexAdditionalContextBytes":80,"mcpToolListJsonBytes":100}' > "$budget"
+finish_fixture
+mkdir -p "$(dirname "$budget")"
+printf '%s\n' '{"claudeSystemAppendBytes":65,"codexAdditionalContextBytes":85,"mcpToolListJsonBytes":100}' > "$budget"
+git add "$budget"
+git commit -qm 'fork instructions'
+base="$(git rev-parse HEAD)"
+bash "$tools/merge.sh" "$sync_dir" start "$base" "$upstream" sync/fixture
+test ! -s "$sync_dir/conflicts"
+test -f "$sync_dir/refresh-budget"
+git diff --quiet "$base" -- "$budget"
+mkdir -p "$sync_dir/bin"
+cat > "$sync_dir/bin/vp" <<'MOCK'
+#!/usr/bin/env bash
+set -eu
+case "$*" in
+  "install --frozen-lockfile --ignore-scripts") exit 0 ;;
+  "test run apps/server/src/provider/AgentContextBudget.test.ts --update=all -t agent context matches the committed budget")
+    printf '%s\n' '{"claudeSystemAppendBytes":63,"codexAdditionalContextBytes":83,"mcpToolListJsonBytes":100}' > apps/server/src/provider/agentContextBudget.json ;;
+  "test run apps/server/src/provider/AgentContextBudget.test.ts --update=none") [[ "${FAIL_CHECK:-}" != true ]] ;;
+  *) exit 1 ;;
+esac
+MOCK
+chmod +x "$sync_dir/bin/vp"
+if PATH="$sync_dir/bin:$PATH" FAIL_CHECK=true bash "$tools/merge.sh" "$sync_dir" finish "$base" "$upstream" sync/fixture; then exit 1; fi
+test ! -e "$sync_dir/candidate.bundle"
+PATH="$sync_dir/bin:$PATH" bash "$tools/merge.sh" "$sync_dir" finish "$base" "$upstream" sync/fixture
+test "$(git show "HEAD:$budget" | jq .codexAdditionalContextBytes)" = 83
+jq -e --arg budget "$budget" '.files[$budget] == "regenerated"' "$sync_dir/upstream-report.json" >/dev/null
+echo "PASS: conflicting agent context counts are measured after merging and checked again before publication"
+
 fixture dropped
 finish_fixture
 bash "$tools/merge.sh" "$sync_dir" start "$base" "$upstream" sync/fixture

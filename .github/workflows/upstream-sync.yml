@@ -77,7 +77,7 @@ jobs:
           git config user.name "tess-upstream-sync[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           bash "$sync_dir/tools/merge.sh" "$sync_dir" start "$GITHUB_SHA" "$upstream" "$branch"
-          if [[ -f "$sync_dir/refresh-lockfile" || -s "$sync_dir/refresh-catalogs" ]]; then
+          if [[ -f "$sync_dir/refresh-lockfile" || -s "$sync_dir/refresh-catalogs" || -f "$sync_dir/refresh-budget" ]]; then
             echo "needs_vp=true" >> "$GITHUB_OUTPUT"
           fi
           if [[ -s "$sync_dir/conflicts" || -s "$sync_dir/policy-paths" ]]; then
