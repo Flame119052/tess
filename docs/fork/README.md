@@ -162,7 +162,7 @@ node scripts/write-fork-release-notes.ts --version 0.1.14-nightly.20261212.1600 
 | `tess-ship rollback`        | Restore the previous app with Nightly closed                                                                                         |
 | `tess-ship hold`            | Stop checking for and installing updates                                                                                             |
 | `tess-ship resume`          | Allow them again, and forget a version that kept failing its launch check                                                            |
-| `tess-ship setup`           | Install this tool, its signing certificate and its 5-minute launchd check (once)                                                     |
+| `tess-ship setup`           | Install the Mac update checker. Use `--daily-sync` on the iMac that also starts the daily upstream sync.                             |
 | `tess-ship instabox [box]`  | Plant the installed Tess in instabox sandbox(es) now; also runs in the background after each update (see [instabox.md](instabox.md)) |
 
 The installer copies and verifies the entire app on the internal disk before swapping it into
@@ -361,15 +361,26 @@ floor. Rollback from a local stage was proven under a simulated DellSSD wedge in
 The [daily run](https://github.com/Flame119052/tess/actions/workflows/upstream-sync.yml)
 takes every outstanding commit from `pingdotgg/t3code` on `main`, verifies the result on Tess
 and requests a [Nightly build](https://github.com/Flame119052/tess/actions/workflows/fork-release.yml)
-for that exact merge. No Mac needs to be awake. When you are ready, choose **Update** in
+for that exact merge. When you are ready, choose **Update** in
 Nightly and confirm the restart. The sync never restarts the running app.
 
-GitHub Actions requests one sync a day at **09:47 in India** (04:17 UTC). There is no
-evening run or automatic second attempt. GitHub can deliver an event late or miss a day.
-Before starting, the job checks scheduled run history for the same calendar day in India.
-An earlier attempt counts even if it failed or was cancelled. If history is unavailable,
-the job stops. The next day’s run checks every outstanding commit, including missed days.
-Use a manual dispatch only for deliberate testing or recovery.
+The target is **one sync at 09:47 in India** (04:17 UTC). On the iMac, run
+`tess-ship setup --daily-sync` once with GitHub CLI signed in to an account that can
+dispatch the fork workflow. This aligns the existing five-minute update check with
+09:47. It asks GitHub to start the sync if no run has appeared. GitHub also schedules
+the same workflow independently so it can run while the Mac sleeps. The Mac checks
+again on wake or after a network failure. Each check reads GitHub history before
+requesting a missing start. Pausing local installs leaves the remote sync active.
+Normal `tess-ship check` calls never request a sync.
+Run `tess-ship setup` without the flag to return to GitHub scheduling alone.
+
+Both triggers wait in the same queue, even when a manual run is in progress. A second
+entry may appear in Actions, but it skips the merge, model and release.
+A failed or cancelled attempt still counts. A late event
+before 09:47 cannot take the new day's slot. If the history is incomplete, the workflow
+stops before paid work. GitHub can queue a request or miss a scheduled event, so the
+exact start depends on the iMac being awake and online and GitHub accepting the request.
+The next day's sync includes every outstanding commit.
 
 ### What the run must include
 
@@ -471,7 +482,11 @@ Set either price variable to override its default. Other models require both pri
 
 ### Recover a missed or blocked sync
 
-Check the scheduled runs, their summaries, the report artifact and both branch tips.
+Check **Daily Upstream Sync** and **Daily Upstream Sync (iMac)** in Actions. The latter
+appears as a workflow dispatch. Check their summaries, the report artifact and both
+branch tips. On the iMac, `~/.tess-ship/tess-ship-check.log` records the confirmed run URL.
+After 09:47, `tess-ship check --daily-sync` uses the same daily limit to recover a
+missing start. An ordinary manual dispatch bypasses that limit for deliberate recovery.
 If the merge landed but publication failed, check **Fork Release** and the version tag first.
 If the build is running, let it finish. If the complete release exists and its tag points
 at the candidate, stop. If it failed, repair the build or retry the failed release for that
