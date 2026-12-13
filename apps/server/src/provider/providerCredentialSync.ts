@@ -446,7 +446,9 @@ const nonEmptyString = (value: unknown): boolean =>
 const mistralLogin = (bytes: Uint8Array): Uint8Array | null => {
   if (bytes.length > PROVIDER_CREDENTIAL_MAX_BYTES) return null;
   try {
-    const key = NodeUtil.parseEnv(Buffer.from(bytes).toString("utf8")).MISTRAL_API_KEY;
+    const text = Buffer.from(bytes).toString("utf8");
+    if (text.match(/^[ \t]*(?:export[ \t]+)?MISTRAL_API_KEY[ \t]*=/gm)?.length !== 1) return null;
+    const key = NodeUtil.parseEnv(text).MISTRAL_API_KEY;
     return key && /^[A-Za-z0-9_./=+~-]+$/.test(key)
       ? Buffer.from(`MISTRAL_API_KEY=${key}\n`)
       : null;
@@ -734,10 +736,7 @@ export const applyProviderCredentials = (input: {
     const existing = existingRead.status === "present" ? existingRead.bytes : null;
     const isMistral = input.entry.driver === "mistral" && name === ".env";
     const incoming = isMistral ? mistralLogin(bytes) : bytes;
-    const contents = isMistral
-      ? editMistralLogin(existing ?? new Uint8Array(), incoming)
-      : incoming;
-    if (!incoming || !contents) {
+    if (!incoming) {
       rejectedFiles.push(absolute);
       return;
     }
@@ -768,6 +767,13 @@ export const applyProviderCredentials = (input: {
     if (decision === "same") {
       unchanged.push(absolute);
       unchangedRecords.push({ location, digest, updatedAtMs });
+      return;
+    }
+    const contents = isMistral
+      ? editMistralLogin(existing ?? new Uint8Array(), incoming)
+      : incoming;
+    if (!contents) {
+      rejectedFiles.push(absolute);
       return;
     }
     try {

@@ -517,6 +517,52 @@ describe("provider binary detection", () => {
 });
 
 describe("provider credential copy", () => {
+  it("compares a Mistral key before attempting to edit unrelated local settings", () => {
+    const root = tempDir();
+    try {
+      const entry = providerSyncEntryFor("mistral");
+      const paths = pathsFor(root);
+      const file = NodePath.join(paths.homeDir, ".vibe", ".env");
+      const mixed = "MISTRAL_API_KEY=local\nOTHER=`literal`\n";
+      writeCredential(file, mixed, 2000);
+      const template = readProviderCredentials(entry, paths, fs, noKeychain, undefined).files[0]!;
+      const offer = (value: string, updatedAtMs: number) =>
+        applyProviderCredentials({
+          entry,
+          credentials: {
+            driver: ProviderDriverKind.make("mistral"),
+            files: [
+              {
+                ...template,
+                updatedAtMs,
+                bytesBase64: Buffer.from(`MISTRAL_API_KEY=${value}\n`).toString("base64"),
+              },
+            ],
+            keychain: [],
+          },
+          paths,
+          fs,
+          keychain: noKeychain,
+          synced: undefined,
+        });
+      expect(offer("local", 3000)).toMatchObject({
+        unchanged: [file],
+        rejectedFiles: [],
+        written: [],
+      });
+      expect(offer("remote", 1000)).toMatchObject({
+        skippedNewerLocalFiles: [file],
+        rejectedFiles: [],
+        written: [],
+      });
+      expect(offer("remote", 3000)).toMatchObject({ rejectedFiles: [file], written: [] });
+      expect(NodeFS.readFileSync(file, "utf8")).toBe(mixed);
+      expect(NodeFS.statSync(file).mtimeMs).toBe(2000);
+    } finally {
+      cleanup(root);
+    }
+  });
+
   it("shares only the Mistral sign-in and never removes other settings", () => {
     const source = tempDir();
     const target = tempDir();
