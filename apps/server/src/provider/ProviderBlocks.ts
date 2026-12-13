@@ -145,7 +145,7 @@ export class ProviderBlockLedger {
       const missingCatalog =
         !advertised &&
         !models?.length &&
-        !workspaces?.some((workspace) => workspace.models?.length);
+        !workspaces?.some((workspace) => !workspace.modelsPending && workspace.models?.length);
       const model = missingCatalog
         ? (this.#rememberedAlias(instanceId, requested, now) ?? requested)
         : selection.model;

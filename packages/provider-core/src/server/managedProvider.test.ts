@@ -792,13 +792,14 @@ describe("makeManagedServerProvider", () => {
   );
 
   it.effect(
-    "shares a fresh usage failure with waiting sends and releases the claim on interruption",
+    "keeps the shared usage read alive after the first send is cancelled, then shares real failures",
     () =>
       Effect.scoped(
         Effect.gen(function* () {
           const reads = yield* Ref.make(0);
           const started = yield* Deferred.make<void>();
           const resume = yield* Deferred.make<void>();
+          const resumeRetry = yield* Deferred.make<void>();
           const provider = yield* makeManagedServerProvider<TestSettings>({
             resolveMaintenance: () => Effect.die("unexpected maintenance"),
             getSettings: Effect.succeed({ enabled: true }),
@@ -807,9 +808,16 @@ describe("makeManagedServerProvider", () => {
             initialSnapshot: () => Effect.succeed(initialSnapshot),
             checkProvider: Effect.succeed(refreshedSnapshot),
             checkUsageLimits: Effect.gen(function* () {
-              yield* Ref.update(reads, (n) => n + 1);
+              const read = yield* Ref.updateAndGet(reads, (n) => n + 1);
               yield* Deferred.succeed(started, undefined);
-              yield* Deferred.await(resume);
+              if (read === 1) {
+                yield* Deferred.await(resume);
+                return {
+                  checkedAt: "2026-04-10T00:05:00.000Z",
+                  windows: [{ id: "hour", kind: "session", label: "Hour", usedPercent: 17 }],
+                } as const;
+              }
+              yield* Deferred.await(resumeRetry);
               return {
                 checkedAt: "2026-04-10T00:05:00.000Z",
                 windows: [],
@@ -827,10 +835,14 @@ describe("makeManagedServerProvider", () => {
           const waiting = yield* send;
           yield* Fiber.interrupt(first);
           assert.equal(yield* Ref.get(reads), 1);
-          assert.equal(yield* Fiber.join(waiting), "probeFailed");
+          assert.isUndefined(waiting.pollUnsafe());
+          yield* Deferred.succeed(resume, undefined);
+          assert.isUndefined(yield* Fiber.join(waiting));
+          assert.equal((yield* provider.getSnapshot).usageLimits?.windows[0]?.usedPercent, 17);
+          assert.equal(yield* Ref.get(reads), 1);
           const retry = yield* send;
           const other = yield* send;
-          yield* Deferred.succeed(resume, undefined);
+          yield* Deferred.succeed(resumeRetry, undefined);
           assert.equal(yield* Fiber.join(retry), "probeFailed");
           assert.equal(yield* Fiber.join(other), "probeFailed");
           assert.equal(yield* Ref.get(reads), 2);

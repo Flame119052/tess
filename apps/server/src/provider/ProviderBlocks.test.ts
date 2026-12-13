@@ -98,6 +98,17 @@ describe("ProviderBlockLedger", () => {
     expect(ledger.find(claude, opus.slug, now + 6)).toBeUndefined();
   });
 
+  it("clears a remembered alias when all workspace catalogs are still refreshing", () => {
+    const ledger = new ProviderBlockLedger();
+    ledger.observe(runEvent("first", "running", "opus"), now, [], [workspace("/repo")]);
+    ledger.observe(errorEvent("first", { class: "usage_limit" }), now + 1);
+    expect(ledger.find(claude, opus.slug, now + 2)).toBeDefined();
+    const pending = [{ ...workspace("/repo"), modelsPending: true }];
+    ledger.observe(runEvent("retry", "running", "opus", now + 3), now + 3, [], pending);
+    ledger.observe(runEvent("retry", "completed", "opus", now + 3), now + 4, [], pending);
+    expect(ledger.find(claude, opus.slug, now + 5)).toBeUndefined();
+  });
+
   it("clears a failure recorded before a catalog was available when the alias succeeds", () => {
     const ledger = new ProviderBlockLedger();
     ledger.observe(runEvent("first", "running", "opus"), now);

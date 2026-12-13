@@ -622,7 +622,8 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
                 Effect.asVoid,
               ),
             );
-        return yield* restore(read).pipe(
+        // The provider owns the probe. Cancelling one Send must not cancel another Send's read.
+        const reader = yield* read.pipe(
           Effect.onExit((exit) =>
             Ref.update(usageRefreshQueued, (queued) =>
               queued?.done === done ? null : queued,
@@ -632,7 +633,9 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
               ),
             ),
           ),
+          Effect.forkIn(scope, { startImmediately: true }),
         );
+        return yield* restore(Fiber.join(reader));
       }),
     );
   });
