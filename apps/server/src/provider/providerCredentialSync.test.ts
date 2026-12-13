@@ -44,6 +44,8 @@ import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
 import { noLinks } from "../peer/PeerLinks.testkit.ts";
+import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as ServerSettingsService from "../serverSettings.ts";
 import { mapSettingsSecretValues, SECRET_REDACTED } from "../settingsSecrets.ts";
 import { managedPeerCliPlatformKey } from "./managedPeerCli.ts";
@@ -198,6 +200,7 @@ const makeProviderSyncServiceHarness = (input: {
   readonly failSecretRemoves?: ReadonlyArray<string>;
   readonly failSecretGets?: ReadonlyArray<string>;
   readonly initialSettings?: ServerSettings;
+  readonly persistedSettings?: boolean;
   readonly failSettings?: boolean;
   readonly stateBaseDir?: string;
   readonly environmentId?: string;
@@ -217,6 +220,7 @@ const makeProviderSyncServiceHarness = (input: {
         ),
       ),
     );
+    const settingsRefreshCount = yield* Ref.make(0);
 
     const settingsBase = yield* ServerSettingsService.ServerSettingsService.pipe(
       Effect.provide(ServerSettingsService.layerTest()),
@@ -233,6 +237,7 @@ const makeProviderSyncServiceHarness = (input: {
               }),
             )
           : Ref.get(settingsRef),
+      refreshSettingsSecrets: Ref.update(settingsRefreshCount, (count) => count + 1),
       updateProviderInstance: (mutation) =>
         Ref.modify(settingsRef, (current) => {
           const next = ServerSettingsService.applyProviderInstanceMutation(current, mutation);
@@ -341,12 +346,18 @@ const makeProviderSyncServiceHarness = (input: {
       requests,
       requestRedirectPolicies,
       secretsRef,
+      settingsRefreshCount,
       layer: ProviderCredentialSyncService.layer.pipe(
         Layer.provideMerge(
           Layer.mergeAll(
-            settingsLayer,
+            input.persistedSettings
+              ? ServerSettingsService.layer.pipe(
+                  Layer.provideMerge(ServerSecretStore.layer),
+                  Layer.provide(ManagedPolicy.layerTest()),
+                  Layer.provide(Layer.fresh(SqlitePersistence.layerMemory)),
+                )
+              : Layer.mergeAll(settingsLayer, secretStoreLayer),
             peerLinksLayer,
-            secretStoreLayer,
             environmentLayer,
             Layer.succeed(HostProcess.Platform, "linux"),
             Layer.succeed(
@@ -1385,7 +1396,7 @@ describe("the newest real change wins", () => {
       expect(isUsableCredential("claudeAgent", ".credentials.json", claude)).toBe(false);
       expect(isUsableCredential("codex", "auth.json", Buffer.from("not json"))).toBe(false);
       expect(isUsableCredential("devin", "credentials.toml", Buffer.from("token = 'x'"))).toBe(
-        true,
+        false,
       );
       expect(
         isUsableCredential("devin", "credentials.toml", Buffer.from("api_server_url = 'x'")),
@@ -3163,7 +3174,7 @@ describe("ProviderCredentialSyncService instance identity", () => {
       try {
         writeCredential(
           NodePath.join(homeDir, ".local/share/devin/credentials.toml"),
-          "token = 'pooled-account-token'",
+          "windsurf_api_key = 'pooled-account-token'",
           FIXED_NOW,
         );
         const payload = yield* pullPayloadForSettings({
@@ -4588,6 +4599,209 @@ describe("ProviderCredentialSyncService instance identity", () => {
     }).pipe(Effect.scoped),
   );
 
+  it.effect.each([
+    { initial: "missing", config: {} },
+    { initial: "empty", config: { apiKey: "" } },
+  ])(
+    "reads an OpenDesign Go key from worker settings after sync and clears it after removal (initial $initial)",
+    ({ config }) =>
+      Effect.gen(function* () {
+        const root = tempDir();
+        try {
+          writeExecutable(NodePath.join(root, "bin", "opencode"));
+          const instanceId = ProviderInstanceId.make("opendesign");
+          const driver = ProviderDriverKind.make("opendesign");
+          const harness = yield* makeProviderSyncServiceHarness({
+            links: [],
+            persistedSettings: true,
+            homeDir: NodePath.join(root, "home"),
+            env: { PATH: NodePath.join(root, "bin") },
+            answer: () => Effect.die(new Error("unexpected peer request")),
+          });
+          const context = yield* Layer.build(harness.layer);
+          const service = Context.get(
+            context,
+            ProviderCredentialSyncService.ProviderCredentialSync,
+          );
+          const settings = Context.get(context, ServerSettingsService.ServerSettingsService);
+          yield* settings.updateSettings({ homeEnvironmentIds: [senderEnvironmentId] });
+          yield* settings.updateProviderInstance({
+            operation: "upsert",
+            instanceId,
+            instance: { driver, enabled: true, config },
+          });
+          const account = settings.getSettings.pipe(
+            Effect.map((value) => value.providerInstances[instanceId]?.config),
+          );
+          expect(yield* account).not.toMatchObject({ apiKey: SECRET });
+          const slot = [
+            "provider-config",
+            ...[instanceId, driver, "apiKey"].map((s) => Buffer.from(s).toString("base64url")),
+          ].join("-");
+          const payload = (action: "sync" | "remove"): ProviderSyncPayload => ({
+            action,
+            sourceEnvironmentId: senderEnvironmentId,
+            sourceLabel: "Sender",
+            providers: [
+              {
+                driver,
+                instance: {
+                  instanceId,
+                  driver,
+                  enabled: true,
+                  secretConfig: { apiKey: SECRET_REDACTED },
+                },
+                files: [],
+                keychain:
+                  action === "remove"
+                    ? []
+                    : [
+                        {
+                          service: SETTINGS_SECRET_SERVICE_PREFIX + slot,
+                          account: instanceId,
+                          valueBase64: Buffer.from(SECRET).toString("base64"),
+                          updatedAtMs: FIXED_NOW,
+                        },
+                      ],
+              },
+            ],
+          });
+          const first = yield* receivePayload(service, payload("sync"));
+          expect(first.results[0]?.status).toBe("synced");
+          expect(yield* account).toMatchObject({ apiKey: SECRET });
+          const settingsPath = Context.get(context, ServerConfig.ServerConfig).settingsPath;
+          expect(NodeFS.readFileSync(settingsPath, "utf8")).not.toContain(SECRET);
+          // An identical delivery and a removal only touch the secret, never rewrite settings.
+          NodeFS.utimesSync(settingsPath, 1, 1);
+          const again = yield* receivePayload(service, payload("sync"));
+          expect(again.results[0]?.status).toBe("synced");
+          expect(NodeFS.statSync(settingsPath).mtimeMs).toBe(1000);
+          const removal = yield* receivePayload(service, payload("remove"));
+          expect(removal.results[0]?.status).toBe("removed");
+          expect(yield* account).not.toMatchObject({ apiKey: SECRET });
+          expect(NodeFS.statSync(settingsPath).mtimeMs).toBe(1000);
+        } finally {
+          cleanup(root);
+        }
+      }).pipe(Effect.scoped),
+  );
+
+  it.effect("removes a synced settings secret and republishes its empty value", () =>
+    Effect.gen(function* () {
+      const root = tempDir();
+      const antigravityDriver = ProviderDriverKind.make("antigravity");
+      const instanceId = ProviderInstanceId.make("antigravity_work");
+      const segment = (value: string) => Buffer.from(value, "utf8").toString("base64url");
+      const slot = `provider-config-${segment(String(instanceId))}-${segment("antigravity")}-${segment("apiKey")}`;
+      const instance = {
+        instanceId,
+        driver: antigravityDriver,
+        enabled: true,
+        secretConfig: { apiKey: SECRET_REDACTED },
+      } as const;
+      try {
+        const harness = yield* makeReceiveHarness({
+          root,
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            providerInstances: { [instanceId]: { driver: antigravityDriver, enabled: true } },
+          },
+        });
+        const service = yield* buildProviderSyncService(harness);
+        const synced = yield* receivePayload(service, {
+          action: "sync",
+          sourceEnvironmentId: senderEnvironmentId,
+          sourceLabel: "Sender",
+          providers: [
+            {
+              driver: antigravityDriver,
+              instance,
+              files: [],
+              keychain: [
+                {
+                  service: `${SETTINGS_SECRET_SERVICE_PREFIX}${slot}`,
+                  account: String(instanceId),
+                  valueBase64: Buffer.from("settings-secret", "utf8").toString("base64"),
+                  updatedAtMs: FIXED_NOW,
+                },
+              ],
+            },
+          ],
+        });
+        expect(synced.results[0]?.status).toBe("synced");
+        expect(yield* Ref.get(harness.settingsRefreshCount)).toBe(1);
+        expect((yield* Ref.get(harness.secretsRef)).has(slot)).toBe(true);
+
+        const removed = yield* receivePayload(service, {
+          action: "remove",
+          sourceEnvironmentId: senderEnvironmentId,
+          sourceLabel: "Sender",
+          providers: [{ driver: antigravityDriver, instance, files: [], keychain: [] }],
+        });
+        expect(removed.results[0]?.status).toBe("removed");
+        expect((yield* Ref.get(harness.secretsRef)).has(slot)).toBe(false);
+        expect(yield* Ref.get(harness.settingsRefreshCount)).toBe(2);
+      } finally {
+        cleanup(root);
+      }
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("does not claim a settings secret landed in an external secret reference", () =>
+    Effect.gen(function* () {
+      const root = tempDir();
+      const antigravityDriver = ProviderDriverKind.make("antigravity");
+      const instanceId = ProviderInstanceId.make("antigravity_work");
+      const segment = (value: string) => Buffer.from(value, "utf8").toString("base64url");
+      const slot = `provider-config-${segment(String(instanceId))}-${segment("antigravity")}-${segment("apiKey")}`;
+      try {
+        const harness = yield* makeReceiveHarness({
+          root,
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            providerInstances: {
+              [instanceId]: {
+                driver: antigravityDriver,
+                enabled: true,
+                config: { apiKey: { provider: "onepass", reference: "Antigravity/key" } },
+              },
+            },
+          },
+        });
+        const service = yield* buildProviderSyncService(harness);
+        const result = yield* receivePayload(service, {
+          action: "sync",
+          sourceEnvironmentId: senderEnvironmentId,
+          sourceLabel: "Sender",
+          providers: [
+            {
+              driver: antigravityDriver,
+              instance: {
+                instanceId,
+                driver: antigravityDriver,
+                enabled: true,
+                secretConfig: { apiKey: SECRET_REDACTED },
+              },
+              files: [],
+              keychain: [
+                {
+                  service: `${SETTINGS_SECRET_SERVICE_PREFIX}${slot}`,
+                  account: String(instanceId),
+                  valueBase64: Buffer.from("settings-secret", "utf8").toString("base64"),
+                  updatedAtMs: FIXED_NOW,
+                },
+              ],
+            },
+          ],
+        });
+        expect(result.results[0]?.status).toBe("error");
+        expect(yield* Ref.get(harness.secretsRef)).toEqual(new Map());
+      } finally {
+        cleanup(root);
+      }
+    }).pipe(Effect.scoped),
+  );
+
   it.effect("does not materialize redacted config fields no secret value backs", () =>
     Effect.gen(function* () {
       const root = tempDir();
@@ -5258,6 +5472,7 @@ describe("ProviderCredentialSyncService instance identity", () => {
           const account = (yield* Ref.get(worker.settingsRef)).providerInstances[instanceId];
           expect(account?.config).toMatchObject(config);
           expect(JSON.stringify(yield* Ref.get(home.requests))).not.toContain(SECRET);
+          expect(yield* Ref.get(worker.settingsRefreshCount)).toBe(1);
           expect(yield* Queue.take(probe.reloadCalls)).toBe(instanceId);
           expect(yield* receiver.syncNow).toEqual({ providersSynced: 0 });
         } finally {
@@ -5305,7 +5520,7 @@ describe("ProviderCredentialSyncService instance identity", () => {
             const receiverHome = NodePath.join(root, "receiver-home");
             const senderStateBaseDir = NodePath.join(root, "sender-state");
             const receiverStateBaseDir = NodePath.join(root, "receiver-state");
-            const credential = "token = 'synthetic-session-token'\n";
+            const credential = "windsurf_api_key = 'synthetic-session-token'\n";
             writeCredential(
               NodePath.join(senderHome, ".local", "share", "devin", "credentials.toml"),
               credential,
@@ -5404,7 +5619,7 @@ describe("ProviderCredentialSyncService instance identity", () => {
             );
             expect(detection.found).not.toBeNull();
 
-            const workerLocalCredential = "token = 'worker-local-edit'\n";
+            const workerLocalCredential = "windsurf_api_key = 'worker-local-edit'\n";
             writeCredential(credentialPath, workerLocalCredential, FIXED_NOW - 1_000);
             expect(yield* senderService.syncNow).toEqual({ providersSynced: 0 });
             expect(NodeFS.readFileSync(credentialPath, "utf8")).toBe(workerLocalCredential);

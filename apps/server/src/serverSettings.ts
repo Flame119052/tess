@@ -533,6 +533,9 @@ export class ServerSettingsService extends Context.Service<
 
     readonly getSettings: Effect.Effect<ServerSettings, ServerSettingsError>;
 
+    /** Publish a secret-store change made outside a settings save, without rewriting the file. */
+    readonly refreshSettingsSecrets: Effect.Effect<void, ServerSettingsError>;
+
     readonly updateSettings: (
       patch: ServerSettingsPatch,
       options?: ServerSettingsWriteOptions,
@@ -603,6 +606,7 @@ const makeTest = Effect.fn("serverSettings.makeTest")(function* (
     start: Effect.void,
     ready: Effect.void,
     getSettings,
+    refreshSettingsSecrets: Effect.void,
     updateSettings: (patch, options) =>
       updateTestSettings((currentSettings) =>
         Effect.succeed(applySettingsWrite(currentSettings, patch, options)),
@@ -1441,7 +1445,7 @@ const make = Effect.gen(function* () {
   );
 
   // Background sweeps read settings every few seconds; reading secret files each time is wasted.
-  // Every secret write rewrites the settings file, so a new cached object implies fresh secrets.
+  // Peer sync also refreshes the cache when only the secret store changes.
   let materialized: { readonly source: ServerSettings; readonly value: ServerSettings } | null =
     null;
   // Odd while a save changes secrets. A read overlapping one may pair the old settings with the
@@ -1767,6 +1771,18 @@ const make = Effect.gen(function* () {
   const withSettingsSnapshot: ServerSettingsService["Service"]["withSettingsSnapshot"] = (use) =>
     writeSemaphore.withPermits(1)(getMaterializedSettings.pipe(Effect.flatMap(use)));
 
+  const refreshSettingsSecrets = writeSemaphore.withPermits(1)(
+    Effect.gen(function* () {
+      const source = yield* getSettingsFromCache;
+      const value = toEffective(yield* materializeSettingsSecrets(source));
+      const previous = materialized;
+      // Invalidate in-flight readers and leave the generation even, as after a completed save.
+      secretWriteGeneration += 2;
+      materialized = { source, value };
+      if (!Equal.equals(previous?.value, value)) yield* emitChange(value);
+    }),
+  );
+
   // Changes carry secrets read under the lock, so a late consumer can't pair them with a later save.
   const revalidateAndEmit = writeSemaphore.withPermits(1)(
     Effect.gen(function* () {
@@ -1921,6 +1937,7 @@ const make = Effect.gen(function* () {
     start,
     ready: Deferred.await(startedDeferred),
     getSettings: getMaterializedSettings,
+    refreshSettingsSecrets,
     updateSettings: (patch, options) =>
       updateAndPersistSettings(
         patch,

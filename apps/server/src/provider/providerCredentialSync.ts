@@ -475,10 +475,7 @@ export const isUsableCredential = (driver: string, name: string, bytes: Uint8Arr
       const match = /^\s*([a-z_]+)\s*=\s*(?:"((?:[^"\\]|\\.)*)"|'([^']*)')/.exec(line);
       if (
         match !== null &&
-        (match[1] === "windsurf_api_key" ||
-          match[1] === "api_key" ||
-          match[1] === "session_token" ||
-          match[1] === "token") &&
+        match[1] === "windsurf_api_key" &&
         (match[2] ?? match[3] ?? "").trim().length > 0
       ) {
         return true;

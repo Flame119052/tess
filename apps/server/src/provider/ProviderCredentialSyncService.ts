@@ -12,6 +12,7 @@ import {
   isUnconfiguredDefaultInstanceEnabled,
   peerLinkProviderLoginSync,
   resolveProviderInstanceSyncToLinkedMachines,
+  isSecretReference,
   type EnvironmentId,
   type ProviderCredentialSyncStatusItem,
   type ProviderInstanceConfig,
@@ -587,21 +588,36 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
     },
   );
 
-  const providerSecretSlotNames = (
-    current: ServerSettingsValue,
-    instanceId: string,
-  ): ReadonlySet<string> => {
-    const slotNames = new Set<string>();
+  const providerSecretSlotInfo = (current: ServerSettingsValue, instanceId: string) => {
+    const slots = new Map<string, { readonly externalReference: boolean }>();
     mapSettingsSecretValues(current, (value, secretName) => {
       if (providerSecretSlotInstanceId(secretName, [instanceId]) === instanceId) {
-        slotNames.add(secretName);
+        slots.set(secretName, { externalReference: isSecretReference(value) });
       }
       return value;
     });
-    return slotNames;
+    return slots;
   };
 
-  // API keys held as settings secrets (OpenDesign Cloud key, Antigravity Gemini key):
+  const providerSecretSlotNames = (
+    current: ServerSettingsValue,
+    instanceId: string,
+  ): ReadonlySet<string> => new Set(providerSecretSlotInfo(current, instanceId).keys());
+
+  const publishSettingsSecrets = Effect.fn("ProviderCredentialSync.publishSettingsSecrets")(
+    function* () {
+      yield* settings.refreshSettingsSecrets.pipe(
+        Effect.tapError((error) =>
+          Effect.logWarning("provider sync settings refresh failed", {
+            operation: error.operation,
+          }),
+        ),
+        Effect.mapError(() => syncError("Could not refresh provider sign-ins.")),
+      );
+    },
+  );
+
+  // API keys held as settings secrets (OpenDesign Go key, Antigravity Gemini key):
   // non-empty values only, each stamped with when it really changed here.
   const settingsSecretEntriesForInstance = Effect.fn(
     "ProviderCredentialSync.settingsSecretEntries",
@@ -612,7 +628,8 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
     const current = yield* settings.getSettings.pipe(Effect.option);
     if (Option.isNone(current)) return [];
     const entries: Array<ProviderSyncDriverCredentials["keychain"][number]> = [];
-    for (const slotName of providerSecretSlotNames(current.value, instanceId)) {
+    for (const [slotName, slot] of providerSecretSlotInfo(current.value, instanceId)) {
+      if (slot.externalReference) continue;
       const got = yield* secretStoreService.get(slotName).pipe(Effect.option);
       const bytes = Option.isSome(got) ? got.value : Option.none<Uint8Array>();
       if (Option.isNone(bytes) || !hasValue(bytes.value)) continue;
@@ -1673,8 +1690,7 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
         Option.isSome(updated) && updated.value.providerInstances[incoming.instanceId] !== undefined
       );
     }
-    const referenced = providerSecretSlotNames(current.value, incoming.instanceId);
-    if (slotNames.every((name) => referenced.has(name))) return true;
+    // An empty setting has a slot name too. It needs the redacted marker or a save clears the slot.
     const existingConfig = configRecord(existing);
     const missing = Object.entries(secretConfig).filter(
       ([field]) => existingConfig[field] === undefined || existingConfig[field] === "",
@@ -1818,6 +1834,7 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
     // Instances whose credentials this payload actually wrote or removed; an
     // undefined member means the change cannot be attributed to one instance.
     const refreshInstanceIds = new Set<ProviderInstanceId | undefined>();
+    let settingsSecretMaterializationNeeded = false;
     const receiverSettings = yield* settings.getSettings.pipe(Effect.option);
     const homeRoster = Option.isSome(receiverSettings)
       ? receiverSettings.value.homeEnvironmentIds
@@ -1981,6 +1998,13 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
             for (const removal of yield* removeSyncedFrom({ ...previous, synced: removable })) {
               removalOutcomes.set(removal.record, removal.outcome);
               if (removal.outcome === "removed") removedLocations.add(removal.marker);
+              if (
+                removal.outcome !== "failed" &&
+                removal.record.location.kind === "secret" &&
+                isProviderSecretSlot(removal.record.location.name)
+              ) {
+                settingsSecretMaterializationNeeded = true;
+              }
               if (removal.outcome === "failed") removalError = true;
             }
           }
@@ -2169,8 +2193,12 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
         });
         continue;
       }
-      const referencedSlots = providerSecretSlotNames(latestSettings.value, instanceId);
-      if (slotItems.some((item) => !referencedSlots.has(item.slotName))) {
+      const referencedSlots = providerSecretSlotInfo(latestSettings.value, instanceId);
+      // A vault reference is not the local slot this payload carries; writing beside it
+      // would report a sign-in the provider cannot read.
+      if (
+        slotItems.some((item) => referencedSlots.get(item.slotName)?.externalReference !== false)
+      ) {
         results.push({
           driver: credentials.driver,
           ...(resultInstanceId === undefined ? {} : { instanceId: resultInstanceId }),
@@ -2352,14 +2380,16 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
       }
       if (activeSafety.scopedCredentials) {
         for (const item of slotItems) {
-          countApplied(
-            yield* applySecret({
-              name: item.slotName,
-              valueBase64: item.valueBase64,
-              updatedAtMs: item.updatedAtMs,
-              synced,
-            }),
-          );
+          const applied = yield* applySecret({
+            name: item.slotName,
+            valueBase64: item.valueBase64,
+            updatedAtMs: item.updatedAtMs,
+            synced,
+          });
+          if (applied.decision === "apply" || applied.decision === "same") {
+            settingsSecretMaterializationNeeded = true;
+          }
+          countApplied(applied);
         }
       } else {
         undelivered += slotItems.length;
@@ -2393,6 +2423,8 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
         removedFiles: noFiles,
       });
     }
+    // A provider rebuild must see the new key, even when the settings file didn't change.
+    if (settingsSecretMaterializationNeeded) yield* publishSettingsSecrets();
     if (nextProvenance !== provenance) yield* writeProvenance(nextProvenance);
     // Credential writes/removals refresh the touched instances off the request
     // path; an unchanged payload collects nothing and triggers none.
@@ -2468,6 +2500,7 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
     if (stale.length === 0) return;
     const current = yield* settings.getSettings.pipe(Effect.option);
     if (Option.isNone(current)) return;
+    let settingsSecretMaterializationNeeded = false;
     let next = provenance;
     for (const key of stale) {
       const entry = next.incoming[key];
@@ -2507,6 +2540,15 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
       }
       if (!removable) continue;
       const removals = yield* removeSyncedFrom(entry);
+      for (const removal of removals) {
+        if (
+          removal.outcome !== "failed" &&
+          removal.record.location.kind === "secret" &&
+          isProviderSecretSlot(removal.record.location.name)
+        ) {
+          settingsSecretMaterializationNeeded = true;
+        }
+      }
       const removed = removals.flatMap((removal) =>
         removal.outcome === "removed" ? [removal.marker] : [],
       );
@@ -2520,6 +2562,7 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
           ? dropProviderSyncProvenance(next, key)
           : recordProviderSyncProvenance(next, key, { ...entry, synced: stillSynced });
     }
+    if (settingsSecretMaterializationNeeded) yield* publishSettingsSecrets();
     if (next !== provenance) yield* writeProvenance(next);
   });
 
