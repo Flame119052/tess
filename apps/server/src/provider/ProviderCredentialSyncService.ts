@@ -509,6 +509,7 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
   };
 
   const syncPaths = () => ({
+    stateDir: config.stateDir,
     homeDir: homeDirectory,
     baseDir: config.baseDir,
     platform,
@@ -860,6 +861,7 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
     const installPending: Array<string> = [];
     const undelivered: Array<string> = [];
     const declined: Array<string> = [];
+    const kept = new Map<string, ProviderSyncDriverCredentials>();
     for (const result of decoded.value.results) {
       const matches = unmatched.filter(
         (provider) =>
@@ -874,7 +876,15 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
         continue;
       }
       if (result.status === "removed") return null;
-      if (result.status === "opted-out") declined.push(providerRetryKey(provider));
+      if (result.status === "opted-out") {
+        const key = providerRetryKey(provider);
+        declined.push(key);
+        if (
+          hasCredentials(provider) &&
+          (result.keptNewerLocal || result.skippedNewerLocalFiles.length > 0)
+        )
+          kept.set(key, provider);
+      }
       if (!result.installed && result.installAttempted)
         installPending.push(providerRetryKey(provider));
       // A credential-bearing provider is delivered only on "synced"; an install
@@ -882,7 +892,7 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
       if (hasCredentials(provider)) {
         if (result.status === "synced") {
           delivered.push(providerRetryKey(provider));
-        } else {
+        } else if (!kept.has(providerRetryKey(provider))) {
           undelivered.push(providerRetryKey(provider));
         }
       } else if (result.status === "opted-out" || result.status === "error") {
@@ -890,9 +900,9 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
       }
     }
     if (unmatched.length > 0) return null;
-    if (!refusals.record(input.environmentId, declined, delivered)) {
+    if (!refusals.record(input.environmentId, declined, delivered, kept)) {
       yield* Effect.logWarning(
-        "Could not save sign-in refusals. Checking every account before sending.",
+        "Could not save sign-in refusals. Automatic sign-in delivery is paused.",
       );
     }
     return {
@@ -906,6 +916,7 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
   const pushToPeer = Effect.fn("ProviderCredentialSync.pushToPeer")(function* (input: {
     readonly environmentId: EnvironmentId;
     readonly payload: ProviderSyncPayload;
+    readonly explicitRequest?: boolean;
   }) {
     const pending = deliveriesPending.get(String(input.environmentId));
     if (input.payload.action !== "sync") return yield* sendBatch(input);
@@ -927,9 +938,21 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
       },
     });
     if (!check) return null;
-    const providers = input.payload.providers.filter(
-      (provider) => !check.undelivered.includes(providerRetryKey(provider)),
-    );
+    // An empty eligibility reply proves the switch is on, never that a newer
+    // local sign-in was removed. An exact manual request still checks both ends.
+    const providers = input.payload.providers.filter((provider) => {
+      const key = providerRetryKey(provider);
+      if (check.undelivered.includes(key)) return false;
+      if (
+        !input.explicitRequest &&
+        hasCredentials(provider) &&
+        refusals.blocksAutomaticOffer(input.environmentId, key, provider)
+      ) {
+        check.declined.push(key);
+        return false;
+      }
+      return true;
+    });
     if (!providers.length) return check;
     const sent = yield* sendBatch({ ...input, payload: { ...input.payload, providers } });
     if (!sent) return null;
@@ -1383,6 +1406,7 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
       if (!hasCredentialMaterial) return "no-credential" as const;
       const pushed = yield* pushToPeer({
         environmentId: input.environmentId,
+        explicitRequest: true,
         payload: {
           action: "sync",
           exactInstanceIdentity: true,
@@ -2531,6 +2555,7 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
         installAttempted,
         installed,
         appliedFiles: [...outcome.appliedFiles],
+        ...(keptLocal > 0 ? { keptNewerLocal: true } : {}),
         skippedNewerLocalFiles: [...outcome.skippedNewerLocalFiles],
         removedFiles: noFiles,
       });

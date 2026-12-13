@@ -103,6 +103,8 @@ export const ProviderSyncDriverResult = Schema.Struct({
   installed: Schema.Boolean,
   appliedFiles: Schema.Array(Schema.String),
   skippedNewerLocalFiles: Schema.Array(Schema.String),
+  /** Includes scoped sign-ins which have no file name to report. */
+  keptNewerLocal: Schema.optionalKey(Schema.Boolean),
   removedFiles: Schema.Array(Schema.String),
 });
 export type ProviderSyncDriverResult = typeof ProviderSyncDriverResult.Type;

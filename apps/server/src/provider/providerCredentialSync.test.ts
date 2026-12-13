@@ -689,6 +689,143 @@ describe("provider credential copy", () => {
     }
   });
 
+  it("stamps a Mistral key by its own change time when unrelated Vibe settings change", () => {
+    const root = tempDir();
+    try {
+      const entry = providerSyncEntryFor("mistral");
+      const paths = { ...pathsFor(root), stateDir: NodePath.join(root, "state") };
+      const file = NodePath.join(paths.homeDir, ".vibe", ".env");
+      writeCredential(file, "MISTRAL_API_KEY=source-key\nOTHER=first\n", 1_000);
+      const first = readProviderCredentials(entry, paths, fs, noKeychain, undefined);
+      expect(first.files[0]?.updatedAtMs).toBe(1_000);
+
+      writeCredential(file, "MISTRAL_API_KEY=source-key\nOTHER=edited\n", 5_000);
+      const reread = readProviderCredentials(entry, paths, fs, noKeychain, undefined);
+      expect(Buffer.from(reread.files[0]!.bytesBase64, "base64").toString("utf8")).toBe(
+        "MISTRAL_API_KEY=source-key\n",
+      );
+      expect(reread.files[0]?.updatedAtMs).toBe(1_000);
+
+      const cacheFile = NodePath.join(paths.stateDir, "provider-credential-key-times.json");
+      expect(NodeFS.statSync(cacheFile).mode & 0o777).toBe(0o600);
+      const cacheText = NodeFS.readFileSync(cacheFile, "utf8");
+      expect(cacheText).not.toContain("source-key");
+      expect(cacheText).not.toContain("OTHER");
+
+      writeCredential(file, "MISTRAL_API_KEY=real-change\nOTHER=edited\n", 6_000);
+      const changed = readProviderCredentials(entry, paths, fs, noKeychain, undefined);
+      expect(changed.files[0]?.updatedAtMs).toBe(6_000);
+
+      writeCredential(file, "MISTRAL_API_KEY=source-key\nOTHER=edited\n", 7_000);
+      const rolledBack = readProviderCredentials(entry, paths, fs, noKeychain, [
+        {
+          location: { kind: "file", path: file, field: "MISTRAL_API_KEY" },
+          digest: credentialDigest(Buffer.from("MISTRAL_API_KEY=source-key\n")),
+          updatedAtMs: 1_000,
+        },
+      ]);
+      expect(rolledBack.files[0]?.updatedAtMs).toBe(7_000);
+    } finally {
+      cleanup(root);
+    }
+  });
+
+  it("uses the Mistral key time instead of the Vibe file time when applying credentials", () => {
+    const observedRoot = tempDir();
+    const provenanceRoot = tempDir();
+    const legacyRoot = tempDir();
+    try {
+      const entry = providerSyncEntryFor("mistral");
+      const offerTo = (
+        targetPaths: ProviderSyncPaths,
+        value: string,
+        updatedAtMs: number,
+        synced?: Parameters<typeof applyProviderCredentials>[0]["synced"],
+      ) =>
+        applyProviderCredentials({
+          entry,
+          credentials: {
+            driver: ProviderDriverKind.make("mistral"),
+            files: [
+              {
+                relativePath: ".env",
+                bytesBase64: Buffer.from(`MISTRAL_API_KEY=${value}\n`).toString("base64"),
+                updatedAtMs,
+              },
+            ],
+            keychain: [],
+          },
+          paths: targetPaths,
+          fs,
+          keychain: noKeychain,
+          synced,
+        });
+
+      const observedPaths = {
+        ...pathsFor(observedRoot),
+        stateDir: NodePath.join(observedRoot, "state"),
+      };
+      const observedFile = NodePath.join(observedPaths.homeDir, ".vibe", ".env");
+      writeCredential(observedFile, "MISTRAL_API_KEY=local-key\nOTHER=keep\n", 1_000);
+      readProviderCredentials(entry, observedPaths, fs, noKeychain, undefined);
+      writeCredential(observedFile, "MISTRAL_API_KEY=local-key\nOTHER=edited\n", 5_000);
+      const applied = offerTo(observedPaths, "remote-key", 2_000);
+      expect(applied.appliedFiles).toEqual([observedFile]);
+      expect(NodeFS.readFileSync(observedFile, "utf8")).toBe(
+        "MISTRAL_API_KEY=remote-key\nOTHER=edited\n",
+      );
+
+      writeCredential(observedFile, "MISTRAL_API_KEY=real-local-edit\nOTHER=edited\n", 6_000);
+      readProviderCredentials(entry, observedPaths, fs, noKeychain, undefined);
+      const skipped = offerTo(observedPaths, "older-remote", 2_000);
+      expect(skipped.skippedNewerLocalFiles).toEqual([observedFile]);
+      expect(NodeFS.readFileSync(observedFile, "utf8")).toBe(
+        "MISTRAL_API_KEY=real-local-edit\nOTHER=edited\n",
+      );
+
+      const provenanceWritePaths = {
+        ...pathsFor(provenanceRoot),
+        stateDir: NodePath.join(provenanceRoot, "state-write"),
+      };
+      const provenanceReadPaths = {
+        ...pathsFor(provenanceRoot),
+        stateDir: NodePath.join(provenanceRoot, "state-read"),
+      };
+      const provenanceFile = NodePath.join(provenanceWritePaths.homeDir, ".vibe", ".env");
+      const original = offerTo(provenanceWritePaths, "provenance-key", 1_000);
+      expect(original.written[0]?.location).toMatchObject({
+        kind: "file",
+        path: provenanceFile,
+        field: "MISTRAL_API_KEY",
+      });
+      writeCredential(provenanceFile, "MISTRAL_API_KEY=provenance-key\nOTHER=local\n", 5_000);
+      const newer = offerTo(provenanceReadPaths, "newer-remote", 2_000, original.written);
+      expect(newer.appliedFiles).toEqual([provenanceFile]);
+
+      const legacyPaths = {
+        ...pathsFor(legacyRoot),
+        stateDir: NodePath.join(legacyRoot, "state"),
+      };
+      const legacyFile = NodePath.join(legacyPaths.homeDir, ".vibe", ".env");
+      writeCredential(legacyFile, "MISTRAL_API_KEY=legacy-local\nOTHER=edited\n", 5_000);
+      const legacy = offerTo(legacyPaths, "newer-remote", 2_000, [
+        {
+          location: { kind: "file", path: legacyFile },
+          digest: credentialDigest(Buffer.from("MISTRAL_API_KEY=legacy-local\n")),
+          updatedAtMs: 1_000,
+        },
+      ]);
+      expect(legacy.skippedNewerLocalFiles).toEqual([legacyFile]);
+      expect(NodeFS.readFileSync(legacyFile, "utf8")).toBe(
+        "MISTRAL_API_KEY=legacy-local\nOTHER=edited\n",
+      );
+    } finally {
+      cleanup(observedRoot);
+      cleanup(provenanceRoot);
+      cleanup(legacyRoot);
+    }
+  });
+
   it("copies Codex auth.json between temp homes at 0600", () => {
     const source = tempDir();
     const target = tempDir();
@@ -2134,6 +2271,114 @@ describe("ProviderCredentialSyncService peer sign-in transfers", () => {
     }),
   );
 
+  it.effect(
+    "keeps automatic offers empty if prior refusals are unreadable and allows an exact request",
+    () =>
+      Effect.gen(function* () {
+        const root = tempDir();
+        try {
+          const file = NodePath.join(root, "userdata", "provider-sync-refusals.json");
+          writeCredential(file, '["incomplete"]');
+          const receiver = makeProviderSyncReceiver(0);
+          const offered: number[] = [];
+          const harness = yield* makeProviderSyncServiceHarness({
+            stateBaseDir: root,
+            links: [],
+            answer: (request) =>
+              Effect.sync(() => {
+                if (request.path === PROVIDER_SYNC_PEER_PREPARE_PATH)
+                  return Response.json(exactInstancePrepareResponse(receiver));
+                const { providers } = decryptProviderSyncPayload(
+                  decodeProviderSyncEnvelope(request.body),
+                  receiver.privateKey,
+                );
+                offered.push(providers[0]!.keychain.length);
+                return Response.json({ results: [syncedCursorResult] });
+              }),
+          });
+          const service = yield* buildProviderSyncService(harness);
+          yield* Deferred.await(harness.initialLinkListRead);
+          yield* Ref.set(harness.settingsRef, homeCursorSettings());
+          yield* Ref.set(harness.linksRef, [
+            peerLinkFixture("worker", { providerLoginSync: true }),
+          ]);
+          expect(yield* service.syncNow).toEqual({ providersSynced: 0 });
+          expect(offered).toEqual([0]);
+          expect(
+            yield* service.pushInstanceToLinkedMachine({
+              targetEnvironmentId: EnvironmentId.make("worker"),
+              instanceId: cursorInstanceId,
+              driver: ProviderDriverKind.make("cursor"),
+            }),
+          ).toEqual({ outcome: "completed" });
+          expect(offered).toEqual([0, 0, 1]);
+          expect(NodeFS.readFileSync(file, "utf8")).toBe('["incomplete"]');
+        } finally {
+          cleanup(root);
+        }
+      }),
+  );
+
+  it.effect(
+    "never resends an unchanged offer after a newer local sign-in wins, even on restart",
+    () =>
+      Effect.gen(function* () {
+        const root = tempDir();
+        const receiver = makeProviderSyncReceiver(0);
+        const worker = peerLinkFixture("worker", { providerLoginSync: true });
+        const offered: number[] = [];
+        const round = Effect.fnUntraced(function* (rotate: boolean) {
+          const harness = yield* makeProviderSyncServiceHarness({
+            stateBaseDir: root,
+            links: [],
+            answer: (request) =>
+              Effect.sync(() => {
+                if (request.path === PROVIDER_SYNC_PEER_PREPARE_PATH)
+                  return Response.json(exactInstancePrepareResponse(receiver));
+                const { providers } = decryptProviderSyncPayload(
+                  decodeProviderSyncEnvelope(request.body),
+                  receiver.privateKey,
+                );
+                const size = providers[0]!.keychain.length;
+                offered.push(size);
+                const decline = size > 0 && !rotate;
+                return Response.json({
+                  results: [
+                    {
+                      ...syncedCursorResult,
+                      status: decline ? "opted-out" : "synced",
+                      ...(decline ? { keptNewerLocal: true } : {}),
+                    },
+                  ],
+                });
+              }),
+          });
+          const service = yield* buildProviderSyncService(harness);
+          yield* Deferred.await(harness.initialLinkListRead);
+          if (rotate) {
+            const slot = `provider-auth-${credentialDigest(new TextEncoder().encode("6:cursorcursor"))}`;
+            yield* Ref.set(
+              harness.secretsRef,
+              new Map([[slot, new TextEncoder().encode("rotated")]]),
+            );
+          }
+          yield* Ref.set(harness.settingsRef, homeCursorSettings());
+          yield* Ref.set(harness.linksRef, [worker]);
+          expect((yield* service.syncNow).providersSynced).toBe(rotate ? 1 : 0);
+          yield* service.syncNow;
+        });
+        try {
+          yield* Effect.scoped(round(false));
+          yield* Effect.scoped(round(false));
+          expect(offered.filter((size) => size > 0)).toEqual([1]);
+          yield* Effect.scoped(round(true));
+          expect(offered.filter((size) => size > 0)).toEqual([1, 1]);
+        } finally {
+          cleanup(root);
+        }
+      }),
+  );
+
   it.effect("sends no credential material on retry until the receiver opts back in", () =>
     Effect.gen(function* () {
       const receiver = makeProviderSyncReceiver(0);
@@ -2187,48 +2432,56 @@ describe("ProviderCredentialSyncService peer sign-in transfers", () => {
     }).pipe(Effect.scoped),
   );
 
-  it.effect("releases a refused sign-in after an exact push lands", () =>
-    Effect.gen(function* () {
-      const receiver = makeProviderSyncReceiver(0);
-      let applies = 0;
-      const harness = yield* makeProviderSyncServiceHarness({
-        links: [],
-        secretStoreValues: {
-          [`provider-auth-${credentialDigest(new TextEncoder().encode("6:cursorcursor"))}`]:
-            "fixture-cursor-key",
-        },
-        answer: (request) =>
-          Effect.sync(() => {
-            if (request.path === PROVIDER_SYNC_PEER_PREPARE_PATH) {
-              return Response.json(exactInstancePrepareResponse(receiver));
-            }
-            if (request.path !== PROVIDER_SYNC_PEER_APPLY_PATH) {
-              throw new Error(`unexpected provider-sync path ${request.path}`);
-            }
-            applies += 1;
-            return Response.json({
-              results: [{ ...syncedCursorResult, status: applies === 1 ? "opted-out" : "synced" }],
-            });
-          }),
-      });
-      const service = yield* buildProviderSyncService(harness);
-      yield* Deferred.await(harness.initialLinkListRead);
-      yield* Ref.set(harness.settingsRef, homeCursorSettings());
-      yield* Ref.set(harness.linksRef, [peerLinkFixture("worker", { providerLoginSync: true })]);
+  it.effect.each([true, false])(
+    "releases a refused sign-in after an exact push lands (kept local: %s)",
+    (keptNewerLocal) =>
+      Effect.gen(function* () {
+        const receiver = makeProviderSyncReceiver(0);
+        let applies = 0;
+        const harness = yield* makeProviderSyncServiceHarness({
+          links: [],
+          secretStoreValues: {
+            [`provider-auth-${credentialDigest(new TextEncoder().encode("6:cursorcursor"))}`]:
+              "fixture-cursor-key",
+          },
+          answer: (request) =>
+            Effect.sync(() => {
+              if (request.path === PROVIDER_SYNC_PEER_PREPARE_PATH) {
+                return Response.json(exactInstancePrepareResponse(receiver));
+              }
+              if (request.path !== PROVIDER_SYNC_PEER_APPLY_PATH) {
+                throw new Error(`unexpected provider-sync path ${request.path}`);
+              }
+              applies += 1;
+              return Response.json({
+                results: [
+                  {
+                    ...syncedCursorResult,
+                    status: applies === 1 ? "opted-out" : "synced",
+                    ...(applies === 1 && keptNewerLocal ? { keptNewerLocal } : {}),
+                  },
+                ],
+              });
+            }),
+        });
+        const service = yield* buildProviderSyncService(harness);
+        yield* Deferred.await(harness.initialLinkListRead);
+        yield* Ref.set(harness.settingsRef, homeCursorSettings());
+        yield* Ref.set(harness.linksRef, [peerLinkFixture("worker", { providerLoginSync: true })]);
 
-      expect(yield* service.syncNow).toEqual({ providersSynced: 0 });
-      expect(applies).toBe(1);
-      expect(
-        yield* service.pushInstanceToLinkedMachine({
-          targetEnvironmentId: EnvironmentId.make("worker"),
-          instanceId: cursorInstanceId,
-          driver: ProviderDriverKind.make("cursor"),
-        }),
-      ).toEqual({ outcome: "completed" });
-      expect(applies).toBe(3);
-      expect(yield* service.syncNow).toEqual({ providersSynced: 0 });
-      expect(applies).toBe(3);
-    }).pipe(Effect.scoped),
+        expect(yield* service.syncNow).toEqual({ providersSynced: 0 });
+        expect(applies).toBe(1);
+        expect(
+          yield* service.pushInstanceToLinkedMachine({
+            targetEnvironmentId: EnvironmentId.make("worker"),
+            instanceId: cursorInstanceId,
+            driver: ProviderDriverKind.make("cursor"),
+          }),
+        ).toEqual({ outcome: "completed" });
+        expect(applies).toBe(3);
+        expect(yield* service.syncNow).toEqual({ providersSynced: 0 });
+        expect(applies).toBe(3);
+      }).pipe(Effect.scoped),
   );
 
   it.effect("probes only the duplicate instance still missing its CLI", () =>
@@ -4125,6 +4378,7 @@ describe("ProviderCredentialSyncService instance identity", () => {
         const response = yield* receivePayload(service, codexSyncPayload());
         expect(response.results[0]?.status).toBe("opted-out");
         expect(response.results[0]?.skippedNewerLocalFiles).toEqual([credentialPath]);
+        expect(response.results[0]).toMatchObject({ keptNewerLocal: true });
         expect(NodeFS.readFileSync(credentialPath, "utf8")).toBe(codexAuth("local-newer"));
       } finally {
         cleanup(root);
@@ -4180,6 +4434,7 @@ describe("ProviderCredentialSyncService instance identity", () => {
           ],
         });
         expect(response.results[0]?.status).toBe("opted-out");
+        expect(response.results[0]).toMatchObject({ keptNewerLocal: true });
         expect(new TextDecoder().decode((yield* Ref.get(harness.secretsRef)).get(secretName))).toBe(
           "local-cursor-key",
         );
