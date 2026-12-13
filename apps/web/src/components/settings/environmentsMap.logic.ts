@@ -618,6 +618,7 @@ export type FleetLinkOffer =
       readonly path: "code-less" | "pairing-code" | "through-link";
       /** The pair is already linked, so linking again renews it. */
       readonly renews: boolean;
+      readonly reconnect?: PeerLinkSummary;
       readonly target:
         | { readonly kind: "machine"; readonly environmentId: EnvironmentId }
         /** A machine the client has no entry for: only an address another host uses. */
@@ -663,6 +664,7 @@ export function fleetLinkOffer(
     kind: "link",
     sourceEnvironmentId: source.environmentId,
     renews: own !== undefined && own.health.kind !== "expired",
+    ...(own?.link.status === "expired" || own?.link.relinkRequired ? { reconnect: own.link } : {}),
   } as const;
   if (target.kind === "target") {
     const known = source.outgoing === "loaded";

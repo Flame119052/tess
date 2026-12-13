@@ -3,8 +3,8 @@ import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
-  defaultExcludedSyncTargets,
   matchesEnrollmentPreview,
+  enrollmentNeedsRetry,
   planHomeEnrollment,
   type EnrollmentHostLinks,
   type EnrollmentMachine,
@@ -33,6 +33,7 @@ const link = (target: string, overrides: Partial<PeerLinkSummary> = {}): PeerLin
   lastReachedAt: null,
   lastError: null,
   status: "reachable",
+  providerLoginSync: false,
   ...overrides,
 });
 
@@ -49,14 +50,20 @@ const host = (
   ...overrides,
 });
 
+const choice = (source = "Desktop", target = "cloud", enabled = true) => ({
+  hostId: id(source),
+  targetId: id(target),
+  enabled,
+  linkedAt: DateTime.toEpochMillis(link(target).linkedAt),
+});
+
 const plan = (input: Partial<HomeEnrollmentInput> = {}) =>
   planHomeEnrollment({
     machines: [machine("Desktop"), machine("Laptop"), machine("cloud")],
     selectedHomes: [id("Desktop")],
     previouslyChosenHomes: [],
     linksByHost: [],
-    excludedSyncTargets: [],
-    shareConsent: false,
+    signInChoices: [],
     ...input,
   });
 
@@ -121,7 +128,7 @@ describe("planHomeEnrollment settings", () => {
       ],
       selectedHomes: [id("Desktop"), id("Laptop")],
       linksByHost: [host("Desktop", [], { state: "error" })],
-      shareConsent: true,
+      signInChoices: [choice()],
     });
 
     expect(result.settings).toContainEqual({
@@ -140,7 +147,7 @@ describe("planHomeEnrollment settings", () => {
   it("still writes a home's settings while its links load, but plans no link changes yet", () => {
     const result = plan({
       linksByHost: [host("Desktop", [link("cloud")], { state: "loading" })],
-      shareConsent: true,
+      signInChoices: [choice()],
     });
 
     // Direct settings update for the home itself is preserved...
@@ -151,25 +158,25 @@ describe("planHomeEnrollment settings", () => {
     expect(result.loadingHosts).toEqual([{ environmentId: id("Desktop"), label: "Desktop" }]);
     expect(result.syncEnable).toEqual([]);
     expect(result.syncDisable).toEqual([]);
-    expect(result.targets).toEqual([]);
+    expect(result.routes).toEqual([]);
   });
 
   it("plans no enables from a refreshing (stale) list, even when its links look enableable", () => {
     const result = plan({
       linksByHost: [host("Desktop", [link("cloud")], { state: "refreshing" })],
-      shareConsent: true,
+      signInChoices: [choice()],
     });
 
     expect(result.refreshingHosts).toEqual([{ environmentId: id("Desktop"), label: "Desktop" }]);
     expect(result.syncEnable).toEqual([]);
-    expect(result.targets).toEqual([]);
+    expect(result.routes).toEqual([]);
   });
 
   it("does not let one offline host block an unrelated loaded host", () => {
     const result = plan({
       selectedHomes: [id("Desktop"), id("Laptop")],
       linksByHost: [host("Desktop", [], { state: "error" }), host("Laptop", [link("cloud")])],
-      shareConsent: true,
+      signInChoices: [choice("Laptop")],
     });
 
     expect(result.uncertainHosts).toEqual([{ environmentId: id("Desktop"), label: "Desktop" }]);
@@ -216,20 +223,23 @@ describe("planHomeEnrollment sign-in sharing", () => {
 
     expect(plan({ linksByHost }).syncEnable).toEqual([]);
 
-    const consented = plan({ linksByHost, shareConsent: true });
+    const consented = plan({ linksByHost, signInChoices: [choice()] });
     expect(consented.syncEnable).toEqual([
       { hostId: id("Desktop"), hostLabel: "Desktop", targetId: id("cloud"), targetLabel: "cloud" },
     ]);
-    expect(consented.targets).toEqual([
-      { environmentId: id("cloud"), label: "cloud", currentlySyncing: false },
-    ]);
+    expect(consented.routes.map((route) => [route.targetId, route.enabled, route.blocked])).toEqual(
+      [
+        [id("cloud"), true, null],
+        [id("Laptop"), false, "full-access-required"],
+      ],
+    );
   });
 
   it("never lets a worker send, but lets a former home turn sending off", () => {
     // cloud is a worker: its links are read because it was a home before this edit.
     const result = plan({
       linksByHost: [host("cloud", [link("Desktop", { providerLoginSync: true }), link("Laptop")])],
-      shareConsent: true,
+      signInChoices: [choice()],
     });
 
     expect(result.syncEnable).toEqual([]);
@@ -238,28 +248,23 @@ describe("planHomeEnrollment sign-in sharing", () => {
     ]);
   });
 
-  it("keeps a per-machine Don't sync opt-out: no turn-on, and a turn-off when already sending", () => {
+  it("turns one link off and another on independently", () => {
     const result = plan({
       linksByHost: [host("Desktop", [link("cloud", { providerLoginSync: true }), link("Laptop")])],
-      excludedSyncTargets: [id("cloud")],
-      shareConsent: true,
+      signInChoices: [choice("Desktop", "cloud", false), choice("Desktop", "Laptop")],
     });
 
     expect(result.syncEnable.map((item) => item.targetId)).toEqual([id("Laptop")]);
     expect(result.syncDisable).toEqual([
       { hostId: id("Desktop"), hostLabel: "Desktop", targetId: id("cloud"), targetLabel: "cloud" },
     ]);
-    expect(result.targets).toContainEqual({
-      environmentId: id("cloud"),
-      label: "cloud",
-      currentlySyncing: true,
-    });
+    expect(result.routes[0]?.enabled).toBe(false);
   });
 
   it("blocks the call when the host may not set sign-in sync", () => {
     const result = plan({
       linksByHost: [host("Desktop", [link("cloud")], { canSetLoginSync: false })],
-      shareConsent: true,
+      signInChoices: [choice()],
     });
 
     expect(result.syncEnable).toEqual([]);
@@ -281,7 +286,7 @@ describe("planHomeEnrollment sign-in sharing", () => {
     const unknownRecipient = plan({
       machines: [machine("Desktop"), machine("cloud", { known: false, currentHomeIds: null })],
       linksByHost,
-      shareConsent: true,
+      signInChoices: [choice()],
     });
     expect(unknownRecipient.syncEnable).toEqual([]);
     expect(unknownRecipient.syncBlocked).toEqual([
@@ -291,7 +296,7 @@ describe("planHomeEnrollment sign-in sharing", () => {
     const offlineRecipient = plan({
       machines: [machine("Desktop"), machine("cloud", { connected: false })],
       linksByHost,
-      shareConsent: true,
+      signInChoices: [choice()],
     });
     expect(offlineRecipient.syncEnable).toEqual([]);
     expect(offlineRecipient.syncBlocked).toEqual([
@@ -301,7 +306,7 @@ describe("planHomeEnrollment sign-in sharing", () => {
     const unreadableSource = plan({
       machines: [machine("Desktop", { currentHomeIds: null }), machine("cloud")],
       linksByHost,
-      shareConsent: true,
+      signInChoices: [choice()],
     });
     expect(unreadableSource.syncEnable).toEqual([]);
     expect(unreadableSource.syncBlocked).toEqual([
@@ -309,28 +314,21 @@ describe("planHomeEnrollment sign-in sharing", () => {
     ]);
   });
 
-  it("defaults off targets to excluded in home mode, so reopening cannot re-enable them", () => {
-    const linksByHost = [
-      host("Desktop", [link("cloud"), link("Laptop", { providerLoginSync: true })]),
-    ];
-
-    expect(
-      defaultExcludedSyncTargets({ linksByHost, previouslyChosenHomes: [id("Desktop")] }),
-    ).toEqual([id("cloud")]);
-    // No saved homes yet: consent alone may include a machine for the first time.
-    expect(defaultExcludedSyncTargets({ linksByHost, previouslyChosenHomes: [] })).toEqual([]);
-
-    const excluded = defaultExcludedSyncTargets({
-      linksByHost,
-      previouslyChosenHomes: [id("Desktop")],
-    });
+  it("keeps existing on and off choices on reopen, even when a new link arrives", () => {
     const result = plan({
       previouslyChosenHomes: [id("Desktop")],
-      linksByHost,
-      excludedSyncTargets: excluded,
-      shareConsent: true,
+      linksByHost: [host("Desktop", [link("cloud"), link("Laptop", { providerLoginSync: true })])],
     });
+    expect(result.routes.map((route) => route.enabled)).toEqual([false, true]);
     expect(result.syncEnable).toEqual([]);
+    expect(result.syncDisable).toEqual([]);
+  });
+
+  it("does not treat a missing setting as a confirmed off switch", () => {
+    const { providerLoginSync: _, ...oldLink } = link("cloud");
+    const result = plan({ linksByHost: [host("Desktop", [oldLink])], signInChoices: [choice()] });
+    expect(result.syncEnable).toEqual([]);
+    expect(result.syncBlocked[0]?.reason).toBe("update-required");
   });
 
   it("clearing the roster re-enrolls former homes and their workers, and stops former senders", () => {
@@ -344,7 +342,7 @@ describe("planHomeEnrollment sign-in sharing", () => {
       selectedHomes: [],
       previouslyChosenHomes: roster,
       linksByHost: [host("Desktop", [link("cloud", { providerLoginSync: true })])],
-      shareConsent: true,
+      signInChoices: [choice()],
     });
 
     expect(result.settings).toEqual([
@@ -356,5 +354,102 @@ describe("planHomeEnrollment sign-in sharing", () => {
     expect(result.syncDisable).toEqual([
       { hostId: id("Desktop"), hostLabel: "Desktop", targetId: id("cloud"), targetLabel: "cloud" },
     ]);
+  });
+});
+
+describe("explicit sharing by home and destination", () => {
+  const homes = [id("Desktop"), id("Laptop")];
+  const selected = {
+    hostId: id("Desktop"),
+    targetId: id("cloud"),
+    enabled: true,
+    linkedAt: DateTime.toEpochMillis(link("cloud").linkedAt),
+  };
+  it("enables exactly the selected link even when the same worker has two homes", () => {
+    const result = plan({
+      selectedHomes: homes,
+      previouslyChosenHomes: homes,
+      linksByHost: [
+        host("Desktop", [link("cloud"), link("Laptop")]),
+        host("Laptop", [link("cloud")]),
+      ],
+      signInChoices: [selected],
+    });
+    expect(result.syncEnable).toEqual([
+      { hostId: id("Desktop"), hostLabel: "Desktop", targetId: id("cloud"), targetLabel: "cloud" },
+    ]);
+    expect(result.syncDisable).toEqual([]);
+  });
+
+  it("never changes a saved opt-in from another home", () => {
+    const result = plan({
+      selectedHomes: homes,
+      previouslyChosenHomes: homes,
+      linksByHost: homes.map((h) => host(h, [link("cloud", { providerLoginSync: true })])),
+      signInChoices: [{ ...selected, enabled: false }],
+    });
+    expect(result.syncDisable.map((x) => x.hostId)).toEqual([id("Desktop")]);
+    expect(result.syncEnable).toEqual([]);
+  });
+
+  it.each(["expired", "unreachable"] as const)(
+    "blocks a new opt-in on a %s link but still permits off",
+    (status) => {
+      const listed = (enabled: boolean) =>
+        plan({
+          linksByHost: [host("Desktop", [link("cloud", { status, providerLoginSync: !enabled })])],
+          signInChoices: [{ ...selected, enabled }],
+        });
+      expect(listed(true).syncEnable).toEqual([]);
+      expect(listed(true).syncBlocked[0]?.reason).toBe("link-unavailable");
+      expect(listed(false).syncDisable).toHaveLength(1);
+    },
+  );
+
+  it("does not transfer consent across a new pairing or silently discard an absent choice", () => {
+    for (const links of [
+      [],
+      [link("cloud", { linkedAt: DateTime.makeUnsafe("2026-12-05T00:00:00.000Z") })],
+    ]) {
+      const result = plan({ linksByHost: [host("Desktop", links)], signInChoices: [selected] });
+      expect(result.syncEnable).toEqual([]);
+      expect(result.syncBlocked[0]?.reason).toBe("link-changed");
+    }
+  });
+
+  it("recognizes a grant or availability transition while reviewing a draft", () => {
+    const preview = host("Desktop", [link("cloud")]);
+    expect(matchesEnrollmentPreview(preview, [link("cloud", { status: "expired" })])).toBe(false);
+    expect(
+      matchesEnrollmentPreview(preview, [
+        link("cloud", { expiresAt: DateTime.makeUnsafe("2026-12-08T00:00:00.000Z") }),
+      ]),
+    ).toBe(false);
+  });
+});
+
+describe("enrollmentNeedsRetry", () => {
+  it("confirms a saved switch even while another machine is offline", () => {
+    const ids = [id("Desktop")];
+    const result = plan({
+      machines: [
+        machine("Desktop", { currentHomeIds: ids }),
+        machine("Laptop", { currentHomeIds: ids }),
+        machine("cloud", { connected: false }),
+      ],
+      previouslyChosenHomes: ids,
+      linksByHost: [host("Desktop", [link("Laptop"), link("cloud")])],
+      signInChoices: [choice("Desktop", "Laptop")],
+    });
+    expect(result.settings.some((item) => item.kind === "blocked")).toBe(true);
+    expect(result.syncEnable).toHaveLength(1);
+    expect(enrollmentNeedsRetry(result, false, [])).toBe(false);
+    expect(enrollmentNeedsRetry(result, true, [])).toBe(true);
+  });
+  it("retains explicitly blocked changes and removed senders whose links could not be checked", () => {
+    const result = plan({ linksByHost: [host("Desktop", [], { state: "error" })] });
+    expect(enrollmentNeedsRetry(result, false, [])).toBe(false);
+    expect(enrollmentNeedsRetry(result, true, [id("Desktop")])).toBe(true);
+    expect(enrollmentNeedsRetry(plan({ signInChoices: [choice()] }), false, [])).toBe(true);
   });
 });

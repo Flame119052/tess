@@ -35,7 +35,11 @@ import {
   linkNeedsAttention,
   linkTroubleRank,
 } from "./environmentsMap.logic";
-import { peerLinkStatusText, useForgetPeerLink } from "./LinkedEnvironmentsSettings";
+import {
+  ReconnectEnvironmentAction,
+  peerLinkStatusText,
+  useForgetPeerLink,
+} from "./LinkedEnvironmentsSettings";
 import { savedBackendStatus } from "./SavedEnvironmentRows";
 import { plural } from "gt-react";
 import { part } from "gt-react";
@@ -340,14 +344,16 @@ function LinkButton({
           )}
         >
           <HealthGlyph health={edge.health} />
-          {attention
-            ? healthLabel(edge.health, gt)
-            : gt({ context: "the date a link between two machines stops working" })`Expires ${{
-                date: formatAccessTimestamp(
-                  DateTime.formatIso(edge.link.expiresAt),
-                  timestampFormat,
-                ),
-              }}`}
+          {edge.link.relinkRequired
+            ? gt`Reconnect`
+            : attention
+              ? healthLabel(edge.health, gt)
+              : gt({ context: "the date a link between two machines stops working" })`Expires ${{
+                  date: formatAccessTimestamp(
+                    DateTime.formatIso(edge.link.expiresAt),
+                    timestampFormat,
+                  ),
+                }}`}
         </span>
       </button>
     </li>
@@ -581,7 +587,7 @@ function MemberButton({
           )}
         >
           <HealthGlyph health={worst.health} />
-          {healthLabel(worst.health, gt)}
+          {worst.link.relinkRequired ? gt`Reconnect` : healthLabel(worst.health, gt)}
         </span>
       )}
     </button>
@@ -880,7 +886,13 @@ function LinkDetails({
           </button>
         </h3>
         <div className="flex items-center gap-2">
-          {onLinkBack ? (
+          {link.status === "expired" || link.relinkRequired ? (
+            <ReconnectEnvironmentAction
+              environmentId={edge.sourceEnvironmentId}
+              link={link}
+              disabled={busy}
+            />
+          ) : onLinkBack ? (
             <Button size="xs" variant="outline" onClick={onLinkBack}>
               {gt({ context: "button: also link the second machine to the first one" })`Link back…`}
             </Button>
@@ -914,10 +926,16 @@ function LinkDetails({
           )}
         >
           <HealthGlyph health={health} />
-          {peerLinkStatusText(health, gt)}
+          {peerLinkStatusText(health, gt, link)}
         </dd>
-        <dt className={term}>{gt({ context: "label before the date a link expires" })`Expires`}</dt>
-        <dd className="text-foreground">{when(link.expiresAt)}</dd>
+        {!link.relinkRequired ? (
+          <>
+            <dt className={term}>{gt({
+              context: "label before the date a link expires",
+            })`Expires`}</dt>
+            <dd className="text-foreground">{when(link.expiresAt)}</dd>
+          </>
+        ) : null}
         <dt className={term}>{gt`Addresses`}</dt>
         <dd className="min-w-0 font-mono text-2xs break-all text-foreground">
           {link.urls.map((url) => (

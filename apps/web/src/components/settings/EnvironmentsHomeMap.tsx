@@ -1,7 +1,7 @@
 import { RegistryContext } from "@effect/atom-react";
 import { connectLinkedEnvironment } from "@t3tools/client-runtime/linked-thread";
 import type { PeerLinkHealth } from "@t3tools/client-runtime/state/peerLinks";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId, PeerLinkSummary } from "@t3tools/contracts";
 import { n, part, plural, useGT, useMessages } from "gt-react";
 import {
   ArrowLeftIcon,
@@ -1203,7 +1203,10 @@ function useDirectConnect(onManual: (prefill: AddEnvironmentPrefill) => void) {
       else next.set(id, state);
       return next;
     });
-  const connect = async (machine: HomeMachine, viaEnvironmentId: EnvironmentId | null) => {
+  const connect = async (
+    machine: Pick<HomeMachine, "id" | "label" | "environmentId">,
+    viaEnvironmentId: EnvironmentId | null,
+  ) => {
     if (states.get(machine.id)?.phase === "connecting") return;
     setState(machine.id, { phase: "connecting" });
     const { environmentId } = machine;
@@ -1244,10 +1247,55 @@ function useDirectConnect(onManual: (prefill: AddEnvironmentPrefill) => void) {
   return { states, connect };
 }
 
+export function ConnectLinkedMachineAction({
+  environmentId,
+  label,
+  viaEnvironmentId,
+  disabled,
+  onManual,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly label: string;
+  readonly viaEnvironmentId: EnvironmentId;
+  readonly disabled: boolean;
+  readonly onManual: (prefill: AddEnvironmentPrefill) => void;
+}) {
+  const gt = useGT();
+  const { states, connect } = useDirectConnect(onManual);
+  const state = states.get(environmentId);
+  if (state?.phase === "unreachable") {
+    return (
+      <Button
+        size="xs"
+        variant="outline"
+        disabled={disabled}
+        onClick={() => onManual({ environmentId, label, host: null })}
+      >
+        {gt`Add`}
+      </Button>
+    );
+  }
+  return (
+    <Button
+      size="xs"
+      variant="outline"
+      disabled={disabled || state?.phase === "connecting"}
+      onClick={() => void connect({ id: environmentId, environmentId, label }, viaEnvironmentId)}
+    >
+      {state?.phase === "connecting"
+        ? gt`Connecting…`
+        : gt({
+            context: "button: pair this app with a machine known only through a link",
+          })`Connect`}
+    </Button>
+  );
+}
+
 interface LinkRequest {
   readonly serial: number;
   readonly environmentId: EnvironmentId;
   readonly prefill: LinkEnvironmentPrefill;
+  readonly reconnect?: PeerLinkSummary;
   readonly open: boolean;
 }
 
@@ -1320,6 +1368,7 @@ export function EnvironmentsHomeMap(
       serial: (current?.serial ?? 0) + 1,
       environmentId: offer.sourceEnvironmentId,
       prefill: linkDialogPrefill(offer),
+      ...(offer?.reconnect ? { reconnect: offer.reconnect } : {}),
       open: true,
     }));
   };
@@ -1452,6 +1501,7 @@ export function EnvironmentsHomeMap(
           environmentId={linkRequest.environmentId}
           open={linkRequest.open}
           prefill={linkRequest.prefill}
+          {...(linkRequest.reconnect ? { reconnect: linkRequest.reconnect } : {})}
           onOpenChange={(open) =>
             setLinkRequest((current) => (current === null ? null : { ...current, open }))
           }

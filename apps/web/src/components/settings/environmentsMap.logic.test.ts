@@ -398,6 +398,9 @@ describe("fleetLinkOffer", () => {
       renews: false,
       target: { kind: "machine", environmentId: id("cups") },
     });
+    expect(offer("cups", "old")).toMatchObject({
+      reconnect: { environmentId: id("old"), status: "expired" },
+    });
     expect(offer("cups", "nucbox")).toMatchObject({ path: "code-less", renews: true });
     for (const target of ["guest", "ssh-only", "asleep"]) {
       expect(offer("cups", target), target).toMatchObject({

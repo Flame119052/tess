@@ -41,8 +41,11 @@ export function matchesEnrollmentPreview(
     return (
       now !== undefined &&
       shown.access === now.access &&
-      DateTime.toEpochMillis(shown.linkedAt) === DateTime.toEpochMillis(now.linkedAt) &&
-      peerLinkProviderLoginSync(shown) === peerLinkProviderLoginSync(now)
+      shown.status === now.status &&
+      shown.relinkRequired === now.relinkRequired &&
+      shown.providerLoginSync === now.providerLoginSync &&
+      DateTime.Equivalence(shown.expiresAt, now.expiresAt) &&
+      DateTime.Equivalence(shown.linkedAt, now.linkedAt)
     );
   });
 }
@@ -55,10 +58,21 @@ export interface HomeEnrollmentInput {
   readonly previouslyChosenHomes: ReadonlyArray<EnvironmentId>;
   /** Link lists for the relevant hosts: chosen homes and homes chosen before this edit. */
   readonly linksByHost: ReadonlyArray<EnrollmentHostLinks>;
-  /** Machines the owner marked "Don't sync": sign-ins are never turned on for them. */
-  readonly excludedSyncTargets: ReadonlyArray<EnvironmentId>;
-  /** The owner's separate consent to send provider sign-ins to the named machines. */
-  readonly shareConsent: boolean;
+  readonly signInChoices: ReadonlyArray<SignInChoice>;
+}
+
+export interface SignInChoice {
+  readonly hostId: EnvironmentId;
+  readonly targetId: EnvironmentId;
+  readonly linkedAt: number;
+  readonly enabled: boolean;
+}
+
+export function sameRoute(
+  left: Pick<SignInChoice, "hostId" | "targetId">,
+  right: Pick<SignInChoice, "hostId" | "targetId">,
+) {
+  return left.hostId === right.hostId && left.targetId === right.targetId;
 }
 
 export type SettingsBlockedReason =
@@ -95,14 +109,18 @@ export interface BlockedSyncEnrollmentItem extends SyncEnrollmentItem {
   readonly reason:
     | "no-permission"
     | "unknown-host"
+    | "link-unavailable"
+    | "link-changed"
+    | "update-required"
+    | "full-access-required"
     | "source-unavailable"
     | "destination-unavailable";
 }
 
-export interface SyncTarget {
-  readonly environmentId: EnvironmentId;
-  readonly label: string;
-  readonly currentlySyncing: boolean;
+export interface SignInRoute extends SyncEnrollmentItem {
+  readonly link: PeerLinkSummary;
+  readonly enabled: boolean;
+  readonly blocked: BlockedSyncEnrollmentItem["reason"] | null;
 }
 
 export interface HomeEnrollmentPlan {
@@ -110,11 +128,10 @@ export interface HomeEnrollmentPlan {
   readonly settings: ReadonlyArray<SettingsEnrollmentItem>;
   /** Only with separate consent, only from an enrolled chosen home to an enrolled destination. */
   readonly syncEnable: ReadonlyArray<SyncEnrollmentItem>;
-  /** Turning off stays possible after a home is removed, and for an explicit "Don't sync". */
+  /** Turning off stays possible even if a home is removed or a link expires. */
   readonly syncDisable: ReadonlyArray<SyncEnrollmentItem>;
   readonly syncBlocked: ReadonlyArray<BlockedSyncEnrollmentItem>;
-  /** The machines sign-ins could be sent to, for the per-machine "Don't sync" choice. */
-  readonly targets: ReadonlyArray<SyncTarget>;
+  readonly routes: ReadonlyArray<SignInRoute>;
   /** Hosts whose links are still being read for the first time: link changes wait. */
   readonly loadingHosts: ReadonlyArray<{
     readonly environmentId: EnvironmentId;
@@ -132,39 +149,49 @@ export interface HomeEnrollmentPlan {
   }>;
 }
 
-const sameHomeIds = (
+export const sameHomeIds = (
   left: ReadonlyArray<EnvironmentId>,
   right: ReadonlyArray<EnvironmentId>,
 ): boolean => left.length === right.length && left.every((id, index) => id === right[index]);
 
-/**
- * Targets excluded by default when home mode is already saved: a machine sign-ins are not already
- * being sent to stays out until the owner deliberately un-excludes it, so reopening the picker
- * can never re-enable an earlier "Don't sync" by accident. With no saved homes there is nothing
- * to retain, and consent alone may include a machine for the first time.
- */
-export function defaultExcludedSyncTargets(input: {
-  readonly linksByHost: ReadonlyArray<EnrollmentHostLinks>;
-  readonly previouslyChosenHomes: ReadonlyArray<EnvironmentId>;
-}): ReadonlyArray<EnvironmentId> {
-  if (input.previouslyChosenHomes.length === 0) return [];
-  const targets = new Set<EnvironmentId>();
-  const syncing = new Set<EnvironmentId>();
-  for (const hostLinks of input.linksByHost) {
-    if (hostLinks.state !== "loaded") continue;
-    for (const link of hostLinks.links) {
-      if (link.access !== "full-access") continue;
-      targets.add(link.environmentId);
-      if (peerLinkProviderLoginSync(link)) syncing.add(link.environmentId);
-    }
-  }
-  return [...targets].filter((targetId) => !syncing.has(targetId));
+export function signInChoice(route: SignInRoute, enabled: boolean): SignInChoice {
+  return {
+    hostId: route.hostId,
+    targetId: route.targetId,
+    linkedAt: DateTime.toEpochMillis(route.link.linkedAt),
+    enabled,
+  };
+}
+
+function enableBlock(
+  source: EnrollmentMachine | undefined,
+  destination: EnrollmentMachine | undefined,
+  link: PeerLinkSummary,
+  settings: ReadonlyMap<EnvironmentId, SettingsEnrollmentItem>,
+): BlockedSyncEnrollmentItem["reason"] | null {
+  if (link.access !== "full-access") return "full-access-required";
+  if (link.relinkRequired || link.status !== "reachable") return "link-unavailable";
+  if (link.providerLoginSync === undefined) return "update-required";
+  if (
+    !source?.connected ||
+    source.currentHomeIds === null ||
+    settings.get(source.environmentId)?.kind === "blocked"
+  )
+    return "source-unavailable";
+  if (
+    !destination?.known ||
+    !destination.connected ||
+    destination.currentHomeIds === null ||
+    settings.get(destination.environmentId)?.kind === "blocked"
+  )
+    return "destination-unavailable";
+  return null;
 }
 
 export function planHomeEnrollment(input: HomeEnrollmentInput): HomeEnrollmentPlan {
   const machinesById = new Map(input.machines.map((machine) => [machine.environmentId, machine]));
   const selected = new Set(input.selectedHomes);
-  const excluded = new Set(input.excludedSyncTargets);
+  const pending = new Set(input.signInChoices);
 
   const settings: SettingsEnrollmentItem[] = [];
   const settingsById = new Map<EnvironmentId, SettingsEnrollmentItem>();
@@ -202,7 +229,7 @@ export function planHomeEnrollment(input: HomeEnrollmentInput): HomeEnrollmentPl
   const loadingHosts: HomeEnrollmentPlan["loadingHosts"][number][] = [];
   const refreshingHosts: HomeEnrollmentPlan["refreshingHosts"][number][] = [];
   const uncertainHosts: HomeEnrollmentPlan["uncertainHosts"][number][] = [];
-  const targetsById = new Map<EnvironmentId, SyncTarget>();
+  const routes: SignInRoute[] = [];
 
   for (const hostLinks of input.linksByHost) {
     if (hostLinks.state === "loading") {
@@ -220,69 +247,54 @@ export function planHomeEnrollment(input: HomeEnrollmentInput): HomeEnrollmentPl
     const hostChosen = selected.has(hostLinks.hostId);
     const hostKnown = machinesById.get(hostLinks.hostId)?.known === true;
     for (const link of hostLinks.links) {
-      // Only a full-access link may ever carry provider sign-ins.
-      if (link.access !== "full-access") continue;
-      const syncing = peerLinkProviderLoginSync(link);
-      const target = targetsById.get(link.environmentId) ?? {
-        environmentId: link.environmentId,
-        label: link.label,
-        currentlySyncing: false,
-      };
-      targetsById.set(link.environmentId, {
-        ...target,
-        currentlySyncing: target.currentlySyncing || syncing,
-      });
-
+      const source = machinesById.get(hostLinks.hostId);
+      const destination = machinesById.get(link.environmentId);
       const item: SyncEnrollmentItem = {
         hostId: hostLinks.hostId,
         hostLabel: hostLinks.hostLabel,
         targetId: link.environmentId,
-        targetLabel: link.label,
+        targetLabel: destination?.label ?? link.label,
       };
-      // A chosen or just-removed home's full-access destinations are trusted destinations to
-      // enroll (removed homes' workers get the reduced/cleared list too). Nothing is planned
-      // for a machine only an uncertain list or an unrelated machine mentions.
-      const destinationItem =
-        hostChosen || previously.has(hostLinks.hostId)
-          ? planSettingsFor(link.environmentId)
-          : undefined;
+      if (
+        (hostChosen || previously.has(hostLinks.hostId)) &&
+        link.access === "full-access" &&
+        !link.relinkRequired &&
+        link.status !== "expired"
+      )
+        planSettingsFor(link.environmentId);
 
-      const turningOff = syncing && (excluded.has(link.environmentId) || !hostChosen);
-      const turningOn =
-        input.shareConsent && hostChosen && !excluded.has(link.environmentId) && !syncing;
-      if (!turningOff && !turningOn) continue;
-      if (!hostKnown) {
-        syncBlocked.push({ ...item, enabled: !turningOff, reason: "unknown-host" });
-      } else if (!hostLinks.canSetLoginSync) {
-        syncBlocked.push({ ...item, enabled: !turningOff, reason: "no-permission" });
-      } else if (turningOff) {
-        syncDisable.push(item);
-      } else {
-        // Enabling needs positive authority on both ends: a known, online, readable source
-        // that will hold the chosen roster, and the same for the destination.
-        const source = machinesById.get(hostLinks.hostId);
-        const destination = machinesById.get(link.environmentId);
-        const sourceItem = settingsById.get(hostLinks.hostId);
-        if (
-          source === undefined ||
-          !source.connected ||
-          source.currentHomeIds === null ||
-          sourceItem?.kind === "blocked"
-        ) {
-          syncBlocked.push({ ...item, enabled: true, reason: "source-unavailable" });
-        } else if (
-          destination === undefined ||
-          !destination.known ||
-          !destination.connected ||
-          destination.currentHomeIds === null ||
-          destinationItem?.kind === "blocked"
-        ) {
-          syncBlocked.push({ ...item, enabled: true, reason: "destination-unavailable" });
-        } else {
-          syncEnable.push(item);
-        }
-      }
+      const saved = peerLinkProviderLoginSync(link);
+      const choice = input.signInChoices.find(
+        (entry) =>
+          sameRoute(entry, item) && entry.linkedAt === DateTime.toEpochMillis(link.linkedAt),
+      );
+      if (choice) pending.delete(choice);
+      const enabled = hostChosen && (choice?.enabled ?? saved);
+      const blocked = !hostKnown
+        ? "unknown-host"
+        : !hostLinks.canSetLoginSync
+          ? "no-permission"
+          : saved
+            ? null
+            : enableBlock(source, destination, link, settingsById);
+      if (hostChosen) routes.push({ ...item, link, enabled, blocked });
+      if (enabled === saved) continue;
+      if (blocked !== null) syncBlocked.push({ ...item, enabled, reason: blocked });
+      else if (enabled) syncEnable.push(item);
+      else syncDisable.push(item);
     }
+  }
+  // A refreshed or replaced grant never inherits consent from a previous pairing.
+  for (const choice of pending) {
+    if (!selected.has(choice.hostId)) continue;
+    syncBlocked.push({
+      hostId: choice.hostId,
+      hostLabel: machinesById.get(choice.hostId)?.label ?? choice.hostId,
+      targetId: choice.targetId,
+      targetLabel: machinesById.get(choice.targetId)?.label ?? choice.targetId,
+      enabled: choice.enabled,
+      reason: "link-changed",
+    });
   }
 
   return {
@@ -290,9 +302,21 @@ export function planHomeEnrollment(input: HomeEnrollmentInput): HomeEnrollmentPl
     syncEnable,
     syncDisable,
     syncBlocked,
-    targets: [...targetsById.values()],
+    routes,
     loadingHosts,
     refreshingHosts,
     uncertainHosts,
   };
+}
+
+export function enrollmentNeedsRetry(
+  plan: HomeEnrollmentPlan,
+  changedHomes: boolean,
+  removedHomes: ReadonlyArray<EnvironmentId>,
+): boolean {
+  if (plan.syncBlocked.length > 0) return true;
+  if (changedHomes && plan.settings.some((item) => item.kind === "blocked")) return true;
+  return [...plan.loadingHosts, ...plan.refreshingHosts, ...plan.uncertainHosts].some((host) =>
+    removedHomes.includes(host.environmentId),
+  );
 }

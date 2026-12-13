@@ -5,7 +5,7 @@ import {
 } from "@t3tools/contracts";
 import { planProviderSignInSync } from "@t3tools/client-runtime/state/peerLinks";
 import type { LimitNoticeEntry } from "@t3tools/shared/usageLimitsCopy";
-import { useGT } from "gt-react";
+import { useNavigate } from "@tanstack/react-router";
 
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { peerLinkEnvironment } from "../../state/peerLinks";
@@ -14,6 +14,11 @@ import { serverEnvironment } from "../../state/server";
 import { readEnvironmentScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { toastManager } from "../ui/toast";
+import {
+  providerSignInSharingSettingsRoute,
+  providerSignInSyncFeedback,
+  type ProviderSignInSyncOutcome,
+} from "./useProviderSignInSync.logic";
 
 /** The machine, account and driver one sign-in sync is for. */
 type ProviderSignInSyncTarget = Pick<LimitNoticeEntry, "environmentId" | "instanceId" | "driver">;
@@ -23,7 +28,7 @@ const providerSignInSyncsInFlight = new Set<string>();
 
 /** Brings one account's sign-in to its own machine from a linked home, then rescans only that account. */
 export function useProviderSignInSync() {
-  const gt = useGT();
+  const navigate = useNavigate();
   const syncSignInFromLinked = useAtomCommand(peerLinkEnvironment.syncSignInFromLinkedMachines, {
     label: "sync provider sign-in from linked machines",
     reportFailure: false,
@@ -38,17 +43,26 @@ export function useProviderSignInSync() {
   });
   const requestSync = async (entry: ProviderSignInSyncTarget) => {
     const environmentId = entry.environmentId as EnvironmentId;
-    const reportSyncFailure = (reason: "machine" | "sharing" | "delivery") => {
-      const title =
-        reason === "machine"
-          ? gt`Check that the machine is online and you can manage its providers.`
-          : reason === "sharing"
-            ? gt`Check home machines and sign-in sharing in Settings → Connections.`
-            : gt`No machine confirmed delivery. Check this account in Settings → Providers.`;
-      toastManager.add({ type: "error", title });
+    const reportSyncOutcome = (outcome: ProviderSignInSyncOutcome) => {
+      const feedback = providerSignInSyncFeedback(outcome);
+      toastManager.add({
+        type: feedback.type,
+        title: feedback.title,
+        description: feedback.description,
+        ...(feedback.actionLabel === null
+          ? {}
+          : {
+              actionProps: {
+                children: feedback.actionLabel,
+                onClick: () => {
+                  void navigate(providerSignInSharingSettingsRoute);
+                },
+              },
+            }),
+      });
     };
     if (entry.instanceId === undefined || entry.driver === undefined) {
-      reportSyncFailure("delivery");
+      reportSyncOutcome("missing-account");
       return;
     }
     const instanceId = ProviderInstanceId.make(entry.instanceId);
@@ -84,7 +98,7 @@ export function useProviderSignInSync() {
       };
       const plan = readPlan();
       if (plan.kind === "unavailable") {
-        reportSyncFailure("machine");
+        reportSyncOutcome("machine-unavailable");
         return;
       }
       if (plan.kind === "legacy-pull") {
@@ -93,10 +107,11 @@ export function useProviderSignInSync() {
           input: { instanceId, driver },
         });
         if (result._tag !== "Success" || result.value.machinesAsked === 0) {
-          reportSyncFailure("delivery");
+          reportSyncOutcome("no-delivery");
           return;
         }
         refreshDestination();
+        reportSyncOutcome("completed");
         return;
       }
       let onlyDenied = true;
@@ -114,11 +129,12 @@ export function useProviderSignInSync() {
         });
         if (result._tag === "Success" && result.value.outcome === "completed") {
           refreshDestination();
+          reportSyncOutcome("completed");
           return;
         }
         if (result._tag !== "Success" || result.value.outcome !== "denied") onlyDenied = false;
       }
-      reportSyncFailure(onlyDenied ? "sharing" : "delivery");
+      reportSyncOutcome(onlyDenied ? "sharing-unavailable" : "no-delivery");
     };
     await deliver().finally(() => {
       providerSignInSyncsInFlight.delete(syncKey);

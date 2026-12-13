@@ -94,6 +94,7 @@ function setup({
   return {
     view: {
       source: { label: "mac" },
+      canLink: true,
       saved: machines,
       routes: new Map(),
       linkBack: {
@@ -243,6 +244,99 @@ describe("LinkEnvironmentDialog", () => {
     await expect
       .element(page.getByPlaceholder("From Sharing & access there, or tess pair"))
       .not.toBeInTheDocument();
+  });
+
+  it("renews the exact saved machine and access only after confirmation", async () => {
+    const boundary = setup({ homes: ["mac", "ubuntu"] });
+    const ubuntu = EnvironmentId.make("ubuntu");
+    const reconnect = {
+      environmentId: ubuntu,
+      label: "ubuntu",
+      urls: ["https://ubuntu.known", "https://ubuntu.lan"],
+      access: "read-only",
+      linkedAt: DateTime.makeUnsafe("2026-10-01T00:00:00Z"),
+      expiresAt: DateTime.makeUnsafe("2026-11-01T00:00:00Z"),
+      lastReachedAt: null,
+      lastError: null,
+    } satisfies PeerLink;
+    await using _screen = await renderDialog({
+      ...boundary,
+      view: { ...boundary.view, reconnect },
+    });
+    await expect
+      .element(page.getByRole("heading", { name: /Reconnect mac to ubuntu/ }))
+      .toBeVisible();
+    expect(boundary.link).not.toHaveBeenCalled();
+    await expect.element(page.getByRole("combobox")).not.toBeInTheDocument();
+    await expect.element(page.getByText("Also link ubuntu back to mac")).not.toBeInTheDocument();
+    await userEvent.fill(page.getByPlaceholder("Paste the code"), "CODE");
+    await userEvent.click(page.getByRole("button", { name: "Reconnect", exact: true }));
+    await vi.waitFor(() => expect(boundary.link).toHaveBeenCalledOnce());
+    expect(boundary.link.mock.calls[0]![0]).toEqual({
+      environmentId: sourceId,
+      input: {
+        url: "https://ubuntu.known",
+        alternateUrls: ["https://ubuntu.lan"],
+        expectedEnvironmentId: ubuntu,
+        expectedLabel: "ubuntu",
+        renewLinkedAt: reconnect.linkedAt,
+        pairingCode: "CODE",
+        access: "read-only",
+      },
+    });
+  });
+
+  it("ignores a mismatched target returned through another machine during reconnect", async () => {
+    const boundary = setup({ throughAllowed: true });
+    const reconnect = {
+      environmentId: vmId,
+      label: "vm",
+      urls: ["https://vm.known"],
+      access: "auto",
+      linkedAt: DateTime.makeUnsafe("2026-10-01T00:00:00Z"),
+      expiresAt: DateTime.makeUnsafe("2026-11-01T00:00:00Z"),
+      lastReachedAt: null,
+      lastError: null,
+    } satisfies PeerLink;
+    const routes = new Map([[vmId, { ...through, urls: ["https://vm.other.example"] }]]);
+    {
+      const denied = setup({ throughAllowed: true });
+      await using _screen = await renderDialog({
+        ...denied,
+        view: { ...denied.view, reconnect, routes, canLink: false },
+      });
+      await expect
+        .element(page.getByRole("button", { name: "Reconnect", exact: true }))
+        .toBeDisabled();
+      expect(denied.pairThrough).not.toHaveBeenCalled();
+      expect(denied.link).not.toHaveBeenCalled();
+    }
+    boundary.pairThrough.mockResolvedValueOnce(
+      AsyncResult.success({
+        type: "credential",
+        urls: ["https://elsewhere.invalid"],
+        environmentId: EnvironmentId.make("different"),
+        label: "other",
+        credential: "MINTED",
+        expiresAt: DateTime.makeUnsafe("2027-01-01T00:00:00.000Z"),
+      }),
+    );
+    await using _screen = await renderDialog({
+      ...boundary,
+      view: {
+        ...boundary.view,
+        reconnect,
+        routes,
+      },
+    });
+    expect(boundary.pairThrough).not.toHaveBeenCalled();
+    await userEvent.click(page.getByRole("button", { name: "Reconnect", exact: true }));
+    await expect.element(page.getByPlaceholder("Paste the code")).toBeVisible();
+    expect(boundary.pairThrough).toHaveBeenCalledWith({
+      environmentId: through.viaEnvironmentId,
+      input: { environmentId: vmId, access: "auto" },
+    });
+    expect(boundary.link).not.toHaveBeenCalled();
   });
 
   it("links a typed address alone", async () => {

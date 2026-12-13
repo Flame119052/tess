@@ -1,23 +1,31 @@
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
-import { type EnvironmentId, resolveEnvironmentMachineKind } from "@t3tools/contracts";
+import {
+  type EnvironmentId,
+  peerLinkProviderLoginSync,
+  requiredScopesForServerSettingsPatch,
+  resolveEnvironmentMachineKind,
+} from "@t3tools/contracts";
 import { isAtomCommandInterrupted } from "@t3tools/client-runtime/state/runtime";
 import { T, useGT, useMessages } from "gt-react";
 import { ArrowDownIcon, ArrowUpIcon } from "lucide-react";
-import { useContext, useRef, useState } from "react";
+import { type ReactNode, useContext, useRef, useState } from "react";
 
 import {
   PRIMARY_SETTINGS_UNAVAILABLE_MESSAGE,
   usePrimarySettings,
   usePrimarySettingsAvailable,
-  useUpdatePrimarySettings,
 } from "~/hooks/useSettings";
 import { usePrimaryEnvironment, useEnvironments } from "~/state/environments";
-import { environmentIdsKey } from "~/state/environmentAtomList";
+import { environmentSession, sessionHasScope } from "~/state/session";
+import { Atom } from "effect/reactivity";
+import { environmentAtomList, environmentIdsKey } from "~/state/environmentAtomList";
 import { peerLinkEnvironment, peerLinkListsAtom, useLinkedEnvironments } from "~/state/peerLinks";
 import { serverEnvironment } from "~/state/server";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { Button } from "../ui/button";
-import { Checkbox } from "../ui/checkbox";
+import { Toggle, ToggleGroup } from "../ui/toggle-group";
+import { toastManager } from "../ui/toast";
+import { ProviderSignInRoutes, sharingReceipt } from "./ProviderSignInRoutes";
 import {
   Dialog,
   DialogClose,
@@ -37,8 +45,13 @@ import {
   toggleHomeEnvironment,
 } from "./environmentsHomeMap.logic";
 import {
-  defaultExcludedSyncTargets,
+  signInChoice,
+  sameHomeIds,
+  sameRoute,
+  type SignInChoice,
+  type SignInRoute,
   matchesEnrollmentPreview,
+  enrollmentNeedsRetry,
   planHomeEnrollment,
   type BlockedSyncEnrollmentItem,
   type EnrollmentHostLinks,
@@ -51,28 +64,35 @@ export interface HomeEnvironmentSetting {
   readonly ids: ReadonlyArray<EnvironmentId>;
   /** This app can save it: false in a hosted app not anchored to a server. */
   readonly available: boolean;
-  readonly save: (next: ReadonlyArray<EnvironmentId>) => void;
 }
 
-/**
- * The `homeEnvironmentIds` server setting, saved on the environment this app's settings live on.
- * A change shows at once and settles to what the server saved, or back if it refused.
- */
 export function useHomeEnvironmentSetting(): HomeEnvironmentSetting {
-  const saved = usePrimarySettings((settings) => settings.homeEnvironmentIds);
-  const available = usePrimarySettingsAvailable();
-  const update = useUpdatePrimarySettings();
-  const [draft, setDraft] = useState<ReadonlyArray<EnvironmentId> | null>(null);
-  const save = (next: ReadonlyArray<EnvironmentId>) => {
-    if (!available) return;
-    setDraft(next);
-    update(
-      { homeEnvironmentIds: next },
-      { onSaved: () => setDraft(null), onFailed: () => setDraft(null) },
-    );
+  return {
+    ids: usePrimarySettings((settings) => settings.homeEnvironmentIds),
+    available: usePrimarySettingsAvailable(),
   };
-  return { ids: draft ?? saved, available, save };
 }
+
+export interface HomeEditor {
+  readonly section: "homes" | "sign-ins";
+  readonly initialHomes?: ReadonlyArray<EnvironmentId>;
+}
+
+const scopes = requiredScopesForServerSettingsPatch({ homeEnvironmentIds: [] });
+const canSaveHomes = Atom.family((id: EnvironmentId) =>
+  Atom.make((get) => {
+    const session = get(environmentSession.sessionStateAtom(id));
+    return (
+      get(serverEnvironment.updateSettings.permissionAtom(id)) &&
+      scopes.every((scope) => sessionHasScope(session, scope))
+    );
+  }),
+);
+const canSaveHomesList = environmentAtomList("homes:can-save", canSaveHomes);
+const canShareList = environmentAtomList(
+  "homes:can-share",
+  peerLinkEnvironment.setProviderLoginSync.permissionAtom,
+);
 
 /**
  * Home mode's link rule as saved, for every link flow: which machines may start agent links and
@@ -81,11 +101,6 @@ export function useHomeEnvironmentSetting(): HomeEnvironmentSetting {
 export function useHomeLinkPolicy(): HomeLinkPolicy {
   return homeLinkPolicy(usePrimarySettings((settings) => settings.homeEnvironmentIds));
 }
-
-const sameEnvironmentIds = (
-  left: ReadonlyArray<EnvironmentId>,
-  right: ReadonlyArray<EnvironmentId>,
-): boolean => left.length === right.length && left.every((id, index) => id === right[index]);
 
 const settingsBlockedText = (
   reason: SettingsBlockedReason,
@@ -105,60 +120,46 @@ const settingsBlockedText = (
 };
 
 const syncBlockedText = (item: BlockedSyncEnrollmentItem, gt: ReturnType<typeof useGT>): string => {
-  const reason =
-    item.reason === "no-permission"
-      ? gt`this connection can't change them`
-      : item.reason === "unknown-host"
-        ? gt`${{ host: item.hostLabel }} is not a saved machine here`
-        : item.reason === "source-unavailable"
-          ? gt`${{ host: item.hostLabel }} is not enrolled and readable yet`
-          : gt`${{ target: item.targetLabel }} is not enrolled and readable yet`;
-  return item.enabled
-    ? gt`Won't start sending sign-ins from ${{ host: item.hostLabel }} to ${{ target: item.targetLabel }}: ${{ reason }}`
-    : gt`Won't stop sending sign-ins from ${{ host: item.hostLabel }} to ${{ target: item.targetLabel }}: ${{ reason }}`;
+  if (item.reason === "link-changed")
+    return gt`The link from ${{ host: item.hostLabel }} to ${{ target: item.targetLabel }} changed. Review it again.`;
+  return gt`Check the connection and permissions for ${{ host: item.hostLabel }} → ${{ target: item.targetLabel }}.`;
 };
 
 interface EnrollmentOutcome {
   readonly key: string;
   readonly label: string;
   readonly ok: boolean;
+  readonly message?: string;
 }
 
 export function HomeEnvironmentsDialog({
-  open,
-  onOpenChange,
+  editor,
+  onClose,
   setting,
+  renderLink,
+  renderRecovery,
 }: {
-  readonly open: boolean;
-  readonly onOpenChange: (open: boolean) => void;
+  readonly editor: HomeEditor;
+  readonly onClose: () => void;
   readonly setting: HomeEnvironmentSetting;
+  readonly renderLink: (hostId: EnvironmentId, busy: boolean) => ReactNode;
+  readonly renderRecovery: (route: SignInRoute, busy: boolean) => ReactNode;
 }) {
   const gt = useGT();
   const m = useMessages();
   const { environments } = useEnvironments();
   const primary = usePrimaryEnvironment();
-  const linked = useLinkedEnvironments(open ? (primary?.environmentId ?? null) : null);
+  const linked = useLinkedEnvironments(primary?.environmentId ?? null);
   // Keep the previous senders in the retry plan even after the primary has accepted a new list.
-  const [originalHomes, setOriginalHomes] = useState(setting.ids);
+  const [originalHomes] = useState(setting.ids);
   const savedIds = [...new Set([...originalHomes, ...setting.ids])];
-  // Drafts only, reset each time the dialog opens. Nothing is written until Save.
-  const [draftHomes, setDraftHomes] = useState<ReadonlyArray<EnvironmentId>>(setting.ids);
-  const [syncChoices, setSyncChoices] = useState<ReadonlyMap<EnvironmentId, boolean>>(new Map());
-  const [shareConsent, setShareConsent] = useState(false);
+  const [draftHomes, setDraftHomes] = useState(editor.initialHomes ?? setting.ids);
+  const [section, setSection] = useState(editor.section);
+  const [syncChoices, setSyncChoices] = useState<ReadonlyArray<SignInChoice>>([]);
   const [busy, setBusy] = useState(false);
   const [outcomes, setOutcomes] = useState<ReadonlyArray<EnrollmentOutcome>>([]);
   const inFlight = useRef(false);
-  const [wasOpen, setWasOpen] = useState(open);
-  if (open !== wasOpen) {
-    setWasOpen(open);
-    if (open) {
-      setOriginalHomes(setting.ids);
-      setDraftHomes(setting.ids);
-      setSyncChoices(new Map());
-      setShareConsent(false);
-      setOutcomes([]);
-    }
-  }
+  const selectedSection = useRef<HTMLButtonElement>(null);
   const registry = useContext(RegistryContext);
   const persistSettings = useAtomCommand(serverEnvironment.updateSettings, {
     label: "enroll home machines on a linked machine",
@@ -179,19 +180,24 @@ export function HomeEnvironmentsDialog({
       [...draftHomes, ...savedIds].filter((environmentId) => savedById.has(environmentId)),
     ),
   ];
-  const lists = useAtomValue(peerLinkListsAtom(environmentIdsKey(open ? relevantHostIds : [])));
-  // Read when asked: these permissions follow each machine's session.
-  const mayWriteSettings = (environmentId: EnvironmentId) =>
-    registry.get(serverEnvironment.updateSettings.permissionAtom(environmentId));
-  const maySetLoginSync = (environmentId: EnvironmentId) =>
-    registry.get(peerLinkEnvironment.setProviderLoginSync.permissionAtom(environmentId));
+  const hostKey = environmentIdsKey(relevantHostIds);
+  const lists = useAtomValue(peerLinkListsAtom(hostKey));
+  const savePermissions = useAtomValue(
+    canSaveHomesList(
+      environmentIdsKey(environments.map((environment) => environment.environmentId)),
+    ),
+  );
+  const sharePermissions = useAtomValue(canShareList(hostKey));
+  const mayWriteSettings = (id: EnvironmentId) => registry.get(canSaveHomes(id));
+  const maySetLoginSync = (id: EnvironmentId) =>
+    registry.get(peerLinkEnvironment.setProviderLoginSync.permissionAtom(id));
   const linksByHost: ReadonlyArray<EnrollmentHostLinks> = relevantHostIds.map((hostId, index) => {
     const list = lists[index];
     const settled = list?._tag === "Success" && !list.waiting;
     return {
       hostId,
       hostLabel: savedById.get(hostId)?.label ?? hostId,
-      canSetLoginSync: maySetLoginSync(hostId),
+      canSetLoginSync: sharePermissions[index] === true,
       state: settled
         ? ("loaded" as const)
         : list?._tag === "Failure"
@@ -203,7 +209,7 @@ export function HomeEnvironmentsDialog({
     };
   });
   const machineInputs = new Map<EnvironmentId, EnrollmentMachine>(
-    environments.map((environment) => [
+    environments.map((environment, index) => [
       environment.environmentId,
       {
         environmentId: environment.environmentId,
@@ -211,7 +217,7 @@ export function HomeEnvironmentsDialog({
         known: true,
         connected: environment.connection.phase === "connected",
         currentHomeIds: environment.serverConfig?.settings?.homeEnvironmentIds ?? null,
-        canWriteSettings: mayWriteSettings(environment.environmentId),
+        canWriteSettings: savePermissions[index] === true,
       } satisfies EnrollmentMachine,
     ]),
   );
@@ -255,35 +261,29 @@ export function HomeEnvironmentsDialog({
     }
   }
   const enrollmentMachines = [...machineInputs.values()];
-  const enrollmentInput = {
+  const plan = planHomeEnrollment({
     machines: enrollmentMachines,
     selectedHomes: draftHomes,
     previouslyChosenHomes: savedIds,
     linksByHost,
-    shareConsent,
-  };
-  // A target sign-ins are not already sent to stays excluded in home mode until the owner
-  // deliberately un-excludes it here; with no saved homes, consent alone may include it.
-  const defaultExcluded = new Set(
-    defaultExcludedSyncTargets({ linksByHost, previouslyChosenHomes: originalHomes }),
+    signInChoices: syncChoices,
+  });
+  const chosenHosts = draftHomes.map(
+    (hostId) =>
+      linksByHost.find((host) => host.hostId === hostId) ?? {
+        hostId,
+        hostLabel: machineInputs.get(hostId)?.label ?? hostId,
+        links: [],
+        canSetLoginSync: false,
+        state: "error" as const,
+      },
   );
-  const basePlan = planHomeEnrollment({ ...enrollmentInput, excludedSyncTargets: [] });
-  const excludedIds = basePlan.targets
-    .filter(
-      (target) =>
-        syncChoices.get(target.environmentId) ?? defaultExcluded.has(target.environmentId),
-    )
-    .map((target) => target.environmentId);
-  const plan =
-    excludedIds.length === 0
-      ? basePlan
-      : planHomeEnrollment({ ...enrollmentInput, excludedSyncTargets: excludedIds });
   const primaryId = primary?.environmentId ?? null;
-  const primaryChanged = !sameEnvironmentIds(draftHomes, setting.ids);
+  const primaryChanged = !sameHomeIds(draftHomes, setting.ids);
   const edited = () => setOutcomes([]);
 
   const save = async () => {
-    if (inFlight.current || busy || !setting.available) return;
+    if (inFlight.current || busy || !editable) return;
     inFlight.current = true;
     setBusy(true);
     setOutcomes([]);
@@ -304,7 +304,10 @@ export function HomeEnvironmentsDialog({
         environmentId,
         input: { patch: { homeEnvironmentIds: draftHomes } },
       });
-      const ok = result._tag === "Success" && !isAtomCommandInterrupted(result);
+      const ok =
+        result._tag === "Success" &&
+        !isAtomCommandInterrupted(result) &&
+        sameHomeIds(result.value.homeEnvironmentIds, draftHomes);
       record(`settings:${environmentId}`, label, ok);
       settingsOk.set(environmentId, ok);
       return ok;
@@ -315,16 +318,29 @@ export function HomeEnvironmentsDialog({
       label: string,
       enabled: boolean,
     ) => {
-      if (!maySetLoginSync(hostId)) {
-        record(`sync:${hostId}:${targetId}`, label, false);
+      const preview = linksByHost.find((host) => host.hostId === hostId);
+      const link = preview?.links.find((link) => link.environmentId === targetId);
+      const key = `sync:${hostId}:${targetId}`;
+      const pair = `${preview?.hostLabel ?? hostId} → ${label}`;
+      if (!link || !maySetLoginSync(hostId)) {
+        record(key, pair, false);
         return false;
       }
       const result = await setLoginSync({
         environmentId: hostId,
-        input: { environmentId: targetId, enabled },
+        input: { environmentId: targetId, enabled, expectedLinkedAt: link.linkedAt },
       });
-      const ok = result._tag === "Success" && !isAtomCommandInterrupted(result);
-      record(`sync:${hostId}:${targetId}`, label, ok);
+      if (result._tag !== "Success" || isAtomCommandInterrupted(result)) {
+        record(key, pair, false);
+        return false;
+      }
+      const ok =
+        result.value.link.environmentId === targetId &&
+        result.value.link.providerLoginSync === enabled;
+      if (ok && enabled) {
+        const message = sharingReceipt(gt, label, result.value);
+        done.push({ key, label: pair, ok, message });
+      } else record(key, pair, ok);
       return ok;
     };
     let primaryOk = true;
@@ -390,7 +406,7 @@ export function HomeEnvironmentsDialog({
       }
       for (const item of plan.settings) {
         if (item.kind !== "write" || item.environmentId === primaryId) continue;
-        if (!eligible.has(item.environmentId) || !mayClear(item.environmentId)) {
+        if (!primaryOk || !eligible.has(item.environmentId) || !mayClear(item.environmentId)) {
           record(`settings:${item.environmentId}`, item.label, false);
           continue;
         }
@@ -422,14 +438,20 @@ export function HomeEnvironmentsDialog({
         setBusy(false);
       });
     setOutcomes(done);
-    const pendingLinkHosts =
-      plan.loadingHosts.length + plan.refreshingHosts.length + plan.uncertainHosts.length;
-    const hasBlocked =
-      plan.settings.some((item) => item.kind === "blocked") ||
-      plan.syncBlocked.length > 0 ||
-      (pendingLinkHosts > 0 &&
-        (shareConsent || syncChoices.size > 0 || savedIds.some((id) => !draftHomes.includes(id))));
-    if (primaryOk && !hasBlocked && done.every((outcome) => outcome.ok)) onOpenChange(false);
+    const pending = enrollmentNeedsRetry(
+      plan,
+      primaryChanged,
+      savedIds.filter((id) => !draftHomes.includes(id)),
+    );
+    if (primaryOk && !pending && done.length > 0 && done.every((outcome) => outcome.ok)) {
+      const messages = done.flatMap((item) => (item.message ? [item.message] : []));
+      toastManager.add({
+        type: messages.length ? "info" : "success",
+        title: messages.length === 1 ? messages[0]! : gt`Changes saved`,
+        ...(messages.length > 1 ? { description: messages.join(" · ") } : {}),
+      });
+      onClose();
+    }
   };
 
   const saved = new Set(environments.map((environment) => environment.environmentId));
@@ -460,124 +482,97 @@ export function HomeEnvironmentsDialog({
     ),
     ...machines.filter((machine) => !chosen.has(machine.environmentId)),
   ];
-  const editable = setting.available;
-  const excludedSet = new Set(excludedIds);
-  const setTargetExcluded = (targetId: EnvironmentId, excluded: boolean) => {
+  const editable =
+    setting.available && primary?.connection.phase === "connected" && primary.serverConfig != null;
+  const change = (route: SignInRoute, enabled: boolean) => {
     edited();
-    setSyncChoices((current) => new Map(current).set(targetId, excluded));
+    setSyncChoices((current) => {
+      const remaining = current.filter((choice) => !sameRoute(choice, route));
+      if (peerLinkProviderLoginSync(route.link) === enabled) return remaining;
+      return [...remaining, signInChoice(route, enabled)];
+    });
   };
-
-  // One compact line per machine; individual link changes sit in expandable details.
-  interface MachinePreview {
-    readonly label: string;
-    settingsText: string | null;
-    settingsKind: "write" | "already" | "blocked" | null;
-    readonly parts: string[];
-    readonly linkLines: Map<EnvironmentId, string>;
-  }
-  const previews = new Map<EnvironmentId, MachinePreview>();
-  const previewFor = (environmentId: EnvironmentId, label: string) => {
-    const existing = previews.get(environmentId);
-    if (existing !== undefined) return existing;
-    const created: MachinePreview = {
-      label: environmentId === primaryId ? `${label} (${gt`this app`})` : label,
-      settingsText: null,
-      settingsKind: null,
-      parts: [],
-      linkLines: new Map(),
-    };
-    previews.set(environmentId, created);
-    return created;
-  };
-  if (primaryChanged && primaryId !== null && primary !== null) {
-    previewFor(primaryId, primary.label).parts.push(gt`update home list`);
-  }
-  const primaryUnavailable = primaryChanged && primaryId === null;
-  const sendingTo = new Map<EnvironmentId, string[]>();
-  const stoppingTo = new Map<EnvironmentId, string[]>();
-  const receivingFrom = new Map<EnvironmentId, string[]>();
-  const pushTo = (map: Map<EnvironmentId, string[]>, key: EnvironmentId, value: string) =>
-    map.set(key, [...(map.get(key) ?? []), value]);
+  const writeLabels = new Map<EnvironmentId, string>();
   for (const item of plan.settings) {
-    const preview = previewFor(item.environmentId, item.label);
-    preview.settingsKind = item.kind;
-    if (item.kind === "write") {
-      if (item.environmentId !== primaryId) preview.parts.push(gt`update home list`);
-    } else if (item.kind === "already") {
-      preview.parts.push(gt`home list already saved`);
-    } else {
-      preview.settingsText = settingsBlockedText(item.reason, item.label, gt);
-    }
+    if (item.kind === "write") writeLabels.set(item.environmentId, item.label);
   }
-  for (const item of plan.syncEnable) {
-    pushTo(sendingTo, item.hostId, item.targetLabel);
-    pushTo(receivingFrom, item.targetId, item.hostLabel);
-    previewFor(item.hostId, item.hostLabel).linkLines.set(
-      item.targetId,
-      gt`Send provider sign-ins from ${{ host: item.hostLabel }} to ${{ target: item.targetLabel }}`,
-    );
-  }
-  for (const item of plan.syncDisable) {
-    pushTo(stoppingTo, item.hostId, item.targetLabel);
-    previewFor(item.hostId, item.hostLabel).linkLines.set(
-      item.targetId,
-      gt`Stop sending provider sign-ins from ${{ host: item.hostLabel }} to ${{ target: item.targetLabel }}`,
-    );
-  }
-  for (const item of plan.syncBlocked) {
-    previewFor(item.hostId, item.hostLabel).linkLines.set(item.targetId, syncBlockedText(item, gt));
-  }
-  for (const [hostId, targets] of sendingTo) {
-    previewFor(hostId, previews.get(hostId)?.label ?? hostId).parts.push(
-      gt`start sending sign-ins to ${{ targets: targets.join(", ") }}`,
-    );
-  }
-  for (const [hostId, targets] of stoppingTo) {
-    previewFor(hostId, previews.get(hostId)?.label ?? hostId).parts.push(
-      gt`stop sending sign-ins to ${{ targets: targets.join(", ") }}`,
-    );
-  }
-  for (const [targetId, hosts] of receivingFrom) {
-    previewFor(targetId, previews.get(targetId)?.label ?? targetId).parts.push(
-      gt`receive sign-ins from ${{ hosts: hosts.join(", ") }}`,
-    );
-  }
-  const machinePreviews = [...previews.entries()].filter(
-    ([, preview]) =>
-      preview.settingsText !== null ||
-      (preview.parts.length > 0 &&
-        !(preview.settingsKind === "already" && preview.parts.length === 1)),
-  );
-
+  if (primaryChanged && primary) writeLabels.set(primary.environmentId, primary.label);
+  const alerts = [
+    ...new Set([
+      ...plan.settings.flatMap((item) =>
+        item.kind === "blocked" ? [settingsBlockedText(item.reason, item.label, gt)] : [],
+      ),
+      ...plan.syncBlocked.map((item) => syncBlockedText(item, gt)),
+      ...[...plan.uncertainHosts, ...plan.loadingHosts, ...plan.refreshingHosts]
+        .filter((host) => !draftHomes.includes(host.environmentId))
+        .map((host) => gt`Check links from ${{ label: host.label }} before removing this home.`),
+    ]),
+  ];
+  const hasChanges =
+    writeLabels.size > 0 || plan.syncEnable.length > 0 || plan.syncDisable.length > 0;
+  const setHomes = (ids: ReadonlyArray<EnvironmentId>) => {
+    edited();
+    setDraftHomes(ids);
+    setSyncChoices((current) => current.filter((choice) => ids.includes(choice.hostId)));
+  };
   return (
     <Dialog
-      open={open}
+      open
       onOpenChange={(next) => {
-        if (!next && busy) return;
-        onOpenChange(next);
+        if (!next && !busy) onClose();
       }}
     >
-      <DialogPopup>
+      <DialogPopup initialFocus={selectedSection}>
         <DialogHeader>
           <DialogTitle>
-            <T>Home machines</T>
+            <T>Machine sharing</T>
           </DialogTitle>
           <DialogDescription>
-            <T>
-              Home machines are the ones you work from. Only they start agent links and send
-              provider sign-ins, and only over links where you turn that on. Every other machine is
-              a worker that only receives links. Choosing changes no existing link, sign-in or
-              access until you save.
-            </T>
+            {section === "homes"
+              ? gt`Choose the computers you work from. Only homes can start links. Sign-in sharing is separate.`
+              : gt`Choose which machines receive supported provider sign-ins from each home. Each switch works in one direction.`}
           </DialogDescription>
         </DialogHeader>
         <DialogPanel>
+          <div className="mb-3 overflow-x-auto">
+            <ToggleGroup
+              variant="segmented"
+              aria-label={gt`Machine sharing`}
+              value={[section]}
+              onValueChange={(values) => {
+                const next = values[0];
+                if (next === "homes" || next === "sign-ins") setSection(next);
+              }}
+            >
+              <Toggle
+                value="homes"
+                ref={section === "homes" ? selectedSection : undefined}
+              >{gt`Home machines`}</Toggle>
+              <Toggle
+                value="sign-ins"
+                ref={section === "sign-ins" ? selectedSection : undefined}
+              >{gt`Provider sign-ins`}</Toggle>
+            </ToggleGroup>
+          </div>
           {!setting.available ? (
             <p className="mb-2 text-xs text-muted-foreground">
               {m(PRIMARY_SETTINGS_UNAVAILABLE_MESSAGE)}
             </p>
           ) : null}
-          {rows.length === 0 ? (
+          {section === "sign-ins" ? (
+            <ProviderSignInRoutes
+              hosts={chosenHosts}
+              routes={plan.routes}
+              disabled={!editable || busy}
+              chooseHomes={() => setSection("homes")}
+              change={change}
+              renderLink={(hostId) => renderLink(hostId, busy || !editable)}
+              renderRecovery={(route) => renderRecovery(route, busy || !editable)}
+              refresh={(id) =>
+                registry.refresh(peerLinkEnvironment.list({ environmentId: id, input: {} }))
+              }
+            />
+          ) : rows.length === 0 ? (
             <p className="text-sm text-muted-foreground">
               <T>Add an environment first. Machines this app saves or links to are listed here.</T>
             </p>
@@ -611,11 +606,11 @@ export function HomeEnvironmentsDialog({
                             <Button
                               size="icon-xs"
                               variant="ghost"
-                              aria-label={gt`Move ${{ label }} left in the home row`}
+                              aria-label={gt`Move ${{ label }} up`}
                               disabled={!editable || busy || index <= 0}
                               onClick={() => {
                                 edited();
-                                setDraftHomes(moveHomeEnvironment(draftHomes, environmentId, -1));
+                                setHomes(moveHomeEnvironment(draftHomes, environmentId, -1));
                               }}
                             >
                               <ArrowUpIcon aria-hidden />
@@ -623,11 +618,11 @@ export function HomeEnvironmentsDialog({
                             <Button
                               size="icon-xs"
                               variant="ghost"
-                              aria-label={gt`Move ${{ label }} right in the home row`}
+                              aria-label={gt`Move ${{ label }} down`}
                               disabled={!editable || busy || index >= draftHomes.length - 1}
                               onClick={() => {
                                 edited();
-                                setDraftHomes(moveHomeEnvironment(draftHomes, environmentId, 1));
+                                setHomes(moveHomeEnvironment(draftHomes, environmentId, 1));
                               }}
                             >
                               <ArrowDownIcon aria-hidden />
@@ -637,10 +632,10 @@ export function HomeEnvironmentsDialog({
                         <Switch
                           aria-label={gt`${{ label }} is a home machine`}
                           checked={home}
-                          disabled={!editable || busy}
+                          disabled={!editable || busy || (!home && environment === null)}
                           onCheckedChange={(next) => {
                             edited();
-                            setDraftHomes(toggleHomeEnvironment(draftHomes, environmentId, next));
+                            setHomes(toggleHomeEnvironment(draftHomes, environmentId, next));
                           }}
                         />
                       </div>
@@ -650,176 +645,113 @@ export function HomeEnvironmentsDialog({
               })}
             </ul>
           )}
-          {plan.targets.length > 0 ? (
-            <div className="mt-4 space-y-2">
-              <label className="flex cursor-pointer items-start gap-2.5 text-sm has-data-disabled:cursor-default">
-                <Checkbox
-                  checked={shareConsent}
-                  disabled={busy || !editable}
-                  onCheckedChange={(checked) => {
-                    edited();
-                    setShareConsent(Boolean(checked));
-                  }}
-                />
-                <span className="min-w-0 space-y-0.5">
-                  <span className="block font-medium text-foreground">
-                    <T>Also send provider sign-ins to these machines</T>
-                  </span>
-                  <span className="block text-xs text-muted-foreground">
-                    <T>
-                      Choosing a home doesn’t share sign-ins. Only homes can send them over
-                      full-access links. Turn off Don’t sync for each machine you want to include.
-                    </T>
-                  </span>
-                </span>
-              </label>
-              <ul className="space-y-1.5">
-                {plan.targets.map((target) => (
-                  <li key={target.environmentId} className="flex items-center gap-2">
-                    <span className="min-w-0 flex-1 truncate text-sm">
-                      {target.label}
-                      {target.currentlySyncing ? (
-                        <span className="text-muted-foreground">
-                          {" "}
-                          · <T>sign-ins on now</T>
-                        </span>
-                      ) : savedIds.length > 0 ? (
-                        <span className="text-muted-foreground">
-                          {" "}
-                          · <T>off now</T>
-                        </span>
-                      ) : null}
-                    </span>
-                    <span className="flex shrink-0 items-center gap-2">
-                      <span className="text-xs text-muted-foreground">
-                        <T>Don’t sync</T>
-                      </span>
-                      <Switch
-                        aria-label={gt`Don’t sync sign-ins to ${{ label: target.label }}`}
-                        checked={excludedSet.has(target.environmentId)}
-                        disabled={busy || !editable}
-                        onCheckedChange={(next) =>
-                          setTargetExcluded(target.environmentId, Boolean(next))
-                        }
-                      />
-                    </span>
-                  </li>
-                ))}
-              </ul>
+          {section === "homes" && draftHomes.length > 0 ? (
+            <div className="mt-2 flex justify-between gap-2">
+              <Button
+                variant="ghost-muted"
+                size="xs"
+                disabled={!editable || busy}
+                onClick={() => setHomes([])}
+              >{gt`Clear home machines`}</Button>
+              <Button
+                size="xs"
+                variant="outline"
+                onClick={() => setSection("sign-ins")}
+              >{gt`Choose who receives sign-ins`}</Button>
             </div>
           ) : null}
-          <div className="mt-4 space-y-2">
-            <p className="text-sm font-medium text-foreground">
-              <T>What saving will change</T>
+          {draftHomes.length === 0 && savedIds.length > 0 ? (
+            <p className="mt-3 text-xs text-warning">
+              <T>Clearing the last home lets every machine start links again.</T>
             </p>
-            <p className="text-xs text-muted-foreground">
-              <T>
-                Saving updates each named machine’s own settings with this same home list. It
-                creates no new links and grants no new access.
-              </T>
-            </p>
-            {draftHomes.length === 0 && savedIds.length > 0 ? (
-              <p className="text-xs text-muted-foreground">
-                <T>Removing the last home lets every machine start links again.</T>
+          ) : null}
+          {hasChanges ? (
+            <div className="mt-3 space-y-1 border-t border-border/60 pt-3 text-xs text-muted-foreground">
+              <p className="font-medium text-foreground">
+                <T>What will change</T>
               </p>
-            ) : null}
-            {machinePreviews.length === 0 &&
-            plan.loadingHosts.length === 0 &&
-            plan.refreshingHosts.length === 0 &&
-            plan.uncertainHosts.length === 0 &&
-            !primaryUnavailable ? (
-              <p className="text-sm text-muted-foreground" role="status">
-                <T>Nothing will change.</T>
-              </p>
-            ) : (
-              <ul className="space-y-2 text-sm">
-                {machinePreviews.map(([environmentId, preview]) => (
-                  <li key={environmentId}>
-                    {preview.settingsText !== null ? (
-                      <span className="text-muted-foreground">
-                        <span className="font-medium text-foreground">{preview.label}</span> ·{" "}
-                        {preview.settingsText}
-                      </span>
-                    ) : (
-                      <span>
-                        <span className="font-medium">{preview.label}</span> ·{" "}
-                        {preview.parts.join(" · ")}
-                      </span>
-                    )}
-                    {preview.linkLines.size > 0 ? (
-                      <details>
-                        <summary className="cursor-pointer text-xs text-muted-foreground">
-                          {gt`Link changes for ${{ label: preview.label }}`}
-                        </summary>
-                        <ul className="mt-1 space-y-0.5 pl-4">
-                          {Array.from(preview.linkLines, ([targetId, line]) => (
-                            <li key={targetId}>{line}</li>
-                          ))}
-                        </ul>
-                      </details>
-                    ) : null}
-                  </li>
-                ))}
-                {primaryUnavailable ? (
-                  <li className="text-muted-foreground">
-                    {gt`Can't save on this app's server here`}
-                  </li>
-                ) : null}
-                {plan.loadingHosts.map((host) => (
-                  <li key={host.environmentId} className="text-muted-foreground">
-                    {gt`Reading links from ${{ label: host.label }}. Link changes will wait.`}
-                  </li>
-                ))}
-                {plan.refreshingHosts.map((host) => (
-                  <li key={host.environmentId} className="text-muted-foreground">
-                    {gt`Refreshing links from ${{ label: host.label }}. Link changes will wait.`}
-                  </li>
-                ))}
-                {plan.uncertainHosts.map((host) => (
-                  <li key={host.environmentId} className="text-muted-foreground">
-                    {gt`Couldn’t read links from ${{ label: host.label }}. Link changes will be skipped.`}
-                  </li>
+              {writeLabels.size > 0 ? (
+                <p>{gt`Update the home list on ${{ machines: [...writeLabels.values()].join(", ") }}`}</p>
+              ) : null}
+              {plan.syncDisable.map((item) => (
+                <p
+                  key={JSON.stringify([item.hostId, item.targetId])}
+                >{gt`Stop sending provider sign-ins from ${{ host: item.hostLabel }} to ${{ target: item.targetLabel }}`}</p>
+              ))}
+              {plan.syncEnable.map((item) => (
+                <p
+                  key={JSON.stringify([item.hostId, item.targetId])}
+                >{gt`Send provider sign-ins from ${{ host: item.hostLabel }} to ${{ target: item.targetLabel }}`}</p>
+              ))}
+            </div>
+          ) : null}
+          {alerts.length > 0 ? (
+            <details
+              className="mt-3 text-xs text-muted-foreground"
+              open={outcomes.length > 0 || plan.syncBlocked.length > 0}
+            >
+              <summary className="cursor-pointer font-medium text-warning">
+                {gt`Needs attention`} · {alerts.length}
+              </summary>
+              <ul className="mt-1 list-disc space-y-1 pl-4">
+                {alerts.map((alert) => (
+                  <li key={alert}>{alert}</li>
                 ))}
               </ul>
-            )}
-            {outcomes.length > 0 ? (
-              <div className="space-y-1">
-                <ul className="space-y-1 text-sm" role="status">
-                  {outcomes.map((outcome) => (
-                    <li key={outcome.key}>
-                      {outcome.ok
-                        ? gt`Updated ${{ label: outcome.label }}`
-                        : gt`Couldn't update ${{ label: outcome.label }}`}
-                    </li>
-                  ))}
-                </ul>
-                {outcomes.some((outcome) => !outcome.ok) ? (
-                  <p className="text-xs text-muted-foreground">
-                    <T>Some machines weren’t updated. Fix the problem and save again to retry.</T>
-                  </p>
-                ) : null}
-              </div>
-            ) : null}
-          </div>
+              <Button
+                size="xs"
+                variant="outline"
+                disabled={busy}
+                onClick={() => {
+                  for (const id of relevantHostIds) {
+                    registry.refresh(peerLinkEnvironment.list({ environmentId: id, input: {} }));
+                  }
+                }}
+              >{gt`Refresh`}</Button>
+              {plan.syncBlocked.length > 0 ? (
+                <Button
+                  size="xs"
+                  variant="outline"
+                  disabled={busy}
+                  onClick={() => {
+                    edited();
+                    setSyncChoices((current) =>
+                      current.filter(
+                        (choice) => !plan.syncBlocked.some((blocked) => sameRoute(blocked, choice)),
+                      ),
+                    );
+                  }}
+                >{gt`Discard unavailable changes`}</Button>
+              ) : null}
+            </details>
+          ) : null}
+          {outcomes.length > 0 ? (
+            <div role="status" className="mt-3 space-y-1 text-xs">
+              {outcomes.map((outcome) => (
+                <p
+                  key={outcome.key}
+                  className={outcome.ok ? "text-muted-foreground" : "text-destructive"}
+                >
+                  {outcome.message ??
+                    (outcome.ok
+                      ? gt`Updated ${{ label: outcome.label }}`
+                      : gt`Couldn't update ${{ label: outcome.label }}`)}
+                </p>
+              ))}
+              {outcomes.some((outcome) => !outcome.ok) ? (
+                <p>
+                  <T>Check the connection and Tess version, then save again to retry.</T>
+                </p>
+              ) : null}
+            </div>
+          ) : null}
         </DialogPanel>
         <DialogFooter>
-          {draftHomes.length > 0 ? (
-            <Button
-              variant="ghost"
-              disabled={!editable || busy}
-              onClick={() => {
-                edited();
-                setDraftHomes([]);
-              }}
-            >
-              <T>Clear home machines</T>
-            </Button>
-          ) : null}
           <DialogClose disabled={busy} render={<Button variant="outline" type="button" />}>
-            <T>Cancel</T>
+            {outcomes.length > 0 ? gt`Close` : gt`Cancel`}
           </DialogClose>
-          <Button disabled={!editable || busy} onClick={() => void save()}>
-            {busy ? gt`Saving…` : gt`Save home machines`}
+          <Button disabled={!editable || busy || !hasChanges} onClick={() => void save()}>
+            {busy ? gt`Saving…` : gt`Save changes`}
           </Button>
         </DialogFooter>
       </DialogPopup>
