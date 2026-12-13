@@ -408,6 +408,11 @@ Review the diff and focused tests when a behavior spans several files.
 
 ### How the run publishes
 
+When T3 adds a numbered database migration, keep the shipped Tess registry intact. The sync
+moves each new file to the next available Tess number. Match the import, registry entry
+and upgrade tests to that name. The final check compares the moved file byte for byte
+with upstream and rejects a changed order, a reused name or a missing entry.
+
 When T3 changes its agent context budget, the sync measures the merged instructions and
 tool list with the server's budget test. It updates only that file, then runs the test
 again with updates disabled. The resolver never guesses the byte counts. A changed
@@ -420,8 +425,10 @@ starting from the fork lockfile when the two copies conflict. If catalogs change
 them from the merged sources. Keep the merged wording and remove stale messages.
 A new feature can reuse text from an old screen that Tess left out. In that case, restore
 translations from the exact upstream commit only when the English text matches and each
-language has a translation. A missing translation, different source text or change to a
-retained translation stops the run. Verification installs the frozen
+language has a translation. When only the name changes from T3 Code to Tess, reuse the
+translated text if exactly one retired message matches and every language contains the
+same brand name. A missing translation, other wording change or change to a retained
+translation stops the run. Verification installs the frozen
 lockfile and runs `vp run check:changed` on the exact candidate before a fast-forward.
 The sync and release tests run from the trusted fork base. Before moving `main`, the job
 requires that same base and confirms GitHub can run **Fork Release** for an update. The check

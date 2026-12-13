@@ -110,6 +110,10 @@ if [[ "$operation" == start ]]; then
   done < "$sync_dir/kept"
 
   merge_app_links
+  if ! git diff --quiet "$base...$upstream" -- apps/server/src/persistence/Migrations.ts; then
+    node "$(dirname "${BASH_SOURCE[0]}")/account.mjs" "$sync_dir" "$base" "$upstream" --stage-migrations ||
+      fail "Review the upstream database changes against the shipped Tess migrations."
+  fi
   node "$(dirname "${BASH_SOURCE[0]}")/merge-catalogs.mjs"
   prepare_lockfile
   # The two sets of byte counts describe different prompts. Only the merged sources can supply them.

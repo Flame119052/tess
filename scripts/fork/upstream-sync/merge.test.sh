@@ -443,8 +443,8 @@ echo "PASS: a server version bump keeps the private Tess CLI and a discarded ide
 fixture refresh
 catalogs=apps/mobile/src/i18n/translations
 mkdir -p "$catalogs"
-printf '{"one":"Keep","two":"Stale","shared":"Questions"}\n' > "$catalogs/en.json"
-printf '{"one":"Behalten","two":"Alt","shared":"Fragen"}\n' > "$catalogs/de.json"
+printf '{"one":"Keep","two":"Stale","shared":"Questions","old":["Remove ",["server"]," from T3 Code"]}\n' > "$catalogs/en.json"
+printf '{"one":"Behalten","two":"Alt","shared":"Fragen","old":[["server"]," aus T3 Code entfernen"]}\n' > "$catalogs/de.json"
 finish_fixture
 bash "$tools/merge.sh" "$sync_dir" start "$base" "$upstream" sync/fixture
 test "$(cat "$sync_dir/refresh-catalogs")" = apps/mobile
@@ -465,11 +465,15 @@ cat > apps/mobile/node_modules/gt/bin/main.js <<'MOCK'
 const fs = require("node:fs");
 const file = "src/i18n/translations/en.json";
 if (!process.argv.includes("--check")) {
+  const brand = ["Remove ", ["server"], process.env.REWORD ? " from Tess permanently" : " from Tess"];
   const shared = process.env.MISMATCH ? "Answers" : "Questions";
-  fs.writeFileSync(file, JSON.stringify({one: process.env.CHANGE ? "Changed" : "Keep", shared}) + "\n");
-  fs.writeFileSync("src/i18n/translations/de.json", JSON.stringify({one: "Behalten", shared}) + "\n");
+  fs.writeFileSync(file, JSON.stringify({one: process.env.CHANGE ? "Changed" : "Keep", shared, brand}) + "\n");
+  fs.writeFileSync("src/i18n/translations/de.json", JSON.stringify({one: "Behalten", shared, brand}) + "\n");
 }
 MOCK
+if PATH="$sync_dir/bin:$PATH" REWORD=yes bash "$tools/merge.sh" "$sync_dir" finish "$base" "$upstream" sync/fixture; then exit 1; fi
+test ! -e "$sync_dir/candidate.bundle"
+git restore --worktree -- "$catalogs"
 if PATH="$sync_dir/bin:$PATH" CHANGE=yes bash "$tools/merge.sh" "$sync_dir" finish "$base" "$upstream" sync/fixture; then exit 1; fi
 test ! -e "$sync_dir/candidate.bundle"
 git restore --worktree -- "$catalogs"
@@ -477,9 +481,9 @@ if PATH="$sync_dir/bin:$PATH" MISMATCH=yes bash "$tools/merge.sh" "$sync_dir" fi
 test ! -e "$sync_dir/candidate.bundle"
 git restore --worktree -- "$catalogs"
 PATH="$sync_dir/bin:$PATH" bash "$tools/merge.sh" "$sync_dir" finish "$base" "$upstream" sync/fixture
-git show "HEAD:$catalogs/en.json" | jq -e '. == {"one":"Keep","shared":"Questions"}' >/dev/null
-git show "HEAD:$catalogs/de.json" | jq -e '. == {"one":"Behalten","shared":"Fragen"}' >/dev/null
-echo "PASS: refresh drops stale keys and restores exact upstream translations only for matching messages"
+git show "HEAD:$catalogs/en.json" | jq -e '. == {"one":"Keep","shared":"Questions","brand":["Remove ",["server"]," from Tess"]}' >/dev/null
+git show "HEAD:$catalogs/de.json" | jq -e '. == {"one":"Behalten","shared":"Fragen","brand":[["server"]," aus Tess entfernen"]}' >/dev/null
+echo "PASS: refresh keeps matching translations and handles exact brand changes without guessing wording"
 
 fixture history
 echo first > once.txt
@@ -526,7 +530,10 @@ echo "PASS: even a clean upstream change cannot grant new workflow permissions"
 
 fixture migration-collision
 registry=apps/server/src/persistence/Migrations.ts
-mkdir -p "$(dirname "$registry")"
+incoming=apps/server/src/persistence/Migrations/001_Upstream.ts
+moved=apps/server/src/persistence/Migrations/002_Upstream.ts
+mkdir -p "$(dirname "$incoming")"
+printf 'upstream migration\n' > "$incoming"
 printf 'const migrationEntries = [\n  [1, "Upstream", Migration0001],\n] as const;\n' > "$registry"
 finish_fixture
 mkdir -p "$(dirname "$registry")"
@@ -535,23 +542,33 @@ git add "$registry"
 git commit -qm 'existing migration'
 base="$(git rev-parse HEAD)"
 bash "$tools/merge.sh" "$sync_dir" start "$base" "$upstream" sync/fixture
+test ! -e "$incoming"
+test "$(cat "$moved")" = "upstream migration"
 git restore --source="$upstream" --staged --worktree -- "$registry"
 if bash "$tools/merge.sh" "$sync_dir" finish "$base" "$upstream" sync/fixture; then
   echo "FAIL: a migration number was reused" >&2
   exit 1
 fi
 test ! -e "$sync_dir/candidate.bundle"
-test "$(tr '\0' '\n' < "$sync_dir/blocked")" = "$registry"
+tr '\0' '\n' < "$sync_dir/blocked" | grep -Fxq "$registry"
 printf 'const migrationEntries = [\n  [1, "Tess", Migration0001],\n  [2, "WrongName", Migration0002],\n] as const;\n' > "$registry"
 git add "$registry"
 if bash "$tools/merge.sh" "$sync_dir" finish "$base" "$upstream" sync/fixture; then
   echo "FAIL: the new migration got lost" >&2
   exit 1
 fi
-printf 'const migrationEntries = [\n  [1, "Tess", Migration0001],\n  [2, "Upstream", Migration0002],\n] as const;\n' > "$registry"
-git add "$registry"
+printf 'import Migration0002 from "./Migrations/002_Upstream.ts";\nconst migrationEntries = [\n  [1, "Tess", Migration0001],\n  [2, "Upstream", Migration0002],\n] as const;\n' > "$registry"
+printf 'wrong migration\n' > "$moved"
+git add "$registry" "$moved"
+if bash "$tools/merge.sh" "$sync_dir" finish "$base" "$upstream" sync/fixture; then
+  echo "FAIL: renumbering changed a migration's content" >&2
+  exit 1
+fi
+git show "$upstream:$incoming" > "$moved"
+git add "$moved"
 bash "$tools/merge.sh" "$sync_dir" finish "$base" "$upstream" sync/fixture
 test -s "$sync_dir/candidate.bundle"
+jq -e --arg from "$incoming" --arg to "$moved" '.files[$from] == ("adapted in " + $to)' "$sync_dir/upstream-report.json" >/dev/null
 echo "PASS: migrations keep the original history and append new upstream entries"
 
 fixture links

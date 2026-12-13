@@ -29,9 +29,9 @@ Stop if the right resolution is unclear.
 2. Keep existing data readable. Never reuse a migration number, undo a security opt-in, replace
    the Tess update route or change workflow privileges. In the migration registry keep every
    shipped Tess number and name. Append new upstream entries in order using the next free
-   numbers and matching import aliases. The registry supplies the ID. Leave upstream source
-   filenames intact so later patches still apply. Stop if migration order, provider capabilities or security
-   decisions cannot be verified from the code.
+   numbers. The sync moves new migration files to those numbers before resolution. Match
+   their imports, aliases, registry entries and upgrade tests to the new filenames. Stop if
+   migration order, provider capabilities or security decisions cannot be verified from the code.
 3. Adapt the portable part of mixed changes. Keep direct local, SSH and Tailscale connections,
    machine linking, voice, the effort selector and custom providers working. Never disable a
    test or discard a regression fix to get the merge through.
