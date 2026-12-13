@@ -133,8 +133,8 @@ import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { isSnoozed } from "../orchestration-v2/ThreadSettlementService.ts";
 import { userFacingDispatchErrorMessage } from "../orchestration-v2/UserFacingErrors.ts";
 import * as ProjectService from "../project/ProjectService.ts";
-import { ProviderBlocks } from "../provider/ProviderBlocks.ts";
-import { advertisedModel, helperStartRefusal } from "../provider/ProviderStartCheck.ts";
+import { advertisedModel, ProviderBlocks } from "../provider/ProviderBlocks.ts";
+import { helperStartRefusal } from "../provider/ProviderStartCheck.ts";
 import {
   type Placement,
   type PlacementMachine,
@@ -3569,6 +3569,13 @@ const make = Effect.gen(function* () {
         cwd,
       );
       const inherited = parent?.thread.modelSelection;
+      const inheritedProvider = providers.find(
+        (provider) => provider.instanceId === inherited?.instanceId,
+      );
+      const inheritedModel =
+        inherited && inheritedProvider
+          ? advertisedModel(inheritedProvider, inherited.model)
+          : undefined;
       const searchTerms =
         input.search?.normalize("NFD").toLowerCase().split(/\s+/).filter(Boolean) ?? [];
       const now = yield* Clock.currentTimeMillis;
@@ -3589,13 +3596,7 @@ const make = Effect.gen(function* () {
         inheritedProviderInstanceId: inherited?.instanceId ?? null,
         inheritedModel: inherited?.model ?? null,
         inheritedOptions:
-          knownOptions(
-            inherited?.options,
-            providers
-              .find((provider) => provider.instanceId === inherited?.instanceId)
-              ?.models.find((model) => model.slug === inherited?.model)?.capabilities
-              ?.optionDescriptors,
-          ) ?? [],
+          knownOptions(inherited?.options, inheritedModel?.capabilities?.optionDescriptors) ?? [],
         runtimeMode: limits.runtimeMode,
         interactionMode: limits.interactionMode,
         providers: providers.map((provider) => {
@@ -3630,7 +3631,8 @@ const make = Effect.gen(function* () {
             hasQuota: (model) => outOfQuota(provider, model.slug).outOfQuotaUntil === undefined,
             isPinned: (model) =>
               model.isCustom ||
-              (inherited?.instanceId === provider.instanceId && inherited.model === model.slug) ||
+              (inherited?.instanceId === provider.instanceId &&
+                inheritedModel?.slug === model.slug) ||
               isFavorite(model),
           });
           return {

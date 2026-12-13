@@ -71,6 +71,49 @@ describe("ProviderBlockLedger", () => {
     );
   });
 
+  it("learns the advertised slug from a failed alias and clears it after another alias succeeds", () => {
+    const ledger = new ProviderBlockLedger();
+    const models = [
+      {
+        slug: "claude-opus",
+        aliases: ["opus", "latest-opus"],
+        name: "Opus",
+        capabilities: null,
+        isCustom: false,
+      },
+    ];
+    ledger.observe(runEvent("alias", "running", "OPUS"), now, models);
+    // A transient empty catalog during the same turn must not change its identity.
+    ledger.observe(runEvent("alias", "running", "OPUS"), now + 1, []);
+    ledger.observe(errorEvent("alias", { class: "usage_limit", message: "Limit" }), now + 2);
+    ledger.observe(runEvent("alias", "failed", "OPUS"), now + 3, models);
+    expect(ledger.find(claude, "claude-opus", now + 4)).toMatchObject({ kind: "quota" });
+    expect(ledger.find(claude, "claude-haiku", now + 4)).toBeUndefined();
+    ledger.observe(runEvent("overlap", "completed", "latest-opus", now), now + 5, models);
+    expect(ledger.find(claude, "claude-opus", now + 5)).toBeDefined();
+    ledger.observe(runEvent("later", "completed", "latest-opus", now + 6), now + 7, models);
+    expect(ledger.find(claude, "claude-opus", now + 8)).toBeUndefined();
+    expect(ledger.find(claude, "OPUS", now + 8)).toBeUndefined();
+  });
+
+  it("prefers a real slug over the same alias on another model", () => {
+    const ledger = new ProviderBlockLedger();
+    const models = [
+      {
+        slug: "other",
+        aliases: ["claude-opus"],
+        name: "Other",
+        capabilities: null,
+        isCustom: false,
+      },
+      { slug: "claude-opus", name: "Opus", capabilities: null, isCustom: false },
+    ];
+    ledger.observe(runEvent("direct", "running"), now, models);
+    ledger.observe(errorEvent("direct", { class: "usage_limit", message: "Limit" }), now);
+    expect(ledger.find(claude, "claude-opus", now)?.kind).toBe("quota");
+    expect(ledger.find(claude, "other", now)).toBeUndefined();
+  });
+
   it("holds a quota failure with no reset time for an hour", () => {
     const ledger = new ProviderBlockLedger();
     ledger.observe(runEvent("run-1", "running"), now);

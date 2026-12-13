@@ -6,14 +6,8 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
-import { type ProviderBlocksService, ProviderBlocks } from "./ProviderBlocks.ts";
+import { advertisedModel, type ProviderBlocksService, ProviderBlocks } from "./ProviderBlocks.ts";
 import * as ProviderRegistry from "./ProviderRegistry.ts";
-
-export const advertisedModel = (provider: ServerProvider, model: string) =>
-  provider.models.find((candidate) => candidate.slug === model) ??
-  provider.models.find((candidate) =>
-    candidate.aliases?.some((alias) => alias.toLowerCase() === model.toLowerCase()),
-  );
 
 /** A helper started on a signed-out provider or a used-up model fails only once it runs. */
 export function helperStartRefusal(
