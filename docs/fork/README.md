@@ -364,15 +364,12 @@ and requests a [Nightly build](https://github.com/Flame119052/tess/actions/workf
 for that exact merge. No Mac needs to be awake. When you are ready, choose **Update** in
 Nightly and confirm the restart. The sync never restarts the running app.
 
-GitHub Actions requests a sync at 04:17 UTC (09:47 in India) and a recovery run at
-16:43 UTC (22:13 in India). Delivery can be late
-or missing. Both schedules share a window that starts at 04:00 UTC. Each checks the public run
-history before starting. The check uses the prepare job’s read-only token first and can read
-public history anonymously if the token lacks access. A successful or active run suppresses
-a duplicate. An earlier failure
-before conflict resolution can be retried automatically. If resolution already started, recovery
-reports the block and leaves the original run for inspection. Missing history stops the attempt.
-A fresh run fetches the full outstanding range, so missed days need no individual replay.
+GitHub Actions requests one sync a day at **09:47 in India** (04:17 UTC). There is no
+evening run or automatic second attempt. GitHub can deliver an event late or miss a day.
+Before starting, the job checks scheduled run history for the same calendar day in India.
+An earlier attempt counts even if it failed or was cancelled. If history is unavailable,
+the job stops. The next day’s run checks every outstanding commit, including missed days.
+Use a manual dispatch only for deliberate testing or recovery.
 
 ### What the run must include
 
