@@ -20,6 +20,7 @@ import * as HttpApi from "effect/http-api/HttpApi";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 import * as Schema from "effect/Schema";
 
+import { layerSandboxOrigin } from "../requestUrl.ts";
 import * as ServerConfig from "../config.ts";
 import { makeDpopKey } from "./dpop.testkit.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
@@ -107,7 +108,7 @@ const withRoutes = <A, E>(
     auth: EnvironmentAuth.EnvironmentAuth["Service"],
     settings: ServerSettings.ServerSettingsService["Service"],
   ) => Effect.Effect<A, E>,
-  options?: { readonly linkedEnvironmentsEnabled?: boolean },
+  options?: { readonly linkedEnvironmentsEnabled?: boolean; readonly sandboxOrigin?: string },
 ) =>
   Effect.gen(function* () {
     const random = yield* SecureRandom.SecureRandom;
@@ -124,7 +125,12 @@ const withRoutes = <A, E>(
       options?.linkedEnvironmentsEnabled ?? true,
     );
     return yield* Effect.acquireUseRelease(
-      Effect.sync(() => HttpRouter.toWebHandler(layerRoutes, { disableLogger: true })),
+      Effect.sync(() =>
+        HttpRouter.toWebHandler(
+          layerRoutes.pipe(Layer.provide(layerSandboxOrigin(options?.sandboxOrigin, 3774))),
+          { disableLogger: true },
+        ),
+      ),
       (web) =>
         Effect.gen(function* () {
           const handler: Handler = (request) => Effect.promise(() => web.handler(request, context));
@@ -219,6 +225,49 @@ it.effect("derives discovery metadata from the origin the client reached", () =>
       });
     }),
   ),
+);
+
+it.effect(
+  "uses only the configured Instabox public origin for the forwarded loopback request",
+  () =>
+    Effect.gen(function* () {
+      const origin = "https://3774-0123456789abcdefghijklmnop.instabox.tech";
+      const test = (expected: string, host: string, proto: string, sandboxOrigin?: string) =>
+        withRoutes(
+          (handler) =>
+            Effect.gen(function* () {
+              const request = (path: string) =>
+                at(path, {
+                  headers: {
+                    host,
+                    "x-forwarded-proto": proto,
+                    "x-forwarded-host": "untrusted.example",
+                  },
+                });
+              const resource = yield* json<unknown>(
+                yield* handler(request("/.well-known/oauth-protected-resource/mcp")),
+              );
+              expect(resource).toMatchObject({
+                resource: expected + "/mcp",
+                authorization_servers: [expected],
+              });
+              const metadata = yield* json<unknown>(
+                yield* handler(request("/.well-known/oauth-authorization-server")),
+              );
+              expect(metadata).toMatchObject({
+                issuer: expected,
+                token_endpoint: expected + "/oauth/mcp/token",
+              });
+            }),
+          sandboxOrigin ? { sandboxOrigin } : {},
+        );
+      yield* test(origin, "127.0.0.1:3774", "https", origin);
+      yield* test(origin, "localhost:3774", "https", origin);
+      yield* test("http://127.0.0.1:3774", "127.0.0.1:3774", "http", origin);
+      yield* test("https://box.example.ts.net", "box.example.ts.net", "https", origin);
+      yield* test("https://127.0.0.1:3774", "127.0.0.1:3774", "https");
+      yield* test("https://127.0.0.1:3774", "127.0.0.1:3774", "https", origin + ".example");
+    }),
 );
 
 it.effect("answers 413 to a body over the API limit", () =>

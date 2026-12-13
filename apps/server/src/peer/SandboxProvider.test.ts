@@ -24,7 +24,7 @@ interface FakeBox {
   readonly id: unknown;
   readonly name: unknown;
   readonly state: unknown;
-  readonly meta?: Readonly<Record<string, string>> | undefined;
+  readonly metadata?: Readonly<Record<string, string>> | undefined;
   readonly userId?: unknown;
 }
 
@@ -41,6 +41,7 @@ const setup = Effect.gen(function* () {
   const getOverride = yield* Ref.make<unknown>(null);
   const failOn = yield* Ref.make("");
   const createAdds = yield* Ref.make(true);
+  const createReply = yield* Ref.make<"ok" | "lost" | "account-changed">("ok");
   const rmRemoves = yield* Ref.make(true);
   const nextCreated = yield* Ref.make(1);
   // When held, a filtered ls signals its first arrival and then parks until
@@ -102,7 +103,9 @@ const setup = Effect.gen(function* () {
               ? listed
               : listed.filter((box) => {
                   const separator = metaArg.indexOf("=");
-                  return box.meta?.[metaArg.slice(0, separator)] === metaArg.slice(separator + 1);
+                  return (
+                    box.metadata?.[metaArg.slice(0, separator)] === metaArg.slice(separator + 1)
+                  );
                 });
           return yield* succeed(
             JSON.stringify(
@@ -130,21 +133,24 @@ const setup = Effect.gen(function* () {
         if (args[0] === "create") {
           if (yield* Ref.get(createAdds)) {
             const name = args[args.indexOf("--name") + 1] ?? "";
-            const meta: Record<string, string> = {};
+            const metadata: Record<string, string> = {};
             for (let index = 0; index < args.length; index++) {
               if (args[index] === "--meta") {
                 const pair = args[index + 1] ?? "";
                 const separator = pair.indexOf("=");
-                meta[pair.slice(0, separator)] = pair.slice(separator + 1);
+                metadata[pair.slice(0, separator)] = pair.slice(separator + 1);
               }
             }
             const created = yield* Ref.get(nextCreated);
             yield* Ref.update(nextCreated, (count) => count + 1);
             yield* Ref.update(boxes, (listed) => [
               ...listed,
-              { id: `created-${created}`, name, state: "running", meta },
+              { id: `created-${created}`, name, state: "running", metadata },
             ]);
           }
+          const reply = yield* Ref.get(createReply);
+          if (reply === "account-changed") yield* Ref.set(userId, 8102);
+          if (reply !== "ok") return yield* failProcess;
           return yield* succeed("SECRET-OUTPUT created (no json here)");
         }
         if (args[0] === "rm") {
@@ -183,6 +189,7 @@ const setup = Effect.gen(function* () {
     getOverride,
     failOn,
     createAdds,
+    createReply,
     rmRemoves,
     holdFilteredLs,
     firstFilteredLs,
@@ -338,6 +345,67 @@ it.effect(
         assert.equal(generated.name, "delta");
         const generatedCreate = (yield* Ref.get(s.calls)).find((args) => args[0] === "create")!;
         assert.match(generatedCreate.join(" "), /tess-sandbox-request=[0-9a-f-]{36}/);
+      }),
+    ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+it.effect(
+  "recovers a lost create response only from a single matching purchase on the same account",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const s = yield* setup;
+        const input = { name: "sandbox", requestId: "d14b23e9-5607-4a3f-be03-ff9ed0805d91" };
+        yield* Ref.set(s.createReply, "lost");
+        const receipt = yield* s.service.provisionBox(input);
+        assert.equal(receipt.boxId, "created-1");
+        assert.equal(receipt.accountId, "4207");
+        assert.notInclude(JSON.stringify(receipt), input.requestId);
+        const lookup = `ls --json --meta tess-sandbox-request=${input.requestId}`;
+        assert.deepEqual(callLines(yield* Ref.get(s.calls)).slice(-2), ["whoami --json", lookup]);
+        assert.deepEqual(yield* s.service.provisionBox(input), receipt);
+        const creates = () =>
+          Ref.get(s.calls).pipe(
+            Effect.map((requests) => requests.filter((args) => args[0] === "create").length),
+          );
+        assert.equal(yield* creates(), 1);
+
+        yield* Ref.set(s.createReply, "account-changed");
+        const switched = yield* Effect.flip(
+          s.service.provisionBox({ ...input, requestId: "req-new" }),
+        );
+        assert.equal(switched.stage, "account-mismatch");
+        assert.equal(yield* creates(), 2);
+        yield* Ref.set(s.createReply, "lost");
+        yield* Ref.set(s.createAdds, false);
+        const missing = yield* Effect.flip(
+          s.service.provisionBox({ ...input, requestId: "req-lost" }),
+        );
+        assert.equal(missing.stage, "process-failed");
+        assert.notInclude(JSON.stringify(missing), "SECRET-OUTPUT");
+        assert.equal(yield* creates(), 3);
+
+        yield* Ref.set(s.useRawLs, true);
+        yield* Ref.set(s.rawLs, [
+          {
+            id: "m_0123456789abcdefghijklmnop",
+            name: input.name,
+            state: "running",
+            metadata: { "tess-sandbox-request": "another-request" },
+          },
+        ]);
+        const unrelated = yield* Effect.flip(s.service.provisionBox(input));
+        assert.equal(unrelated.stage, "confirmation-failed");
+        const normalized = {
+          id: "m_0123456789abcdefghijklmnop",
+          name: "my-box",
+          state: "running",
+          metadata: { "tess-sandbox-request": input.requestId },
+        };
+        yield* Ref.set(s.rawLs, [normalized]);
+        const renamed = yield* Effect.flip(s.service.provisionBox({ ...input, name: "My Box" }));
+        assert.equal(renamed.stage, "confirmation-failed");
+        assert.equal(yield* creates(), 3);
       }),
     ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );

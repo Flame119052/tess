@@ -128,10 +128,17 @@ export const make = Effect.fn("SandboxManagement.make")(function* (openTasks: Op
     return { boxes, links };
   });
 
-  const associate = Effect.fn("SandboxManagement.associate")(function* (box: SandboxBox) {
+  const associate = Effect.fn("SandboxManagement.associate")(function* (
+    box: SandboxBox,
+    operation: "adopt" | "provision",
+  ) {
     const records = yield* managed("adopt", box.accountId);
     const previous = records.find((item) => item.boxId === box.boxId);
-    const targetEnvironmentId = yield* connection.connect(box, previous?.targetEnvironmentId);
+    const targetEnvironmentId = yield* connection.connect(
+      box,
+      operation,
+      previous?.targetEnvironmentId,
+    );
     if (
       records.some(
         (item) => item.boxId !== box.boxId && item.targetEnvironmentId === targetEnvironmentId,
@@ -149,7 +156,7 @@ export const make = Effect.fn("SandboxManagement.make")(function* (openTasks: Op
     const { boxes } = yield* inventory("adopt", input.accountId);
     const box = boxes.find((candidate) => candidate.boxId === input.boxId);
     if (!box) return yield* failed("adopt", "not-found");
-    return yield* associate(box);
+    return yield* associate(box, "adopt");
   }, exclusive);
 
   const provision = Effect.fn("SandboxManagement.provision")(function* (
@@ -167,12 +174,14 @@ export const make = Effect.fn("SandboxManagement.make")(function* (openTasks: Op
         now: yield* now,
       });
       if (input.connect !== true) return { box };
-      yield* associate(box);
+      yield* associate(box, "provision");
       return { box, connection: "linked" as const };
     });
     return yield* setup.pipe(
       exclusive,
-      Effect.orElseSucceed(() => ({ box, connection: "setup-needed" as const })),
+      Effect.catch((error) =>
+        Effect.succeed({ box, connection: "setup-needed" as const, setupStage: error.stage }),
+      ),
     );
   });
 

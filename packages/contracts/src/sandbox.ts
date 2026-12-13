@@ -76,9 +76,36 @@ export const SandboxesProvisionInput = Schema.Struct({
 });
 export type SandboxesProvisionInput = typeof SandboxesProvisionInput.Type;
 
+const SandboxOperationStage = Schema.Literals([
+  "invalid-input",
+  "not-activated",
+  "account-mismatch",
+  "process-failed",
+  "invalid-output",
+  "not-found",
+  "ambiguous",
+  "confirmation-failed",
+  "state-unknown",
+  "removal-unconfirmed",
+  "setup-failed",
+  "port-failed",
+  "pairing-failed",
+  "version-mismatch",
+  "link-unreachable",
+  "environment-mismatch",
+  "already-managed",
+  "not-managed",
+  "stale-revision",
+  "jobs-running",
+  "not-allowed",
+  "state-unavailable",
+  "state-corrupt",
+]);
+
 export const SandboxesProvisionResult = Schema.Struct({
   box: SandboxBox,
   connection: Schema.optionalKey(Schema.Literals(["linked", "setup-needed"])),
+  setupStage: Schema.optionalKey(SandboxOperationStage),
 });
 export type SandboxesProvisionResult = typeof SandboxesProvisionResult.Type;
 
@@ -139,26 +166,7 @@ export class SandboxOperationError extends Schema.TaggedError<SandboxOperationEr
   "SandboxOperationError",
   {
     operation: Schema.Literals(["list", "provision", "remove", "adopt", "forget"]),
-    stage: Schema.Literals([
-      "invalid-input",
-      "not-activated",
-      "account-mismatch",
-      "process-failed",
-      "invalid-output",
-      "not-found",
-      "ambiguous",
-      "confirmation-failed",
-      "state-unknown",
-      "removal-unconfirmed",
-      "environment-mismatch",
-      "already-managed",
-      "not-managed",
-      "stale-revision",
-      "jobs-running",
-      "not-allowed",
-      "state-unavailable",
-      "state-corrupt",
-    ]),
+    stage: SandboxOperationStage,
     boxId: Schema.optionalKey(Schema.String),
   },
 ) {
@@ -190,11 +198,24 @@ export class SandboxOperationError extends Schema.TaggedError<SandboxOperationEr
       case "ambiguous":
         return `${what} failed: more than one sandbox matches${box}; nothing was changed.`;
       case "confirmation-failed":
+        if (this.operation === "provision") {
+          return "Instabox could not confirm this purchase. Refresh Sandboxes and use Connect if the box is listed. Creating another box may cost extra.";
+        }
         return `${what} could not be confirmed against the provider${box}; nothing further was done.`;
       case "state-unknown":
         return `${what} was refused: the sandbox state is unknown${box}.`;
       case "removal-unconfirmed":
         return `${what} failed: the sandbox is still listed after removal${box}.`;
+      case "setup-failed":
+        return "Tess could not install or start on this sandbox. Retry Connect on the same sandbox.";
+      case "port-failed":
+        return "Instabox could not publish a verified HTTPS address. Retry Connect on the same sandbox.";
+      case "pairing-failed":
+        return "Tess could not pair with this sandbox. Retry Connect to get a fresh pairing code.";
+      case "version-mismatch":
+        return "The sandbox runs a different version of Tess. Match the two versions before connecting.";
+      case "link-unreachable":
+        return "This computer could not reach the sandbox’s Tess address. Check the connection and retry Connect.";
       case "environment-mismatch":
         return `${what} failed: that environment is not a verified linked environment here${box}.`;
       case "already-managed":
