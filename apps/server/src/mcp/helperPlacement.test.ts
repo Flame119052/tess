@@ -45,6 +45,37 @@ const machine = (overrides: Partial<PlacementMachine>): PlacementMachine => ({
 const opus = [{ driverKind: "claudeAgent", model: "claude-opus" }];
 
 describe("placeHelper", () => {
+  it("requires a confirmed model even when a busier peer lists it beyond another machine's preview", () => {
+    const partial = { ...claude(), models: [{ id: "another" }], omittedModels: 53 };
+    const other = machine({ environmentId: dell, label: "Dell", providers: [partial] });
+    expect(placeHelper({ named: undefined, choices: opus, machines: [other] })).toMatchObject({
+      type: "refuse",
+    });
+    expect(
+      placeHelper({
+        named: undefined,
+        choices: opus,
+        machines: [other, machine({ runningHelpers: 2 })],
+      }),
+    ).toMatchObject({ machine: { label: "Mac" } });
+  });
+
+  it("preserves an explicitly named account when balancing several instances of one driver", () => {
+    const custom = { ...claude(), providerInstanceId: ProviderInstanceId.make("work") };
+    const choices = [{ ...opus[0]!, providerInstanceId: custom.providerInstanceId }];
+    const other = machine({ environmentId: dell, label: "Dell" });
+    expect(placeHelper({ named: undefined, choices, machines: [other] })).toMatchObject({
+      type: "refuse",
+    });
+    expect(
+      placeHelper({
+        named: undefined,
+        choices,
+        machines: [machine({ providers: [claude(), custom] })],
+      }),
+    ).toMatchObject({ providerInstanceId: custom.providerInstanceId });
+  });
+
   it("honors Manual only until named, and weighs idle machines without overriding pressure or slots", () => {
     const pick = (weight: number, remote: Partial<PlacementMachine> = {}, named?: typeof dell) =>
       placeHelper({

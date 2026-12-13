@@ -141,6 +141,7 @@ import {
   placeHelper,
   machineWeight,
   placementMachine,
+  placementModelQuery,
   placementNote,
   unreachableMachine,
 } from "./helperPlacement.ts";
@@ -397,6 +398,7 @@ function listCapabilityModels(input: {
   readonly provider: ServerProvider;
   readonly preferences: ModelPreferences;
   readonly isPinned: (model: ServerProviderModel) => boolean;
+  readonly hasQuota: (model: ServerProviderModel) => boolean;
   readonly searchTerms: ReadonlyArray<string>;
 }) {
   const visible = visibleModels(input.provider, input.preferences);
@@ -417,20 +419,30 @@ function listCapabilityModels(input: {
       !providerWords.has(term) &&
       (!providerText.includes(term) || visible.some((model) => modelText(model).includes(term))),
   );
-  if (modelTerms.length > 0) {
+  const query = input.searchTerms.join(" ");
+  const exact = query
+    ? visible.find((model) => model.slug.normalize("NFD").toLowerCase() === query)
+    : undefined;
+  if (modelTerms.length > 0 || exact !== undefined) {
     const matches = visible.filter((model) => {
       const text = modelText(model);
       return modelTerms.every((term) => text.includes(term));
     });
-    const listed = matches.slice(0, LISTED_MODEL_LIMIT);
+    const listed =
+      exact === undefined
+        ? matches.slice(0, LISTED_MODEL_LIMIT)
+        : [exact, ...matches.filter((model) => model !== exact).slice(0, LISTED_MODEL_LIMIT - 1)];
     return { listed, omitted: matches.length - listed.length };
   }
   const current = visible.filter((model) => !model.isLegacy);
-  const shown = new Set(
-    FULL_CATALOG_DRIVERS.has(input.provider.driver)
-      ? current
-      : current.slice(0, LISTED_MODEL_LIMIT),
-  );
+  const preview = FULL_CATALOG_DRIVERS.has(input.provider.driver)
+    ? current
+    : current.slice(0, LISTED_MODEL_LIMIT);
+  if (preview.length < current.length && !preview.some(input.hasQuota)) {
+    const usable = current.find((model, index) => index >= preview.length && input.hasQuota(model));
+    if (usable) preview[preview.length - 1] = usable;
+  }
+  const shown = new Set(preview);
   const listed = visible.filter((model) => input.isPinned(model) || shown.has(model));
   return { listed, omitted: visible.length - listed.length };
 }
@@ -1988,25 +2000,37 @@ const make = Effect.gen(function* () {
         "This machine takes helpers only when a task names it. Name its environment to create a worktree here.",
       );
     }
-    const selection = Result.isSuccess(resolved)
-      ? resolved.success.modelSelection
-      : {
-          instanceId: input.target?.providerInstanceId ?? parent.thread.modelSelection.instanceId,
-          model: input.target?.model ?? parent.thread.modelSelection.model,
-        };
+    const inherited = parent.thread.modelSelection;
+    const local = Result.isSuccess(resolved) ? resolved.success.modelSelection : undefined;
+    const instanceId = input.target?.providerInstanceId;
     const driverKind =
       input.target?.driverKind ??
-      (yield* loadProviders).find((provider) => provider.instanceId === selection.instanceId)
-        ?.driver;
-    if (driverKind === undefined) return undefined;
-    const linked = yield* remoteDelegation.linkedMachines(scope);
+      (yield* loadProviders).find(
+        (provider) =>
+          provider.instanceId === (local?.instanceId ?? instanceId ?? inherited.instanceId),
+      )?.driver;
+    if (driverKind === undefined && instanceId === undefined) return undefined;
+    const request = {
+      driverKind,
+      providerInstanceId: instanceId,
+      model:
+        local?.model ??
+        input.target?.model ??
+        (instanceId === undefined && input.target?.driverKind === undefined
+          ? inherited.model
+          : undefined),
+      inheritedInstanceId: inherited.instanceId,
+      inheritedModel: inherited.model,
+    };
+    const linked = yield* remoteDelegation.linkedMachines(scope, request);
     if (linked.length === 0 && Result.isFailure(resolved)) return undefined;
-    const here = yield* hereMachine(callerScope);
+    const machines =
+      local === undefined ? linked : [yield* hereMachine(callerScope, local.model), ...linked];
     const placed = placeHelper({
       named: undefined,
-      choices: [{ driverKind, model: selection.model }],
+      choices: [request],
       preferences,
-      machines: [here, ...linked],
+      machines,
     });
     if (placed.type === "refuse") {
       return yield* failure(
@@ -2024,8 +2048,8 @@ const make = Effect.gen(function* () {
     return yield* startOnLinkedMachine(scope, input, placed, environmentId, placementNote(placed));
   });
 
-  const hereMachine = (callerScope: McpInvocationScope) =>
-    service.capabilities(callerScope, {}).pipe(
+  const hereMachine = (callerScope: McpInvocationScope, model?: string) =>
+    service.capabilities(callerScope, placementModelQuery(model)).pipe(
       Effect.map((capabilities) => placementMachine(null, "this machine", capabilities)),
       Effect.orElseSucceed(() => unreachableMachine(null, "this machine", "unreadable")),
     );
@@ -2194,36 +2218,58 @@ const make = Effect.gen(function* () {
     };
   });
 
-  const resolveTargetRechecking = (
-    input: Parameters<typeof resolveTarget>[0] & { readonly cwd: string | undefined },
-  ) => {
-    const instanceId =
-      input.target?.providerInstanceId ??
-      (input.target?.driverKind === undefined
-        ? input.parent.thread.modelSelection.instanceId
-        : undefined);
-    const resolved = resolveTarget({
-      ...input,
-      providers: withWorkspaceModels(input.providers, input.cwd),
-    });
-    if (instanceId === undefined) return resolved;
-    return resolved.pipe(
-      Effect.catchIf(
-        (error) => error.code === "provider_unavailable" || error.code === "model_unavailable",
-        () =>
-          (input.cwd === undefined
-            ? providerRegistry.refreshInstance(instanceId)
-            : providerRegistry
-                .refreshInstance(instanceId)
-                .pipe(Effect.andThen(scanWorkspace(instanceId, input.cwd)))
-          ).pipe(
-            Effect.flatMap((providers) =>
-              resolveTarget({ ...input, providers: withWorkspaceModels(providers, input.cwd) }),
-            ),
-          ),
-      ),
-    );
-  };
+  const resolveTargetRechecking = Effect.fn("OrchestratorMcpService.resolveTargetRechecking")(
+    function* (
+      input: Parameters<typeof resolveTarget>[0] & { readonly cwd: string | undefined },
+    ): Effect.fn.Return<ResolvedTarget, OrchestratorMcpFailure> {
+      const resolve = (providers: ReadonlyArray<ServerProvider>) =>
+        resolveTarget({ ...input, providers: withWorkspaceModels(providers, input.cwd) }).pipe(
+          Effect.result,
+        );
+      const first = yield* resolve(input.providers);
+      if (Result.isSuccess(first)) return first.success;
+      let refusal = first.failure;
+      if (
+        input.replaysAcceptedCommand ||
+        (refusal.code !== "provider_unavailable" && refusal.code !== "model_unavailable")
+      )
+        return yield* refusal;
+      const pinned =
+        input.target?.providerInstanceId ??
+        (input.target?.driverKind === undefined
+          ? input.parent.thread.modelSelection.instanceId
+          : undefined);
+      // A driver-only request might have more than one eligible account. Recheck only a missing
+      // named model, stopping at the first match to avoid refreshing unrelated accounts.
+      const ids: ProviderInstanceId[] = [];
+      if (pinned !== undefined) ids.push(pinned);
+      else if (refusal.code === "model_unavailable" && input.target?.model !== undefined) {
+        const capable = yield* loadOrchestrationCapableInstanceIds();
+        for (const candidate of input.providers) {
+          if (
+            candidate.driver === input.target.driverKind &&
+            providerConstraints(candidate, capable.has(candidate.instanceId)).length === 0 &&
+            (input.skipProjectEnablementFilter ||
+              (yield* threadManagement.isProviderInstanceEnabledForProject({
+                projectId: input.parent.thread.projectId,
+                instanceId: candidate.instanceId,
+              })))
+          )
+            ids.push(candidate.instanceId);
+        }
+      }
+      for (const id of ids) {
+        const refreshed = yield* providerRegistry.refreshInstance(id);
+        const retry = yield* resolve(
+          input.cwd === undefined ? refreshed : yield* scanWorkspace(id, input.cwd),
+        );
+        if (Result.isSuccess(retry)) return retry.success;
+        refusal = retry.failure;
+        if (refusal.code !== "model_unavailable") break;
+      }
+      return yield* refusal;
+    },
+  );
 
   /**
    * The user's top starred model on this instance, else their top visible model. With every model
@@ -2244,8 +2290,16 @@ const make = Effect.gen(function* () {
       provider,
       settings.providerModelPreferences?.[provider.instanceId],
     );
-    return (models.find((model) => starred.has(model.slug)) ?? models[0] ?? provider.models[0])
-      ?.slug;
+    const now = yield* Clock.currentTimeMillis;
+    const usable = (model: ServerProviderModel) =>
+      !providerBlocks.find(provider.instanceId, model.slug, now) &&
+      exhaustedUsageWindow(provider, now, model.slug) === undefined;
+    return (
+      models.find((model) => starred.has(model.slug) && usable(model)) ??
+      models.find(usable) ??
+      models[0] ??
+      provider.models[0]
+    )?.slug;
   });
 
   const resolveTarget = Effect.fn("OrchestratorMcpService.resolveTarget")(function* (input: {
@@ -3555,6 +3609,11 @@ const make = Effect.gen(function* () {
               ? [`Its last turn here could not sign in: ${signIn.message}`]
               : []),
           ];
+          if (constraints.length === 0 && provider.models.length === 0) {
+            constraints.push(
+              "No available models. Check this account in Settings → Providers and refresh.",
+            );
+          }
           const isFavorite = (model: ServerProviderModel) =>
             (settings.favorites ?? []).some(
               (favorite) =>
@@ -3565,6 +3624,7 @@ const make = Effect.gen(function* () {
             provider,
             preferences: settings.providerModelPreferences?.[provider.instanceId],
             searchTerms,
+            hasQuota: (model) => outOfQuota(provider, model.slug).outOfQuotaUntil === undefined,
             isPinned: (model) =>
               model.isCustom ||
               (inherited?.instanceId === provider.instanceId && inherited.model === model.slug) ||

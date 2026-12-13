@@ -59,10 +59,15 @@ import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolv
 import {
   type PlacementMachine,
   type PlacementPreferences,
+  type RequestedProvider,
+  placementModelForProvider,
+  selectPlacementProvider,
   machineWeight,
   placementMachine,
+  placementModelQuery,
   unreachableMachine,
 } from "../mcp/helperPlacement.ts";
+import { reviewerChoices } from "../mcp/modelFamily.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as PeerForwarding from "./PeerForwarding.ts";
 import * as ComputeService from "./ComputeService.ts";
@@ -175,54 +180,6 @@ export const cloudRefMatchesInputs = (
   ref !== null &&
   (ref.commit === undefined || ref.commit === commit) &&
   (ref.profile === undefined || ref.profile === profile);
-
-const inheritedFirst = <T extends { readonly providerInstanceId: ProviderInstanceId }>(
-  providers: ReadonlyArray<T>,
-  inheritedInstanceId: ProviderInstanceId,
-): ReadonlyArray<T> => {
-  const inherited = providers.find(
-    (provider) => provider.providerInstanceId === inheritedInstanceId,
-  );
-  return inherited === undefined
-    ? providers
-    : [inherited, ...providers.filter((provider) => provider !== inherited)];
-};
-
-/**
- * The model placement may honestly use on one provider. An explicit or
- * inherited model must be usable there; otherwise another instance uses
- * its favorite or first usable advertised model. Undefined means no
- * honest choice.
- */
-export const placementModelForProvider = (
-  provider: {
-    readonly providerInstanceId: ProviderInstanceId;
-    readonly models: ReadonlyArray<{
-      readonly id: string;
-      readonly outOfQuotaUntil?: string | null | undefined;
-      readonly favorite?: boolean | undefined;
-    }>;
-    readonly omittedModels?: number | undefined;
-  },
-  wanted: {
-    readonly model: string | undefined;
-    readonly inheritedInstanceId: ProviderInstanceId;
-    readonly inheritedModel: string;
-  },
-): string | undefined => {
-  const usableNamed = (name: string): boolean => {
-    const model = provider.models.find((candidate) => candidate.id === name);
-    return model === undefined
-      ? (provider.omittedModels ?? 0) > 0
-      : model.outOfQuotaUntil === undefined;
-  };
-  if (wanted.model !== undefined) return usableNamed(wanted.model) ? wanted.model : undefined;
-  if (provider.providerInstanceId === wanted.inheritedInstanceId) {
-    return usableNamed(wanted.inheritedModel) ? wanted.inheritedModel : undefined;
-  }
-  const usable = provider.models.filter((model) => model.outOfQuotaUntil === undefined);
-  return usable.find((model) => model.favorite)?.id ?? usable[0]?.id;
-};
 
 /** The bundle `packCommit` wrote, as the fork upload consumes it. */
 export interface PackedComputeCommit {
@@ -355,7 +312,10 @@ export class RemoteDelegation extends Context.Service<
      * Every linked machine, as its own capabilities describe it, for placing a helper. One that
      * does not answer in a few seconds is listed as unreachable rather than failing the list.
      */
-    readonly linkedMachines: (scope: ThreadScope) => Effect.Effect<ReadonlyArray<PlacementMachine>>;
+    readonly linkedMachines: (
+      scope: ThreadScope,
+      requested?: RequestedProvider,
+    ) => Effect.Effect<ReadonlyArray<PlacementMachine>>;
   }
 >()("t3/peer/RemoteDelegation") {}
 
@@ -478,24 +438,62 @@ const make = Effect.gen(function* () {
     });
   });
 
-  /**
-   * Resolves a named environment's instance and model. A pinned instance
-   * or model is honored exactly; a driver-only choice tries capable
-   * instances inherited-first. Defaults carry the parent's model only on
-   * its own instance.
-   */
+  const capabilitiesForSelection = Effect.fn("RemoteDelegation.capabilitiesForSelection")(
+    function* (scope: ThreadScope, environmentId: EnvironmentId, requested: RequestedProvider) {
+      const { driverKind, providerInstanceId, inheritedInstanceId, inheritedModel } = requested;
+      const model =
+        requested.model ??
+        (providerInstanceId === inheritedInstanceId ? inheritedModel : undefined);
+      const list = yield* forwarding.call(
+        scope,
+        RemoteCapabilitiesTool,
+        environmentId,
+        placementModelQuery(model),
+      );
+      if (model !== undefined || providerInstanceId !== undefined || driverKind === undefined)
+        return list;
+
+      // A driver-only choice needs the other accounts' defaults as well as a
+      // confirmed match on the parent's account if its preview was incomplete.
+      const own = list.providers.find(
+        (provider) =>
+          provider.providerInstanceId === inheritedInstanceId && provider.driverKind === driverKind,
+      );
+      if (
+        !own?.canRunChildTask ||
+        !own.omittedModels ||
+        own.models.some((item) => item.id === inheritedModel)
+      )
+        return list;
+      const query = placementModelQuery(inheritedModel);
+      if (!query.search) return list;
+      const exact = yield* forwarding
+        .call(scope, RemoteCapabilitiesTool, environmentId, query)
+        .pipe(
+          Effect.map((response) =>
+            response.providers.find(
+              (provider) =>
+                provider.providerInstanceId === inheritedInstanceId &&
+                provider.driverKind === driverKind,
+            ),
+          ),
+          Effect.orElseSucceed(() => undefined),
+        );
+      return !exact
+        ? list
+        : {
+            ...list,
+            providers: list.providers.map((provider) => (provider === own ? exact : provider)),
+          };
+    },
+  );
+
   const resolveRemoteSelection = Effect.fn("RemoteDelegation.resolveRemoteSelection")(function* (
     scope: ThreadScope,
     environmentId: EnvironmentId,
-    requested: {
-      readonly driverKind: ProviderDriverKind | undefined;
-      readonly providerInstanceId: ProviderInstanceId | undefined;
-      readonly model: string | undefined;
-      readonly inheritedInstanceId: ProviderInstanceId;
-      readonly inheritedModel: string;
-    },
+    requested: RequestedProvider,
   ) {
-    const { providers } = yield* forwarding.call(scope, RemoteCapabilitiesTool, environmentId, {});
+    const { providers } = yield* capabilitiesForSelection(scope, environmentId, requested);
     let provider: (typeof providers)[number] | undefined;
     let instanceId: ProviderInstanceId;
     if (requested.providerInstanceId !== undefined) {
@@ -514,29 +512,13 @@ const make = Effect.gen(function* () {
       }
       instanceId = requested.providerInstanceId;
     } else {
-      const candidates = providers.filter(
-        (candidate) => candidate.driverKind === requested.driverKind && candidate.canRunChildTask,
-      );
-      if (candidates.length === 0) {
+      const selected = selectPlacementProvider(providers, requested);
+      if ("instanceId" in selected)
+        return { instanceId: selected.instanceId, model: selected.choice.model };
+      if (!selected.hasRunnableAccount || requested.model !== undefined) {
         return yield* new OrchestratorMcpFailure({
-          code: "provider_unavailable",
-          message: `No instance of driver ${requested.driverKind} there can run a child task. orchestrator_capabilities with this environmentId lists its providers.`,
-        });
-      }
-      for (const candidate of inheritedFirst(candidates, requested.inheritedInstanceId)) {
-        const candidateModel = placementModelForProvider(candidate, {
-          model: requested.model,
-          inheritedInstanceId: requested.inheritedInstanceId,
-          inheritedModel: requested.inheritedModel,
-        });
-        if (candidateModel !== undefined) {
-          return { instanceId: candidate.providerInstanceId, model: candidateModel };
-        }
-      }
-      if (requested.model !== undefined) {
-        return yield* new OrchestratorMcpFailure({
-          code: "model_unavailable",
-          message: `Model ${requested.model} is not usable on any instance of driver ${requested.driverKind} there. orchestrator_capabilities with this environmentId lists its providers and models.`,
+          code: selected.hasRunnableAccount ? "model_unavailable" : "provider_unavailable",
+          message: `Cannot run this task there. ${selected.problem}. orchestrator_capabilities with this environmentId lists its providers and models.`,
         });
       }
       return yield* new OrchestratorMcpFailure({
@@ -591,18 +573,23 @@ const make = Effect.gen(function* () {
       const requestedInstance =
         target.providerInstanceId ??
         (target.driverKind === undefined && !autoReview ? inherited.instanceId : undefined);
-      // An explicitly named provider/driver may resolve its own advertised
-      // default model in placement (see placementModelForProvider); with
-      // neither named, placement stays on the parent's instance and model.
-      const explicitProvider =
-        target.providerInstanceId !== undefined || target.driverKind !== undefined;
-      const wantedModel = {
+      const authorDriver = autoReview
+        ? (yield* providerRegistry.getProviders).find(
+            (provider) => provider.instanceId === inherited.instanceId,
+          )?.driver
+        : undefined;
+      const request = {
+        providerInstanceId: requestedInstance,
+        driverKind: target.driverKind,
         model: target.model,
         inheritedInstanceId: inherited.instanceId,
         inheritedModel: inherited.model,
       };
-      const selectedInstances = new Map<EnvironmentId, ProviderInstanceId>();
-      const selectedModels = new Map<EnvironmentId, string>();
+      const selected = new Map<
+        EnvironmentId,
+        { providerInstanceId: ProviderInstanceId; model: string }
+      >();
+      const reasons: string[] = [];
       let sawProviderWithoutUsableModel = false;
       const listed = yield* links.list.pipe(
         Effect.mapError(
@@ -625,42 +612,72 @@ const make = Effect.gen(function* () {
         if (env !== undefined) openByEnvironment.set(env, (openByEnvironment.get(env) ?? 0) + 1);
       }
       const candidates: Array<ComputeCandidate> = [];
-      for (const link of listed) {
+      const eligible = listed.filter((link) => {
+        if (link.environmentId === hereId) return false;
+        const reason =
+          machineWeight(preferences, link.environmentId) === 0
+            ? "manual only"
+            : link.status === "expired"
+              ? "link expired"
+              : link.status !== "reachable"
+                ? "not answering"
+                : link.access === "read-only"
+                  ? "read-only link"
+                  : undefined;
+        if (reason) reasons.push(`${link.label} (${reason})`);
+        return reason === undefined;
+      });
+      const reports = yield* Effect.forEach(
+        eligible,
+        (link) =>
+          Effect.all(
+            {
+              machine: forwarding
+                .call(scope, EnvironmentToolkit.tools.t3_environment_read, link.environmentId, {})
+                .pipe(Effect.timeout(LINKED_MACHINE_ANSWER_TIMEOUT), Effect.option),
+              capabilities: capabilitiesForSelection(scope, link.environmentId, request).pipe(
+                Effect.timeout(LINKED_MACHINE_ANSWER_TIMEOUT),
+                Effect.option,
+              ),
+            },
+            { concurrency: 2 },
+          ),
+        { concurrency: 4 },
+      );
+      for (const [index, { machine, capabilities }] of reports.entries()) {
+        const link = eligible[index]!;
         const environmentId = link.environmentId;
         const weight = machineWeight(preferences, environmentId);
-        if (weight === 0) continue;
         const openTasks = openByEnvironment.get(environmentId) ?? 0;
-        const machine = yield* forwarding
-          .call(scope, EnvironmentToolkit.tools.t3_environment_read, environmentId, {})
-          .pipe(Effect.option);
-        const capabilities = yield* forwarding
-          .call(scope, RemoteCapabilitiesTool, environmentId, {})
-          .pipe(Effect.timeout(LINKED_MACHINE_ANSWER_TIMEOUT), Effect.option);
         const reported = Option.getOrUndefined(capabilities);
-        const policy = reported?.machine;
-        const reportedProviders = inheritedFirst(reported?.providers ?? [], inherited.instanceId);
-        const available = reportedProviders.find((provider) => {
-          if (!provider.canRunChildTask) return false;
-          if (requestedInstance !== undefined && provider.providerInstanceId !== requestedInstance)
-            return false;
-          if (target.driverKind !== undefined && provider.driverKind !== target.driverKind)
-            return false;
-          if (autoReview) return provider.canRunCrossProviderChildTask;
-          // The parent's model is only ever offered on the parent's own
-          // instance; any other instance resolves its own advertised
-          // default here, or is not usable for this request at all.
-          if (placementModelForProvider(provider, wantedModel) === undefined) {
-            if (explicitProvider) sawProviderWithoutUsableModel = true;
-            return false;
-          }
-          return true;
-        });
-        if (available !== undefined && !autoReview) {
-          selectedInstances.set(environmentId, available.providerInstanceId);
-          const model = placementModelForProvider(available, wantedModel);
-          if (model !== undefined) selectedModels.set(environmentId, model);
+        if (!reported || reported.machine?.helpersHere !== "always") {
+          reasons.push(`${link.label} (${reported ? "manual only" : "no provider response"})`);
+          continue;
         }
-        const hasProvider = available !== undefined && policy?.helpersHere === "always";
+        const policy = reported.machine;
+        if (autoReview) {
+          const offered = placementMachine(environmentId, link.label, reported);
+          if (
+            authorDriver === undefined ||
+            !reviewerChoices(inherited.model, authorDriver, [offered]).some(
+              (choice) => "instanceId" in selectPlacementProvider(reported.providers, choice),
+            )
+          ) {
+            reasons.push(`${link.label} (no available reviewer from another model family)`);
+            continue;
+          }
+        } else {
+          const answer = selectPlacementProvider(reported.providers, request);
+          if ("problem" in answer) {
+            if (answer.hasRunnableAccount) sawProviderWithoutUsableModel = true;
+            reasons.push(`${link.label} (${answer.problem})`);
+            continue;
+          }
+          selected.set(environmentId, {
+            providerInstanceId: answer.instanceId,
+            model: answer.choice.model,
+          });
+        }
         const atCapacity = policy?.maxHelpers != null && policy.runningHelpers >= policy.maxHelpers;
         const read = Option.isSome(machine) ? machine.value.machine : undefined;
         candidates.push({
@@ -680,8 +697,7 @@ const make = Effect.gen(function* () {
             read?.pressure.disk === "severe",
           weight,
           openTasks: Math.max(openTasks, policy?.runningHelpers ?? 0),
-          hasProvider,
-          readOnly: link.access === "read-only",
+          hasProvider: true,
           // The label is this machine's own PeerLinks record, never a
           // peer-sent descriptor label.
           protectedHost: !preferences?.enabled && /imac/i.test(link.label),
@@ -690,42 +706,17 @@ const make = Effect.gen(function* () {
         });
       }
       const picked = pickComputeEnvironment(candidates);
-      if (
-        picked === null &&
-        explicitProvider &&
-        target.model === undefined &&
-        !autoReview &&
-        sawProviderWithoutUsableModel
-      ) {
-        // The requested provider exists on a linked machine but advertises
-        // no usable default model: ask for a model, as an explicit
-        // delegate to a different provider does, instead of guessing one.
-        return yield* new OrchestratorMcpFailure({
-          code: "target_required",
-          message:
-            "Pass target.model from orchestrator_capabilities: the requested provider advertises no usable default model on a linked machine.",
-        });
-      }
       if (picked === null) {
+        for (const candidate of candidates)
+          reasons.push(`${candidate.label} (under resource pressure)`);
+        const needsModel =
+          candidates.length === 0 && target.model === undefined && sawProviderWithoutUsableModel;
         return yield* new OrchestratorMcpFailure({
-          code: "invalid_request",
-          message: `No linked machine can take this task now. Linked: ${
-            candidates
-              .map(
-                (candidate) =>
-                  `${candidate.label} (${candidate.reachable ? "reachable" : "not answering"}${candidate.hasProvider ? "" : ", no usable provider"})`,
-              )
-              .join(", ") || "none"
-          }. Link a machine with t3_environment_link, or name target.environmentId.`,
+          code: needsModel ? "target_required" : "invalid_request",
+          message: `No linked machine can take this task now. ${reasons.join(", ") || "No linked machines"}. ${needsModel ? "Pass target.model from orchestrator_capabilities." : "Check the linked machines and their available models."}`,
         });
       }
-      const instance = selectedInstances.get(picked.environmentId);
-      const model = selectedModels.get(picked.environmentId);
-      return {
-        environmentId: picked.environmentId,
-        ...(instance === undefined ? {} : { providerInstanceId: instance }),
-        ...(model === undefined ? {} : { model }),
-      };
+      return { environmentId: picked.environmentId, ...selected.get(picked.environmentId) };
     },
   );
 
@@ -2300,17 +2291,34 @@ const make = Effect.gen(function* () {
 
   const linkedMachines: RemoteDelegation["Service"]["linkedMachines"] = Effect.fn(
     "RemoteDelegation.linkedMachines",
-  )(function* (scope) {
+  )(function* (scope, requested) {
     if (!(yield* links.enabled)) return [];
     const names = yield* links.names.pipe(Effect.orElseSucceed(() => []));
     return yield* Effect.forEach(
       names.filter((name) => name.environmentId !== hereId),
       (name) =>
-        forwarding.call(scope, RemoteCapabilitiesTool, name.environmentId, {}).pipe(
+        links.get(name.environmentId).pipe(
+          Effect.flatMap((saved) => {
+            if (Option.isNone(saved) || saved.value.access === "read-only") {
+              return Effect.succeed(
+                unreachableMachine(
+                  name.environmentId,
+                  name.label,
+                  Option.isNone(saved) ? "no longer linked" : "read-only link",
+                ),
+              );
+            }
+            return (
+              requested
+                ? capabilitiesForSelection(scope, name.environmentId, requested)
+                : forwarding.call(scope, RemoteCapabilitiesTool, name.environmentId, {})
+            ).pipe(
+              Effect.map((capabilities) =>
+                placementMachine(name.environmentId, name.label, capabilities),
+              ),
+            );
+          }),
           Effect.timeout(LINKED_MACHINE_ANSWER_TIMEOUT),
-          Effect.map((capabilities) =>
-            placementMachine(name.environmentId, name.label, capabilities),
-          ),
           Effect.orElseSucceed(() =>
             unreachableMachine(name.environmentId, name.label, "did not answer"),
           ),

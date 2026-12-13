@@ -2201,6 +2201,66 @@ describe("OrchestratorMcpService provider resolution", () => {
         }),
     );
 
+    it.effect("keeps a usable default visible when the initial preview is exhausted", () =>
+      Effect.gen(function* () {
+        const slugs = Array.from({ length: 10 }, (_, i) => `org/busy-${i}`);
+        const result = yield* capabilitiesWith(undefined, [
+          {
+            ...catalog[1]!,
+            models: [...slugs.map((slug) => model(slug)), model("org/available")],
+            usageLimits: {
+              checkedAt: "2026-12-11T00:00:00.000Z",
+              windows: [
+                {
+                  id: "weekly",
+                  kind: "weekly",
+                  label: "Weekly",
+                  usedPercent: 100,
+                  modelIds: slugs,
+                  resetsAt: "2999-01-01T00:00:00.000Z",
+                },
+              ],
+            },
+          },
+        ]);
+        const preview = result.providers[0]!;
+        assert.isTrue(preview.models.some((item) => item.id === "org/available"));
+        assert.isAtMost(preview.models.length, 8);
+        assert.equal(preview.omittedModels, 3);
+      }),
+    );
+
+    it.effect("keeps an exact slug ahead of partial matches in a large catalog", () =>
+      Effect.gen(function* () {
+        const providers = [
+          {
+            ...catalog[1]!,
+            models: [
+              ...Array.from({ length: 25 }, (_, i) => model(`org/mini-${i}`)),
+              model("org/mini"),
+            ],
+          },
+        ];
+        const [result] = listing(yield* capabilitiesWith("org/mini", providers));
+        assert.equal(result?.models[0], "org/mini");
+        assert.equal(result?.models.length, 8);
+        assert.equal(result?.omitted, 18);
+      }),
+    );
+
+    it.effect("reports an empty provider as unavailable but keeps search misses distinct", () =>
+      Effect.gen(function* () {
+        const empty = yield* capabilitiesWith(undefined, [{ ...catalog[0]!, models: [] }]);
+        const provider = empty.providers[0]!;
+        assert.isFalse(provider.canRunChildTask);
+        assert.isFalse(provider.canRunCrossProviderChildTask);
+        assert.match(provider.constraints.join(" "), /no .*models/i);
+        const search = yield* capabilitiesWith("absent-in-every-provider");
+        assert.isTrue(search.providers.some((candidate) => candidate.canRunChildTask));
+        assert.isTrue(search.providers.every((candidate) => candidate.models.length === 0));
+      }),
+    );
+
     it.effect("search matches every word and caps each provider's matches", () =>
       Effect.gen(function* () {
         assert.deepEqual(listing(yield* capabilitiesWith("GPT 5")), [
@@ -2277,103 +2337,110 @@ describe("OrchestratorMcpService provider resolution", () => {
     );
   });
 
-  it.effect.each(["already advertised", "newly advertised", "still unavailable"] as const)(
-    "rechecks a delegated model that is %s",
-    (availability) =>
-      Effect.gen(function* () {
-        const museInstanceId = ProviderInstanceId.make("muse");
-        const model = "muse-wonder-1.0";
-        const provider = (advertisedModel: string) =>
-          providerSnapshot({
-            instanceId: museInstanceId,
-            driver: ProviderDriverKind.make("muse"),
-            model: advertisedModel,
-          });
-        const commands: Array<unknown> = [];
-        const refreshedInstances: Array<ProviderInstanceId> = [];
-        const task = {
-          id: taskId,
-          threadId: parentThreadId,
-          origin: "app_owned",
-          childThreadId,
-          providerInstanceId: museInstanceId,
-          model,
-          status: "running",
-          result: null,
-        };
-        const dependencies = Layer.mergeAll(
-          NodeServices.layer,
-          NodeCrypto.layer,
-          Layer.mock(ThreadManagementService.ThreadManagementService)({
-            hasReceipt: () => Effect.succeed(false),
-            getThreadRecords: (threadId) =>
-              Effect.succeed(
-                threadId === parentThreadId
-                  ? parentProjection(commands.length > 0 ? [task] : [])
-                  : childProjection,
-              ),
-            dispatch: (command) =>
-              Effect.sync(() => {
-                commands.push(command);
-                return {
-                  sequence: 1,
-                  storedEvents: [{ event: { type: "subagent.updated", payload: task } }],
-                } as never;
-              }),
-          }),
-          ServerSettings.layerTest(),
-          Layer.mock(ProviderRegistry.ProviderRegistry)({
-            getProviders: Effect.succeed([
-              provider(availability === "already advertised" ? model : "muse-spark-1.3"),
+  it.effect.each([
+    "already advertised",
+    "newly advertised",
+    "still unavailable",
+    "newly advertised on a driver-only target",
+  ] as const)("rechecks a delegated model that is %s", (availability) =>
+    Effect.gen(function* () {
+      const museInstanceId = ProviderInstanceId.make("muse");
+      const model = "muse-wonder-1.0";
+      const provider = (advertisedModel: string) =>
+        providerSnapshot({
+          instanceId: museInstanceId,
+          driver: ProviderDriverKind.make("muse"),
+          model: advertisedModel,
+        });
+      const commands: Array<unknown> = [];
+      const refreshedInstances: Array<ProviderInstanceId> = [];
+      const task = {
+        id: taskId,
+        threadId: parentThreadId,
+        origin: "app_owned",
+        childThreadId,
+        providerInstanceId: museInstanceId,
+        model,
+        status: "running",
+        result: null,
+      };
+      const dependencies = Layer.mergeAll(
+        NodeServices.layer,
+        NodeCrypto.layer,
+        Layer.mock(ThreadManagementService.ThreadManagementService)({
+          hasReceipt: () => Effect.succeed(false),
+          isProviderInstanceEnabledForProject: () => Effect.succeed(true),
+          getThreadRecords: (threadId) =>
+            Effect.succeed(
+              threadId === parentThreadId
+                ? parentProjection(commands.length > 0 ? [task] : [])
+                : childProjection,
+            ),
+          dispatch: (command) =>
+            Effect.sync(() => {
+              commands.push(command);
+              return {
+                sequence: 1,
+                storedEvents: [{ event: { type: "subagent.updated", payload: task } }],
+              } as never;
+            }),
+        }),
+        ServerSettings.layerTest(),
+        Layer.mock(ProviderRegistry.ProviderRegistry)({
+          getProviders: Effect.succeed([
+            provider(availability === "already advertised" ? model : "muse-spark-1.3"),
+          ]),
+          refreshInstance: (instanceId) =>
+            Effect.sync(() => {
+              refreshedInstances.push(instanceId);
+              return [provider(availability === "still unavailable" ? "muse-spark-1.3" : model)];
+            }),
+          refreshWorkspaceSnapshot: () =>
+            Effect.succeed([
+              provider(availability === "still unavailable" ? "muse-spark-1.3" : model),
             ]),
-            refreshInstance: (instanceId) =>
-              Effect.sync(() => {
-                refreshedInstances.push(instanceId);
-                return [provider(availability === "still unavailable" ? "muse-spark-1.3" : model)];
-              }),
-            refreshWorkspaceSnapshot: () =>
-              Effect.succeed([
-                provider(availability === "still unavailable" ? "muse-spark-1.3" : model),
-              ]),
-          }),
-          adapterRegistryLayer([museInstanceId]),
-          Layer.mock(ProjectService.ProjectService)({
-            getById: () => Effect.succeedNone,
-            workspaceScanDirectory: (cwd: string) => Effect.succeed(cwd),
-          }),
-          Layer.mock(SecretRequests.SecretRequests)({}),
-          Layer.mock(RemoteDelegation.RemoteDelegation)({
-            linkedMachines: () => Effect.succeed([]),
-          }),
-          Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
-        );
-        yield* Effect.gen(function* () {
-          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
-          const delegation = service.delegateTask(scope, {
-            task: "Review the change.",
-            target: { providerInstanceId: museInstanceId, model },
-            mode: "async",
-            clientRequestId: availability,
+        }),
+        adapterRegistryLayer([museInstanceId]),
+        Layer.mock(ProjectService.ProjectService)({
+          getById: () => Effect.succeedNone,
+          workspaceScanDirectory: (cwd: string) => Effect.succeed(cwd),
+        }),
+        Layer.mock(SecretRequests.SecretRequests)({}),
+        Layer.mock(RemoteDelegation.RemoteDelegation)({
+          linkedMachines: () => Effect.succeed([]),
+        }),
+        Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
+      );
+      yield* Effect.gen(function* () {
+        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        const delegation = service.delegateTask(scope, {
+          task: "Review the change.",
+          target:
+            availability === "newly advertised on a driver-only target"
+              ? { driverKind: ProviderDriverKind.make("muse"), model }
+              : { providerInstanceId: museInstanceId, model },
+          mode: "async",
+          clientRequestId: availability,
+        });
+        if (availability === "still unavailable") {
+          const error = yield* delegation.pipe(Effect.flip);
+          assert.equal(error.code, "model_unavailable");
+          assert.deepEqual(commands, []);
+        } else {
+          const result = yield* delegation;
+          assert.equal(result.model, model);
+          assert.equal(commands.length, 1);
+          assert.deepEqual((commands[0] as { modelSelection: unknown }).modelSelection, {
+            instanceId: museInstanceId,
+            model,
           });
-          if (availability === "still unavailable") {
-            const error = yield* delegation.pipe(Effect.flip);
-            assert.equal(error.code, "model_unavailable");
-            assert.deepEqual(commands, []);
-          } else {
-            const result = yield* delegation;
-            assert.equal(result.model, model);
-            assert.equal(commands.length, 1);
-            assert.deepEqual((commands[0] as { modelSelection: unknown }).modelSelection, {
-              instanceId: museInstanceId,
-              model,
-            });
-          }
-          assert.deepEqual(
-            refreshedInstances,
-            availability === "already advertised" ? [] : [museInstanceId],
-          );
-        }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(dependencies))));
-      }),
+        }
+        assert.deepEqual(
+          refreshedInstances,
+          availability === "already advertised" ? [] : [museInstanceId],
+        );
+      }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(dependencies))));
+    }),
   );
 
   it.effect("re-probes a signed-out provider before reporting it unable to run a child task", () =>
@@ -2770,6 +2837,12 @@ describe("OrchestratorMcpService provider resolution", () => {
 
   it.effect.each([
     { name: "the inherited instance is out of quota", model: undefined, quota: true },
+    {
+      name: "the first model on the alternate instance is exhausted",
+      model: undefined,
+      quota: true,
+      capped: true,
+    },
     { name: "only the second instance advertises the named model", model: "gpt-5.5" },
   ] as const)("driver-only delegation falls through when $name", (scenario) =>
     Effect.gen(function* () {
@@ -2857,11 +2930,36 @@ describe("OrchestratorMcpService provider resolution", () => {
         }),
         providerRegistryLayer([
           inherited,
-          providerSnapshot({
-            instanceId: altInstanceId,
-            driver: ProviderDriverKind.make("codex"),
-            model: expectedModel,
-          }),
+          {
+            ...providerSnapshot({
+              instanceId: altInstanceId,
+              driver: ProviderDriverKind.make("codex"),
+              model: expectedModel,
+            }),
+            ...("capped" in scenario
+              ? {
+                  models: ["exhausted", expectedModel].map((slug) => ({
+                    slug,
+                    name: slug,
+                    isCustom: false,
+                    capabilities: null,
+                  })),
+                  usageLimits: {
+                    checkedAt: "2026-12-11T00:00:00.000Z",
+                    windows: [
+                      {
+                        id: "weekly",
+                        kind: "weekly",
+                        label: "Weekly",
+                        usedPercent: 100,
+                        modelIds: ["exhausted"],
+                        resetsAt: "2999-01-01T00:00:00.000Z",
+                      },
+                    ],
+                  },
+                }
+              : {}),
+          },
         ]),
         adapterRegistryLayer([codexInstanceId, altInstanceId]),
         Layer.mock(ProjectService.ProjectService)({
@@ -3922,6 +4020,18 @@ describe("OrchestratorMcpService provider resolution", () => {
       root: true,
       dirty: true,
     },
+    {
+      name: "can only find the requested driver on a peer",
+      here: "always",
+      quota: false,
+      otherDriver: true,
+    },
+    {
+      name: "can only find the pinned account on a peer",
+      here: "always",
+      quota: false,
+      pinned: true,
+    },
     { name: "is out of quota for the model", here: "always", quota: true },
   ] as const)("places a helper when this machine $name", (scenario) =>
     Effect.gen(function* () {
@@ -3949,6 +4059,10 @@ describe("OrchestratorMcpService provider resolution", () => {
             },
           }
         : healthy;
+      const remoteDefault = "otherDriver" in scenario || "pinned" in scenario;
+      const offered = remoteDefault
+        ? { driverKind: "claudeAgent", providerInstanceId: "claude-work", model: "claude-opus" }
+        : { driverKind: "codex", providerInstanceId: "codex-dell", model: "gpt-5.4" };
       const dell = EnvironmentId.make("env-dell");
       const remoteTask = {
         id: taskId,
@@ -4045,10 +4159,10 @@ describe("OrchestratorMcpService provider resolution", () => {
                       load: "calm",
                       providers: [
                         {
-                          providerInstanceId: ProviderInstanceId.make("codex-dell"),
-                          driverKind: ProviderDriverKind.make("codex"),
+                          providerInstanceId: ProviderInstanceId.make(offered.providerInstanceId),
+                          driverKind: ProviderDriverKind.make(offered.driverKind),
                           displayName: "Codex",
-                          models: [{ id: "gpt-5.4" }],
+                          models: [{ id: offered.model }],
                           canRunChildTask: true,
                           canRunCrossProviderChildTask: true,
                           constraints: [],
@@ -4083,6 +4197,15 @@ describe("OrchestratorMcpService provider resolution", () => {
         const result = yield* service.delegateTask(scope, {
           task: "Review the change.",
           mode: "async",
+          ...("otherDriver" in scenario
+            ? { target: { driverKind: ProviderDriverKind.make(offered.driverKind) } }
+            : "pinned" in scenario
+              ? {
+                  target: {
+                    providerInstanceId: ProviderInstanceId.make(offered.providerInstanceId),
+                  },
+                }
+              : {}),
         });
         if ("stay" in scenario) {
           assert.deepEqual(delegated, []);
@@ -4094,9 +4217,7 @@ describe("OrchestratorMcpService provider resolution", () => {
         assert.deepEqual(delegated, [
           {
             environmentId: dell,
-            driverKind: "codex",
-            providerInstanceId: "codex-dell",
-            model: "gpt-5.4",
+            ...offered,
           },
         ]);
         assert.equal(result.placement, "Runs on Dell.");
