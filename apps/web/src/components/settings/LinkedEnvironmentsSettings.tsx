@@ -15,14 +15,21 @@ import {
   AuthAccessWriteScope,
   type AuthMcpClientAccess,
   type EnvironmentId,
+  type PeerLink,
+  type PeerLinkClientPairingResult,
+  type PeerLinkCreateInput,
+  type PeerLinkLinkPairingInput,
   type PeerLinkSummary,
+  peerLinkProviderLoginSync,
 } from "@t3tools/contracts";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
+  type AtomCommandResult,
 } from "@t3tools/client-runtime/state/runtime";
 import { peerLinkHealth, type PeerLinkHealth } from "@t3tools/client-runtime/state/peerLinks";
 import * as DateTime from "effect/DateTime";
+import { Atom } from "effect/reactivity";
 import * as Option from "effect/Option";
 import * as Result from "effect/Result";
 import { PlusIcon } from "lucide-react";
@@ -45,6 +52,7 @@ import {
   useEnvironmentScopeDenied,
   usePreparedConnection,
 } from "~/state/session";
+import { environmentPresentations } from "~/state/presentation";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { accessConfig } from "../auth/ConnectAgentSurface";
 import { ConnectionStatusDot } from "../ConnectionStatusDot";
@@ -62,11 +70,19 @@ import {
   DialogTrigger,
 } from "../ui/dialog";
 import { Input } from "../ui/input";
+import { Switch } from "../ui/switch";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { ITEM_ROW_CLASSNAME, ITEM_ROW_INNER_CLASSNAME } from "./itemRows";
 import { LinkAccessPicker } from "./LinkAccessPicker";
 import { LinkAddressWarning, LinkMachineSelect, LinkPairingWait } from "./LinkMachineSelect";
 import { LinkSeveralEnvironmentsAction } from "./LinkSeveralEnvironments";
+import { useHomeLinkPolicy } from "./EnvironmentsHomeMapSettings";
+import {
+  homeLinkBackAllowed,
+  homeLinkSourceAllowed,
+  homeProviderSyncAllowed,
+  type HomeLinkPolicy,
+} from "./environmentsHomeMap.logic";
 import { SettingsRow, SettingsSection } from "./settingsLayout";
 import { useLiveRefresh } from "../../hooks/useLiveRefresh";
 import { m as resolveMessage } from "../../i18n/messages";
@@ -128,6 +144,8 @@ export function LinkedEnvironmentsSettings({
     },
   );
   const canLink = useAtomValue(peerLinkEnvironment.link.permissionAtom(environmentId));
+  // In home mode a worker only receives links: its own list stays, to read and forget.
+  const startsLinks = homeLinkSourceAllowed(useHomeLinkPolicy(), environmentId);
   const search = searchableSetting("linked-environments");
   // A batch needs at least two other machines this app has saved.
   const otherMachines = useEnvironments().environments.length - 1;
@@ -136,7 +154,7 @@ export function LinkedEnvironmentsSettings({
       {...(isSearchTarget ? { id: search.id } : {})}
       title={environmentLabel === null ? search.title : `${search.title} · ${environmentLabel}`}
       headerAction={
-        canLink ? (
+        canLink && startsLinks ? (
           <div className="flex items-center gap-2">
             {otherMachines > 1 ? (
               <LinkSeveralEnvironmentsAction environmentId={environmentId} />
@@ -180,8 +198,18 @@ function LinkedEnvironmentRow({
   const nowMinute = useNowMinute();
   const health = peerLinkHealth(link, DateTime.makeUnsafe(nowMinute));
   const canUnlink = useAtomValue(peerLinkEnvironment.unlink.permissionAtom(environmentId));
+  const canSetLoginSync = useAtomValue(
+    peerLinkEnvironment.setProviderLoginSync.permissionAtom(environmentId),
+  );
+  const setLoginSync = useAtomCommand(peerLinkEnvironment.setProviderLoginSync, {
+    label: "set provider login sync for a linked machine",
+  });
+  const policy = useHomeLinkPolicy();
   const { busy, forget } = useForgetPeerLink(environmentId, link);
   const status = peerLinkStatusText(health, gt);
+  const sendsLogins = peerLinkProviderLoginSync(link);
+  // In home mode only a home machine sends sign-ins; a worker's link can still turn it off.
+  const mayToggleLogins = homeProviderSyncAllowed(policy, environmentId, !sendsLogins);
   return (
     <div className={ITEM_ROW_CLASSNAME}>
       <div className={ITEM_ROW_INNER_CLASSNAME}>
@@ -196,7 +224,9 @@ function LinkedEnvironmentRow({
                     : "bg-warning"
                   : health.kind === "expired" || health.kind === "failing"
                     ? "bg-destructive"
-                    : "bg-muted-foreground/30"
+                    : health.kind === "slow"
+                      ? "bg-warning"
+                      : "bg-muted-foreground/30"
               }
               pingClassName={null}
             />
@@ -209,6 +239,38 @@ function LinkedEnvironmentRow({
               : null}
           </p>
           <p className="truncate text-xs text-muted-foreground/80">{link.urls.join(", ")}</p>
+          {link.access === "full-access" ? (
+            <div className="pt-1">
+              <div className="flex items-center gap-2">
+                <Switch
+                  checked={sendsLogins}
+                  disabled={!canSetLoginSync || !mayToggleLogins}
+                  onCheckedChange={(checked) => {
+                    const enabled = Boolean(checked);
+                    if (!homeProviderSyncAllowed(policy, environmentId, enabled)) return;
+                    void setLoginSync({
+                      environmentId,
+                      input: { environmentId: link.environmentId, enabled },
+                    });
+                  }}
+                  aria-label={gt`Send provider sign-ins to ${{ label: link.label }}`}
+                />
+                <span className="text-xs font-medium text-foreground">
+                  {gt`Send provider sign-ins here`}
+                </span>
+              </div>
+              <p className="text-xs text-muted-foreground/80">
+                {mayToggleLogins
+                  ? gt`When off, this machine can still install providers. Sign-ins stay here.`
+                  : gt`Only home machines send provider sign-ins. This machine can still install providers.`}
+              </p>
+              {policy !== null && !policy.homes.has(environmentId) && sendsLogins ? (
+                <p className="text-xs text-muted-foreground/80">
+                  {gt`This machine is no longer a home machine. Turning sign-in sending off still works.`}
+                </p>
+              ) : null}
+            </div>
+          ) : null}
         </div>
         {canUnlink ? (
           <div className="flex w-full shrink-0 items-center gap-2 sm:w-auto sm:justify-end">
@@ -275,26 +337,71 @@ export interface LinkEnvironmentPrefill {
  * The one link flow. When this client is connected to the picked machine and may create pairing
  * links there, it mints the code itself; otherwise it asks for one.
  */
-export function LinkEnvironmentDialog({
-  environmentId,
-  open,
-  onOpenChange,
-  trigger = null,
-  prefill,
-}: {
+export type LinkableMachine = ReturnType<typeof useLinkableMachines>[number];
+export type LinkThroughRoutes = ReturnType<typeof useLinkThroughRoutes>;
+export type LinkBackOffers = ReturnType<typeof useLinkBackOffers>;
+
+/** The dialog's writes, wired by the production wrapper below. */
+export interface LinkEnvironmentActions {
+  readonly link: (value: {
+    readonly environmentId: EnvironmentId;
+    readonly input: PeerLinkCreateInput;
+  }) => Promise<AtomCommandResult<PeerLink, unknown>>;
+  readonly linkOnTarget: (value: {
+    readonly environmentId: EnvironmentId;
+    readonly input: PeerLinkCreateInput;
+  }) => Promise<AtomCommandResult<PeerLink, unknown>>;
+  readonly pairThrough: (value: {
+    readonly environmentId: EnvironmentId;
+    readonly input: PeerLinkLinkPairingInput;
+  }) => Promise<AtomCommandResult<PeerLinkClientPairingResult, unknown>>;
+}
+
+const NO_VIA_LABEL_ATOM = Atom.make<string | null>(null).pipe(
+  Atom.withLabel("link-dialog:via-label:none"),
+);
+
+const viaLabelAtomFamily = Atom.family((environmentId: EnvironmentId) =>
+  Atom.make(
+    (get) =>
+      get(environmentPresentations.presentationAtom(environmentId))?.entry.target.label ?? null,
+  ).pipe(Atom.withLabel(`link-dialog:via-label:${environmentId}`)),
+);
+
+export interface LinkEnvironmentDialogViewProps {
   readonly environmentId: EnvironmentId;
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
   readonly trigger?: ReactNode;
   readonly prefill?: LinkEnvironmentPrefill;
-}) {
+  readonly source: { readonly label: string } | null;
+  readonly saved: ReadonlyArray<LinkableMachine>;
+  readonly routes: LinkThroughRoutes;
+  readonly linkBack: LinkBackOffers;
+  readonly policy: HomeLinkPolicy;
+  readonly viaLabelAtom: (viaEnvironmentId: EnvironmentId | null) => Atom.Atom<string | null>;
+  readonly pairLinkPermissionAtom: typeof peerLinkEnvironment.pairLink.permissionAtom;
+  readonly actions: LinkEnvironmentActions;
+}
+
+export function LinkEnvironmentDialogView({
+  environmentId,
+  open,
+  onOpenChange,
+  trigger = null,
+  prefill,
+  source,
+  saved,
+  routes,
+  linkBack,
+  policy,
+  viaLabelAtom,
+  pairLinkPermissionAtom,
+  actions,
+}: LinkEnvironmentDialogViewProps) {
   const gt = useGT();
   const m = useMessages();
   const setOpen = onOpenChange;
-  // Named in the title: from the map, nothing else on screen says which machine is linking.
-  const source = useEnvironment(environmentId);
-  const saved = useLinkableMachines(environmentId, open);
-  const routes = useLinkThroughRoutes(environmentId, open);
   // Machines this app has no entry for are still pickable when one of its environments links
   // to them at full access.
   const machines = [
@@ -326,19 +433,7 @@ export function LinkEnvironmentDialog({
   // Enter then a click can both run before a re-render; this guard is synchronous.
   const inFlight = useRef(false);
   const formId = useId();
-  const link = useAtomCommand(peerLinkEnvironment.link, { label: LINK_COMMAND_LABEL });
-  const linkOnTarget = useAtomCommand(peerLinkEnvironment.link, {
-    label: "link environment back",
-    // The failure cause holds the request, and with it the code; keep it out of the console.
-    reportFailure: false,
-    reportDefect: false,
-  });
-  const pairThrough = useAtomCommand(peerLinkEnvironment.pairLink, {
-    label: "pair link through a linked environment",
-    // The answer is a credential; keep it out of the console.
-    reportFailure: false,
-    reportDefect: false,
-  });
+  const { link, linkOnTarget, pairThrough } = actions;
   // Machines that would not give a code through a link, so the dialog asks for one instead.
   const [throughFailed, setThroughFailed] = useState<ReadonlySet<EnvironmentId>>(new Set());
   const [alsoLinkBack, setAlsoLinkBack] = useState(false);
@@ -380,10 +475,11 @@ export function LinkEnvironmentDialog({
   const throughCandidate = pairingInput.pasted
     ? null
     : (prefilledThrough ?? (targetId === null || canMint ? null : (routes.get(targetId) ?? null)));
-  const via = useEnvironment(throughCandidate?.viaEnvironmentId ?? null);
+  const viaLabel = useAtomValue(viaLabelAtom(throughCandidate?.viaEnvironmentId ?? null));
+  const via = viaLabel === null ? null : { label: viaLabel };
   // The environment holding the link refuses a level this client's session there does not hold.
   const mayPairThrough = useAtomValue(
-    peerLinkEnvironment.pairLink.permissionAtom(
+    pairLinkPermissionAtom(
       throughCandidate?.viaEnvironmentId ?? null,
       throughCandidate === null
         ? undefined
@@ -401,13 +497,17 @@ export function LinkEnvironmentDialog({
     through === null && (pairing.kind === "checking" || pairing.kind === "unavailable")
       ? pairing
       : null;
-  const linkBack = useLinkBackOffers(environmentId, targetId === null ? [] : [targetId], open);
-  const backOffer = linkBack.offerFor(targetId);
+  // Home mode: a link starts only at a chosen home, and the link back only when the target is one.
+  const startsLinks = homeLinkSourceAllowed(policy, environmentId);
+  const backOffer = homeLinkBackAllowed(policy, environmentId, targetId)
+    ? linkBack.offerFor(targetId)
+    : ({ kind: "none" } as const);
   const ready =
-    through !== null ||
-    (selected !== null &&
-      (!needsAddress || address.trim().length > 0) &&
-      (canMint || pairingCode.trim().length > 0));
+    startsLinks &&
+    (through !== null ||
+      (selected !== null &&
+        (!needsAddress || address.trim().length > 0) &&
+        (canMint || pairingCode.trim().length > 0)));
   const handleOpenChange = (next: boolean) => {
     setOpen(next);
     if (!next) {
@@ -470,7 +570,8 @@ export function LinkEnvironmentDialog({
         : prefilledAddress
           ? [address.trim(), ...(prefill?.alternateAddresses ?? [])]
           : [address.trim()];
-    if (inFlight.current || !ready || url === undefined) return;
+    // `ready` already says so; checked again so no path can start a link at a worker.
+    if (inFlight.current || !ready || !startsLinks || url === undefined) return;
     inFlight.current = true;
     setBusy(true);
     const throughInput =
@@ -514,6 +615,8 @@ export function LinkEnvironmentDialog({
       backOffer.kind === "offered" &&
       linkBack.source !== null &&
       targetId !== null &&
+      // The target the box was ticked for can have changed since: the rule is checked on its id.
+      homeLinkBackAllowed(policy, environmentId, targetId) &&
       // A typed address can answer as another machine: the picked one links back only if it did.
       result.value.environmentId === targetId
         ? await linkWithMintedCode({
@@ -590,6 +693,11 @@ export function LinkEnvironmentDialog({
               void submit();
             }}
           >
+            {startsLinks ? null : (
+              <p className="text-xs text-muted-foreground">
+                {gt`Only home machines start agent links.`}
+              </p>
+            )}
             {machines.length > 0 && (through === null || through !== prefilledThrough) ? (
               <LinkMachineSelect
                 machines={machines}
@@ -727,23 +835,77 @@ export function LinkEnvironmentDialog({
   );
 }
 
+/**
+ * The production dialog: wires the real roster, routes, home policy, commands and permissions
+ * into the view. Its props are the only ones callers get — no override of enforcement.
+ */
+export function LinkEnvironmentDialog(props: {
+  readonly environmentId: EnvironmentId;
+  readonly open: boolean;
+  readonly onOpenChange: (open: boolean) => void;
+  readonly trigger?: ReactNode;
+  readonly prefill?: LinkEnvironmentPrefill;
+}) {
+  const { environmentId, open } = props;
+  const source = useEnvironment(environmentId);
+  const saved = useLinkableMachines(environmentId, open);
+  const routes = useLinkThroughRoutes(environmentId, open);
+  const policy = useHomeLinkPolicy();
+  // Offers are read for every machine the picker can name, so the view's pick needs no new read.
+  const linkBack = useLinkBackOffers(
+    environmentId,
+    [...saved.map((machine) => machine.environmentId), ...routes.keys()],
+    open,
+  );
+  const link = useAtomCommand(peerLinkEnvironment.link, { label: LINK_COMMAND_LABEL });
+  const linkOnTarget = useAtomCommand(peerLinkEnvironment.link, {
+    label: "link environment back",
+    // The failure cause holds the request, and with it the code; keep it out of the console.
+    reportFailure: false,
+    reportDefect: false,
+  });
+  const pairThrough = useAtomCommand(peerLinkEnvironment.pairLink, {
+    label: "pair link through a linked environment",
+    // The answer is a credential; keep it out of the console.
+    reportFailure: false,
+    reportDefect: false,
+  });
+  return (
+    <LinkEnvironmentDialogView
+      {...props}
+      source={source}
+      saved={saved}
+      routes={routes}
+      linkBack={linkBack}
+      policy={policy}
+      viaLabelAtom={(viaEnvironmentId) =>
+        viaEnvironmentId === null ? NO_VIA_LABEL_ATOM : viaLabelAtomFamily(viaEnvironmentId)
+      }
+      pairLinkPermissionAtom={peerLinkEnvironment.pairLink.permissionAtom}
+      actions={{ link, linkOnTarget, pairThrough }}
+    />
+  );
+}
+
 /** What a link's health means for the user, in a sentence. */
 export function peerLinkStatusText(health: PeerLinkHealth, gt: ReturnType<typeof useGT>): string {
   return health.kind === "expired"
     ? gt`Expired. Link it again with a new pairing code.`
-    : health.kind === "unreachable"
-      ? (health.detail ?? gt`Not answering right now.`)
-      : health.kind === "failing"
-        ? health.detail
-        : health.expiresInDays !== null
-          ? gt`${plural(
-              { days: health.expiresInDays },
-              {
-                one: part`Expires in ${{ days: health.expiresInDays }} day. Link it again to renew.`,
-                other: part`Expires in ${{ days: health.expiresInDays }} days. Link it again to renew.`,
-              },
-            )}`
-          : gt`Reachable`;
+    : health.kind === "slow"
+      ? gt`Slow to answer. It may still be waking up; try again in a moment.`
+      : health.kind === "unreachable"
+        ? (health.detail ?? gt`Not answering right now.`)
+        : health.kind === "failing"
+          ? health.detail
+          : health.expiresInDays !== null
+            ? gt`${plural(
+                { days: health.expiresInDays },
+                {
+                  one: part`Expires in ${{ days: health.expiresInDays }} day. Link it again to renew.`,
+                  other: part`Expires in ${{ days: health.expiresInDays }} days. Link it again to renew.`,
+                },
+              )}`
+            : gt`Reachable`;
 }
 
 /** Forgets `link` from `environmentId` after the user confirms. */

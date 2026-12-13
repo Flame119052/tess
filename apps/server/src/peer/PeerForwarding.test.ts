@@ -270,7 +270,9 @@ const serveBox = (seen: Ref.Ref<Seen>, linkSession: Ref.Ref<string>) =>
       Layer.provide(Layer.mock(SecretRequests.SecretRequests)({})),
       Layer.provide(ServerSettings.layerTest()),
       Layer.provide(Layer.mock(PeerForwarding.PeerForwarding)({})),
-      Layer.provide(Layer.mock(RemoteDelegation.RemoteDelegation)({})),
+      Layer.provide(
+        Layer.mock(RemoteDelegation.RemoteDelegation)({ linkedMachines: () => Effect.succeed([]) }),
+      ),
       Layer.provide(
         Layer.merge(
           Layer.mock(PeerLinkRequests.PeerLinkRequests)({}),

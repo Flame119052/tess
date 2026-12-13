@@ -173,6 +173,8 @@ import * as TessKernel from "./tess/TessKernelService.ts";
 import * as OrchestratorMcpService from "./mcp/OrchestratorMcpService.ts";
 import * as PeerForwarding from "./peer/PeerForwarding.ts";
 import * as RemoteDelegation from "./peer/RemoteDelegation.ts";
+import * as ComputeService from "./peer/ComputeService.ts";
+import * as CloudBuildService from "./peer/CloudBuildService.ts";
 import * as PeerClientPairing from "./peer/PeerClientPairing.ts";
 import * as PeerClientPairingHttp from "./peer/http.ts";
 import * as PeerLinkRequests from "./peer/PeerLinkRequests.ts";
@@ -180,6 +182,10 @@ import * as HandoffGit from "./peer/handoff/HandoffGit.ts";
 import * as HandoffImport from "./peer/handoff/HandoffImport.ts";
 import * as ThreadHandoff from "./peer/handoff/ThreadHandoff.ts";
 import * as PeerLinks from "./peer/PeerLinks.ts";
+import * as SandboxConnection from "./peer/SandboxConnection.ts";
+import * as SandboxManagement from "./peer/SandboxManagement.ts";
+import * as SandboxLifecycle from "./peer/SandboxLifecycle.ts";
+import * as SandboxProvider from "./peer/SandboxProvider.ts";
 import * as PeerMcpClient from "./peer/PeerMcpClient.ts";
 import * as PeerThreadRelay from "./peer/PeerThreadRelay.ts";
 import * as McpSessionRegistry from "./mcp/McpSessionRegistry.ts";
@@ -214,11 +220,15 @@ import * as ProjectEnrichmentService from "./project/ProjectEnrichmentService.ts
 import * as NativeAppIconResolver from "./assets/NativeAppIconResolver.ts";
 import * as AntigravityInstallation from "./provider/AntigravityInstallation.ts";
 import * as ProviderInstallation from "./provider/providerInstallation.ts";
+import * as ProviderCredentialSyncService from "./provider/ProviderCredentialSyncService.ts";
 import * as VendorCliInstallation from "./provider/VendorCliInstallation.ts";
 import * as CodexInstallation from "./provider/CodexInstallation.ts";
 import * as ProviderInstallationGate from "./provider/ProviderInstallationGate.ts";
 import * as ProviderInstanceRegistry from "./provider/ProviderInstanceRegistry.ts";
 import * as ProviderAdapterRegistry from "./orchestration-v2/ProviderAdapterRegistry.ts";
+import * as ProviderBlocks from "./provider/ProviderBlocks.ts";
+import * as RunningHelpers from "./loadGuard/RunningHelpers.ts";
+import * as ProviderStartCheck from "./provider/ProviderStartCheck.ts";
 import * as ProviderRegistry from "./provider/ProviderRegistry.ts";
 import * as ProviderUsageLimitsIngestion from "./provider/ProviderUsageLimitsIngestion.ts";
 import * as UsageLimitSources from "./usage/UsageLimitSources.ts";
@@ -401,6 +411,7 @@ const layerHostResources = HostResources.layer.pipe(Layer.provide(layerNativeTel
 
 // One instance: the turn starter, the worktree preparer and the config stream must see the same queue.
 const layerLoadGuard = LoadGuard.layer.pipe(
+  Layer.provide(RunningHelpers.layer.pipe(Layer.provide(ProjectionStoreV2.layer))),
   Layer.provide(layerHostResources),
   Layer.provide(layerServerSettings),
 );
@@ -664,6 +675,7 @@ const layerTaskFolders = TaskFolders.layer.pipe(
 
 const layerOrchestrationV2Runtime = RuntimeLayer.layerProduction.pipe(
   Layer.provide(layerLoadGuard),
+  Layer.provide(ProviderStartCheck.layer.pipe(Layer.provide(ProviderBlocks.layer))),
   Layer.provide(
     WorkflowForge.layer.pipe(
       Layer.provide(layerIssueService),
@@ -803,6 +815,8 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
     }),
   ).pipe(Layer.provide(OrchestrationMilestones.layer), Layer.provide(ProjectionStoreV2.layer)),
   ProviderUsageLimitsIngestion.layer,
+  // One ledger: the helper start checks read what the failed-turn watcher learned.
+  ProviderBlocks.layerLearning.pipe(Layer.provideMerge(ProviderBlocks.layer)),
   layerProviderInstallationRefresh,
   ProviderInstallation.layer,
   ReplayMarkers.layer,
@@ -914,6 +928,16 @@ const layerCommandReadiness = HttpRouter.middleware(
   { global: true },
 );
 
+// The instabox adapter behind the sandboxes RPCs; it only runs when called.
+// The lifecycle store beside it keeps this environment's managed records.
+const layerSandboxProvider = SandboxManagement.layer.pipe(
+  Layer.provide(
+    Layer.mergeAll(SandboxConnection.layer, SandboxLifecycle.layer, ProjectionStoreV2.layer),
+  ),
+  Layer.provide(SandboxProvider.layer),
+  Layer.provide(VcsProcess.layer),
+);
+
 const layerTessPeerServices = Layer.mergeAll(
   PeerForwarding.layer,
   PeerThreadRelay.layer,
@@ -935,6 +959,9 @@ const layerTessOrchestrator = OrchestratorMcpService.layer.pipe(
     RemoteDelegation.layer.pipe(
       Layer.provide(ProjectionStoreV2.layer),
       Layer.provide(layerTessPeerServices),
+      Layer.provideMerge(ComputeService.layer),
+      Layer.provideMerge(CloudBuildService.layer),
+      Layer.provideMerge(HandoffGit.layer),
     ),
   ),
 );
@@ -1248,19 +1275,31 @@ const layerMakeRoutes = Layer.mergeAll(
       );
     }),
   ),
+  // Prepares and delivers compute results from this machine's outbox.
+  Layer.effectDiscard(
+    ComputeService.ComputeService.pipe(Effect.flatMap((compute) => compute.start_())),
+  ),
 )
   .pipe(
     Layer.provide(
       PullRequestReviewGuideService.layer.pipe(Layer.provide(PullRequestReviewGuides.layer)),
     ),
     // delegate_task to a linked environment, from /mcp and the follower above.
-    Layer.provide(RemoteDelegation.layer.pipe(Layer.provide(ProjectionStoreV2.layer))),
+    Layer.provide(
+      RemoteDelegation.layer.pipe(
+        Layer.provide(ProjectionStoreV2.layer),
+        Layer.provideMerge(ComputeService.layer),
+        Layer.provideMerge(CloudBuildService.layer),
+        Layer.provideMerge(HandoffGit.layer),
+      ),
+    ),
     // Links agents ask for: shown in a thread from /mcp, answered over WebSocket.
     Layer.provide(PeerLinkRequests.layer),
     Layer.provide(
-      Layer.merge(
+      Layer.mergeAll(
         ThreadHandoff.layer.pipe(Layer.provide(ProjectionStoreV2.layer)),
         HandoffImport.layer,
+        ComputeService.layer,
       ).pipe(Layer.provideMerge(HandoffGit.layer)),
     ),
     // Share the service so HTTP/WS clients single-flight reads and invalidate each other's cached patches.
@@ -1277,12 +1316,16 @@ const layerMakeRoutes = Layer.mergeAll(
     // Tess ownership access used by settings and voice handlers; its peer/entity inputs are fed below.
     Layer.provide(TessSettingsOutbox.layer),
     Layer.provide(TessActiveHostProxy.layer),
+    Layer.provideMerge(layerSandboxProvider),
     // Links to other environments, shared by clients (WebSocket) and agents (/mcp).
+    // Provider sign-in sync pushes over these links, so it is built where they are.
     Layer.provide(
-      Layer.mergeAll(PeerForwarding.layer, PeerThreadRelay.layer, PeerClientPairing.layer).pipe(
-        Layer.provideMerge(PeerMcpClient.layer),
-        Layer.provideMerge(PeerLinks.layer),
-      ),
+      Layer.mergeAll(
+        PeerForwarding.layer,
+        PeerThreadRelay.layer,
+        PeerClientPairing.layer,
+        ProviderCredentialSyncService.layer,
+      ).pipe(Layer.provideMerge(PeerMcpClient.layer), Layer.provideMerge(PeerLinks.layer)),
     ),
     Layer.provideMerge(layerSpeechServices),
     Layer.provide(

@@ -1,4 +1,5 @@
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
@@ -17,6 +18,8 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import type { MuseSettings } from "../settings.ts";
 import { makeMuseEnvironment } from "./sdk.ts";
 import * as MuseUsageHome from "./MuseUsageHome.ts";
+import { resolveMuseBinary } from "./managedBinary.ts";
+import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 
 const Entry = Schema.Struct({
   schema_version: Schema.Literal(1),
@@ -115,10 +118,7 @@ export const museUsageFormat: TranscriptUsageFormat<unknown> = {
   parseProjected: parseRecord,
 };
 
-export const museUsageReader: ProviderUsageReader<
-  MuseSettings,
-  Path.Path | MuseUsageHome.MuseUsageHome
-> = {
+export const museUsageReader = {
   kind: "transcripts",
   provider: "muse",
   format: museUsageFormat,
@@ -135,7 +135,12 @@ export const museUsageReader: ProviderUsageReader<
       ),
       yield* HostProcess.Environment,
     );
-    const binaryPath = expandHomePath(config?.binaryPath ?? "muse", home);
+    const host = yield* Effect.serviceOption(ProviderHost.ProviderHost);
+    const binaryPath = yield* resolveMuseBinary(
+      expandHomePath(config?.binaryPath ?? "muse", home),
+      processEnvironment,
+      Option.isSome(host) ? host.value.paths.baseDir : undefined,
+    );
     const museHome = yield* usageHome.resolve({
       binaryPath,
       environment: providerProbeEnvironment(makeMuseEnvironment(processEnvironment)),
@@ -146,4 +151,7 @@ export const museUsageReader: ProviderUsageReader<
       ? [{ dir: path.join(museHome.value, "sessions"), fileName: "session.jsonl" }]
       : [];
   }),
-};
+} satisfies ProviderUsageReader<
+  MuseSettings,
+  Path.Path | MuseUsageHome.MuseUsageHome | FileSystem.FileSystem
+>;

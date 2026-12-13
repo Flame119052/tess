@@ -1,0 +1,330 @@
+import {
+  defaultInstanceIdForDriver,
+  type EnvironmentId,
+  type ProviderDriverKind,
+  type ProviderInstanceConfig,
+  ProviderInstanceId,
+  resolveProviderInstanceEnabled,
+  type ServerProvider,
+} from "@t3tools/contracts";
+import {
+  providerAccountLabel as providerOverviewLabel,
+  resolveProviderInstanceDisplayName,
+} from "@t3tools/client-runtime/state/provider-instance-display";
+import { openDesignNeedsKey } from "@t3tools/shared/usageLimitsCopy";
+
+import { providerClients } from "./providerDriverMeta";
+import { getProviderStatusKey } from "./providerStatus";
+
+export interface ProviderOverviewMachineInput {
+  readonly environmentId: EnvironmentId;
+  readonly label: string;
+  readonly connected: boolean;
+  readonly providers: readonly ServerProvider[];
+  readonly instances: Readonly<Record<string, ProviderInstanceConfig>>;
+}
+
+export type ProviderAccountState =
+  | "ready"
+  | "signedOut"
+  | "notInstalled"
+  | "error"
+  | "warning"
+  | "disabled"
+  | "checking";
+
+export interface ProviderOverviewAccount {
+  readonly environmentId: EnvironmentId;
+  readonly instanceId: ProviderInstanceId;
+  readonly driver: ProviderDriverKind;
+  readonly label: string;
+  readonly email: string | undefined;
+  readonly state: ProviderAccountState;
+  /** Turned on and either set up here or installed; only these count toward readiness and problems. */
+  readonly active: boolean;
+  readonly message: string | undefined;
+  readonly syncExcluded: boolean;
+  readonly provider: ServerProvider | undefined;
+}
+
+export interface ProviderOverviewMachine {
+  readonly environmentId: EnvironmentId;
+  readonly label: string;
+  readonly state: "connected" | "offline" | "notPresent";
+  readonly accounts: readonly ProviderOverviewAccount[];
+}
+
+type ProviderProblemKind = "error" | "signedOut" | "notInstalled" | "warning" | "offline";
+
+export interface ProviderOverviewProblem {
+  readonly kind: ProviderProblemKind;
+  readonly environmentId: EnvironmentId;
+  readonly environmentLabel: string;
+  readonly instanceId: ProviderInstanceId | null;
+  readonly driver: ProviderDriverKind;
+  readonly message: string | undefined;
+}
+
+interface ProviderUsageWindow {
+  readonly label: string;
+  readonly remainingPercent: number;
+}
+
+export interface ProviderOverviewGroup {
+  readonly key: string;
+  readonly driver: ProviderDriverKind;
+  readonly label: string;
+  readonly machines: readonly ProviderOverviewMachine[];
+  /** Machines where at least one account is turned on. */
+  readonly activeMachines: number;
+  /** Active machines where an account is ready to run. */
+  readonly readyMachines: number;
+  readonly problem: ProviderOverviewProblem | null;
+  readonly otherProblems: number;
+  readonly usage: ProviderUsageWindow | null;
+}
+
+export interface UnusedProvider {
+  readonly driver: ProviderDriverKind;
+  readonly label: string;
+  readonly hasDefaultInstance: boolean;
+}
+
+export { providerOverviewLabel };
+
+const PROBLEM_ORDER: readonly ProviderProblemKind[] = [
+  "error",
+  "signedOut",
+  "notInstalled",
+  "warning",
+  "offline",
+];
+
+function accountState(
+  provider: ServerProvider | undefined,
+  enabled: boolean,
+): ProviderAccountState {
+  if (!enabled) return "disabled";
+  if (provider === undefined) return "checking";
+  if (!provider.enabled) return "disabled";
+  if (!provider.installed) return "notInstalled";
+  if (provider.auth.status === "unauthenticated") return "signedOut";
+  const status = getProviderStatusKey(provider);
+  if (status === "error") return "error";
+  if (status === "warning") return "warning";
+  return "ready";
+}
+
+function configString(config: unknown, key: string): string | undefined {
+  if (config === null || typeof config !== "object") return undefined;
+  const value = (config as Record<string, unknown>)[key];
+  return typeof value === "string" && value.trim().length > 0 ? value.trim() : undefined;
+}
+
+function groupKey(driver: ProviderDriverKind, instanceId: string, config: unknown): string {
+  if (driver !== "acpRegistry") return driver;
+  return `acpRegistry:${configString(config, "agentId") ?? instanceId}`;
+}
+
+function driverLabel(driver: ProviderDriverKind): string {
+  return providerClients.get(driver)?.label ?? String(driver);
+}
+
+interface AccountSeed {
+  readonly instanceId: ProviderInstanceId;
+  readonly driver: ProviderDriverKind;
+  readonly instance: ProviderInstanceConfig | undefined;
+  readonly provider: ServerProvider | undefined;
+}
+
+function machineSeeds(machine: ProviderOverviewMachineInput): AccountSeed[] {
+  const seeds = new Map<string, AccountSeed>();
+  for (const provider of machine.providers) {
+    const instance = machine.instances[provider.instanceId];
+    seeds.set(provider.instanceId, {
+      instanceId: provider.instanceId,
+      driver: provider.driver,
+      instance: instance?.driver === provider.driver ? instance : undefined,
+      provider,
+    });
+  }
+  for (const [rawId, instance] of Object.entries(machine.instances)) {
+    if (seeds.has(rawId)) continue;
+    seeds.set(rawId, {
+      instanceId: ProviderInstanceId.make(rawId),
+      driver: instance.driver,
+      instance,
+      provider: undefined,
+    });
+  }
+  return [...seeds.values()];
+}
+
+// Most drivers default to on, so a default account counts only once it is set up or installed.
+function seedInUse(seed: AccountSeed): boolean {
+  if (seed.instance !== undefined) return true;
+  return seed.provider?.enabled === true && seed.provider.installed;
+}
+
+function toAccount(environmentId: EnvironmentId, seed: AccountSeed): ProviderOverviewAccount {
+  const enabled = seed.instance
+    ? resolveProviderInstanceEnabled(seed.instance)
+    : (seed.provider?.enabled ?? false);
+  const rawName =
+    seed.instance?.displayName?.trim() ||
+    (seed.provider
+      ? resolveProviderInstanceDisplayName(seed.provider)
+      : seed.instanceId === defaultInstanceIdForDriver(seed.driver)
+        ? driverLabel(seed.driver)
+        : String(seed.instanceId));
+  const label = providerOverviewLabel(rawName);
+  const state =
+    !seed.provider?.enabled && openDesignNeedsKey(seed.instance)
+      ? "signedOut"
+      : accountState(seed.provider, enabled);
+  return {
+    environmentId,
+    instanceId: seed.instanceId,
+    driver: seed.driver,
+    label,
+    email: seed.provider?.auth.email,
+    state,
+    active: state !== "disabled" && seedInUse(seed),
+    message: seed.provider?.message,
+    syncExcluded: seed.instance?.syncToLinkedMachines === false,
+    provider: seed.provider,
+  };
+}
+
+function problemKind(state: ProviderAccountState): ProviderProblemKind | null {
+  switch (state) {
+    case "error":
+    case "signedOut":
+    case "notInstalled":
+    case "warning":
+      return state;
+    default:
+      return null;
+  }
+}
+
+export function buildProviderOverview(input: {
+  readonly machines: readonly ProviderOverviewMachineInput[];
+  readonly usage?: ReadonlyMap<ProviderDriverKind, readonly ProviderUsageWindow[]>;
+}): {
+  readonly groups: readonly ProviderOverviewGroup[];
+  readonly unused: readonly UnusedProvider[];
+} {
+  interface Draft {
+    readonly key: string;
+    readonly driver: ProviderDriverKind;
+    label: string | null;
+    inUse: boolean;
+    readonly accounts: Map<EnvironmentId, ProviderOverviewAccount[]>;
+  }
+  const drafts = new Map<string, Draft>();
+  for (const machine of input.machines) {
+    for (const seed of machineSeeds(machine)) {
+      const key = groupKey(seed.driver, seed.instanceId, seed.instance?.config);
+      let draft = drafts.get(key);
+      if (draft === undefined) {
+        draft = { key, driver: seed.driver, label: null, inUse: false, accounts: new Map() };
+        drafts.set(key, draft);
+      }
+      const account = toAccount(machine.environmentId, seed);
+      draft.inUse ||= seedInUse(seed);
+      if (seed.driver === "acpRegistry") draft.label ??= account.label;
+      const list = draft.accounts.get(machine.environmentId) ?? [];
+      list.push(account);
+      draft.accounts.set(machine.environmentId, list);
+    }
+  }
+
+  const definitionOrder = new Map(
+    providerClients.definitions.map((definition, index) => [definition.driverKind, index]),
+  );
+  const groups: ProviderOverviewGroup[] = [];
+  for (const draft of drafts.values()) {
+    if (!draft.inUse) continue;
+    const machines: ProviderOverviewMachine[] = input.machines.map((machine) => {
+      const accounts = draft.accounts.get(machine.environmentId) ?? [];
+      return {
+        environmentId: machine.environmentId,
+        label: machine.label,
+        state: !machine.connected ? "offline" : accounts.length === 0 ? "notPresent" : "connected",
+        accounts,
+      };
+    });
+    const problems: ProviderOverviewProblem[] = [];
+    let activeMachines = 0;
+    let readyMachines = 0;
+    for (const machine of machines) {
+      const active = machine.accounts.filter((account) => account.active);
+      if (active.length === 0) continue;
+      activeMachines += 1;
+      if (machine.state === "offline") {
+        problems.push({
+          kind: "offline",
+          environmentId: machine.environmentId,
+          environmentLabel: machine.label,
+          instanceId: null,
+          driver: draft.driver,
+          message: undefined,
+        });
+        continue;
+      }
+      if (active.some((account) => account.state === "ready")) readyMachines += 1;
+      for (const account of active) {
+        const kind = problemKind(account.state);
+        if (kind === null) continue;
+        problems.push({
+          kind,
+          environmentId: machine.environmentId,
+          environmentLabel: machine.label,
+          instanceId: account.instanceId,
+          driver: account.driver,
+          message: account.message,
+        });
+      }
+    }
+    problems.sort(
+      (left, right) => PROBLEM_ORDER.indexOf(left.kind) - PROBLEM_ORDER.indexOf(right.kind),
+    );
+    const windows = draft.driver === "acpRegistry" ? [] : (input.usage?.get(draft.driver) ?? []);
+    const usage = windows.reduce<ProviderUsageWindow | null>(
+      (lowest, window) =>
+        lowest === null || window.remainingPercent < lowest.remainingPercent ? window : lowest,
+      null,
+    );
+    groups.push({
+      key: draft.key,
+      driver: draft.driver,
+      label: draft.label ?? driverLabel(draft.driver),
+      machines,
+      activeMachines,
+      readyMachines,
+      problem: problems[0] ?? null,
+      otherProblems: Math.max(0, problems.length - 1),
+      usage,
+    });
+  }
+  groups.sort(
+    (left, right) =>
+      (definitionOrder.get(left.driver) ?? Number.MAX_SAFE_INTEGER) -
+        (definitionOrder.get(right.driver) ?? Number.MAX_SAFE_INTEGER) ||
+      left.label.localeCompare(right.label),
+  );
+
+  const usedDrivers = new Set(groups.map((group) => group.driver));
+  const unused = providerClients.definitions
+    .filter(
+      (definition) =>
+        definition.driverKind !== "acpRegistry" && !usedDrivers.has(definition.driverKind),
+    )
+    .map((definition) => ({
+      driver: definition.driverKind,
+      label: definition.label,
+      hasDefaultInstance: definition.hasDefaultInstance !== false,
+    }));
+  return { groups, unused };
+}

@@ -49,6 +49,11 @@ import * as Orchestrator from "./Orchestrator.ts";
 import * as PendingSettleScripts from "./PendingSettleScripts.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import { QUIET_AFTER_MS, QUIET_SYNC_INTERVAL_MS } from "./PullRequestSyncReactor.ts";
+import {
+  resolveStoredPathSync,
+  volumeAwareProjectPathKeySync,
+  volumeRelocationBlockMessage,
+} from "../workspace/volumeRelocation.ts";
 
 export interface SettlementPullRequest {
   readonly state: "open" | "closed" | "merged";
@@ -779,8 +784,21 @@ export const make = Effect.gen(function* () {
       // Read the thread once the slot is held: it may have re-engaged, moved or gone while queued.
       const queued = yield* projections.getThread(threadId);
       if (queued.deletedAt !== null || queued.settledOverride !== "settled") return yield* dequeue;
-      const worktreePath = queued.worktreePath;
-      if (worktreePath === null) return yield* dequeue;
+      const storedWorktreePath = queued.worktreePath;
+      if (storedWorktreePath === null) return yield* dequeue;
+      const worktreeResolution = resolveStoredPathSync(path.resolve(storedWorktreePath));
+      if (worktreeResolution.status === "blocked") {
+        yield* Effect.logWarning(
+          "settle script deferred: the thread's worktree cannot be verified",
+          {
+            threadId,
+            worktreePath: storedWorktreePath,
+            detail: volumeRelocationBlockMessage(worktreeResolution),
+          },
+        );
+        return;
+      }
+      const worktreePath = worktreeResolution.path;
       if (!(yield* fileSystem.exists(worktreePath))) {
         yield* dequeue;
         // A settle script that tears something down would otherwise be skipped with no trace.
@@ -799,7 +817,7 @@ export const make = Effect.gen(function* () {
       // Recheck after worktree I/O; only live, settled threads may run scripts.
       const thread = yield* projections.getThread(threadId);
       if (thread.deletedAt !== null || thread.settledOverride !== "settled") return yield* dequeue;
-      if (thread.worktreePath !== worktreePath) return yield* dequeue;
+      if (thread.worktreePath !== storedWorktreePath) return yield* dequeue;
       const settledAt = thread.settledAt;
       const settledAtMs = toMillis(settledAt);
       if (settledAt === null || settledAtMs === null) return yield* dequeue;
@@ -813,7 +831,13 @@ export const make = Effect.gen(function* () {
             ProjectionStoreThreadNotFoundError: () => Effect.succeed(null),
           }),
         );
-        if (parent?.worktreePath === worktreePath) return yield* dequeue;
+        if (
+          parent !== null &&
+          parent.worktreePath !== null &&
+          volumeAwareProjectPathKeySync(parent.worktreePath) ===
+            volumeAwareProjectPathKeySync(storedWorktreePath)
+        )
+          return yield* dequeue;
       }
       const run = yield* projectScripts.runForThread({
         threadId,

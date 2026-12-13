@@ -16,7 +16,7 @@ import {
 import { T, Var, useGT, useMessages, plural, part } from "gt-react";
 import type { Popover as PopoverPrimitive } from "@base-ui/react/popover";
 import { normalizeProviderAccentColor } from "@t3tools/client-runtime/state/provider-instance-display";
-import { AlertTriangleIcon, ExternalLinkIcon, InfoIcon, TicketIcon } from "lucide-react";
+import { ExternalLinkIcon, InfoIcon, TicketIcon } from "lucide-react";
 import {
   createContext,
   Fragment,
@@ -34,16 +34,18 @@ import { cn } from "../../lib/utils";
 import { formatUpcomingTimestamp } from "../../timestampFormat";
 import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
 import { providerClients } from "../settings/providerDriverMeta";
+import { providerOverviewLabel } from "../settings/providerOverview.logic";
 import { RedactedSensitiveText } from "../settings/RedactedSensitiveText";
 import { Button } from "../ui/button";
 import { OpenAI } from "../Icons";
-import { Alert, AlertTitle } from "../ui/alert";
 import { Popover, PopoverCreateHandle, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import { PaceIcon, ResetCreditDialog, barColor, usePaceMark, useResetCredit } from "./UsageLimits";
+import { LimitNotices } from "./UsageLimitsNotices";
 import {
   collectExternalUsageLinks,
-  collectLimitNotices,
+  collectLimitNoticeEntries,
   cursorUsageWindowDetails,
+  type LimitNoticeEntry,
   formatDuration,
   formatResetsIn,
   resetCreditChoices,
@@ -89,7 +91,7 @@ function AccountAvatar({
       <ProviderInstanceIcon
         driverKind={account.driver}
         displayName={
-          account.displayName ??
+          (account.displayName ? providerOverviewLabel(account.displayName) : null) ??
           providerClients.get(account.driver)?.label ??
           String(account.driver)
         }
@@ -111,7 +113,9 @@ function AccountName({
   readonly account: LimitAccount;
   readonly className?: string;
 }) {
-  if (account.displayName) return <span className={className}>{account.displayName}</span>;
+  if (account.displayName) {
+    return <span className={className}>{providerOverviewLabel(account.displayName)}</span>;
+  }
   if (account.email) {
     return (
       <span className={cn("inline-flex min-w-0 items-center", className)}>
@@ -810,9 +814,20 @@ function PoolSection({
 export function UsageLimitsPooled({
   presentations,
   now,
+  onRequestSync,
+  onRequestRetry,
+  queuedByEnvironment,
 }: {
   readonly presentations: Parameters<typeof collectLimitAccounts>[0];
   readonly now: number;
+  /** Brings one account's sign-in to its own machine. */
+  readonly onRequestSync?: ((entry: LimitNoticeEntry) => void | Promise<unknown>) | undefined;
+  /** Checks one account on its own machine again after it failed to run. */
+  readonly onRequestRetry?: ((entry: LimitNoticeEntry) => void | Promise<unknown>) | undefined;
+  /** Runs the load guard is holding, per machine. Only machines holding runs appear. */
+  readonly queuedByEnvironment?:
+    | ReadonlyMap<string, { readonly label: string; readonly count: number }>
+    | undefined;
 }) {
   const showUsed = useClientSettings((settings) => settings.usageLimitsShowUsed);
   const gt = useGT();
@@ -821,7 +836,7 @@ export function UsageLimitsPooled({
   const segmentPopoverActions = useRef<PopoverPrimitive.Root.Actions | null>(null);
   const pools = collectLimitPools(collectLimitAccounts(presentations), now);
   const quotaSources = collectHttpQuotaSources(presentations);
-  const notices = collectLimitNotices(presentations, m);
+  const noticeEntries = collectLimitNoticeEntries(presentations, m);
   const externalLinks = collectExternalUsageLinks(presentations, m);
   const unplacedLinks = externalLinks.filter(
     (link) => !pools.some((pool) => pool.driver === link.driver),
@@ -829,7 +844,7 @@ export function UsageLimitsPooled({
   return (
     <div className="flex flex-col gap-8">
       {pools.length === 0 &&
-      notices.length === 0 &&
+      noticeEntries.length === 0 &&
       externalLinks.length === 0 &&
       quotaSources.length === 0 ? (
         <p className="text-sm text-muted-foreground">
@@ -910,21 +925,33 @@ export function UsageLimitsPooled({
           <ManageUsageButton link={link} />
         </section>
       ))}
-      <LimitNotices notices={notices} />
+      <QueuedLines queuedByEnvironment={queuedByEnvironment} />
+      <LimitNotices
+        entries={noticeEntries}
+        onRequestSync={onRequestSync}
+        onRequestRetry={onRequestRetry}
+      />
     </div>
   );
 }
 
-function LimitNotices({ notices }: { readonly notices: readonly string[] }) {
-  if (notices.length === 0) return null;
+function QueuedLines({
+  queuedByEnvironment,
+}: {
+  readonly queuedByEnvironment:
+    | ReadonlyMap<string, { readonly label: string; readonly count: number }>
+    | undefined;
+}) {
+  const gt = useGT();
+  const lines = [...(queuedByEnvironment ?? [])].filter(([, queued]) => queued.count > 0);
+  if (lines.length === 0) return null;
   return (
-    <Alert variant="warning" controlAlignment="first-line">
-      <AlertTriangleIcon />
-      {notices.map((notice) => (
-        <AlertTitle key={notice} className="break-words">
-          {notice}
-        </AlertTitle>
+    <div className="flex flex-col gap-1 text-xs text-muted-foreground">
+      {lines.map(([environmentId, queued]) => (
+        <span key={environmentId} className="tabular-nums">
+          {gt`${{ label: queued.label }} · ${plural({ count: queued.count }, { one: part`${{ count: queued.count }} run queued`, other: part`${{ count: queued.count }} runs queued` })}`}
+        </span>
       ))}
-    </Alert>
+    </div>
   );
 }

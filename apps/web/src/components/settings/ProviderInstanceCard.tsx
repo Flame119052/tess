@@ -21,6 +21,7 @@ import { T, useGT, useMessages, Var } from "gt-react";
 import {
   isProviderDriverKind,
   resolveProviderInstanceEnabled,
+  type ProviderCredentialSyncStatusItem,
   type ProviderInstanceConfig,
   type ProviderInstanceEnvironmentVariable,
   type ProviderInstanceId,
@@ -72,6 +73,7 @@ import { SettingResetButton, SettingsRow, SettingsSection } from "./settingsLayo
 import { AcpSessionManagementSection } from "./AcpSessionManagementSection";
 import { FoldedSettingsSection } from "./FoldedSettingsSection";
 import { readCodexSetupMode } from "./CodexSetupSection.logic";
+import { providerOverviewLabel } from "./providerOverview.logic";
 import {
   type CustomModelSave,
   customModelsKey,
@@ -789,6 +791,9 @@ interface ProviderInstanceCardProps {
   readonly onModelOrderChange: (next: ReadonlyArray<string>) => void;
   readonly onRunUpdate?: (() => void) | undefined;
   readonly onInstallRecommended?: (() => void) | undefined;
+  readonly credentialSyncStatus?: ProviderCredentialSyncStatusItem | undefined;
+  readonly onRemoveFromLinkedMachines?: (() => void) | undefined;
+  readonly onSyncToLinkedMachinesEnabled?: (() => void) | undefined;
   readonly isUpdating?: boolean | undefined;
   readonly onAcceptUrlAuth?: ((action: AcpRegistryUrlAuthAction) => void) | undefined;
   readonly environmentId?: EnvironmentId | undefined;
@@ -860,6 +865,9 @@ export function ProviderInstanceCard({
   onModelOrderChange,
   onRunUpdate,
   onInstallRecommended,
+  credentialSyncStatus,
+  onRemoveFromLinkedMachines,
+  onSyncToLinkedMachinesEnabled,
   isUpdating = false,
   onAcceptUrlAuth,
   environmentId,
@@ -929,8 +937,10 @@ export function ProviderInstanceCard({
       ? onInstallRecommended
       : onRunUpdate;
   const urlAuthAction = liveProvider?.auth.action;
-  const displayName =
-    instance.displayName?.trim() || driverOption?.label || String(instance.driver);
+  // Display only: the rename field below still edits the stored name.
+  const displayName = providerOverviewLabel(
+    instance.displayName?.trim() || driverOption?.label || String(instance.driver),
+  );
   const accentColor = normalizeProviderAccentColor(instance.accentColor);
   const managedPolicy = useManagedPolicy(environmentId);
   const instanceLocks = managedInstanceLocks(managedPolicy, instance.driver, m);
@@ -1007,6 +1017,16 @@ export function ProviderInstanceCard({
   );
   const updateUsageAccess = (allowed: boolean) =>
     onUpdate({ ...instance, usageAccess: allowed ? "allowed" : "denied" });
+  const updateSyncToLinkedMachines = (enabled: boolean) => {
+    if (enabled) onSyncToLinkedMachinesEnabled?.();
+    return onUpdate({ ...instance, syncToLinkedMachines: enabled });
+  };
+  const syncDescription =
+    credentialSyncStatus?.support === "sign-in-here" && credentialSyncStatus.signInReason
+      ? credentialSyncStatus.signInReason
+      : credentialSyncStatus?.sourceLabel
+        ? gt`Sign-in last synced from ${{ machine: credentialSyncStatus.sourceLabel }}.`
+        : gt`Shares this sign-in only with machines you enable in Linked environments. Turn off to stop future syncs.`;
 
   const updateAccentColor = (value: string) => {
     const normalized = normalizeProviderAccentColor(value);
@@ -1496,6 +1516,37 @@ export function ProviderInstanceCard({
                 onCheckedChange={(checked) => updateUsageAccess(Boolean(checked))}
                 aria-label={gt`Usage access for ${{ provider: displayName }}`}
               />
+            }
+          />
+        ) : null}
+        <SettingsRow
+          title={gt`Sync to my other machines`}
+          description={syncDescription}
+          control={
+            <Switch
+              checked={instance.syncToLinkedMachines ?? true}
+              disabled={readOnly}
+              onCheckedChange={(checked) => updateSyncToLinkedMachines(Boolean(checked))}
+              aria-label={gt`Sync ${{ provider: displayName }} sign-in to linked machines`}
+            />
+          }
+        />
+        {mode === "editor" &&
+        onRemoveFromLinkedMachines !== undefined &&
+        (credentialSyncStatus?.fullAccessMachines ?? 0) > 0 ? (
+          <SettingsRow
+            title={gt`Copies on other machines`}
+            description={gt`Remove this provider's copied sign-in from your linked machines.`}
+            control={
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={readOnly}
+                onClick={onRemoveFromLinkedMachines}
+              >
+                {gt`Remove from other machines`}
+              </Button>
             }
           />
         ) : null}

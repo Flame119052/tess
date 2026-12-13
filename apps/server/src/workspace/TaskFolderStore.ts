@@ -10,6 +10,8 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as SqlSchema from "effect/sql/SqlSchema";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 
+import { volumeAwareProjectPathKeySync, type VolumeRelocationResult } from "./volumeRelocation.ts";
+
 /**
  * The record of each task folder. Reads live here so the services that only need to know where a
  * thread works do not depend on Git; `TaskFolders` owns every change.
@@ -34,6 +36,51 @@ const TaskFolderRow = Schema.Struct({
   projectIsWorktree: Schema.BooleanFromBit,
   repositories: Schema.fromJsonString(Schema.Array(TaskFolderRepository)),
 });
+
+/** Translate one stored task-folder record as a set, so its paths never mix mount spellings. */
+export const operationalTaskFolder = (
+  taskFolder: TaskFolder,
+  resolvePath: (target: string) => VolumeRelocationResult,
+):
+  | { readonly ok: true; readonly value: TaskFolder }
+  | {
+      readonly ok: false;
+      readonly resolution: Extract<VolumeRelocationResult, { readonly status: "blocked" }>;
+    } => {
+  const root = resolvePath(taskFolder.root);
+  const projectRoot = resolvePath(taskFolder.projectRoot);
+  const anchor = resolvePath(taskFolder.anchor);
+  const projectPath = resolvePath(taskFolder.projectPath);
+  const repositories = taskFolder.repositories.map((repository) => ({
+    repository,
+    repositoryPath: resolvePath(repository.repositoryPath),
+    worktreePath: resolvePath(repository.worktreePath),
+  }));
+  for (const resolution of [
+    root,
+    projectRoot,
+    anchor,
+    projectPath,
+    ...repositories.flatMap((entry) => [entry.repositoryPath, entry.worktreePath]),
+  ]) {
+    if (resolution.status === "blocked") return { ok: false, resolution };
+  }
+  return {
+    ok: true,
+    value: {
+      ...taskFolder,
+      root: root.path,
+      projectRoot: projectRoot.path,
+      anchor: anchor.path,
+      projectPath: projectPath.path,
+      repositories: repositories.map((entry) => ({
+        ...entry.repository,
+        repositoryPath: entry.repositoryPath.path,
+        worktreePath: entry.worktreePath.path,
+      })),
+    },
+  };
+};
 
 const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
@@ -117,22 +164,80 @@ const make = Effect.gen(function* () {
     const rows = yield* (pendingWrites === 0 ? NodeSqliteClient.readOnly(query) : query).pipe(
       Effect.mapError(failed),
     );
-    return rows[0] ?? null;
+    if (rows[0] !== undefined || !named.startsWith("/Volumes/")) return rows[0] ?? null;
+    const targetKey = volumeAwareProjectPathKeySync(named);
+    const listQuery = listRows(undefined);
+    const allRows = yield* (
+      pendingWrites === 0 ? NodeSqliteClient.readOnly(listQuery) : listQuery
+    ).pipe(Effect.mapError(failed));
+    return (
+      allRows
+        .toSorted((left, right) => right.root.length - left.root.length)
+        .find((row) => {
+          const rootKey = volumeAwareProjectPathKeySync(row.root);
+          return targetKey === rootKey || targetKey.startsWith(`${rootKey}/`);
+        }) ?? null
+    );
   });
 
   const put: TaskFolderStore["Service"]["put"] = Effect.fn("TaskFolderStore.put")(
     function* (taskFolder) {
-      const repositories = yield* encodeRepositories(taskFolder.repositories);
-      const realRoot = yield* realLocation(taskFolder.root);
+      const rows = yield* listRows(undefined);
+      const rootKey = volumeAwareProjectPathKeySync(taskFolder.root);
+      const existing = rows.find((row) => volumeAwareProjectPathKeySync(row.root) === rootKey);
+      const storedTaskFolder =
+        existing === undefined
+          ? taskFolder
+          : (() => {
+              const samePath = (left: string, right: string) =>
+                volumeAwareProjectPathKeySync(left) === volumeAwareProjectPathKeySync(right);
+              const storedSpelling = (operational: string, stored: string) =>
+                samePath(operational, stored) ? stored : operational;
+              const rebaseDescendant = (target: string) =>
+                target === taskFolder.root
+                  ? existing.root
+                  : target.startsWith(`${taskFolder.root}/`)
+                    ? `${existing.root}${target.slice(taskFolder.root.length)}`
+                    : target;
+              return {
+                ...taskFolder,
+                root: existing.root,
+                projectRoot: storedSpelling(taskFolder.projectRoot, existing.projectRoot),
+                anchor: storedSpelling(taskFolder.anchor, existing.anchor),
+                projectPath: rebaseDescendant(
+                  storedSpelling(taskFolder.projectPath, existing.projectPath),
+                ),
+                repositories: taskFolder.repositories.map((repository) => {
+                  const prior = existing.repositories.find((entry) =>
+                    samePath(entry.repositoryPath, repository.repositoryPath),
+                  );
+                  return {
+                    ...repository,
+                    repositoryPath:
+                      prior === undefined
+                        ? repository.repositoryPath
+                        : storedSpelling(repository.repositoryPath, prior.repositoryPath),
+                    worktreePath: rebaseDescendant(
+                      prior !== undefined && samePath(prior.worktreePath, repository.worktreePath)
+                        ? prior.worktreePath
+                        : repository.worktreePath,
+                    ),
+                  };
+                }),
+              };
+            })();
+      const repositories = yield* encodeRepositories(storedTaskFolder.repositories);
+      const realRoot = yield* realLocation(storedTaskFolder.root);
       const createdAt = DateTime.formatIso(yield* DateTime.now);
       yield* sql`
         INSERT INTO task_folders (
           root, real_root, project_id, project_root, anchor, project_path,
           project_is_worktree, repositories_json, created_at
         ) VALUES (
-          ${taskFolder.root}, ${realRoot}, ${taskFolder.projectId}, ${taskFolder.projectRoot},
-          ${taskFolder.anchor}, ${taskFolder.projectPath},
-          ${taskFolder.projectIsWorktree ? 1 : 0}, ${repositories}, ${createdAt}
+          ${storedTaskFolder.root}, ${realRoot}, ${storedTaskFolder.projectId},
+          ${storedTaskFolder.projectRoot}, ${storedTaskFolder.anchor},
+          ${storedTaskFolder.projectPath},
+          ${storedTaskFolder.projectIsWorktree ? 1 : 0}, ${repositories}, ${createdAt}
         )
         ON CONFLICT (root) DO UPDATE SET
           real_root = excluded.real_root,

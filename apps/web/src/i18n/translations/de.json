@@ -3352,6 +3352,7 @@
     ]
   ],
   "f5655e9e3559a718": "Arbeitet",
+  "5fd3e9d8430ef53c": "In der Warteschlange",
   "8f87dd57633cf866": "Genehmigung nötig",
   "775c4a4f12684201": "Braucht deine Eingabe",
   "0a85b907cb9dc873": "Fertig",
@@ -5498,11 +5499,13 @@
   "dcfb78b72269e855": [["duration"], " weitergearbeitet"],
   "01d648b9b0fedad7": "Weitergearbeitet",
   "5ede12d8455e7071": "Frühere Arbeit",
+  "ee4d104c54e60bd3": "Agenten",
   "01a5a4203bb508e0": [["program"], " läuft"],
   "d0afd5296ea5b685": [["program"], " fehlgeschlagen"],
   "fa8fc2599c4baea4": [["program"], " abgelehnt"],
   "9381c8db61c7b0d4": [["program"], " gestoppt"],
   "2916e741be39d31d": [["program"], " ausgeführt"],
+  "eaf3beb8101eccd9": "Nichts ausgewählt",
   "49b406b255637447": "Vorschau nur für Dateien unter 50 MB.",
   "ad271893f311ae30": "Dieses Archiv enthält mehr als 2.048 Einträge.",
   "81cddad25a0e45f4": "Ein Pfad im Archiv ist zu lang für die Vorschau.",
@@ -5777,13 +5780,14 @@
   "441f9d61a434f31a": "Limits appear after this agent reports usage during a turn.",
   "a09e365251e9cc30": "Die Anmeldung dieses Agenten konnte nicht überprüft werden.",
   "e67a0002ce22b987": "No subscription usage source is available.",
+  "278e1710eb5a094a": "Füge deinen OpenDesign Go-API-Schlüssel unter Einstellungen → Anbieter hinzu.",
   "0c6e1cc420310b66": [
     ["source"],
     ": Keine Codex-, Claude- oder Grok-Konten. Übersprungen: ",
     ["providers"],
     "."
   ],
-  "ae26cde57e70ff51": [["source"], ": Keine Konten gemeldet."],
+  "31b64d7c9c779760": "Keine Konten gemeldet.",
   "b8b564f4038a8c82": [["days"], " T. ", ["hours"], " Std."],
   "f721d8b0131c9d36": [["label"], " · noch ", ["count"], " · läuft ab in ", ["expires"]],
   "14ee7ef93475b6cf": [["label"], " · noch ", ["count"]],
@@ -10019,6 +10023,7 @@
   "be258efc83b0ebfe": "Tess is slow to respond. It starts when the load drops.",
   "58b0fc94f12291c9": "Disk space is running low. It starts when space frees up.",
   "73c37ee5171d2989": ["Disk: ", ["reading"], " free. It starts when space frees up."],
+  "7780d276b7778d92": "Dieser Computer führt so viele Helfer aus, wie Sie zulassen. Ein Helfer startet, wenn einer fertig ist.",
   "977cfc4547402d7d": "Queued: this machine is busy",
   "07738a0c196148f6": ["Start now anyway. ", ["cause"]],
   "2eeb2777b4b59949": "Start now anyway",
@@ -11161,6 +11166,16 @@
   "3a02a2fef4bc8115": "Aktivität",
   "2e3883e61e916493": "Bild",
   "ba2e438fdf4bed98": "Tool-Aufrufe",
+  "63765670d612e2c0": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " aktiver Agent"],
+        "other": [["count"], " aktive Agenten"]
+      }
+    ]
+  ],
   "f4863adc6ba72b82": "Setup-Skript",
   "573cc24c455d486e": [
     "Die Einrichtung im Hintergrund läuft noch: ",
@@ -12892,7 +12907,6 @@
   "c3d8d2c3bec5635f": "Einrichten",
   "5efc72c86adec3f5": "Diese Verbindung kann keine Terminals steuern.",
   "441292fac46ad155": "Diese Verbindung kann keine Agenten verwalten.",
-  "ee4d104c54e60bd3": "Agenten",
   "179565d65b7426ab": "Weitere Agenten hinzufügen",
   "df94c015517e1027": "Einen Agenten einrichten",
   "1f8486f9b5a75976": "Nutzungszugriff konnte nicht gespeichert werden",
@@ -16190,8 +16204,11 @@
   "732f68fd72e6c3ad": "Verbinde eine Umgebung, um ihre Einstellungen und Zugriffe zu sehen.",
   "e07af20313f28479": "Diese App",
   "26562aa6a47c090c": "Umgebungen anzeigen als",
+  "2cc35a70a26c0dee": "Hauptcomputer",
+  "8036e1a6d863435c": "Alle Routen",
   "32ba54fde0d97929": "Karte",
   "b11c890761d84354": "Liste",
+  "539b6350b2417a75": "Hauptcomputer",
   "493685e264877b13": "Zugriff wird angezeigt für",
   "5b2287f7b10cfa2f": "Offline",
   "03f150efa96ec728": "Zu Windows wechseln",
@@ -16215,6 +16232,8 @@
   "2a0148ea9068a814": "HTTPS-Port",
   "7f4f2ba57d3d1c76": "Gib einen Port von 1 bis 65535 ein.",
   "82af9c66caf2f40c": "HTTPS-Endpunkt",
+  "a4c28e7dce1cb898": "Wählen Sie die Computer, von denen aus Sie arbeiten, damit sie in einer Reihe und miteinander verbunden angezeigt werden, mit Ihren Arbeitscomputern darunter.",
+  "174b6de3b9a9873d": "Hauptcomputer auswählen…",
   "3f48a92617b7e6ce": "Angeheftet",
   "f505b62311ba6476": "Andere Umgebungen",
   "7925ae502ce5cf55": "Wert",
@@ -16531,6 +16550,311 @@
   "191fa21f1cfda1ef": "Der Host hat die Anmeldung dieses Geräts abgelehnt. Kopple diese Adresse erneut über „Route hinzufügen“.",
   "219bc3612d646a01": "Route entfernen",
   "e2095f820dbc3072": ["über ", ["route"]],
+  "ac318723f7326f67": "In beide Richtungen verbunden mit",
+  "181612f458abc0bf": "Verbindungen zu",
+  "f6cdc2e60a9a77b7": "Verbunden von",
+  "44b33cecd5a5cf7b": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [" und ", 0, " weitere"],
+        "other": [" und ", 0, " weitere"]
+      }
+    ]
+  ],
+  "1540a3e0bce4f79a": "Von diesem Gerät aus nicht erreichbar",
+  "2972f2817ea47c52": "Verbinde…",
+  "ccff83568af63351": "Verbinden",
+  "9bc7ef59155a7ae4": "Hinzufügen…",
+  "49fbf8ba7db41503": ["App: ", ["status"]],
+  "a261c7d0ec9fba84": ["Agenten: ", ["links"]],
+  "c3e77b8d24f24f41": "App",
+  "c5b68c212e076670": "Agenten",
+  "b45a8f2424c1c7c1": [
+    "Dieses Gerät konnte ",
+    ["label"],
+    " unter seinen verknüpften Adressen nicht erreichen."
+  ],
+  "b57049738a9f227c": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [0, " weiterer Arbeitscomputer"],
+        "other": [0, " weitere Arbeitscomputer"]
+      }
+    ]
+  ],
+  "f4f68c28f94c5b6f": [["usable"], " von Agenten erreichbar"],
+  "5a42afbd6757501c": "Arbeitscomputer",
+  "b4bcccd727949cd2": [
+    [
+      "homes",
+      "plural",
+      {
+        "one": [0, " Hauptcomputer"],
+        "other": [0, " Hauptcomputer"]
+      }
+    ],
+    ", ",
+    [
+      "workers",
+      "plural",
+      {
+        "=0": "keine Arbeitscomputer",
+        "one": [0, " Arbeitscomputer"],
+        "other": [0, " Arbeitscomputer"]
+      }
+    ]
+  ],
+  "42b15eb6da1f5352": "Noch keine Verbindungen gelesen",
+  "f8466b51a2b17d6d": "Keine Verbindungen",
+  "bacc7c327f85d291": [["usable"], " von ", ["total"], " von Agenten nutzbare Verbindungen"],
+  "6e1713f2c6729b70": [
+    ["linked"],
+    " von ",
+    ["total"],
+    " Hauptcomputerpaare in beide Richtungen verbunden"
+  ],
+  "fb2f047c93fbdd05": [
+    "Die von ",
+    ["machines"],
+    " gehaltenen Verbindungen werden nicht angezeigt: Diese App kann sie derzeit nicht auflisten, sodass eine fehlende Zeile dort kein Beweis für das Fehlen einer Verbindung ist."
+  ],
+  "fa2853e5d0acea89": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [
+          0,
+          " Hauptcomputer wird in dieser App oder in einer Verbindung, die sie lesen kann, nicht gefunden."
+        ],
+        "other": [
+          0,
+          " Hauptcomputer werden in dieser App oder in einer Verbindung, die sie lesen kann, nicht gefunden."
+        ]
+      }
+    ]
+  ],
+  "6cb0a7a329680be4": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [0, " Verbindung zwischen Hauptcomputern fehlt."],
+        "other": [0, " Verbindungen zwischen Hauptcomputern fehlen."]
+      }
+    ]
+  ],
+  "80eea8bf570080ab": "Prüfen",
+  "8eaca83676c25e41": "In beide Richtungen verbunden",
+  "6b59efdf032d5b9c": "Schwerer: mehr Zugriff",
+  "a9f1eb30b5560aae": "Langsame Antwort",
+  "c8b93eff52f2cff2": "Fehlerhaft oder abgelaufen",
+  "515e51144f464bb3": "Antwortet nicht",
+  "68e242fbb4e1a37a": "ist verknüpft mit",
+  "20b87e7f49f66711": "Details",
+  "59b78827eb2e4c11": "Keine Verbindung. Arbeitscomputer empfangen nur Verbindungen.",
+  "f708fe396c32b6ba": "Keine Verbindung.",
+  "13874d6edd9e7ab1": [
+    "Unbekannt: Diese App kann die Verbindungen nicht auflisten, die ",
+    ["label"],
+    " hält."
+  ],
+  "b95c11bcd54bf70c": "Verlängern…",
+  "e556b1baf47d9e1e": "Verbinden…",
+  "b8b32fd9cc83a32d": "Als Arbeitscomputer festlegen",
+  "fc2bf0fbd7998d25": "Als Hauptcomputer festlegen",
+  "e38558c488dc1871": "Arbeitscomputer empfangen nur Verbindungen. Nur Hauptcomputer starten Agentenverbindungen und senden Anbieter-Anmeldungen.",
+  "c4992ee167924f0b": "Als Hauptcomputer ausgewählt, aber diese App hat keinen Eintrag für ihn und keine Verbindung, die sie lesen kann, nennt ihn.",
+  "fff6204c94ef6fb2": "Die Verbindung dieser App funktioniert. Die gespeicherten Routen sind unten aufgeführt.",
+  "ae0e32105d3967ae": [
+    "Verbinden koppelt diese App mit ",
+    ["label"],
+    " über die Verbindung mit vollem Zugriff von ",
+    ["via"],
+    " , nachdem geprüft wurde, dass sie als dieser Computer antwortet. An der Verbindung selbst ändert sich nichts."
+  ],
+  "b750ce51b835175c": [
+    "Keine Verbindung mit vollem Zugriff, die antwortet, kann diese App mit ",
+    ["label"],
+    " koppeln. Fügen Sie sie mit einem Kopplungscode von diesem Computer hinzu: Einstellungen → Freigabe & Zugriff → Autorisierte Clients → Verbindung erstellen."
+  ],
+  "4df84de1254eee35": [
+    "Dieses Gerät konnte ",
+    ["label"],
+    " unter den verknüpften Adressen nicht erreichen. Fügen Sie sie mit einem Kopplungscode unter einer Adresse hinzu, die dieses Gerät erreichen kann."
+  ],
+  "59e790e6c67bf7f9": [
+    "Diese App kann die Verbindungen, die ",
+    ["label"],
+    " derzeit hält, nicht auflisten, sodass Zeilen von ihr möglicherweise fehlen."
+  ],
+  "edf844a23a544c8a": [["from"], ": Verbindung zu ", ["to"], " ist abgelaufen."],
+  "11d36b81d9ee0144": [["from"], ": keine Verbindung zu ", ["to"], "."],
+  "fe3ce02a4869218c": "Karte der Hauptcomputer",
+  "66c633cec36bb2bf": "Auf der Hauptkarte ausgewählt",
+  "911f3d6653a796d4": "Jeder Arbeitscomputer in der Reihenfolge, in der die Karte ihn platziert. Wählen Sie einen aus, um seine Verbindungen und Steuerungen zu sehen.",
+  "b3f75956c0383b83": "Abgelaufen",
+  "64cb46f72002c126": "Fehlerhaft",
+  "b76bd86598f18228": "Erreichbar",
+  "2786de6f143eba15": [
+    [
+      "days",
+      "plural",
+      {
+        "one": ["Läuft in ", ["days"], " Tag ab"],
+        "other": ["Läuft in ", ["days"], " Tagen ab"]
+      }
+    ]
+  ],
+  "92d18d0e6303d40b": ["Verbunden · ", ["route"]],
+  "5d0ba2a0ed888e1c": "Anmeldung auf jeder Route abgelehnt",
+  "959a8f9941ef5e8b": "In dieser App ausgeschaltet",
+  "51f4e522e4360a9f": "Zum Verbinden ist ein Update erforderlich",
+  "3faeab8d01ba341c": "Nicht zu dieser App hinzugefügt",
+  "7e42ba5a68cca2de": "Nicht gefunden",
+  "88b828ed9946bc9a": [
+    [
+      "count",
+      "plural",
+      {
+        "=0": "Keine Verbindungen in",
+        "one": [0, " Verbindung in"],
+        "other": [0, " Verbindungen in"]
+      }
+    ]
+  ],
+  "d8eb16873a27c838": [["out"], " ausgehend · ", ["in"], " eingehend"],
+  "2c65616bc51cfc28": "Dort ist die Verknüpfung ausgeschaltet",
+  "cbc14e9d7857bca9": "Eigene Verbindungen werden geladen…",
+  "2bad44a77b0c77ad": "Eigene Verbindungen konnten nicht geladen werden",
+  "c5e2c87416a3bcad": "Eigene Verbindungen unbekannt",
+  "889a91816cf80e0c": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [0, " weitere Route im Standby"],
+        "other": [0, " weitere Routen im Standby"]
+      }
+    ]
+  ],
+  "46db0dabb1663eab": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [0, " Route hat die Anmeldung abgelehnt"],
+        "other": [0, " Routen haben die Anmeldung abgelehnt"]
+      }
+    ]
+  ],
+  "46db8ac602ac9df4": "Hauptcomputer",
+  "75077a76ff46ac25": "Arbeitscomputer",
+  "69d18e18f41915dc": ["Verbinden Sie diese App mit ", ["from"], " , um von dort zu verknüpfen."],
+  "6c0af040b1ed0841": [
+    "Aktivieren Sie Verknüpfte Umgebungen in den Labs-Einstellungen von ",
+    ["from"],
+    ", um von dort zu verknüpfen."
+  ],
+  "812f76ed6bca72b2": [
+    "Die Sitzung dieser App auf ",
+    ["from"],
+    " kann den Zugriff möglicherweise nicht verwalten, sodass sie von dort keine Verbindung herstellen kann."
+  ],
+  "e4205013d25c19c1": ["Fügen Sie ", ["from"], " zu dieser App hinzu, um von dort zu verknüpfen."],
+  "9d05421baf6e6d4b": "Lokal",
+  "af62f47adc48f93d": "Öffentlich",
+  "fce3f6e470201cf9": "Server dieser App",
+  "ecb3cb6877ce50d5": "Registrierung als Hauptcomputer",
+  "51527c1c27fd8bc9": "diese App",
+  "80fd4f90f72c2b35": "Hauptcomputerliste aktualisieren",
+  "b701ec0fa50de074": "Hauptcomputerliste bereits gespeichert",
+  "4381d39ef4f6ec22": ["Senden von Anbieter-Anmeldungen von ", ["host"], " an ", ["target"]],
+  "30cc3c9501cd4ea5": [
+    "Stoppen des Sendens von Anbieter-Anmeldungen von ",
+    ["host"],
+    " an ",
+    ["target"]
+  ],
+  "8ac778925725d0b7": ["Beginn des Sendens von Anmeldungen an ", ["targets"]],
+  "8e2f582475c73205": ["Stopp des Sendens von Anmeldungen an ", ["targets"]],
+  "99d738908775f68d": ["Anmeldungen von ", ["hosts"]],
+  "96f92398f077a95b": "In dieser App oder ihren Verbindungen nicht gefunden",
+  "6ee680ce140df035": "Nur über eine Verknüpfung bekannt",
+  "5e9c9161d231f145": ["Verschieben Sie ", ["label"], " in der Hauptcomputerreihe nach links"],
+  "1db9785dfa84ff19": ["Verschieben Sie ", ["label"], " in der Hauptcomputerreihe nach rechts"],
+  "58e2a23154ee1062": [["label"], " ist ein Hauptcomputer"],
+  "d86fe310832a6827": ["Keine Synchronisierung von Anmeldungen an ", ["label"]],
+  "5a342fa0fc09b7b2": ["Verbindungsänderungen für ", ["label"]],
+  "3bb4686a5bea27bb": "Speichern auf dem Server dieser App ist hier nicht möglich",
+  "41087d52ddf0619e": [
+    "Verbindungen von ",
+    ["label"],
+    " werden gelesen. Änderungen müssen warten."
+  ],
+  "13fde7acb6ed83c3": [
+    "Verbindungen von ",
+    ["label"],
+    " werden aktualisiert. Änderungen müssen warten."
+  ],
+  "8aa9c1f907daf533": [
+    "Verbindungen von ",
+    ["label"],
+    " konnten nicht gelesen werden. Änderungen daran werden übersprungen."
+  ],
+  "dac97bc8ff187df4": ["Aktualisiert: ", ["label"]],
+  "ba7fb461ce759c47": ["Konnte nicht aktualisieren: ", ["label"]],
+  "c7a145c1bfd6cc61": "Hauptcomputer speichern",
+  "63ee7b43e24cf8c4": ["Kann ", ["label"], ": diese App hat keine gespeicherte Verbindung dazu"],
+  "651dfab00df16979": ["Kann ", ["label"], " noch nicht aktualisieren: Er ist nicht verbunden"],
+  "1ace9cdba3d40fd7": [
+    "Kann ",
+    ["label"],
+    ": diese Verbindung kann ihre Einstellungen nicht ändern"
+  ],
+  "05d7f78bdf33723f": [
+    "Kann ",
+    ["label"],
+    " noch nicht aktualisieren: Ihre aktuellen Einstellungen konnten nicht gelesen werden"
+  ],
+  "b75e40407ae41ae8": "diese Verbindung kann sie nicht ändern",
+  "472711ccabe6a7e4": [["host"], " ist hier kein gespeicherter Computer"],
+  "9081ff809103ab53": [["host"], " ist noch nicht registriert und lesbar"],
+  "0c2d40e6bf4e3ba0": [["target"], " ist noch nicht registriert und lesbar"],
+  "f4cd47c96f20dfd8": [
+    "Das Senden von Anmeldungen von ",
+    ["host"],
+    " an ",
+    ["target"],
+    ": ",
+    ["reason"]
+  ],
+  "286893d322e9febd": [
+    "Der Versand von Anmeldungen von ",
+    ["host"],
+    " an ",
+    ["target"],
+    ": ",
+    ["reason"]
+  ],
+  "54ac4c58ca75680b": "Hauptcomputer",
+  "8246a1c78db8784d": "Hauptcomputer sind die Computer, von denen aus Sie arbeiten. Nur sie starten Agentenverbindungen und senden Anbieter-Anmeldungen, und zwar nur über Verbindungen, in denen Sie dies aktiviert haben. Jeder andere Computer ist ein Arbeitscomputer, der nur Verbindungen empfängt. Die Auswahl ändert keine bestehende Verbindung, keine Anmeldung und keinen Zugriff, bis Sie speichern.",
+  "deb1c9e2299b5551": "Fügen Sie zuerst eine Umgebung hinzu. Hier werden Computer aufgelistet, die diese App speichert oder mit denen sie sich verbindet.",
+  "68a3c2da144bc26c": "Senden Sie Anbieter-Anmeldungen auch an diese Computer",
+  "89b8267679311dfb": "Die Auswahl eines Hauptcomputers gibt keine Anmeldungen frei. Nur Hauptcomputer können sie über Verbindungen mit Vollzugriff senden. Deaktiviere „Nicht synchronisieren“ für jeden gewünschten Computer.",
+  "732f4cf6771c14fa": "Anmeldungen jetzt ein",
+  "7e16bd6e2e0793f3": "jetzt aus",
+  "9bbfd6082e5277cc": "Nicht synchronisieren",
+  "f5336bad8b65ee6a": "Was das Speichern ändern wird",
+  "344f5b01f1971c1f": "Beim Speichern werden die eigenen Einstellungen jedes genannten Computers mit derselben Hauptcomputerliste aktualisiert. Es werden keine neuen Verbindungen erstellt und kein neuer Zugriff gewährt.",
+  "17a983af9c202cca": "Wenn du den letzten Hauptcomputer entfernst, können wieder alle Computer Verbindungen herstellen.",
+  "0ff28e8848efa4cf": "Nichts wird sich ändern.",
+  "be7bccced27fd4e2": "Manche Computer wurden nicht aktualisiert. Beheben Sie das Problem und speichern Sie erneut, um es erneut zu versuchen.",
+  "5157aa113fd206b5": "Auswahl der Hauptcomputer löschen",
   "b6c07ff58fac32f9": "Dieser Browser",
   "8d7e603e04935522": "Umschalt-Klick oder Umschalt-Ziehen wählt mehrere aus",
   "fd4641ee78daf931": "Einen Rechner auf der Karte finden",
@@ -16665,25 +16989,9 @@
     ": ",
     ["back"]
   ],
-  "af62f47adc48f93d": "Öffentlich",
   "49176210c2822002": "Ausgeschaltet",
   "0fe287ef0e9482b7": "Update nötig",
-  "b3f75956c0383b83": "Abgelaufen",
-  "515e51144f464bb3": "Antwortet nicht",
-  "64cb46f72002c126": "Fehlerhaft",
-  "b76bd86598f18228": "Erreichbar",
-  "2786de6f143eba15": [
-    [
-      "days",
-      "plural",
-      {
-        "one": ["Läuft in ", ["days"], " Tag ab"],
-        "other": ["Läuft in ", ["days"], " Tagen ab"]
-      }
-    ]
-  ],
   "61f6d6b3d5470ca7": "Aus",
-  "2972f2817ea47c52": "Verbinde…",
   "54749e4dbf685fcb": "Verbinde neu…",
   "f72516a40690ca9b": "Verknüpfungen werden geladen…",
   "d3f32dede5097df3": "Verknüpfungen konnten nicht geladen werden",
@@ -16787,7 +17095,6 @@
       }
     ]
   ],
-  "6ee680ce140df035": "Nur über eine Verknüpfung bekannt",
   "f9e672cf5df2d078": "Nicht verbunden, daher werden die Verknüpfungen nicht angezeigt.",
   "a5a81207a4c4b080": [
     [
@@ -16800,7 +17107,6 @@
       }
     ]
   ],
-  "68e242fbb4e1a37a": "ist verknüpft mit",
   "dcc6b032569c1cb0": "Zurückverknüpfen…",
   "27f71c8c19d5b9e2": "Wird vergessen…",
   "fe2704928c9f0189": "Vergessen",
@@ -16824,6 +17130,7 @@
   ],
   "e0817800dcff657b": "Verknüpfte Umgebungen werden geladen…",
   "795a90347cecb382": "Abgelaufen. Verknüpfe es erneut mit einem neuen Kopplungscode.",
+  "a4640fe53c8fb5c5": "Langsame Antwort. Er wacht möglicherweise noch auf; versuchen Sie es gleich erneut.",
   "5b60debdda719afc": "Antwortet gerade nicht.",
   "8814083b2c0276ea": [
     [
@@ -17211,6 +17518,7 @@
   "80bbda74ee500b82": "Rechner",
   "613383a88d730855": "Mehrere Umgebungen verknüpfen",
   "5b94e4df777b5267": ["Mehrere Rechner von ", ["source"], " aus verknüpfen"],
+  "10e0071dee9fc143": "Nur Hauptcomputer starten Agentenverbindungen.",
   "7a06c344a44a1337": "Nichts auswählen",
   "9dd213c5175c8eca": "Alles auswählen",
   "9a39c49efb0558f8": [
@@ -17289,6 +17597,11 @@
   "0b6c86f601844b68": "Keine verknüpften Umgebungen",
   "1182325437a0fd2b": "Verknüpfe einen anderen Rechner mit Tess, etwa einen VPS, damit Agenten hier dort Threads starten und steuern können.",
   "afd561149aa29e82": [" · Automatisch verknüpft über ", ["label"]],
+  "d7f0c33e9e3c1c86": ["Anbieter-Anmeldungen an ", ["label"], " senden"],
+  "b361e7e083707c0d": "Anbieter-Anmeldungen hierher senden",
+  "12fcb424692af6f5": "Bei deaktivierter Option kann dieser Computer weiterhin Anbieter installieren. Anmeldedaten bleiben hier.",
+  "66d80d66c63dd4a4": "Nur Hauptcomputer senden Anbieter-Anmeldungen. Dieser Computer kann weiterhin Anbieter installieren.",
+  "38b53c0ae1d0726a": "Dieser Computer ist kein Hauptcomputer mehr. Das Ausschalten des Versands von Anmeldungen funktioniert weiterhin.",
   "193ef0f7d070bed2": [["via"], " konnte keinen Kopplungscode von ", ["target"], " abrufen"],
   "bd3cdefd7c725f7f": "Gib stattdessen die Adresse und einen Kopplungscode von dort ein.",
   "0e731b3862330fb5": "Umgebung konnte nicht verknüpft werden",
@@ -17339,9 +17652,12 @@
   "cba32673d613be50": "Aus",
   "7cbf6648fc51999c": "Last automatisch verteilen",
   "0437f14dc850d81d": ["Lastpräferenz für ", ["environment"]],
+  "99c9cf02d95f25c6": "Die Einstellungen gelten für neue Threads in gemeinsamen Projekten und hier gestartete Agenten. Nur verknüpfte Rechner können Agentenaufgaben übernehmen. „Nur manuell“ schließt einen Rechner von der automatischen Auswahl aus.",
   "a49a651079f9664d": "Neue Threads in gemeinsamen Projekten starten auf dem Rechner mit der meisten freien CPU und dem meisten freien Speicher, gewichtet nach der Präferenz jedes Rechners.",
   "a5c510be6394cee8": "All threads",
   "15321a8c1731a4b4": "Only work an agent started",
+  "90674c5ba6ef45a8": "Wann immer Platz ist",
+  "8325460d9904362d": "Nur wenn eine Aufgabe ihn benennt",
   "c0a89b2c5f508fc0": "When it is struggling",
   "e006ec16b44c30b6": "As soon as it is busy",
   "6ad40238f898dc1a": "When this machine runs short of memory, disk space, or processing power, new work waits in a queue instead of making it unresponsive. Running turns keep going, and queued work starts by itself, oldest first, once the load drops. Each queued item has a Start now anyway button. Swap, event-loop stalls and disk I/O always count unless this is off.",
@@ -17363,6 +17679,10 @@
   "abb842a83a7ab3c5": "Disk free threshold in GiB",
   "6d3356dd4a159acf": "GiB free",
   "e37249d1a8040019": "Wait when disk space is low",
+  "617d782e9ca2889c": "Wenn ein Subagent oder eine delegierte Aufgabe keinen Computer benennt, startet Tess sie auf einem verknüpften Computer, bei dem der Anbieter angemeldet ist, Kontingent übrig ist und Platz ist. Wählen Sie „Nur wenn eine Aufgabe ihn benennt“ für den Computer, an dem Sie arbeiten.",
+  "845ff0a4e0b1cb6b": "Helfer hier",
+  "aeeca79c23a2ab6d": "Subagenten und delegierte Aufgaben, die hier gleichzeitig laufen dürfen. Weitere warten in der Warteschlange und starten, wenn andere fertig sind. 0 bedeutet kein Limit.",
+  "f28ed3aac6281622": "Maximale Anzahl von Helfern gleichzeitig",
   "eee9cceb562f819c": "Diese Einstellung konnte nicht geändert werden.",
   "2c72b6c96170cafe": "Agenten auf diesem Computer ausführen. Ausschalten, um Tess nur mit Remote-Umgebungen zu nutzen.",
   "6dae9abc78e31699": "Ausgeschaltet. Agenten laufen nur in Remote-Umgebungen.",
@@ -17826,6 +18146,8 @@
   "965f8441ae89f0ab": ["Update-Befehl für ", ["provider"], " kopiert"],
   "f8629709823c09c4": "Führe ihn in einem Terminal aus, wenn du bereit für das Update bist.",
   "1dab73615bc88ab3": ["Update-Befehl für ", ["provider"], " konnte nicht kopiert werden"],
+  "ff7afc361cca444d": ["Anmeldung zuletzt synchronisiert von ", ["machine"], "."],
+  "ca8d27c23c244873": "Teilt diese Anmeldung nur mit Computern, die du unter „Verknüpfte Umgebungen“ aktivierst. Deaktiviere die Option, um die Synchronisierung zu beenden.",
   "d756b352c0ab8b98": "Inkompatibel",
   "cefb1c0307768675": "Nicht unterstützt",
   "bd07ccc79ad985fc": "Eingeschränkt unterstützt",
@@ -17842,6 +18164,15 @@
   "502e1de56ce98af5": "Instanzbezeichnung",
   "9cd256a649ccf009": "Nutzungszugriff",
   "8b47a54db7cec7b7": ["Nutzungszugriff für ", ["provider"]],
+  "6fcc2ce9c9fc066c": "Mit meinen anderen Maschinen synchronisieren",
+  "9a2a217f0c7be423": [
+    "Anmeldung für ",
+    ["provider"],
+    " mit verknüpften Maschinen synchronisieren"
+  ],
+  "5be14c08b04fdf50": "Kopien auf anderen Maschinen",
+  "36fcf318490b1769": "Entferne die kopierte Anmeldung dieses Anbieters von deinen verknüpften Maschinen.",
+  "25ca4e4d477b4957": "Von anderen Maschinen entfernen",
   "35ec87449559ba42": "Einrichtung",
   "245c4473a9c5c88f": "Modelle",
   "e141c49816ed7a1f": "Für dieses Projekt überschrieben",
@@ -17914,13 +18245,26 @@
   "f3208165e06efd92": "Nach unten",
   "b6ad307ba765d6f4": "Name und Optionen bearbeiten",
   "082c6baa31baf1c7": "Benutzerdefiniertes Modell entfernen",
+  "42ac48c51a4858ff": "Anbieter suchen",
+  "2b2a670d42a82cb0": "Ausgeschaltet",
+  "5d91deb6e6c5cb88": "Ready",
+  "52458fddde851df6": ["Bereit auf ", ["ready"], " von ", ["total"], " Computern"],
+  "b7d2b3e87fd73e81": [["remaining"], " % übrig"],
+  "5bbf2eac46cb9e21": "Nicht synchronisiert",
+  "5b8d2243b04e2763": "Anmeldung synchronisieren",
+  "5956e1dbe22d1cb1": "Keine Anbieter passen zu Ihrer Suche.",
+  "2da10feda785e931": "Nicht angemeldet",
+  "969c6dfdfacd5f51": "Erfordert Aufmerksamkeit",
+  "85697da1df22eb98": [["machine"], ": ", ["problem"], " · ", ["count"], " weitere"],
+  "1c55b477b4cf399a": [["machine"], ": ", ["problem"]],
+  "70637b2572ccdabd": "Eingeschränkte Berechtigungen",
   "6dd647ab5f06aad0": "Startargumente",
   "1133859d617c8eea": "CLAUDE_CONFIG_DIR-Pfad",
   "edc61db5a86061b3": "Automatisch komprimieren nach",
   "7fd508716da071e1": "Inaktive Threads komprimieren",
   "54d2358efdae8e57": "Modell-ID",
-  "9be73a9db98483ce": "Erstelle in OpenDesign Cloud einen Schlüssel. Tess speichert ihn separat auf diesem Rechner.",
-  "9f6e89d05220881c": "Füge eine Modell-ID aus OpenDesign Cloud ein, wenn Tess den Katalog nicht laden kann.",
+  "5a4a841499fa661f": "Verwende den API-Schlüssel deines OpenDesign Go-Arbeitsbereichs. Tess speichert ihn separat auf diesem Computer.",
+  "ad89e0938ea1c6e3": "Füge eine Modell-ID aus OpenDesign Go ein, wenn Tess den Katalog nicht laden kann.",
   "5c23fb5b38762b09": "GCP-Projekt",
   "fddda8ab066bb6b8": "GCP-Standort",
   "ec1c7c1a84bb3b28": "ACP-Quelle",
@@ -17981,9 +18325,6 @@
   "deb8ed2903a131cd": "Argument hinzufügen",
   "3b21cf1c0ea2f677": "Gib einen gültigen Wert ein. Er wurde nicht gespeichert.",
   "9d724d24906767b7": "Seine gespeicherten Einstellungen, einschließlich eines benutzerdefinierten Binärpfads, werden entfernt.",
-  "b43d4173a5e01eb9": "Primäres Gerät",
-  "d1e5de2eda5d830b": "Lokales Gerät",
-  "e7b9b5e4a3ea91e6": "Remote-Gerät",
   "1f6bf8c7cb64883d": "Anbietereinstellungen werden geladen",
   "1751d18a38fa7550": "Verbindung zu diesem Gerät nicht möglich",
   "f5e6fabea1e206a2": "Anbietereinstellungen sind nicht verfügbar",
@@ -18011,7 +18352,6 @@
   "a8c47158ab868bc5": "Er wird außerdem ausgeschaltet.",
   "83df3974f69b8f9e": "Anbieterinstanz konnte nicht zurückgesetzt werden",
   "0886ab613479add3": "Anbieter werden aktualisiert",
-  "70637b2572ccdabd": "Eingeschränkte Berechtigungen",
   "edfb4e1dda239c75": [
     "Diese Sitzung kann die Anbieter von ",
     ["environment"],
@@ -18400,6 +18740,109 @@
   ],
   "e3f32bcf2e8f7f4e": "Logische Bytes nach Vorgang",
   "d569919e62b36eb2": "Native Zähler zeigen, welcher Prozess liest oder schreibt. Diese Zähler auf Anwendungsebene identifizieren bekannte T3-Vorgänge, sodass sich Prozessspitzen bestimmten Persistenz- und Logging-Pfaden zuordnen lassen.",
+  "268b4fd0dd3f2125": "Diese Sandbox kann hier nicht erstellt werden, weil dieser Browser keine sichere Anfrage-ID erzeugen kann. Öffnen Sie Tess über HTTPS oder localhost und versuchen Sie es erneut.",
+  "e3c808821e71e186": ["Sandbox erstellt und verbunden: ", ["name"]],
+  "16754985ae4cb8ee": "Dieser Computer kann jetzt Arbeit an die Sandbox senden.",
+  "e1835516456cec7f": ["Sandbox erstellt: ", ["name"]],
+  "92c56fbc64e02260": "Einrichtung nicht abgeschlossen. Wählen Sie Verbinden in ihrer Zeile, um sie ohne weitere Sandbox abzuschließen.",
+  "513919b3255ad99e": "Sie können diese Sandbox später über „Mit Tess verbinden“ verbinden.",
+  "1bf77da1a2b134e4": [
+    "Wir konnten die Erstellung nicht bestätigen. Versuche es erneut mit „",
+    ["name"],
+    "“, um dieselbe Anfrage zu verwenden. Ein anderer Name kann eine zweite kostenpflichtige Sandbox erstellen."
+  ],
+  "9b93487f59e33bf5": ["Sandbox entfernt: ", ["name"]],
+  "27a9f94aa03e7d1d": ["Die Sandbox wurde von Ihrem ", ["provider"], " Konto entfernt."],
+  "16c8b3aa436aff28": "Wir konnten nicht bestätigen, dass sie entfernt wurde. Wenn sie noch aufgeführt ist, versuchen Sie es erneut.",
+  "d6021e1720bd32aa": ["Sandbox verbunden: ", ["name"]],
+  "5145e5e40cd72aa7": "Einrichtung nicht abgeschlossen. Aktualisieren Sie die Liste und versuchen Sie Verbinden erneut. Es wird keine neue Sandbox erstellt.",
+  "33e2284c513933cb": "Sandbox-Verbindung zurückgezogen",
+  "e8bda4a60dd0aa62": "Ihre Threads und Ihr Verlauf bleiben. Nur der hier verwaltete Eintrag dieser Sandbox ist entfernt.",
+  "5b132854834064d3": "Sandboxes",
+  "9c691d87cb2c8b46": "Cloud-Sandboxes",
+  "1f5c65362aa7f960": "Auf diesem Gerät ist keine primäre Umgebung verfügbar.",
+  "6c491fc39d182225": [
+    "Cloud-Sandboxes über ",
+    ["provider"],
+    " auf diesem Computer. Nichts wird geladen, bis Sie diesen Bereich öffnen."
+  ],
+  "dcf2cc19288227d6": "Keine primäre Umgebung",
+  "386c2b4abcfea62d": "Sandboxes werden in der primären Umgebung dieses Computers verwaltet, die derzeit nicht verfügbar ist.",
+  "c5521296f423d4c2": ["Konto bei ", ["provider"], " auf diesem Computer"],
+  "e62fb6eedf958262": "Sandboxes in der primären Umgebung. Verbinden Sie eine laufende mit Tess, wenn sie hier verfügbar sein soll.",
+  "1444c1110ac1412d": "Diese Liste wiederholt eine Sandbox",
+  "96644d5347e58c75": "Das Entfernen ist deaktiviert, bis eine neue Liste jede Sandbox einmal zeigt.",
+  "a1ab6178d9e02a79": "Sandboxes konnten nicht geladen werden",
+  "a9878cef2732372c": "Sandboxes werden geladen…",
+  "36f0c55356c9bb2c": "Keine Sandboxes",
+  "e433c6a579414fb3": ["Es gibt keine Sandboxes auf diesem ", ["provider"], " Konto."],
+  "ab33356c8b1c56de": [
+    ["state"],
+    " · ",
+    ["provider"],
+    " · Konto ",
+    ["accountId"],
+    " · ",
+    ["boxId"]
+  ],
+  "89c29a35f0f9c44f": "Mit Tess verbinden",
+  "795f6b613f378165": "Entfernen",
+  "55ad47be63919acd": ["Fehlende Sandbox ", ["boxId"]],
+  "2f6c59ccc0b0b5fc": [
+    "Diese Sandbox ist nicht mehr in Ihrem ",
+    ["provider"],
+    "-Konto. Wenn Sie ihre Verbindung hier zurückziehen, bleiben Ihre Threads und Ihr Verlauf erhalten."
+  ],
+  "7a3baefdf6a9a40a": "Verbindung zurückziehen",
+  "6a50ebc1213b56c8": "Sandbox-Name",
+  "8c7782e604ded9f8": "Ich verstehe, dass das Erstellen dieser Sandbox Kosten verursachen kann",
+  "8e51c4f3ceda2e20": "Tess auf dieser Sandbox einrichten",
+  "9754a05005797367": "Sandbox erstellen",
+  "d0e48d792b9700e7": ["„", ["name"], "“ mit Tess verbinden?"],
+  "f58377dd286424de": "Mit Tess verbinden?",
+  "f9c3d0c9c79c2e6b": "Sandbox verbinden",
+  "3d82e47755a19e14": ["Entfernen von ", ["name"], "?"],
+  "05d5b8e186165368": "Sandbox entfernen?",
+  "aea03a67afd8e741": [
+    "Dadurch wird ",
+    ["name"],
+    " dauerhaft aus Ihrem ",
+    ["provider"],
+    "-Konto gelöscht. Alle Dateien und Daten gehen verloren. Die verwaltete Verbindung hier wird zurückgezogen; Ihre Threads und Ihr Verlauf bleiben."
+  ],
+  "3d65e5f9852a76ef": ["Geben Sie ", ["name"], " zur Bestätigung ein"],
+  "7756ac188feba3c1": "Geben Sie den Sandbox-Namen zur Bestätigung ein",
+  "af1abb8d2a4ec326": "Dauerhaft entfernen",
+  "2cc370c03c6e037a": "Wird zurückgezogen…",
+  "921e608e5fef7ef6": "Fehler",
+  "605ed96ad765e74e": "Sandboxes anzeigen",
+  "23a98d3f9b9adcd8": "Sandboxes ausblenden",
+  "40d89cca524849fa": "Sandbox erstellen",
+  "c1e955de96831cf0": "Der Liste kann für das Entfernen nicht vertraut werden.",
+  "8fcd9cf23d2c00aa": "Auflistung fehlgeschlagen.",
+  "456067b8efc83eb5": "Unbekannter Zustand. Aktualisieren Sie, um erneut zu prüfen; das Entfernen ist nicht verfügbar.",
+  "e7e3596b7ae6e9b8": "Hier verbunden.",
+  "ad319e30c782d5bf": "Nicht verbunden. Diese Sandbox ist verschwunden; die Bereinigung steht aus.",
+  "14c098e4d5e2cb17": "Noch nicht verbunden. Verbinden Sie mit Tess, um die Einrichtung abzuschließen.",
+  "44b3d9c8f581dde3": "Hier noch nicht verbunden.",
+  "9c32e47e3a3e0f12": [
+    "Erstellen Sie eine Cloud-Sandbox über ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " auf diesem Computer. Es können Kosten entstehen. Die Einrichtung von Tess ist optional."
+  ],
+  "882c36f1972999bc": "Sandbox-Name",
+  "057dda76737185f4": "Verwenden Sie 1 bis 64 Zeichen, beginnend mit einem Buchstaben oder einer Zahl, danach Buchstaben, Zahlen, Leerzeichen, Punkte, Bindestriche oder Unterstriche.",
+  "12e594dba901825b": "Ich verstehe, dass das Erstellen dieser Sandbox Kosten verursachen kann.",
+  "f2f6913a1be49873": "Tess auf dieser Sandbox einrichten.",
+  "00301b86dec7a61a": "Tess wird auf der Sandbox unter einer öffentlichen HTTPS-Adresse installiert und gestartet, die durch die Tess-Anmeldung geschützt ist. Dieser Computer kann Arbeit an die Sandbox senden. Anbieter-Anmeldungen bleiben hier.",
+  "509cfed476ae41ab": "Ihre Verbindung hat keine Berechtigung, hier Sandboxes zu erstellen.",
+  "c7dac84ac28e6935": "Diese Sandbox entfernen?",
+  "1e6c774705ab6378": "Geben Sie den Sandbox-Namen zur Bestätigung ein",
+  "af9f00402557d9ed": "Diese Sandbox-Verbindung zurückziehen?",
+  "8838c47329bbad04": "Diese Sandbox ist nicht mehr in Ihrem instabox-Konto. Wenn Sie ihre Verbindung hier zurückziehen, wird nur der verwaltete Eintrag dieses Computers für sie entfernt. Ihre Threads, Ihre Arbeit und Ihr Verlauf bleiben.",
   "7df42b68a7c35187": ["Verbindung wird wiederhergestellt: ", ["error"]],
   "03c0131f9b8891fe": ["Verbindung fehlgeschlagen: ", ["error"]],
   "217b8df0fc8e3f8c": "Die Zwischenablage-API ist beim Kopieren der MCP-URL nicht verfügbar.",
@@ -18874,6 +19317,7 @@
   "086390aaf8ac8864": "Skills im Slash-Menü anzeigen",
   "a8b9148b7c375981": "Rich-Text-Eingabefeld",
   "707775b217e0ff0b": "Tastenkürzel zum Senden",
+  "291741e84bb0c0fd": "Bildanhänge skalieren",
   "606a5e428d8689d7": "Verhalten bei Folgenachrichten",
   "a31a6194d7041928": "Subagenten und Nebenchats öffnen in",
   "9ef3a733ac26bb62": "Tool-Aufrufe im Chat",
@@ -18927,6 +19371,8 @@
   "38eb041dfa98da64": "Rich-Text-Eingabefeld auf Standard zurücksetzen",
   "eeaf7e17a6924e98": "Lege fest, wann Enter einen Prompt sendet oder eine neue Zeile einfügt",
   "9258c0e31a62c306": "Tastenkürzel zum Senden auf Standard zurücksetzen",
+  "0385e3e3daecde0e": "Angehängte Bilder an der längsten Seite auf höchstens 2000px skalieren. Deaktivieren, um die Originalgröße bis 10 MB beizubehalten; manche Anbieter lehnen sehr große Bilder in langen Threads ab. Auf diesem Gerät gespeichert.",
+  "1665f300c7036112": "Skalierung von Bildanhängen auf Standard zurücksetzen",
   "67684646fd3d0740": "Skills auch im /-Befehlsmenü anzeigen. Skills erscheinen immer, wenn du $ tippst.",
   "5330d83faeb09d76": "Skills im Slash-Menü auf Standard zurücksetzen",
   "35e215c75ee4d42c": "Folgenachrichten",
@@ -20201,7 +20647,6 @@
   "9db30902441e85e6": "Im Review",
   "c854729e8601fdde": "Judge",
   "dc2a6d999d0f1c18": "Cloud",
-  "9d05421baf6e6d4b": "Lokal",
   "55eb56e09f6312b3": "Background models",
   "4ef352c3ef1ee133": "This background job is paused.",
   "f5edece3b1022153": "The local model server is not answering, so this job will not run.",
@@ -20239,7 +20684,6 @@
   "9e80ea752c47ada6": "Wrong",
   "8d6fe73fd5a35d6e": "Aliases",
   "c82d63fb2245c183": "No aliases yet.",
-  "795f6b613f378165": "Entfernen",
   "96a3fe099564149a": "Add an alias",
   "d6eed2adb47f4174": "A phrase you use, and who or what Tess should take it to mean.",
   "13edf6366d846727": "When I say",
@@ -20264,7 +20708,6 @@
   "9bd8966ac78f178b": "Home repo",
   "9464e4c7d8ed1989": [["count"], " improvements waiting for your approval on their own branches."],
   "f7f64e6cbfb80472": "Created the first time Tess proposes an improvement or takes on a one-off task.",
-  "5d91deb6e6c5cb88": "Ready",
   "16c0f2898b197d78": "Not created yet",
   "b3b53daa06f58cb0": "Accepted improvements",
   "0d57b651d5ba45a7": "No commits yet.",
@@ -20760,7 +21203,6 @@
   "93bcc448d9f131d0": "Bedienelemente der Seitenleiste",
   "5351d8c32e601f49": "Auswahl in der Seitenleiste",
   "4206a8260db40259": "Terminal-Hintergrund",
-  "921e608e5fef7ef6": "Fehler",
   "f9dacebb4b0c056b": [
     "„",
     ["label"],
@@ -21303,7 +21745,6 @@
   "f07b905ec4f8c3cb": "CLI nicht im PATH gefunden.",
   "08edaeb8f59af541": ["Nicht authentifiziert · ", ["method"]],
   "95ed222ecd6d69b3": "Installiert · Anmeldung nicht geprüft",
-  "969c6dfdfacd5f51": "Erfordert Aufmerksamkeit",
   "847d799e8022d258": "Der Anbieter ist installiert, aber der Server konnte ihn nicht vollständig verifizieren.",
   "93195db6f63012c0": "Nicht verfügbar",
   "0beaafddbbdc15ea": "Der Anbieter hat seine Startprüfungen nicht bestanden.",
@@ -21494,6 +21935,7 @@
   "4a474a930795b92a": "befehlsmenü dollar $ slash /",
   "6f260bda07e34519": "eingabefeld rich text tiptap fett kursiv markdown formatiert wysiwyg",
   "6aa85bf2d9d5f5e1": "enter return befehl strg ctrl mehrzeilig prompt neue zeile eingabefeld",
+  "299583213d216715": "skalieren verkleinern 2000px original volle auflösung foto screenshot upload eingabefeld",
   "f4746c09bca05263": "warteschlange einreihen umlenken laufende runde senden standardverhalten eingabefeld",
   "638e14382e89a758": "subagent nebenchat verknüpfter thread klick rechte leiste seitenleiste hauptansicht befehl strg mittelklick",
   "dc537c6650e2c7b3": "installierte cli versionen neuer verfügbar codex claude cursor grok fx kiro opencode",
@@ -21511,6 +21953,9 @@
   "e782eebe65c6b644": "load guard cpu load average per core threshold queue wait",
   "d9691328d43afe16": "Disk space threshold for queueing",
   "8ec366f326aa497d": "load guard disk free space gib threshold queue wait",
+  "e3b051e15406ab80": "Helfer auf diesem Computer",
+  "3d9b5fa6de57465d": "Helfer Subagenten delegierte Aufgaben Platzierung anderer Computer verknüpft nur wenn angefragt",
+  "10e7ffd34fe88e7c": "Helfer Subagenten delegierte Grenze Maximum gleichzeitig Warteschlange warten",
   "97da9f198299a802": "ausgewogen leistung akku sparen erweitert git fetch anbieter zustand aktualisieren host energie überwachen inaktiv richtlinie",
   "2daed4667c7dad3b": "standard arbeitsbereich modus entwurf lokal worktree",
   "bc2c491bd598d957": "Submodule",
@@ -21798,6 +22243,7 @@
   ],
   "5b43574dce682f85": "Fehler aufgetreten",
   "f923e3ed6cf7fd31": "Thread zurückstellen",
+  "9132026329ae25da": "In der Warteschlange",
   "9440a93941cd8f94": "Wird eingerichtet",
   "9d97a7f9e1151ede": "Ziel",
   "a64bf8a49e0b84ca": "Arbeitet",
@@ -22386,13 +22832,23 @@
   ],
   "1ce8ed8a85af072d": [["used"], " % verbraucht · ", ["timeLeft"], " % des Zeitfensters übrig"],
   "6977df3fb154ad9c": [["remaining"], " % übrig · ", ["timeLeft"], " % des Zeitfensters übrig"],
-  "b7d2b3e87fd73e81": [["remaining"], " % übrig"],
   "8916271b7399914a": ["Zurückgesetzt ", ["resetsAt"], " · ", ["resetsIn"]],
   "655e5ff47f47156c": ["Zurückgesetzt ", ["resetsAt"]],
   "c517732cc9303a51": "Wird verwendet…",
   "59e6cdf357f52c19": "Die Linie zeigt, wo gleichmäßiger Verbrauch läge.",
   "82f94ffdb2c10992": "Ein Reset-Guthaben verwenden?",
   "2ddc8e12899a5f25": "Guthaben verwenden",
+  "8a793773f92e8014": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Nicht eingerichtet auf ", ["count"], " Maschine"],
+        "other": ["Nicht eingerichtet auf ", ["count"], " Maschinen"]
+      }
+    ]
+  ],
+  "9de56438b790ea40": "Anbietereinstellungen",
   "41f3328940bf1211": ["Konto ", ["initials"]],
   "21fbd82ecb2862c7": "Tarif",
   "542b6cc324265cb6": "Über",
@@ -22410,6 +22866,18 @@
   "a8a79aa2f38c0d46": "Segment",
   "6bbf019322d4310a": "0-$-Limit",
   "809a44f7d19a7a67": "Nutzung verwalten",
+  "3463b74d903987e8": [
+    ["label"],
+    " · ",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " Lauf in der Warteschlange"],
+        "other": [["count"], " Läufe in der Warteschlange"]
+      }
+    ]
+  ],
   "8df7cab528d61531": "verbraucht",
   "a00e74aaa421c524": "übrig",
   "13dbd2758ed966d5": [
@@ -22648,6 +23116,9 @@
   "31d67745f32ff01e": "7 Tage",
   "034099202926ab1d": "30 Tage",
   "c641e18bae73f231": "90 Tage",
+  "c963a292d394010c": "Prüfe, ob der Computer online ist und du seine Anbieter verwalten kannst.",
+  "6efdd2846731d2bb": "Prüfe die Hauptcomputer und die Anmeldefreigabe unter Einstellungen → Verbindungen.",
+  "efa279ddd605285d": "Kein Computer hat die Übertragung bestätigt. Prüfe dieses Konto unter Einstellungen → Anbieter.",
   "a2793abefef0a765": "Das Modell von Tess konnte nicht geändert werden",
   "022eed26a0cbc1be": "Tess-Modell",
   "00305f5d8de99b40": "Listening…",
@@ -23300,20 +23771,5 @@
   "8a7fde7c3ead39fc": "Review-Leitfaden bereit",
   "6d7f7e9d1c304fbf": "Review-Leitfaden fehlgeschlagen",
   "3c0251c48f1b09b1": "Leitfaden öffnen",
-  "f105ebba00bd4f07": "Review-Leitfaden konnte nicht gestartet werden",
-  "63765670d612e2c0": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " aktiver Agent"],
-        "other": [["count"], " aktive Agenten"]
-      }
-    ]
-  ],
-  "291741e84bb0c0fd": "Bildanhänge skalieren",
-  "0385e3e3daecde0e": "Angehängte Bilder an der längsten Seite auf höchstens 2000px skalieren. Deaktivieren, um die Originalgröße bis 10 MB beizubehalten; manche Anbieter lehnen sehr große Bilder in langen Threads ab. Auf diesem Gerät gespeichert.",
-  "1665f300c7036112": "Skalierung von Bildanhängen auf Standard zurücksetzen",
-  "299583213d216715": "skalieren verkleinern 2000px original volle auflösung foto screenshot upload eingabefeld",
-  "eaf3beb8101eccd9": "Nichts ausgewählt"
+  "f105ebba00bd4f07": "Review-Leitfaden konnte nicht gestartet werden"
 }

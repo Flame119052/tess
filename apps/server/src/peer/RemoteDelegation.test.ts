@@ -8,6 +8,7 @@ import {
   MessageId,
   type ModelSelection,
   NodeId,
+  OrchestratorMcpFailure,
   type OrchestrationV2Run,
   type OrchestratorMcpThreadReadInput,
   ProjectId,
@@ -26,6 +27,8 @@ import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as HandoffTestkit from "./handoff/ThreadHandoff.testkit.ts";
 import * as Option from "effect/Option";
@@ -244,8 +247,12 @@ const boxProjects: ReadonlyArray<Project> = [
   },
 ];
 
-const serveBox = (thread: BoxThread) => {
-  return servePeer(box, boxToolkitLayer(thread));
+const serveBox = (
+  thread: BoxThread,
+  helpersHere: "always" | "whenAsked" = "always",
+  providers: ReadonlyArray<ServerProvider> = [boxClaude],
+) => {
+  return servePeer(box, boxToolkitLayer(thread, helpersHere, providers));
 };
 
 const boxRunId = RunId.make("run:box");
@@ -254,7 +261,11 @@ const boxQueuedRunId = RunId.make("run:box-queued");
 const boxWakeRunId = RunId.make("run:box-wake");
 const continuationOf = (runId: RunId) => RunId.make(`${runId}:restarted`);
 
-const boxToolkitLayer = (thread: BoxThread) => {
+const boxToolkitLayer = (
+  thread: BoxThread,
+  helpersHere: "always" | "whenAsked",
+  providers: ReadonlyArray<ServerProvider>,
+) => {
   const runId = boxRunId;
   const interrupts = new Set<string>();
   const shellOf = (threadId: ThreadId) =>
@@ -674,7 +685,9 @@ const boxToolkitLayer = (thread: BoxThread) => {
     Layer.provide(NodeCrypto.layer),
     Layer.provide(layerBoxThreads),
     Layer.provide(layerBoxLaunches),
-    Layer.provide(Layer.mock(RemoteDelegation.RemoteDelegation)({})),
+    Layer.provide(
+      Layer.mock(RemoteDelegation.RemoteDelegation)({ linkedMachines: () => Effect.succeed([]) }),
+    ),
     Layer.provide(Layer.mock(PeerForwarding.PeerForwarding)({})),
     Layer.provide(
       Layer.merge(
@@ -698,12 +711,12 @@ const boxToolkitLayer = (thread: BoxThread) => {
     ),
     Layer.provide(
       Layer.mock(ProviderRegistry.ProviderRegistry)({
-        getProviders: Effect.succeed([boxClaude]),
+        getProviders: Effect.succeed([...providers]),
       }),
     ),
     Layer.provide(
       Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({
-        list: () => Effect.succeed([boxClaude.instanceId]),
+        list: () => Effect.succeed(providers.map((provider) => provider.instanceId)),
       }),
     ),
     Layer.provide(
@@ -726,7 +739,7 @@ const boxToolkitLayer = (thread: BoxThread) => {
     ),
     Layer.provide(Layer.mock(ProjectCloneTracker.ProjectCloneTracker)({})),
     Layer.provide(Layer.mock(SecretRequests.SecretRequests)({})),
-    Layer.provide(ServerSettings.layerTest()),
+    Layer.provide(ServerSettings.layerTest({ loadGuard: { helpersHere } })),
     Layer.provide(NodeServices.layer),
   );
 };
@@ -759,6 +772,13 @@ const boxClaude: ServerProvider = {
   ],
   slashCommands: [],
   skills: [],
+};
+
+/** A second Claude instance the box can advertise, with its own default model. */
+const boxClaudeAlt: ServerProvider = {
+  ...boxClaude,
+  instanceId: ProviderInstanceId.make("claude-box-alt"),
+  models: [{ slug: "claude-opus-4-7", name: "Claude Opus", isCustom: false, capabilities: null }],
 };
 
 const adapter = {
@@ -862,7 +882,16 @@ const makeLaptop = (
       Layer.provide(NodeCrypto.layer),
       Layer.provideMerge(layerThreads),
       Layer.provide(
-        Layer.mock(ProviderRegistry.ProviderRegistry)({ getProviders: Effect.succeed([]) }),
+        Layer.mock(ProviderRegistry.ProviderRegistry)({
+          getProviders: Effect.succeed([
+            {
+              ...boxClaude,
+              instanceId,
+              driver,
+              models: [{ slug: "gpt-5.4", name: "GPT", isCustom: false, capabilities: null }],
+            },
+          ]),
+        }),
       ),
       Layer.provide(Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({})),
       Layer.provide(Layer.mock(ScheduledTaskService.ScheduledTaskService)({})),
@@ -909,6 +938,17 @@ const parentScope: McpInvocationContext.McpInvocationScope = {
   issuedAt: 1,
 };
 
+const scopedAs = (
+  providerInstanceId: ProviderInstanceId,
+): McpInvocationContext.McpInvocationScope => ({
+  ...parentScope,
+  thread: {
+    threadId: parentThreadId,
+    providerSessionId: "provider-session:laptop-parent",
+    providerInstanceId,
+  },
+});
+
 /** The laptop's parent thread, mid-turn when its agent delegates. */
 const seedParent = (
   laptopEnv: Effect.Success<ReturnType<typeof makeLaptop>>,
@@ -939,12 +979,12 @@ const seedParent = (
           type: "provider-thread.updated",
           threadId: parentThreadId,
           driver,
-          providerInstanceId: instanceId,
+          providerInstanceId: parentModelSelection.instanceId,
           occurredAt: now,
           payload: {
             id: providerThreadId,
             driver,
-            providerInstanceId: instanceId,
+            providerInstanceId: parentModelSelection.instanceId,
             providerSessionId: null,
             appThreadId: parentThreadId,
             ownerNodeId: parentRootNode,
@@ -966,7 +1006,7 @@ const seedParent = (
           runId: parentRunId,
           nodeId: parentRootNode,
           driver,
-          providerInstanceId: instanceId,
+          providerInstanceId: parentModelSelection.instanceId,
           occurredAt: now,
           payload: {
             id: parentRootNode,
@@ -992,13 +1032,13 @@ const seedParent = (
           threadId: parentThreadId,
           runId: parentRunId,
           nodeId: parentRootNode,
-          providerInstanceId: instanceId,
+          providerInstanceId: parentModelSelection.instanceId,
           occurredAt: now,
           payload: {
             id: parentRunId,
             threadId: parentThreadId,
             ordinal: 1,
-            providerInstanceId: instanceId,
+            providerInstanceId: parentModelSelection.instanceId,
             modelSelection: parentModelSelection,
             providerThreadId,
             userMessageId: MessageId.make("message:seed-user:laptop-parent"),
@@ -1492,6 +1532,287 @@ it.effect("a task naming another driver there never runs its model on the parent
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
+it.effect("a task naming a driver there runs that instance's advertised default model", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const thread = yield* makeBoxThread;
+      const b = yield* serveBox(thread);
+      const offers = yield* SubscriptionRef.make<
+        ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+      >([]);
+      const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+      const a = yield* makeLaptop(database, offers);
+      yield* linkTo(a.links, b, "full-access");
+      yield* seedParent(a);
+
+      const result = yield* a.call("delegate_task", {
+        task: "Run the suite on the box.",
+        target: { environmentId: box.environmentId, driverKind: "claudeAgent" },
+      });
+      expect(result.isError, JSON.stringify(result.content)).toBe(false);
+      // The box's Claude instance advertises one model; it is the default,
+      // not the parent's gpt-5.4 on an instance that is not the parent's.
+      expect(yield* Ref.get(thread.launchedWith)).toMatchObject({
+        modelSelection: { instanceId: boxClaude.instanceId, model: "claude-sonnet-4-6" },
+      });
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("a task naming another instance there runs its advertised default model", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const thread = yield* makeBoxThread;
+      const b = yield* serveBox(thread);
+      const offers = yield* SubscriptionRef.make<
+        ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+      >([]);
+      const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+      const a = yield* makeLaptop(database, offers);
+      yield* linkTo(a.links, b, "full-access");
+      yield* seedParent(a);
+
+      const result = yield* a.call("delegate_task", {
+        task: "Run the suite on the box.",
+        target: { environmentId: box.environmentId, providerInstanceId: boxClaude.instanceId },
+      });
+      expect(result.isError, JSON.stringify(result.content)).toBe(false);
+      expect(yield* Ref.get(thread.launchedWith)).toMatchObject({
+        modelSelection: { instanceId: boxClaude.instanceId, model: "claude-sonnet-4-6" },
+      });
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect(
+  "a task pinned to the parent's own instance there still inherits the parent's model",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const thread = yield* makeBoxThread;
+        const b = yield* serveBox(thread);
+        const offers = yield* SubscriptionRef.make<
+          ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+        >([]);
+        const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+        const a = yield* makeLaptop(database, offers);
+        yield* linkTo(a.links, b, "full-access");
+        yield* seedParent(a);
+
+        const result = yield* a.call("delegate_task", {
+          task: "Run the suite on the box.",
+          target: { environmentId: box.environmentId, providerInstanceId: instanceId },
+        });
+        expect(result.isError, JSON.stringify(result.content)).toBe(false);
+        // The box does not advertise the laptop's codex instance; the pin names
+        // it, so the parent's model inherits with no default resolved there.
+        expect(yield* Ref.get(thread.launchedWith)).toMatchObject({
+          modelSelection: { instanceId, model: "gpt-5.4" },
+        });
+
+        // Naming a driver too still honors the pin over the driver, inheriting.
+        const pinnedDriver = yield* a.call("delegate_task", {
+          task: "Run the suite on the box.",
+          target: {
+            environmentId: box.environmentId,
+            driverKind: "claudeAgent",
+            providerInstanceId: instanceId,
+          },
+          clientRequestId: "pinned-driver",
+        });
+        expect(pinnedDriver.isError, JSON.stringify(pinnedDriver.content)).toBe(false);
+        expect(yield* Ref.get(thread.launchedWith)).toMatchObject({
+          modelSelection: { instanceId, model: "gpt-5.4" },
+        });
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect(
+  "a task pinned to an instance the environment does not advertise still needs a model",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const thread = yield* makeBoxThread;
+        const b = yield* serveBox(thread);
+        const offers = yield* SubscriptionRef.make<
+          ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+        >([]);
+        const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+        const a = yield* makeLaptop(database, offers);
+        yield* linkTo(a.links, b, "full-access");
+        yield* seedParent(a);
+
+        const result = yield* a.call("delegate_task", {
+          task: "Run the suite on the box.",
+          target: {
+            environmentId: box.environmentId,
+            providerInstanceId: ProviderInstanceId.make("not-advertised"),
+          },
+        });
+        // No advertised provider means no honest default; nothing launches.
+        expect(result.isError).toBe(true);
+        expect(yield* Ref.get(thread.launched)).toBeNull();
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("a task naming a driver there falls to that driver's next capable instance", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const thread = yield* makeBoxThread;
+      const b = yield* serveBox(thread, "always", [{ ...boxClaude, enabled: false }, boxClaudeAlt]);
+      const offers = yield* SubscriptionRef.make<
+        ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+      >([]);
+      const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+      const a = yield* makeLaptop(database, offers);
+      yield* linkTo(a.links, b, "full-access");
+      yield* seedParent(a);
+
+      const result = yield* a.call("delegate_task", {
+        task: "Run the suite on the box.",
+        target: { environmentId: box.environmentId, driverKind: "claudeAgent" },
+      });
+      expect(result.isError, JSON.stringify(result.content)).toBe(false);
+      // The disabled instance cannot run a child task, so the driver's other
+      // instance runs it, on that instance's own advertised default.
+      expect(yield* Ref.get(thread.launchedWith)).toMatchObject({
+        modelSelection: { instanceId: boxClaudeAlt.instanceId, model: "claude-opus-4-7" },
+      });
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect(
+  "a driver-only task there skips inherited and quota-blocked instances without a usable model",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const inheritedId = ProviderInstanceId.make("claude-inherited");
+        const quotaId = ProviderInstanceId.make("claude-quota");
+        const inheritedModelless: ServerProvider = {
+          ...boxClaude,
+          instanceId: inheritedId,
+          models: [],
+        };
+        const quotaBlocked: ServerProvider = {
+          ...boxClaude,
+          instanceId: quotaId,
+          usageLimits: {
+            checkedAt: "2026-12-11T00:00:00.000Z",
+            windows: [
+              {
+                id: "weekly",
+                kind: "weekly",
+                label: "Weekly",
+                usedPercent: 100,
+                resetsAt: "2999-01-01T00:00:00.000Z",
+              },
+            ],
+          },
+        };
+        const thread = yield* makeBoxThread;
+        const b = yield* serveBox(thread, "always", [
+          inheritedModelless,
+          quotaBlocked,
+          boxClaudeAlt,
+        ]);
+        const offers = yield* SubscriptionRef.make<
+          ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+        >([]);
+        const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+        const a = yield* makeLaptop(database, offers);
+        yield* linkTo(a.links, b, "full-access");
+        yield* seedParent(a, { instanceId: inheritedId, model: "claude-parent" });
+
+        const result = yield* a.call(
+          "delegate_task",
+          {
+            task: "Run the suite on the box.",
+            target: { environmentId: box.environmentId, driverKind: "claudeAgent" },
+          },
+          scopedAs(inheritedId),
+        );
+        expect(result.isError, JSON.stringify(result.content)).toBe(false);
+        expect(yield* Ref.get(thread.launchedWith)).toMatchObject({
+          modelSelection: { instanceId: boxClaudeAlt.instanceId, model: "claude-opus-4-7" },
+        });
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("a driver-only task naming a model there tries instances until one can run it", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const thread = yield* makeBoxThread;
+      const b = yield* serveBox(thread, "always", [boxClaude, boxClaudeAlt]);
+      const offers = yield* SubscriptionRef.make<
+        ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+      >([]);
+      const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+      const a = yield* makeLaptop(database, offers);
+      yield* linkTo(a.links, b, "full-access");
+      yield* seedParent(a);
+
+      const result = yield* a.call("delegate_task", {
+        task: "Run the suite on the box.",
+        target: {
+          environmentId: box.environmentId,
+          driverKind: "claudeAgent",
+          model: "claude-opus-4-7",
+        },
+      });
+      expect(result.isError, JSON.stringify(result.content)).toBe(false);
+      expect(yield* Ref.get(thread.launchedWith)).toMatchObject({
+        modelSelection: { instanceId: boxClaudeAlt.instanceId, model: "claude-opus-4-7" },
+      });
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("automatic placement tries a driver's inherited instance before its peers", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const inheritedId = ProviderInstanceId.make("claude-inherited");
+      const inherited: ServerProvider = {
+        ...boxClaude,
+        instanceId: inheritedId,
+        models: [
+          {
+            slug: "claude-inherited-model",
+            name: "Claude Inherited",
+            isCustom: false,
+            capabilities: null,
+          },
+        ],
+      };
+      const thread = yield* makeBoxThread;
+      const b = yield* serveBox(thread, "always", [boxClaudeAlt, inherited]);
+      const offers = yield* SubscriptionRef.make<
+        ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+      >([]);
+      const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+      const a = yield* makeLaptop(database, offers);
+      yield* linkTo(a.links, b, "full-access");
+      yield* seedParent(a, { instanceId: inheritedId, model: "claude-inherited-model" });
+
+      const result = yield* a.call(
+        "delegate_task",
+        {
+          task: "Run the suite on the least loaded machine.",
+          target: { placement: "auto", driverKind: "claudeAgent" },
+        },
+        scopedAs(inheritedId),
+      );
+      expect(result.isError, JSON.stringify(result.content)).toBe(false);
+      expect(yield* Ref.get(thread.launchedWith)).toMatchObject({
+        modelSelection: { instanceId: inheritedId, model: "claude-inherited-model" },
+      });
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
 it.effect("follows an open task again after the laptop restarts", () =>
   Effect.scoped(
     Effect.gen(function* () {
@@ -1607,6 +1928,10 @@ it.effect("a task's result is its own run's whole last reply, not a later run's"
       });
       expect(result.isError, JSON.stringify(result.content)).toBe(false);
       const { taskId } = result.structuredContent as { taskId: NodeId };
+      expect((yield* Ref.get(thread.launchedWith))?.modelSelection).toMatchObject({
+        instanceId: boxClaude.instanceId,
+        model: "claude-sonnet-4-6",
+      });
       // The role reaches the thread there, as it does a child here.
       expect(yield* Ref.get(thread.message)).toBe(
         "Act as the review sub-agent for this task.\n\nReview the diff.",
@@ -2683,4 +3008,346 @@ it.effect("a task cancelled while the box is unreachable is stopped there after 
       expect(yield* taskResult(after, delegated.taskId)).toMatchObject({ status: "cancelled" });
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("placement auto delegates to the linked machine that can run it", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const thread = yield* makeBoxThread;
+      const b = yield* serveBox(thread);
+      const offers = yield* SubscriptionRef.make<
+        ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+      >([]);
+      const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+      const a = yield* makeLaptop(database, offers);
+      yield* linkTo(a.links, b, "full-access");
+      yield* seedParent(a);
+
+      const result = yield* a.call("delegate_task", {
+        task: "Run the suite on the least loaded machine.",
+        target: { placement: "auto", driverKind: "claudeAgent", model: "claude-sonnet-4-6" },
+      });
+      expect(result.isError, JSON.stringify(result.content)).toBe(false);
+      expect(yield* Ref.get(thread.launched)).not.toBeNull();
+      expect(JSON.stringify(result.content)).toContain(box.environmentId);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("automatic placement respects a machine that accepts only named tasks", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const thread = yield* makeBoxThread;
+      const b = yield* serveBox(thread, "whenAsked");
+      const offers = yield* SubscriptionRef.make<
+        ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+      >([]);
+      const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+      const a = yield* makeLaptop(database, offers);
+      yield* linkTo(a.links, b, "full-access");
+      yield* seedParent(a);
+
+      const target = { driverKind: "claudeAgent", model: "claude-sonnet-4-6" };
+      const refused = yield* a.call("delegate_task", {
+        task: "Pick a machine.",
+        target: { ...target, placement: "auto" },
+      });
+      expect(refused.isError).toBe(true);
+      expect(yield* Ref.get(thread.launched)).toBeNull();
+      const named = yield* a.call("delegate_task", {
+        task: "Run on this machine.",
+        target: { ...target, environmentId: box.environmentId },
+      });
+      expect(named.isError).toBe(false);
+      expect(yield* Ref.get(thread.launched)).not.toBeNull();
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("cloud run metadata round-trips and rejects anything else", () =>
+  Effect.sync(() => {
+    const commit = "a".repeat(40);
+    const requestId = "b".repeat(32);
+    const computeId = RemoteDelegation.cloudComputeId(42, commit, "tests", requestId);
+    expect(RemoteDelegation.parseCloudComputeId(computeId)).toEqual({
+      runId: 42,
+      commit,
+      profile: "tests",
+      requestId,
+    });
+    // Tasks recorded before the metadata grew still parse by run id alone.
+    expect(RemoteDelegation.parseCloudComputeId("cloud:42")).toEqual({ runId: 42 });
+    expect(RemoteDelegation.parseCloudComputeId(undefined)).toBeNull();
+    expect(RemoteDelegation.parseCloudComputeId("cloud:0")).toBeNull();
+    expect(RemoteDelegation.parseCloudComputeId("cloud:-1")).toBeNull();
+    expect(RemoteDelegation.parseCloudComputeId("cloud:1.5")).toBeNull();
+    expect(
+      RemoteDelegation.parseCloudComputeId(`cloud:42:not-a-sha:tests:${requestId}`),
+    ).toBeNull();
+    expect(
+      RemoteDelegation.parseCloudComputeId(`cloud:42:${commit}:deploy:${requestId}`),
+    ).toBeNull();
+    // A prompt, a key, or any free text is never valid cloud metadata.
+    expect(RemoteDelegation.parseCloudComputeId("cloud:run the tests please")).toBeNull();
+    expect(RemoteDelegation.parseCloudComputeId(`cloud:42:${commit}:tests`)).toBeNull();
+  }),
+);
+
+it.effect("the cloud request id is a short deterministic hash fragment", () =>
+  Effect.sync(() => {
+    const digest = "c".repeat(64);
+    const requestId = RemoteDelegation.cloudRequestIdFromDigest(digest);
+    expect(requestId).toBe("c".repeat(32));
+    expect(requestId).toMatch(/^[0-9a-f]{32}$/);
+    // Same logical request, same id; a different digest, a different id.
+    expect(RemoteDelegation.cloudRequestIdFromDigest(digest)).toBe(requestId);
+    expect(RemoteDelegation.cloudRequestIdFromDigest("d".repeat(64))).not.toBe(requestId);
+    expect(RemoteDelegation.cloudRequestIdFromDigest("not hex")).toBeNull();
+    expect(RemoteDelegation.cloudRequestIdFromDigest("c".repeat(63))).toBeNull();
+  }),
+);
+
+it.effect("a recorded cloud ref is reused only for the same commit and profile", () =>
+  Effect.sync(() => {
+    const commit = "a".repeat(40);
+    const ref = RemoteDelegation.parseCloudComputeId(
+      RemoteDelegation.cloudComputeId(42, commit, "tests", "b".repeat(32)),
+    );
+    expect(RemoteDelegation.cloudRefMatchesInputs(ref, commit, "tests")).toBe(true);
+    // A stale retry under the same key with different work is refused.
+    expect(RemoteDelegation.cloudRefMatchesInputs(ref, "d".repeat(40), "tests")).toBe(false);
+    expect(RemoteDelegation.cloudRefMatchesInputs(ref, commit, "build")).toBe(false);
+    expect(RemoteDelegation.cloudRefMatchesInputs(ref, "d".repeat(40), "build")).toBe(false);
+    // Legacy refs recorded before commit/profile were stored cannot be
+    // checked against the inputs, and a missing ref never matches.
+    expect(RemoteDelegation.cloudRefMatchesInputs({ runId: 42 }, "d".repeat(40), "build")).toBe(
+      true,
+    );
+    expect(RemoteDelegation.cloudRefMatchesInputs(null, commit, "tests")).toBe(false);
+  }),
+);
+
+it.effect(
+  "placement resolves a model per provider instance, never forcing the parent's elsewhere",
+  () =>
+    Effect.sync(() => {
+      const parent = ProviderInstanceId.make("parent-instance");
+      const other = ProviderInstanceId.make("other-instance");
+      const wanted = (model: string | undefined) => ({
+        model,
+        inheritedInstanceId: parent,
+        inheritedModel: "parent-model",
+      });
+      const provider = (
+        providerInstanceId: ProviderInstanceId,
+        models: ReadonlyArray<{ id: string; outOfQuotaUntil?: string; favorite?: boolean }>,
+        omittedModels?: number,
+      ) => ({
+        providerInstanceId,
+        models,
+        ...(omittedModels === undefined ? {} : { omittedModels }),
+      });
+      const quota = "2027-01-01T00:00:00.000Z";
+
+      // An explicit model is honored on any instance, quota permitting.
+      expect(
+        RemoteDelegation.placementModelForProvider(
+          provider(other, [{ id: "asked" }]),
+          wanted("asked"),
+        ),
+      ).toBe("asked");
+      expect(
+        RemoteDelegation.placementModelForProvider(
+          provider(other, [{ id: "asked", outOfQuotaUntil: quota }]),
+          wanted("asked"),
+        ),
+      ).toBeUndefined();
+      expect(
+        RemoteDelegation.placementModelForProvider(provider(other, [], 3), wanted("asked")),
+      ).toBe("asked");
+      expect(
+        RemoteDelegation.placementModelForProvider(provider(other, [], 0), wanted("asked")),
+      ).toBeUndefined();
+
+      // Without an explicit model, the parent's model applies on its own
+      // instance only — and is not silently swapped for a default there.
+      expect(
+        RemoteDelegation.placementModelForProvider(
+          provider(parent, [{ id: "parent-model" }]),
+          wanted(undefined),
+        ),
+      ).toBe("parent-model");
+      expect(
+        RemoteDelegation.placementModelForProvider(
+          provider(parent, [
+            { id: "parent-model", outOfQuotaUntil: quota },
+            { id: "shiny-default" },
+          ]),
+          wanted(undefined),
+        ),
+      ).toBeUndefined();
+
+      // On a different instance the caller asked for, the provider's own
+      // advertised default wins: a usable favorite, else its first usable
+      // listed model — never a quota-blocked one, never an invented one.
+      expect(
+        RemoteDelegation.placementModelForProvider(
+          provider(other, [{ id: "first" }, { id: "fav", favorite: true }]),
+          wanted(undefined),
+        ),
+      ).toBe("fav");
+      expect(
+        RemoteDelegation.placementModelForProvider(
+          provider(other, [{ id: "fav", favorite: true, outOfQuotaUntil: quota }, { id: "first" }]),
+          wanted(undefined),
+        ),
+      ).toBe("first");
+      expect(
+        RemoteDelegation.placementModelForProvider(
+          provider(other, [{ id: "blocked", outOfQuotaUntil: quota }]),
+          wanted(undefined),
+        ),
+      ).toBeUndefined();
+      expect(
+        RemoteDelegation.placementModelForProvider(provider(other, [], 5), wanted(undefined)),
+      ).toBeUndefined();
+    }),
+);
+
+it.effect(
+  "the fork bundle stays readable through upload and its temp dir goes away on every exit",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const tip = "a".repeat(40);
+        const packWritingBundle = (seenDir: Ref.Ref<string>) => (tmpDir: string) =>
+          Effect.gen(function* () {
+            yield* Ref.set(seenDir, tmpDir);
+            const bundlePath = `${tmpDir}/fork.bundle`;
+            yield* fs.writeFileString(bundlePath, "bundle-bytes");
+            return {
+              bundlePath,
+              bundleBytes: 12,
+              branch: "main",
+              tip,
+              baseRemoteUrl: null,
+            };
+          }).pipe(
+            Effect.mapError(
+              (error) =>
+                new OrchestratorMcpFailure({
+                  code: "orchestration_error",
+                  message: `pack failed: ${error.message}`,
+                }),
+            ),
+          );
+
+        // Success: the bundle is readable while the upload runs, and the
+        // temp directory is gone once the upload settles.
+        const successDir = yield* Ref.make("");
+        const duringUpload = yield* Ref.make("");
+        const uploaded = yield* RemoteDelegation.packAndUploadComputeFork({
+          fs,
+          pack: packWritingBundle(successDir),
+          upload: (packed) =>
+            Effect.gen(function* () {
+              yield* Ref.set(duringUpload, yield* fs.readFileString(packed.bundlePath));
+              return "attachment-1";
+            }).pipe(
+              Effect.mapError(
+                (error) =>
+                  new OrchestratorMcpFailure({
+                    code: "orchestration_error",
+                    message: `upload failed: ${error.message}`,
+                  }),
+              ),
+            ),
+        });
+        expect(uploaded?.attachmentId).toBe("attachment-1");
+        expect(uploaded?.tip).toBe(tip);
+        expect(yield* Ref.get(duringUpload)).toBe("bundle-bytes");
+        expect(yield* fs.exists(yield* Ref.get(successDir))).toBe(false);
+
+        // Fallback: not a repository — no upload is attempted, and the temp
+        // directory is still removed.
+        const fallbackDir = yield* Ref.make("");
+        const fallbackUploaded = yield* Ref.make(false);
+        const fallback = yield* RemoteDelegation.packAndUploadComputeFork({
+          fs,
+          pack: (tmpDir) =>
+            Effect.gen(function* () {
+              yield* Ref.set(fallbackDir, tmpDir);
+              return null;
+            }),
+          upload: () =>
+            Effect.gen(function* () {
+              yield* Ref.set(fallbackUploaded, true);
+              return "attachment-never";
+            }),
+        });
+        expect(fallback).toBeUndefined();
+        expect(yield* Ref.get(fallbackUploaded)).toBe(false);
+        expect(yield* fs.exists(yield* Ref.get(fallbackDir))).toBe(false);
+
+        // Failure: an upload refusal propagates, and the temp directory is
+        // still removed.
+        const failureDir = yield* Ref.make("");
+        const failure = yield* Effect.flip(
+          RemoteDelegation.packAndUploadComputeFork({
+            fs,
+            pack: packWritingBundle(failureDir),
+            upload: () =>
+              Effect.fail(
+                new OrchestratorMcpFailure({
+                  code: "orchestration_error",
+                  message: "refused",
+                }),
+              ),
+          }),
+        );
+        expect(failure.message).toBe("refused");
+        expect(yield* fs.exists(yield* Ref.get(failureDir))).toBe(false);
+
+        // Interruption: stopping mid-upload still releases the temp dir.
+        const interruptedDir = yield* Ref.make("");
+        const uploadStarted = yield* Deferred.make<void>();
+        const fiber = yield* Effect.forkChild(
+          RemoteDelegation.packAndUploadComputeFork({
+            fs,
+            pack: packWritingBundle(interruptedDir),
+            upload: () =>
+              Effect.gen(function* () {
+                yield* Deferred.succeed(uploadStarted, undefined);
+                return yield* Effect.never;
+              }),
+          }),
+        );
+        yield* Deferred.await(uploadStarted);
+        yield* Fiber.interrupt(fiber);
+        expect(yield* fs.exists(yield* Ref.get(interruptedDir))).toBe(false);
+      }).pipe(Effect.provide(NodeServices.layer)),
+    ),
+);
+
+it.effect(
+  "resolves the current volume before packing and refuses a different disk at the stored path",
+  () =>
+    Effect.gen(function* () {
+      const storedPath = "/Volumes/External/project";
+      const path = "/Volumes/External 2/project";
+      expect(
+        yield* RemoteDelegation.delegationCwd(storedPath, () => ({
+          status: "relocated",
+          storedPath,
+          path,
+        })),
+      ).toBe(path);
+      const blocked = yield* RemoteDelegation.delegationCwd(storedPath, () => ({
+        status: "blocked",
+        path: storedPath,
+        reason: "wrong-volume",
+      })).pipe(Effect.flip);
+      expect(blocked.code).toBe("invalid_request");
+    }),
 );

@@ -26,6 +26,7 @@ import * as Orchestrator from "./orchestration-v2/Orchestrator.ts";
 import * as PeerClientPairing from "./peer/PeerClientPairing.ts";
 import * as PeerLinkRequests from "./peer/PeerLinkRequests.ts";
 import * as PeerLinks from "./peer/PeerLinks.ts";
+import * as SandboxManagement from "./peer/SandboxManagement.ts";
 import * as PeerThreadRelay from "./peer/PeerThreadRelay.ts";
 import * as ThreadHandoff from "./peer/handoff/ThreadHandoff.ts";
 
@@ -227,6 +228,7 @@ import * as AcpRegistryRuntimeCoordinator from "@t3tools/provider-acp-registry/s
 import * as ProviderMaintenanceRunner from "./provider/providerMaintenanceRunner.ts";
 import * as ProviderAuthService from "./provider/ProviderAuthService.ts";
 import * as ProviderInstallation from "./provider/providerInstallation.ts";
+import * as ProviderCredentialSyncService from "./provider/ProviderCredentialSyncService.ts";
 import * as ServerSelfUpdate from "./cloud/selfUpdate.ts";
 import * as NpmRelease from "./cloud/npmRelease.ts";
 import * as ServerLifecycleEvents from "./serverLifecycleEvents.ts";
@@ -2039,6 +2041,9 @@ export const layerWsRpc = (
       const providerMaintenanceRunner = yield* ProviderMaintenanceRunner.ProviderMaintenanceRunner;
       const providerAuth = yield* ProviderAuthService.ProviderAuthService;
       const providerInstallation = yield* ProviderInstallation.ProviderInstallation;
+      const providerCredentialSync = yield* Effect.serviceOption(
+        ProviderCredentialSyncService.ProviderCredentialSync,
+      );
       const serverSelfUpdate = yield* ServerSelfUpdate.ServerSelfUpdate;
       const npmRelease = yield* NpmRelease.NpmRelease;
       const config = yield* ServerConfig.ServerConfig;
@@ -2067,6 +2072,7 @@ export const layerWsRpc = (
       const identityVerification = yield* IdentityVerification.IdentityVerificationService;
       const secretResolver = yield* SecretResolver.SecretResolver;
       const peerLinks = yield* PeerLinks.PeerLinks;
+      const sandboxes = yield* SandboxManagement.SandboxManagement;
       const peerLinkRequests = yield* PeerLinkRequests.PeerLinkRequests;
       const peerThreadRelay = yield* PeerThreadRelay.PeerThreadRelay;
       const peerClientPairing = yield* PeerClientPairing.PeerClientPairing;
@@ -3490,12 +3496,51 @@ export const layerWsRpc = (
         [WS_METHODS.serverGetStorageCleanupReport]: () => storageCleanup.reports,
         [WS_METHODS.serverGetDatabaseStorage]: () => databaseStorage.status,
         [WS_METHODS.serverReclaimDatabaseSpace]: () => databaseStorage.requestReclaim,
+        [WS_METHODS.sandboxesList]: () => sandboxes.list,
+        [WS_METHODS.sandboxesProvision]: (input) => sandboxes.provision(input),
+        [WS_METHODS.sandboxesRemove]: (input) => sandboxes.remove(input),
+        [WS_METHODS.sandboxesAdopt]: (input) => sandboxes.connect(input),
+        [WS_METHODS.sandboxesForgetManaged]: (input) => sandboxes.forget(input),
         [WS_METHODS.peerLinksList]: (_input) =>
           peerLinks.list.pipe(Effect.map((links) => ({ links }))),
         [WS_METHODS.peerLinksNames]: (_input) =>
           peerLinks.names.pipe(Effect.map((links) => ({ links }))),
         [WS_METHODS.peerLinksLink]: (input) => peerLinks.link(input),
-        [WS_METHODS.peerLinksUnlink]: ({ environmentId }) => peerLinks.unlink(environmentId),
+        [WS_METHODS.peerLinksSetProviderLoginSync]: (input) =>
+          peerLinks
+            .setProviderLoginSync(input.environmentId, input.enabled)
+            .pipe(Effect.map((link) => ({ link }))),
+        // Unlinking ends this machine's token there, so the sign-ins it sent are taken
+        // back first; removeFromPeer is bounded by a short timeout so unlink never hangs on it.
+        [WS_METHODS.peerLinksUnlink]: ({ environmentId }) =>
+          (Option.isSome(providerCredentialSync)
+            ? providerCredentialSync.value.removeFromPeer(environmentId)
+            : Effect.void
+          ).pipe(
+            Effect.catchDefect(() => Effect.void),
+            Effect.ignore,
+            Effect.andThen(peerLinks.unlink(environmentId)),
+          ),
+        [WS_METHODS.providerCredentialSyncStatus]: () =>
+          Option.isSome(providerCredentialSync)
+            ? providerCredentialSync.value.status.pipe(Effect.map((providers) => ({ providers })))
+            : Effect.succeed({ providers: [] }),
+        [WS_METHODS.providerCredentialSyncNow]: () =>
+          Option.isSome(providerCredentialSync)
+            ? providerCredentialSync.value.syncNow
+            : Effect.succeed({ providersSynced: 0 }),
+        [WS_METHODS.providerCredentialSyncFromLinkedMachines]: (input) =>
+          Option.isSome(providerCredentialSync)
+            ? providerCredentialSync.value.requestSyncFromLinkedMachines(input)
+            : Effect.succeed({ machinesAsked: 0 }),
+        [WS_METHODS.providerCredentialSyncPushToLinkedMachine]: (input) =>
+          Option.isSome(providerCredentialSync)
+            ? providerCredentialSync.value.pushInstanceToLinkedMachine(input)
+            : Effect.succeed({ outcome: "unavailable" as const }),
+        [WS_METHODS.providerCredentialSyncRemove]: (input) =>
+          Option.isSome(providerCredentialSync)
+            ? providerCredentialSync.value.removeFromLinkedMachines(input.instanceId)
+            : Effect.succeed({ removedFromMachines: 0 }),
         [WS_METHODS.peerLinksSubscribeThread]: (input) => peerThreadRelay.subscribe(input),
         [WS_METHODS.peerLinksThreadHistoryPage]: (input) =>
           Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": input.threadId }).pipe(
@@ -4661,6 +4706,7 @@ export const layer = Layer.unwrap(
     const issueTrackers = yield* IssueTrackerConnections.IssueTrackerConnections;
     const reviewGuides = yield* PullRequestReviewGuideService.PullRequestReviewGuideService;
     const peerLinks = yield* PeerLinks.PeerLinks;
+    const sandboxes = yield* SandboxManagement.SandboxManagement;
     const tessActiveHost = yield* TessActiveHostProxy;
     const tessSettingsOutbox = yield* TessSettingsOutbox;
     const peerLinkRequests = yield* PeerLinkRequests.PeerLinkRequests;
@@ -4760,17 +4806,24 @@ export const layer = Layer.unwrap(
                   reviewGuides,
                 ),
               ),
-              Layer.provide(Layer.succeed(PeerLinks.PeerLinks, peerLinks)),
               Layer.provide(
                 Layer.merge(
                   Layer.succeed(TessActiveHostProxy, tessActiveHost),
                   Layer.succeed(TessSettingsOutbox, tessSettingsOutbox),
                 ),
               ),
-              Layer.provide(Layer.succeed(PeerLinkRequests.PeerLinkRequests, peerLinkRequests)),
-              Layer.provide(Layer.succeed(PeerThreadRelay.PeerThreadRelay, peerThreadRelay)),
-              Layer.provide(Layer.succeed(PeerClientPairing.PeerClientPairing, peerClientPairing)),
-              Layer.provide(Layer.succeed(ThreadHandoff.ThreadHandoff, threadHandoff)),
+              // One provide for the peer services keeps this pipe under the
+              // 20-argument effect limit; each still shares one instance.
+              Layer.provide(
+                Layer.mergeAll(
+                  Layer.succeed(PeerLinks.PeerLinks, peerLinks),
+                  Layer.succeed(SandboxManagement.SandboxManagement, sandboxes),
+                  Layer.succeed(PeerLinkRequests.PeerLinkRequests, peerLinkRequests),
+                  Layer.succeed(PeerThreadRelay.PeerThreadRelay, peerThreadRelay),
+                  Layer.succeed(PeerClientPairing.PeerClientPairing, peerClientPairing),
+                  Layer.succeed(ThreadHandoff.ThreadHandoff, threadHandoff),
+                ),
+              ),
               Layer.provide(
                 SourceControlDiscovery.layer.pipe(
                   Layer.provide(

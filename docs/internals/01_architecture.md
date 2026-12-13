@@ -54,8 +54,8 @@ by deferring it in the outbox (`defer` puts the claim back without counting an a
 never a failure that burns retries) and holds worktree preparation before it checks anything out. The
 queue lives in memory, not in events: after a restart every start effect asks again, and runs already
 going are never touched. Continuations and results a waiting parent is owed are exempt, because they
-finish work that already started. A turn the user starts from a client is only held when the setting
-covers all threads; the setting can restrict the guard to work an agent started.
+finish work that already started. By default only work an agent started waits, so a turn the user
+starts from a client always starts; the setting can widen the guard to cover all threads.
 
 Settings give memory (the share still free), processor load (sustained load average per core, counted
 only while the CPUs are nearly all busy) and free disk on the data volume their own switch and

@@ -57,6 +57,25 @@ import {
   PeerLinkThreadReadError,
 } from "./peerLink.ts";
 import {
+  ProviderCredentialSyncStatus,
+  ProviderSyncInstancePullRequest,
+  ProviderSyncInstancePushRequest,
+  ProviderSyncInstancePushResult,
+} from "./providerSync.ts";
+import {
+  SandboxOperationError,
+  SandboxesAdoptInput,
+  SandboxesAdoptResult,
+  SandboxesForgetInput,
+  SandboxesForgetResult,
+  SandboxesListInput,
+  SandboxesListResult,
+  SandboxesProvisionInput,
+  SandboxesProvisionResult,
+  SandboxesRemoveInput,
+  SandboxesRemoveResult,
+} from "./sandbox.ts";
+import {
   ChatGptReconnectProfileInput,
   ChatGptReconnectProfile,
   ChatGptImportProfileInput,
@@ -720,6 +739,11 @@ export const WS_METHODS = {
   serverGetStorageCleanupReport: "server.getStorageCleanupReport",
   serverGetDatabaseStorage: "server.getDatabaseStorage",
   serverReclaimDatabaseSpace: "server.reclaimDatabaseSpace",
+  sandboxesList: "sandboxes.list",
+  sandboxesProvision: "sandboxes.provision",
+  sandboxesRemove: "sandboxes.remove",
+  sandboxesAdopt: "sandboxes.adopt",
+  sandboxesForgetManaged: "sandboxes.forgetManaged",
   peerLinksList: "peerLinks.list",
   peerLinksNames: "peerLinks.names",
   threadHandoffOptions: "threadHandoff.options",
@@ -728,12 +752,18 @@ export const WS_METHODS = {
   threadHandoffAdopt: "threadHandoff.adopt",
   peerLinksLink: "peerLinks.link",
   peerLinksUnlink: "peerLinks.unlink",
+  peerLinksSetProviderLoginSync: "peerLinks.setProviderLoginSync",
   peerLinksAnswerRequest: "peerLinks.answerRequest",
   peerLinksSubscribeThread: "peerLinks.subscribeThread",
   peerLinksThreadHistoryPage: "peerLinks.threadHistoryPage",
   peerLinksThreadItem: "peerLinks.threadItem",
   peerLinksPairClient: "peerLinks.pairClient",
   peerLinksPairLink: "peerLinks.pairLink",
+  providerCredentialSyncStatus: "providerCredentialSync.status",
+  providerCredentialSyncNow: "providerCredentialSync.syncNow",
+  providerCredentialSyncRemove: "providerCredentialSync.remove",
+  providerCredentialSyncFromLinkedMachines: "providerCredentialSync.fromLinkedMachines",
+  providerCredentialSyncPushToLinkedMachine: "providerCredentialSync.pushToLinkedMachine",
   serverGetSettings: "server.getSettings",
   serverUpdateSettings: "server.updateSettings",
   serverDiscoverSourceControl: "server.discoverSourceControl",
@@ -1181,6 +1211,42 @@ const WsPeerLinksListRpc = Rpc.make(WS_METHODS.peerLinksList, {
   error: Schema.Union([PeerLinkError, EnvironmentAuthorizationError]),
 });
 
+const WsProviderCredentialSyncStatusRpc = Rpc.make(WS_METHODS.providerCredentialSyncStatus, {
+  payload: Schema.Struct({}),
+  success: Schema.Struct({ providers: ProviderCredentialSyncStatus }),
+  error: Schema.Union([EnvironmentAuthorizationError]),
+});
+
+const WsProviderCredentialSyncNowRpc = Rpc.make(WS_METHODS.providerCredentialSyncNow, {
+  payload: Schema.Struct({}),
+  success: Schema.Struct({ providersSynced: Schema.Int }),
+  error: Schema.Union([EnvironmentAuthorizationError]),
+});
+
+const WsProviderCredentialSyncFromLinkedMachinesRpc = Rpc.make(
+  WS_METHODS.providerCredentialSyncFromLinkedMachines,
+  {
+    payload: ProviderSyncInstancePullRequest,
+    success: Schema.Struct({ machinesAsked: Schema.Int }),
+    error: Schema.Union([EnvironmentAuthorizationError]),
+  },
+);
+
+const WsProviderCredentialSyncPushToLinkedMachineRpc = Rpc.make(
+  WS_METHODS.providerCredentialSyncPushToLinkedMachine,
+  {
+    payload: ProviderSyncInstancePushRequest,
+    success: ProviderSyncInstancePushResult,
+    error: Schema.Union([EnvironmentAuthorizationError]),
+  },
+);
+
+const WsProviderCredentialSyncRemoveRpc = Rpc.make(WS_METHODS.providerCredentialSyncRemove, {
+  payload: Schema.Struct({ instanceId: ProviderInstanceId }),
+  success: Schema.Struct({ removedFromMachines: Schema.Int }),
+  error: Schema.Union([EnvironmentAuthorizationError]),
+});
+
 /** The unexpired links' names, readable with thread read access. */
 const WsPeerLinksNamesRpc = Rpc.make(WS_METHODS.peerLinksNames, {
   payload: Schema.Struct({}),
@@ -1191,6 +1257,12 @@ const WsPeerLinksNamesRpc = Rpc.make(WS_METHODS.peerLinksNames, {
 const WsPeerLinksLinkRpc = Rpc.make(WS_METHODS.peerLinksLink, {
   payload: PeerLinkCreateInput,
   success: PeerLink,
+  error: Schema.Union([PeerLinkError, EnvironmentAuthorizationError]),
+});
+
+const WsPeerLinksSetProviderLoginSyncRpc = Rpc.make(WS_METHODS.peerLinksSetProviderLoginSync, {
+  payload: Schema.Struct({ environmentId: EnvironmentId, enabled: Schema.Boolean }),
+  success: Schema.Struct({ link: PeerLink }),
   error: Schema.Union([PeerLinkError, EnvironmentAuthorizationError]),
 });
 
@@ -1235,6 +1307,38 @@ const WsPeerLinksPairLinkRpc = Rpc.make(WS_METHODS.peerLinksPairLink, {
 const WsPeerLinksAnswerRequestRpc = Rpc.make(WS_METHODS.peerLinksAnswerRequest, {
   payload: PeerLinkRequestAnswerInput,
   error: Schema.Union([PeerLinkRequestError, EnvironmentAuthorizationError]),
+});
+
+const SandboxesRpcError = Schema.Union([SandboxOperationError, EnvironmentAuthorizationError]);
+
+const WsSandboxesListRpc = Rpc.make(WS_METHODS.sandboxesList, {
+  payload: SandboxesListInput,
+  success: SandboxesListResult,
+  error: SandboxesRpcError,
+});
+
+const WsSandboxesProvisionRpc = Rpc.make(WS_METHODS.sandboxesProvision, {
+  payload: SandboxesProvisionInput,
+  success: SandboxesProvisionResult,
+  error: SandboxesRpcError,
+});
+
+const WsSandboxesRemoveRpc = Rpc.make(WS_METHODS.sandboxesRemove, {
+  payload: SandboxesRemoveInput,
+  success: SandboxesRemoveResult,
+  error: SandboxesRpcError,
+});
+
+const WsSandboxesAdoptRpc = Rpc.make(WS_METHODS.sandboxesAdopt, {
+  payload: SandboxesAdoptInput,
+  success: SandboxesAdoptResult,
+  error: SandboxesRpcError,
+});
+
+const WsSandboxesForgetManagedRpc = Rpc.make(WS_METHODS.sandboxesForgetManaged, {
+  payload: SandboxesForgetInput,
+  success: SandboxesForgetResult,
+  error: SandboxesRpcError,
 });
 
 // No in-tree caller; installed Swift TestFlight builds still request it.
@@ -3006,6 +3110,16 @@ export const WsRpcGroup = RpcGroup.make(
   WsIdentitySubscribeRpc,
   WsIdentityEventsSubscribeRpc,
   WsPeerLinksListRpc,
+  WsSandboxesListRpc,
+  WsSandboxesProvisionRpc,
+  WsSandboxesRemoveRpc,
+  WsSandboxesAdoptRpc,
+  WsSandboxesForgetManagedRpc,
+  WsProviderCredentialSyncStatusRpc,
+  WsProviderCredentialSyncNowRpc,
+  WsProviderCredentialSyncRemoveRpc,
+  WsProviderCredentialSyncFromLinkedMachinesRpc,
+  WsProviderCredentialSyncPushToLinkedMachineRpc,
   WsPeerLinksNamesRpc,
   WsThreadHandoffOptionsRpc,
   WsThreadHandoffStartRpc,
@@ -3013,6 +3127,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsThreadHandoffAdoptRpc,
   WsPeerLinksLinkRpc,
   WsPeerLinksUnlinkRpc,
+  WsPeerLinksSetProviderLoginSyncRpc,
   WsPeerLinksAnswerRequestRpc,
   WsPeerLinksSubscribeThreadRpc,
   WsPeerLinksThreadHistoryPageRpc,

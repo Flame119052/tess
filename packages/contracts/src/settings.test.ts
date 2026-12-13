@@ -13,6 +13,7 @@ import {
   ClaudeSettings,
   DEFAULT_SERVER_SETTINGS,
   requiredScopesForProjectMutation,
+  requiredScopesForServerSettingsPatch,
   resolveIdleCompaction,
   resolveProjectProviderInstanceEnabled,
   resolveProviderInstanceEnabled,
@@ -24,6 +25,21 @@ import {
 const decodeClientSettings = Schema.decodeUnknownSync(ClientSettingsSchema);
 const encodeClientSettings = Schema.encodeSync(ClientSettingsSchema);
 const decodeServerSettings = Schema.decodeUnknownSync(ServerSettings);
+it("retains per-machine weights on the coordinator, including explicit zero", () => {
+  const machinePreferences = {
+    enabled: true,
+    localEnvironmentId: "desk",
+    weights: { desk: 0, peer: 100 },
+  };
+  const patch = { loadGuard: { machinePreferences } };
+  expect(decodeServerSettingsPatch(patch)).toEqual(patch);
+  expect(decodeServerSettings(patch).loadGuard.machinePreferences).toEqual(machinePreferences);
+  expect(() =>
+    decodeServerSettings({
+      loadGuard: { machinePreferences: { ...machinePreferences, weights: { peer: -1 } } },
+    }),
+  ).toThrow();
+});
 const encodeProviderInstanceEnvironment = Schema.encodeSync(ProviderInstanceEnvironment);
 const decodeProviderInstanceEnvironment = Schema.decodeSync(ProviderInstanceEnvironment);
 // The environment variable shape builds released before secret references decode.
@@ -92,7 +108,7 @@ describe("load guard settings", () => {
     });
     expect(settings.loadGuard).toEqual({
       enabled: true,
-      scope: "all",
+      scope: "agentStarted",
       pauseAt: "elevated",
       startSpacingSeconds: 30,
       maxWaitMinutes: 10,
@@ -103,6 +119,8 @@ describe("load guard settings", () => {
       cpuLoadPerCore: 3,
       diskEnabled: true,
       diskFreeGiB: 12,
+      helpersHere: "always",
+      maxHelpers: 0,
     });
   });
 
@@ -119,10 +137,10 @@ describe("load guard settings", () => {
     expect(settings.loadGuard.diskFreeGiB).toBe(40);
   });
 
-  it("defaults to holding every thread while any criterion is over its threshold", () => {
+  it("defaults to holding only agent-started work, so your own turns always start", () => {
     expect(DEFAULT_SERVER_SETTINGS.loadGuard).toEqual({
       enabled: true,
-      scope: "all",
+      scope: "agentStarted",
       pauseAt: "severe",
       startSpacingSeconds: 45,
       maxWaitMinutes: 20,
@@ -132,6 +150,8 @@ describe("load guard settings", () => {
       cpuLoadPerCore: 4,
       diskEnabled: true,
       diskFreeGiB: 8,
+      helpersHere: "always",
+      maxHelpers: 0,
     });
   });
 });
@@ -380,6 +400,45 @@ describe("server model preferences", () => {
   });
 });
 
+describe("home environment enrollment", () => {
+  it("defaults to the legacy mesh and reads back a configured fleet", () => {
+    // An unconfigured install enrolls nobody and keeps legacy mesh behavior.
+    expect(decodeServerSettings({}).homeEnvironmentIds).toEqual([]);
+    expect(DEFAULT_SERVER_SETTINGS.homeEnvironmentIds).toEqual([]);
+
+    const fleet = { homeEnvironmentIds: ["environment-laptop", "environment-server"] };
+    expect(decodeServerSettings(fleet).homeEnvironmentIds).toEqual(fleet.homeEnvironmentIds);
+    expect(encodeServerSettings(decodeServerSettings(fleet))).toMatchObject(fleet);
+  });
+
+  it("applies through a sparse patch and rejects duplicate enrollment", () => {
+    const patch = { homeEnvironmentIds: ["environment-laptop", "environment-server"] };
+    expect(decodeServerSettingsPatch(patch)).toEqual(patch);
+    // Unset stays unset: a patch without the key does not enroll anyone.
+    expect(decodeServerSettingsPatch({})).toEqual({});
+
+    const duplicate = { homeEnvironmentIds: ["environment-laptop", "environment-laptop"] };
+    expect(() => decodeServerSettingsPatch(duplicate)).toThrow();
+    expect(() => decodeServerSettings(duplicate)).toThrow();
+  });
+
+  it("requires settings, access, and provider scopes to change enrollment", () => {
+    const required = ["settings:write", "providers:manage", "access:write"];
+    expect(
+      requiredScopesForServerSettingsPatch(
+        decodeServerSettingsPatch({ homeEnvironmentIds: ["environment-laptop"] }),
+      ),
+    ).toEqual(required);
+    // Clearing enrollment counts too: it rewrites who may sync sign-ins here.
+    expect(
+      requiredScopesForServerSettingsPatch(decodeServerSettingsPatch({ homeEnvironmentIds: [] })),
+    ).toEqual(required);
+    expect(requiredScopesForServerSettingsPatch(decodeServerSettingsPatch({}))).toEqual([
+      "settings:write",
+    ]);
+  });
+});
+
 it.each(["chatgpt", "openai"])(
   "disables retired %s read aloud without resetting other preferences",
   (provider) => {
@@ -401,3 +460,15 @@ it.each(["chatgpt", "openai"])(
     expect(settings.speechCorrectionWord).toBe("correct");
   },
 );
+
+describe("thread groups", () => {
+  it("defaults off and applies through a sparse patch", () => {
+    expect(decodeServerSettings({}).threadGroupsEnabled).toBe(false);
+    expect(DEFAULT_SERVER_SETTINGS.threadGroupsEnabled).toBe(false);
+    const patch = { threadGroupsEnabled: true };
+    expect(decodeServerSettingsPatch(patch)).toEqual(patch);
+    // Unset stays unset: a patch without the key leaves the stored value alone.
+    expect(decodeServerSettingsPatch({})).toEqual({});
+    expect(decodeServerSettings(patch).threadGroupsEnabled).toBe(true);
+  });
+});

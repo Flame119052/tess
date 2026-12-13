@@ -7,6 +7,7 @@ import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 
 import * as ServerConfig from "./config.ts";
 import * as ServerSettings from "./serverSettings.ts";
+import { resolveStoredPathSync } from "./workspace/volumeRelocation.ts";
 
 /** Null for filesystem roots or settings not absolute on this host, including synced foreign-platform paths. */
 export function resolveWorktreesDirectory(
@@ -73,16 +74,23 @@ export const makeIsManagedWorktreePath = Effect.gen(function* () {
         previousWorktreesDirectories: [],
       })),
     );
-    const roots = yield* Effect.forEach(
+    const roots = (yield* Effect.forEach(
       managedWorktreesDirectories(
         settings,
         serverConfig.worktreesDir,
         path,
         yield* HostProcess.HomeDirectory,
       ),
-      realLocation,
-    );
-    const candidate = yield* realLocation(worktreePath);
+      (root) => {
+        const resolution = resolveStoredPathSync(root);
+        return resolution.status === "blocked"
+          ? Effect.succeed(null)
+          : Effect.map(realLocation(resolution.path), (real): string | null => real);
+      },
+    )).flatMap((root) => (root === null ? [] : [root]));
+    const candidateResolution = resolveStoredPathSync(worktreePath);
+    if (candidateResolution.status === "blocked") return false;
+    const candidate = yield* realLocation(candidateResolution.path);
     return roots.some((root) => {
       if (isFilesystemRoot(root, path)) return false;
       const relative = path.relative(root, candidate);

@@ -68,6 +68,10 @@ import { makeWorktreeCheckoutCache } from "./worktreeCheckoutCache.ts";
 import { removeLinkedWorktree, WORKTREE_REMOVE_TIMEOUT_MS } from "./worktreeRemoval.ts";
 import { resolveWorktreesDirectory } from "../worktreesDirectory.ts";
 import {
+  resolveStoredPathSync,
+  volumeRelocationBlockMessage,
+} from "../workspace/volumeRelocation.ts";
+import {
   parseRemoteNames,
   parseRemoteNamesInGitOrder,
   parseRemoteRefWithRemoteNames,
@@ -1580,8 +1584,18 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
 
   const executeRaw: GitVcsDriver.GitVcsDriver["Service"]["execute"] = Effect.fnUntraced(
     function* (input) {
+      const cwdResolution = resolveStoredPathSync(path.resolve(input.cwd));
+      if (cwdResolution.status === "blocked") {
+        return yield* new GitCommandError({
+          operation: input.operation,
+          command: "git",
+          cwd: input.cwd,
+          detail: volumeRelocationBlockMessage(cwdResolution),
+        });
+      }
       const commandInput = {
         ...input,
+        cwd: cwdResolution.path,
         args: [...input.args],
       } as const;
       const timeoutMs = input.timeoutMs === undefined ? DEFAULT_TIMEOUT_MS : input.timeoutMs;
@@ -9019,7 +9033,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     let createdBranch = false;
     let claimed = false;
     const onWorktreeClaimed = progress?.onWorktreeClaimed;
-    const worktreePath = yield* withWorktreeCreationLock(
+    const { worktreePath, storedWorktreePath } = yield* withWorktreeCreationLock(
       `${yield* resolveCommonDir}\0${targetBranch}`,
       Effect.gen(function* () {
         if (newRefName) {
@@ -9040,15 +9054,29 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         // Later steps run git inside the worktree, so resolve a relative path the way
         // worktree add does.
         let worktreePath = path.resolve(input.cwd, rawWorktreePath);
+        const worktreeResolution = resolveStoredPathSync(worktreePath);
+        if (worktreeResolution.status === "blocked") {
+          return yield* new GitCommandError({
+            operation: "GitVcsDriver.createWorktree",
+            command: "git worktree add",
+            cwd: input.cwd,
+            detail: volumeRelocationBlockMessage(worktreeResolution),
+          });
+        }
+        worktreePath = worktreeResolution.path;
+        let storedWorktreePath =
+          worktreeResolution.status === "relocated" ? worktreeResolution.storedPath : worktreePath;
         if (input.path == null) {
           // The name is stable per branch, so a folder left by an earlier worktree must not block it.
           const basePath = worktreePath;
+          const storedBasePath = storedWorktreePath;
           for (
             let suffix = 2;
             yield* fileSystem.exists(worktreePath).pipe(Effect.orElseSucceed(() => false));
             suffix++
           ) {
             worktreePath = `${basePath}-${suffix}`;
+            storedWorktreePath = `${storedBasePath}-${suffix}`;
           }
         }
         const stockCheckout = executeGitWithStableDiagnostics(
@@ -9140,7 +9168,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
               : Effect.void,
           ),
         );
-        return worktreePath;
+        return { worktreePath, storedWorktreePath };
       }).pipe(
         Effect.onError((cause) =>
           newRefName && createdBranch && !claimed
@@ -9215,7 +9243,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
 
     return {
       worktree: {
-        path: worktreePath,
+        path: storedWorktreePath,
         refName: targetBranch,
       },
     };
@@ -9722,7 +9750,16 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     // Git also matches a worktree by its short name, which can name a different
     // folder than this path. Resolving it once keeps Git, the folder deletion
     // in removeLinkedWorktree, and the leftover cleanup below on one directory.
-    const target = path.resolve(input.cwd, input.path);
+    const targetResolution = resolveStoredPathSync(path.resolve(input.cwd, input.path));
+    if (targetResolution.status === "blocked") {
+      return yield* new GitCommandError({
+        operation: "GitVcsDriver.removeWorktree",
+        command: "git worktree remove",
+        cwd: input.cwd,
+        detail: volumeRelocationBlockMessage(targetResolution),
+      });
+    }
+    const target = targetResolution.path;
     yield* FiberMap.remove(indexRefreshes, target);
     const result = yield* removeLinkedWorktree({
       operation: "GitVcsDriver.removeWorktree",

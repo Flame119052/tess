@@ -6,6 +6,10 @@ import { ForwardCompatibleOptional, NonNegativeInt, RunId, ThreadId } from "./ba
 export const LoadGuardLevel = Schema.Literals(["calm", "elevated", "severe"]);
 export type LoadGuardLevel = typeof LoadGuardLevel.Type;
 
+/** Whether Tess may place helpers on a machine when a task names no machine. */
+export const LoadGuardHelpersHere = Schema.Literals(["always", "whenAsked"]);
+export type LoadGuardHelpersHere = typeof LoadGuardHelpersHere.Type;
+
 export const LoadGuardReason = Schema.Literals([
   "memory",
   "cpu",
@@ -13,6 +17,8 @@ export const LoadGuardReason = Schema.Literals([
   "swap",
   "eventLoop",
   "disk",
+  /** The machine already runs as many helpers as its owner allows. */
+  "helperLimit",
 ]);
 export type LoadGuardReason = typeof LoadGuardReason.Type;
 

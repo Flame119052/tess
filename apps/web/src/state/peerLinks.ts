@@ -23,6 +23,16 @@ import { useEnvironmentQuery } from "./query";
 import { useEnvironmentsWithScope } from "./session";
 export const peerLinkEnvironment = createPeerLinkEnvironmentAtoms(connectionAtomRuntime);
 
+/** Per-provider linked-machine sync status for `environmentId`'s settings. */
+export function useProviderCredentialSyncStatus(environmentId: EnvironmentId | null) {
+  const status = useEnvironmentQuery(
+    environmentId === null
+      ? null
+      : peerLinkEnvironment.providerSyncStatus({ environmentId, input: {} }),
+  );
+  return status.data?.providers ?? [];
+}
+
 /** Each environment's link list as the settings list loads it, in the order of the ids. */
 export const peerLinkListsAtom = environmentAtomList("peer-links:lists", (environmentId) =>
   peerLinkEnvironment.list({ environmentId, input: {} }),

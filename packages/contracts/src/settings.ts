@@ -1,5 +1,6 @@
 import { ReadAloudPreference, ReadAloudSettings } from "./readAloud.ts";
 import { EasDeviceHostConfigs, SimlockDeviceHostConfigs, SshDeviceHostConfigs } from "./device.ts";
+import { LoadGuardHelpersHere } from "./loadGuard.ts";
 import {
   AuthOrchestrationOperateScope,
   AuthAccessWriteScope,
@@ -1496,6 +1497,18 @@ const LoadGuardThresholdNumber = Schema.Number.check(
 const LoadGuardThresholdGiB = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 4096 }));
 const LoadGuardFreePercent = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 100 }));
 
+export const MAX_LOAD_GUARD_HELPERS = 64;
+const LoadGuardMaxHelpers = Schema.Int.check(
+  Schema.isBetween({ minimum: 0, maximum: MAX_LOAD_GUARD_HELPERS }),
+);
+
+// Saved on the coordinator so unattended work follows the same choices after the app closes.
+const MachinePreferences = Schema.Struct({
+  enabled: Schema.Boolean,
+  localEnvironmentId: TrimmedNonEmptyString,
+  weights: LoadBalancingWeights,
+});
+
 const LoadGuardSettingsValue = Schema.Struct({
   enabled: Schema.Boolean,
   /** `agentStarted` holds only work a user did not start himself, such as a subagent or a delegated task. */
@@ -1515,6 +1528,11 @@ const LoadGuardSettingsValue = Schema.Struct({
   /** Waits while free space on the data volume is below `diskFreeGiB`. */
   diskEnabled: Schema.Boolean,
   diskFreeGiB: LoadGuardThresholdGiB,
+  /** `whenAsked` keeps helpers off this machine unless a task names it, as on the machine you work at. */
+  machinePreferences: Schema.optionalKey(MachinePreferences),
+  helpersHere: LoadGuardHelpersHere,
+  /** Helpers that may run here at once; more wait in the queue. 0 means no limit. */
+  maxHelpers: LoadGuardMaxHelpers,
 });
 
 type LoadGuardSettingsValue = typeof LoadGuardSettingsValue.Type;
@@ -1534,11 +1552,15 @@ const LoadGuardSettingsInput = Schema.Struct({
   diskEnabled: Schema.optionalKey(Schema.Boolean),
   diskFreeGiB: Schema.optionalKey(LoadGuardThresholdGiB),
   diskFreeSevereGiB: Schema.optionalKey(LoadGuardThresholdGiB),
+  machinePreferences: Schema.optionalKey(MachinePreferences),
+  helpersHere: Schema.optionalKey(LoadGuardHelpersHere),
+  maxHelpers: Schema.optionalKey(LoadGuardMaxHelpers),
 });
 
 const DEFAULT_LOAD_GUARD_SETTINGS_VALUE: LoadGuardSettingsValue = {
   enabled: true,
-  scope: "all",
+  // Your own turns always start; only work another thread started waits.
+  scope: "agentStarted",
   pauseAt: "severe",
   startSpacingSeconds: 45,
   maxWaitMinutes: 20,
@@ -1548,6 +1570,8 @@ const DEFAULT_LOAD_GUARD_SETTINGS_VALUE: LoadGuardSettingsValue = {
   cpuLoadPerCore: 4,
   diskEnabled: true,
   diskFreeGiB: 8,
+  helpersHere: "always",
+  maxHelpers: 0,
 };
 
 /**
@@ -1580,6 +1604,11 @@ export const LoadGuardSettings = LoadGuardSettingsInput.pipe(
         diskEnabled: raw.diskEnabled ?? DEFAULT_LOAD_GUARD_SETTINGS_VALUE.diskEnabled,
         diskFreeGiB:
           raw.diskFreeGiB ?? raw.diskFreeSevereGiB ?? DEFAULT_LOAD_GUARD_SETTINGS_VALUE.diskFreeGiB,
+        ...(raw.machinePreferences === undefined
+          ? {}
+          : { machinePreferences: raw.machinePreferences }),
+        helpersHere: raw.helpersHere ?? DEFAULT_LOAD_GUARD_SETTINGS_VALUE.helpersHere,
+        maxHelpers: raw.maxHelpers ?? DEFAULT_LOAD_GUARD_SETTINGS_VALUE.maxHelpers,
       }),
       encode: (value) => value,
     }),
@@ -1934,6 +1963,14 @@ export const ServerSettings = Schema.Struct({
    * Off refuses offers and makes none. A removed machine stays removed either way. */
   autoLinkEnvironmentsEnabled: Schema.Boolean.pipe(
     Schema.withDecodingDefault(Effect.succeed(true)),
+  ),
+  /**
+   * Home machines enrolled for automatic introductions; this machine counts only while listed.
+   * Empty keeps the legacy mesh; an unlisted configured machine starts/takes none; manual links unaffected.
+   */
+  homeEnvironmentIds: Schema.Array(EnvironmentId).pipe(
+    Schema.check(Schema.isUnique()),
+    Schema.withDecodingDefault(Effect.succeed([])),
   ),
   /**
    * Beta: thread groups, for this machine's threads on every client and for its agents. Off hides
@@ -2391,6 +2428,10 @@ export const resolveProviderInstanceEnabled = (
   return instance.enabled ?? configEnabled ?? defaultEnabledForDriver(instance.driver);
 };
 
+export const resolveProviderInstanceSyncToLinkedMachines = (
+  instance: Pick<ProviderInstanceConfig, "syncToLinkedMachines">,
+): boolean => instance.syncToLinkedMachines ?? true;
+
 export const resolveProjectProviderInstanceEnabled = (
   settings: Pick<ServerSettings, "providerInstances" | "projectSettingsOverrides">,
   projectId: ProjectId | null,
@@ -2622,6 +2663,9 @@ export const ServerSettingsPatch = Schema.Struct({
       diskFreeGiB: Schema.optionalKey(
         Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 4096 })),
       ),
+      machinePreferences: Schema.optionalKey(MachinePreferences),
+      helpersHere: Schema.optionalKey(LoadGuardHelpersHere),
+      maxHelpers: Schema.optionalKey(LoadGuardMaxHelpers),
     }),
   ),
   worktreesDirectory: Schema.optionalKey(TrimmedString),
@@ -2728,6 +2772,7 @@ export const ServerSettingsPatch = Schema.Struct({
   guestSharingEnabled: Schema.optionalKey(Schema.Boolean),
   linkedEnvironmentsEnabled: Schema.optionalKey(Schema.Boolean),
   autoLinkEnvironmentsEnabled: Schema.optionalKey(Schema.Boolean),
+  homeEnvironmentIds: Schema.optionalKey(Schema.Array(EnvironmentId).check(Schema.isUnique())),
   threadGroupsEnabled: Schema.optionalKey(Schema.Boolean),
   workflowsEnabled: Schema.optionalKey(Schema.Boolean),
   workflowSkippedRunsKept: Schema.optionalKey(WorkflowSkippedRunsKept),
@@ -2866,6 +2911,12 @@ export function requiredScopesForServerSettingsPatch(
     patch.tessRuntime?.voiceEngineEntrypoint !== undefined;
   // A reference can name any secret the store holds; choosing where one goes is provider authority.
   if (containsSecretReference(patch)) changesProviders = true;
+  // Home enrollment decides whose sign-ins may sync here, so changing it needs access authority too.
+  if (patch.homeEnvironmentIds !== undefined) {
+    changesSettings = true;
+    changesAccess = true;
+    changesProviders = true;
+  }
   // Removing a secret provider also clears the settings fields that read from it.
   if (Object.values(patch.secretProviders ?? {}).some((entry) => entry === null)) {
     changesSettings = true;

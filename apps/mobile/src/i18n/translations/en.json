@@ -3260,6 +3260,7 @@
     ]
   ],
   "f5655e9e3559a718": "Working",
+  "5fd3e9d8430ef53c": "Queued",
   "8f87dd57633cf866": "Needs approval",
   "775c4a4f12684201": "Needs your input",
   "0a85b907cb9dc873": "Done",
@@ -5646,13 +5647,14 @@
   "441f9d61a434f31a": "Limits appear after this agent reports usage during a turn.",
   "a09e365251e9cc30": "Could not verify this agent's sign-in.",
   "e67a0002ce22b987": "No subscription usage source is available.",
+  "278e1710eb5a094a": "Add your OpenDesign Go API key in Settings → Providers.",
   "0c6e1cc420310b66": [
     ["source"],
     ": No Codex, Claude, or Grok accounts. Skipped ",
     ["providers"],
     "."
   ],
-  "ae26cde57e70ff51": [["source"], ": No accounts reported."],
+  "31b64d7c9c779760": "No accounts reported.",
   "b8b564f4038a8c82": [["days"], "d ", ["hours"], "h"],
   "f721d8b0131c9d36": [["label"], " · ", ["count"], " left · expires in ", ["expires"]],
   "14ee7ef93475b6cf": [["label"], " · ", ["count"], " left"],
@@ -6799,6 +6801,7 @@
   "03860d65c4052ab5": "Checking which machines are already linked…",
   "78258a630e2c20fe": ["Linked from ", ["environment"]],
   "795a90347cecb382": "Expired. Link it again with a new pairing code.",
+  "a4640fe53c8fb5c5": "Slow to answer. It may still be waking up; try again in a moment.",
   "5b60debdda719afc": "Not answering right now.",
   "03620c7b7897054d": [
     [
@@ -10615,6 +10618,7 @@
   "4346b13b879dddc4": "T3 Code is slow to respond. It starts when the load drops.",
   "58b0fc94f12291c9": "Disk space is running low. It starts when space frees up.",
   "73c37ee5171d2989": ["Disk: ", ["reading"], " free. It starts when space frees up."],
+  "7780d276b7778d92": "This machine runs as many helpers as you allow. It starts when one finishes.",
   "977cfc4547402d7d": "Queued: this machine is busy",
   "2eeb2777b4b59949": "Start now anyway",
   "07738a0c196148f6": ["Start now anyway. ", ["cause"]],
@@ -11511,6 +11515,7 @@
   "6e1d559a3856612e": "Input",
   "9c1bd163f5d267d7": "Request",
   "a7c7e020c4e22e3b": "Setting up",
+  "9132026329ae25da": "Queued",
   "a64bf8a49e0b84ca": "Working",
   "9842880493c5d4b3": "Waiting",
   "f2c2d92538d121a6": "Failed",

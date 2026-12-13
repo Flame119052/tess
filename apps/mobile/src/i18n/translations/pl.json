@@ -3933,6 +3933,7 @@
     ]
   ],
   "f5655e9e3559a718": "Pracuje",
+  "5fd3e9d8430ef53c": "W kolejce",
   "8f87dd57633cf866": "Wymaga zatwierdzenia",
   "775c4a4f12684201": "Wymaga Twojego wkładu",
   "0a85b907cb9dc873": "Dokończone",
@@ -6389,13 +6390,14 @@
   "441f9d61a434f31a": "Limits appear after this agent reports usage during a turn.",
   "a09e365251e9cc30": "Nie udało się zweryfikować logowania do tego agenta.",
   "e67a0002ce22b987": "No subscription usage source is available.",
+  "278e1710eb5a094a": "Dodaj klucz API OpenDesign Go w sekcji Ustawienia → Dostawcy.",
   "0c6e1cc420310b66": [
     ["source"],
     ": brak kont Codex, Claude lub Grok. Pominięto ",
     ["providers"],
     "."
   ],
-  "ae26cde57e70ff51": [["source"], ": Brak zgłoszonych kont."],
+  "31b64d7c9c779760": "Nie zgłoszono żadnych kont.",
   "b8b564f4038a8c82": [["days"], " dni ", ["hours"], " godz."],
   "f721d8b0131c9d36": [["label"], " · pozostało ", ["count"], " · wygasa za ", ["expires"]],
   "14ee7ef93475b6cf": [["label"], " · pozostało ", ["count"]],
@@ -7771,6 +7773,7 @@
   "03860d65c4052ab5": "Sprawdzanie, jakie maszyny są już połączone…",
   "78258a630e2c20fe": ["Połączono z ", ["environment"]],
   "795a90347cecb382": "Wygasło. Połącz ją ponownie nowym kodem parowania.",
+  "a4640fe53c8fb5c5": "Wolno odpowiada. Może się jeszcze budzi; spróbuj ponownie za chwilę.",
   "5b60debdda719afc": "Nie odpowiada w tej chwili.",
   "03620c7b7897054d": [
     [
@@ -11775,6 +11778,7 @@
   "4346b13b879dddc4": "T3 Code wolno odpowiada. Ruszy, gdy obciążenie spadnie.",
   "58b0fc94f12291c9": "Kończy się miejsce na dysku. Ruszy, gdy zwolni się miejsce.",
   "73c37ee5171d2989": ["Disk: ", ["reading"], " free. It starts when space frees up."],
+  "7780d276b7778d92": "Ten komputer uruchamia tylu pomocników, ilu zezwolisz. Nowy rozpoczyna się po zakończeniu poprzedniego.",
   "977cfc4547402d7d": "W kolejce: ten komputer jest zajęty",
   "2eeb2777b4b59949": "Uruchom mimo to teraz",
   "07738a0c196148f6": ["Start now anyway. ", ["cause"]],
@@ -12726,6 +12730,7 @@
   "6e1d559a3856612e": "Dane",
   "9c1bd163f5d267d7": "Żądanie",
   "a7c7e020c4e22e3b": "Konfigurowanie",
+  "9132026329ae25da": "W kolejce",
   "a64bf8a49e0b84ca": "Działające",
   "9842880493c5d4b3": "Oczekujące",
   "f2c2d92538d121a6": "Niepowodzenie",

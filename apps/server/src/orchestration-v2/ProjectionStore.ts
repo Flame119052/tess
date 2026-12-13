@@ -800,6 +800,10 @@ export interface ProjectionStoreV2Shape {
   >;
   /** Threads that are not deleted, archived ones included. */
   readonly countThreads: () => Effect.Effect<number, ProjectionStoreV2Error>;
+  /** Subagents and threads another machine delegated here whose run is under way. */
+  readonly countRunningHelpers: (
+    excludeThreadIds: ReadonlyArray<ThreadId>,
+  ) => Effect.Effect<number, ProjectionStoreV2Error>;
   /** Every active thread, in shell order. */
   readonly listActiveShellIndex: () => Effect.Effect<
     ReadonlyArray<ActiveShellIndexEntry>,
@@ -879,7 +883,11 @@ export interface ProjectionStoreV2Shape {
    * including a Stop after the task had its result.
    */
   readonly getOpenRemoteDelegatedTasks: Effect.Effect<
-    ReadonlyArray<{ readonly parentThreadId: ThreadId; readonly taskId: NodeId }>,
+    ReadonlyArray<{
+      readonly parentThreadId: ThreadId;
+      readonly taskId: NodeId;
+      readonly remoteEnvironmentId: EnvironmentId;
+    }>,
     ProjectionStoreV2Error
   >;
   readonly getTurnStartContext: (
@@ -11490,8 +11498,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
     const getOpenRemoteDelegatedTasks: ProjectionStoreV2Shape["getOpenRemoteDelegatedTasks"] = sql<{
       readonly thread_id: string;
       readonly subagent_id: string;
+      readonly remote_environment_id: string;
     }>`
-      SELECT thread_id, subagent_id FROM orchestration_v2_projection_subagents
+      SELECT thread_id, subagent_id, json_extract(payload_json, '$.remoteChild.environmentId') AS remote_environment_id
+      FROM orchestration_v2_projection_subagents
       WHERE origin = 'app_owned'
         AND child_thread_id IS NULL
         AND json_type(payload_json, '$.remoteChild') = 'object'
@@ -11508,6 +11518,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         rows.map((row) => ({
           parentThreadId: ThreadId.make(row.thread_id),
           taskId: NodeId.make(row.subagent_id),
+          remoteEnvironmentId: EnvironmentId.make(row.remote_environment_id),
         })),
       ),
       Effect.mapError((cause) => new ProjectionStoreSetupError({ cause })),
@@ -12234,6 +12245,26 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         Effect.mapError(shellSnapshotReadError),
       );
 
+    const countRunningHelpers = Effect.fn("ProjectionStore.countRunningHelpers")(function* (
+      excludeThreadIds: ReadonlyArray<ThreadId>,
+    ) {
+      const rows = yield* sql<{ readonly count: number }>`
+        SELECT COUNT(*) AS count FROM orchestration_v2_projection_threads t
+        WHERE t.deleted_at IS NULL
+          AND t.thread_id NOT IN ${sql.in(excludeThreadIds)}
+          AND t.archived_at IS NULL
+          AND t.thread_id IN (
+            SELECT r.thread_id FROM orchestration_v2_projection_runs r
+            WHERE r.status IN ('starting', 'running', 'waiting')
+          )
+          AND (
+            ${indexedField("$.lineage.relationshipToParent")} = 'subagent'
+            OR ${indexedField("$.delegatedFrom.environmentId")} IS NOT NULL
+          )
+      `;
+      return rows[0]?.count ?? 0;
+    }, Effect.mapError(shellSnapshotReadError));
+
     const countThreads = Effect.fn("ProjectionStore.countThreads")(function* () {
       const rows = yield* sql<{ readonly count: number }>`
         SELECT COUNT(*) AS count FROM orchestration_v2_projection_threads WHERE deleted_at IS NULL
@@ -12589,6 +12620,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       getPullRequestSnapshot: readOnReader(getPullRequestSnapshot),
       listActiveSubagentThreadIds: readOnReader(listActiveSubagentThreadIds),
       countThreads: readOnReader(countThreads),
+      countRunningHelpers: readOnReader(countRunningHelpers),
       listActiveShellIndex: readOnReader(listActiveShellIndex),
       listActiveThreads: readOnReader(listActiveThreads),
       readShellSnapshot: readOnReader(readShellSnapshot),

@@ -23,6 +23,12 @@ import * as HttpClient from "effect/http/HttpClient";
 import type * as SqlClient from "effect/sql/SqlClient";
 
 import type * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import {
+  peerLinkMayCreate,
+  autoLinkMayReceive,
+  autoLinkOfferRecipients,
+  type AutoLinkOfferRecipients,
+} from "./PeerTopology.ts";
 
 const AutoLinkApi = HttpApi.make(EnvironmentHttpApi.identifier)
   .add(EnvironmentHttpApi.groups.peerLink)
@@ -57,6 +63,8 @@ interface LinkAccess {
   readonly enabled: Effect.Effect<boolean>;
   readonly autoLinkEnabled: Effect.Effect<boolean>;
   readonly autoLinkRemoved: (environmentId: EnvironmentId) => Effect.Effect<boolean, PeerLinkError>;
+  /** This machine's enrolled home machines; empty keeps the legacy mesh. */
+  readonly homeEnvironments: Effect.Effect<ReadonlyArray<EnvironmentId>>;
   readonly storedLinks: Effect.Effect<ReadonlyArray<PeerLink>, PeerLinkError>;
   readonly get: (
     environmentId: EnvironmentId,
@@ -246,112 +254,123 @@ export const makePeerAutoLink = (deps: {
         ? `${label} was removed on the other machine.`
         : `Linked environments is off on ${label}.`;
 
-  /**
-   * Links `member` and the new machine both ways, or records why not yet.
-   * Both machines are asked first, and both codes are minted before either
-   * offer is delivered, so a refusal on either side creates neither link
-   * and mints nothing that is then delivered.
-   */
+  // Only homes receive offers. Check everyone before minting any pairing codes.
   const introducePair = Effect.fn("PeerAutoLink.introducePair")(function* (input: {
     readonly member: PeerLink;
     readonly next: PeerLink;
     readonly self: PeerLink;
     /** A fresh introduction restarts the backoff; a retry continues it. */
     readonly fresh: boolean;
+    /** Which pair members get an offer; a worker is never asked or offered. */
+    readonly recipients: AutoLinkOfferRecipients;
   }) {
     const { member, next, self } = input;
-    const memberAccepts = yield* askPreflight(member, next, self);
-    if (Option.isNone(memberAccepts)) {
+    const toMember = input.recipients === "both" || input.recipients === "member";
+    const toNext = input.recipients === "both" || input.recipients === "next";
+    if (toMember) {
+      const memberAccepts = yield* askPreflight(member, next, self);
+      if (Option.isNone(memberAccepts)) {
+        yield* clearOutbox(member.environmentId, next.environmentId);
+        return;
+      }
+      if (!memberAccepts.value.accepts) {
+        if (memberAccepts.value.reason === "removed") {
+          yield* clearOutbox(member.environmentId, next.environmentId);
+        } else {
+          yield* recordOutbox(
+            member.environmentId,
+            next.environmentId,
+            refusedMessage(memberAccepts.value.reason, member.label),
+            input.fresh,
+          );
+        }
+        return;
+      }
+    }
+    if (toNext) {
+      const nextAccepts = yield* askPreflight(next, member, self);
+      if (Option.isNone(nextAccepts)) {
+        yield* clearOutbox(member.environmentId, next.environmentId);
+        return;
+      }
+      if (!nextAccepts.value.accepts) {
+        if (nextAccepts.value.reason === "removed") {
+          yield* clearOutbox(member.environmentId, next.environmentId);
+        } else {
+          yield* recordOutbox(
+            member.environmentId,
+            next.environmentId,
+            refusedMessage(nextAccepts.value.reason, next.label),
+            input.fresh,
+          );
+        }
+        return;
+      }
+    }
+    const codeForMember = toMember
+      ? yield* askLinkCode(next, next.access, self.label, member.environmentId)
+      : Option.none<string>();
+    if (toMember && Option.isNone(codeForMember)) {
       yield* clearOutbox(member.environmentId, next.environmentId);
       return;
     }
-    if (!memberAccepts.value.accepts) {
-      if (memberAccepts.value.reason === "removed") {
+    const codeForNext = toNext
+      ? yield* askLinkCode(member, member.access, self.label, next.environmentId)
+      : Option.none<string>();
+    if (toNext && Option.isNone(codeForNext)) {
+      yield* clearOutbox(member.environmentId, next.environmentId);
+      return;
+    }
+    if (toMember) {
+      const first = yield* deliverOffer(member, {
+        viaEnvironmentId: self.environmentId,
+        viaLabel: self.label,
+        newEnvironmentId: next.environmentId,
+        newLabel: next.label,
+        urls: next.urls,
+        access: next.access,
+        pairingCode: Option.getOrThrow(codeForMember),
+      });
+      if (first.status === "unsupported") {
         yield* clearOutbox(member.environmentId, next.environmentId);
-      } else {
+        return;
+      }
+      if (first.status === "skipped") {
+        if (first.reason === "removed") {
+          yield* clearOutbox(member.environmentId, next.environmentId);
+        } else {
+          yield* recordOutbox(
+            member.environmentId,
+            next.environmentId,
+            refusedMessage(first.reason, member.label),
+            input.fresh,
+          );
+        }
+        return;
+      }
+    }
+    if (toNext) {
+      const second = yield* deliverOffer(next, {
+        viaEnvironmentId: self.environmentId,
+        viaLabel: self.label,
+        newEnvironmentId: member.environmentId,
+        newLabel: member.label,
+        urls: member.urls,
+        access: member.access,
+        pairingCode: Option.getOrThrow(codeForNext),
+      });
+      if (
+        second.status === "skipped" &&
+        (second.reason === "auto_link_off" || second.reason === "disabled")
+      ) {
         yield* recordOutbox(
           member.environmentId,
           next.environmentId,
-          refusedMessage(memberAccepts.value.reason, member.label),
+          refusedMessage(second.reason, next.label),
           input.fresh,
         );
+        return;
       }
-      return;
-    }
-    const nextAccepts = yield* askPreflight(next, member, self);
-    if (Option.isNone(nextAccepts)) {
-      yield* clearOutbox(member.environmentId, next.environmentId);
-      return;
-    }
-    if (!nextAccepts.value.accepts) {
-      if (nextAccepts.value.reason === "removed") {
-        yield* clearOutbox(member.environmentId, next.environmentId);
-      } else {
-        yield* recordOutbox(
-          member.environmentId,
-          next.environmentId,
-          refusedMessage(nextAccepts.value.reason, next.label),
-          input.fresh,
-        );
-      }
-      return;
-    }
-    const codeForMember = yield* askLinkCode(next, next.access, self.label, member.environmentId);
-    if (Option.isNone(codeForMember)) {
-      yield* clearOutbox(member.environmentId, next.environmentId);
-      return;
-    }
-    const codeForNext = yield* askLinkCode(member, member.access, self.label, next.environmentId);
-    if (Option.isNone(codeForNext)) {
-      yield* clearOutbox(member.environmentId, next.environmentId);
-      return;
-    }
-    const first = yield* deliverOffer(member, {
-      viaEnvironmentId: self.environmentId,
-      viaLabel: self.label,
-      newEnvironmentId: next.environmentId,
-      newLabel: next.label,
-      urls: next.urls,
-      access: next.access,
-      pairingCode: codeForMember.value,
-    });
-    if (first.status === "unsupported") {
-      yield* clearOutbox(member.environmentId, next.environmentId);
-      return;
-    }
-    if (first.status === "skipped") {
-      if (first.reason === "removed") {
-        yield* clearOutbox(member.environmentId, next.environmentId);
-      } else {
-        yield* recordOutbox(
-          member.environmentId,
-          next.environmentId,
-          refusedMessage(first.reason, member.label),
-          input.fresh,
-        );
-      }
-      return;
-    }
-    const second = yield* deliverOffer(next, {
-      viaEnvironmentId: self.environmentId,
-      viaLabel: self.label,
-      newEnvironmentId: member.environmentId,
-      newLabel: member.label,
-      urls: member.urls,
-      access: member.access,
-      pairingCode: codeForNext.value,
-    });
-    if (
-      second.status === "skipped" &&
-      (second.reason === "auto_link_off" || second.reason === "disabled")
-    ) {
-      yield* recordOutbox(
-        member.environmentId,
-        next.environmentId,
-        refusedMessage(second.reason, next.label),
-        input.fresh,
-      );
-      return;
     }
     yield* clearOutbox(member.environmentId, next.environmentId);
   });
@@ -366,6 +385,9 @@ export const makePeerAutoLink = (deps: {
     yield* Effect.gen(function* () {
       if (!(yield* links.enabled) || !(yield* links.autoLinkEnabled)) return;
       const self = yield* deps.environment.getDescriptor;
+      const homeEnvironments = yield* links.homeEnvironments;
+      // A worker starts no introductions; a home pairs only enrolled machines.
+      if (!peerLinkMayCreate(self.environmentId, homeEnvironments)) return;
       const now = yield* DateTime.now;
       const stored = yield* links.storedLinks;
       const next = stored.find(
@@ -390,7 +412,14 @@ export const makePeerAutoLink = (deps: {
         ) {
           continue;
         }
-        yield* introducePair({ member, next, self: selfLink, fresh: true }).pipe(
+        const recipients = autoLinkOfferRecipients(
+          self.environmentId,
+          homeEnvironments,
+          member.environmentId,
+          next.environmentId,
+        );
+        if (recipients === "none") continue;
+        yield* introducePair({ member, next, self: selfLink, fresh: true, recipients }).pipe(
           Effect.catch((error: PeerLinkError) =>
             recordOutbox(member.environmentId, next.environmentId, error.message, true),
           ),
@@ -433,15 +462,28 @@ export const makePeerAutoLink = (deps: {
       lastReachedAt: null,
       lastError: null,
     };
+    const homeEnvironments = yield* links.homeEnvironments;
     const byId = new Map(stored.value.map((link) => [link.environmentId, link]));
     for (const row of rows) {
       const member = byId.get(EnvironmentId.make(row.member_environment_id));
       const next = byId.get(EnvironmentId.make(row.new_environment_id));
+      const recipients =
+        member === undefined || next === undefined
+          ? ("none" as const)
+          : autoLinkOfferRecipients(
+              self.environmentId,
+              homeEnvironments,
+              member.environmentId,
+              next.environmentId,
+            );
       if (
         member === undefined ||
         next === undefined ||
         !eligible(member, now) ||
-        !eligible(next, now)
+        !eligible(next, now) ||
+        // A stale row is re-checked now, not when it was recorded: a machine
+        // since made a worker, or a pair left no enrolled side, drops out.
+        recipients === "none"
       ) {
         yield* clearOutbox(
           member?.environmentId ?? EnvironmentId.make(row.member_environment_id),
@@ -449,7 +491,7 @@ export const makePeerAutoLink = (deps: {
         );
         continue;
       }
-      yield* introducePair({ member, next, self: selfLink, fresh: false }).pipe(
+      yield* introducePair({ member, next, self: selfLink, fresh: false, recipients }).pipe(
         Effect.catch((error: PeerLinkError) =>
           recordOutbox(member.environmentId, next.environmentId, error.message),
         ),
@@ -502,6 +544,14 @@ export const makePeerAutoLink = (deps: {
     if (yield* links.autoLinkRemoved(input.newEnvironmentId)) {
       return { accepts: false, reason: "removed" };
     }
+    // A worker takes no offer; a home takes one only over a link to an
+    // enrolled machine.
+    const self = yield* deps.environment.getDescriptor;
+    if (
+      !autoLinkMayReceive(self.environmentId, yield* links.homeEnvironments, input.viaEnvironmentId)
+    ) {
+      return { accepts: false, reason: "auto_link_off" };
+    }
     return { accepts: true };
   });
 
@@ -520,6 +570,18 @@ export const makePeerAutoLink = (deps: {
       if (!(yield* links.autoLinkEnabled)) return { status: "skipped", reason: "auto_link_off" };
       if (yield* links.autoLinkRemoved(offer.newEnvironmentId)) {
         return { status: "skipped", reason: "removed" };
+      }
+      // Same rule at receipt as at preflight, so an offer minted before a
+      // demotion, or one a non-enforcing peer sent, still redeems nothing.
+      const self = yield* deps.environment.getDescriptor;
+      if (
+        !autoLinkMayReceive(
+          self.environmentId,
+          yield* links.homeEnvironments,
+          offer.viaEnvironmentId,
+        )
+      ) {
+        return { status: "skipped", reason: "auto_link_off" };
       }
       const existing = yield* links.get(offer.newEnvironmentId);
       if (

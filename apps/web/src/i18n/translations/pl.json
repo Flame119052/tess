@@ -3985,6 +3985,7 @@
     ]
   ],
   "f5655e9e3559a718": "W toku",
+  "5fd3e9d8430ef53c": "W kolejce",
   "8f87dd57633cf866": "Wymaga zatwierdzenia",
   "775c4a4f12684201": "Wymaga Twojej odpowiedzi",
   "0a85b907cb9dc873": "Gotowe",
@@ -6152,11 +6153,13 @@
   "dcfb78b72269e855": ["Kontynuował przez ", ["duration"]],
   "01d648b9b0fedad7": "Kontynuował",
   "5ede12d8455e7071": "Wcześniejsza praca",
+  "ee4d104c54e60bd3": "Agenci",
   "01a5a4203bb508e0": ["Uruchamianie ", ["program"]],
   "d0afd5296ea5b685": ["Niepowodzenie ", ["program"]],
   "fa8fc2599c4baea4": ["Odrzucono ", ["program"]],
   "9381c8db61c7b0d4": ["Zatrzymano ", ["program"]],
   "2916e741be39d31d": ["Uruchomiono ", ["program"]],
+  "eaf3beb8101eccd9": "Nic nie wybrano",
   "49b406b255637447": "Podgląd ograniczony do plików poniżej 50 MB.",
   "ad271893f311ae30": "To archiwum zawiera więcej niż 2048 wpisów.",
   "81cddad25a0e45f4": "Ścieżka w archiwum jest za długa do podglądu.",
@@ -6440,13 +6443,14 @@
   "441f9d61a434f31a": "Limits appear after this agent reports usage during a turn.",
   "a09e365251e9cc30": "Nie udało się zweryfikować logowania do tego agenta.",
   "e67a0002ce22b987": "No subscription usage source is available.",
+  "278e1710eb5a094a": "Dodaj klucz API OpenDesign Go w sekcji Ustawienia → Dostawcy.",
   "0c6e1cc420310b66": [
     ["source"],
     ": brak kont Codex, Claude lub Grok. Pominięto ",
     ["providers"],
     "."
   ],
-  "ae26cde57e70ff51": [["source"], ": Nie zgłoszono żadnych kont."],
+  "31b64d7c9c779760": "Nie zgłoszono żadnych kont.",
   "b8b564f4038a8c82": [["days"], "d ", ["hours"], "h"],
   "f721d8b0131c9d36": [["label"], " · pozostało ", ["count"], " · wygasa za ", ["expires"]],
   "14ee7ef93475b6cf": [["label"], " · pozostało ", ["count"]],
@@ -10920,6 +10924,7 @@
   "be258efc83b0ebfe": "Tess is slow to respond. It starts when the load drops.",
   "58b0fc94f12291c9": "Disk space is running low. It starts when space frees up.",
   "73c37ee5171d2989": ["Disk: ", ["reading"], " free. It starts when space frees up."],
+  "7780d276b7778d92": "Ten komputer uruchamia tylu pomocników, ilu zezwolisz. Nowy rozpoczyna się po zakończeniu poprzedniego.",
   "977cfc4547402d7d": "Queued: this machine is busy",
   "07738a0c196148f6": ["Start now anyway. ", ["cause"]],
   "2eeb2777b4b59949": "Start now anyway",
@@ -12044,6 +12049,18 @@
   "3a02a2fef4bc8115": "Aktywność",
   "2e3883e61e916493": "obraz",
   "ba2e438fdf4bed98": "Wywołania narzędzi",
+  "63765670d612e2c0": [
+    [
+      "count",
+      "plural",
+      {
+        "few": [["count"], " aktywne agenty"],
+        "many": [["count"], " aktywnych agentów"],
+        "one": [["count"], " aktywny agent"],
+        "other": [["count"], " aktywnych agentów"]
+      }
+    ]
+  ],
   "f4863adc6ba72b82": "Skrypt konfiguracji",
   "573cc24c455d486e": [
     "Konfiguracja w tle nadal działa: ",
@@ -13865,7 +13882,6 @@
   "c3d8d2c3bec5635f": "Skonfiguruj",
   "5efc72c86adec3f5": "To połączenie nie może sterować terminalami.",
   "441292fac46ad155": "To połączenie nie może zarządzać agentami.",
-  "ee4d104c54e60bd3": "Agenci",
   "179565d65b7426ab": "Dodaj więcej agentów",
   "df94c015517e1027": "Skonfiguruj agenta",
   "1f8486f9b5a75976": "Nie udało się zapisać dostępu do użycia",
@@ -17520,8 +17536,11 @@
   "732f68fd72e6c3ad": "Połącz środowisko, aby wyświetlić jego ustawienia i dostęp.",
   "e07af20313f28479": "Ta aplikacja",
   "26562aa6a47c090c": "Pokazuj środowiska jako",
+  "2cc35a70a26c0dee": "Maszyny główne",
+  "8036e1a6d863435c": "Wszystkie trasy",
   "32ba54fde0d97929": "Mapa",
   "b11c890761d84354": "Lista",
+  "539b6350b2417a75": "Maszyny główne",
   "493685e264877b13": "Pokazywanie dostępu dla",
   "5b2287f7b10cfa2f": "Offline",
   "03f150efa96ec728": "Przełącz na Windows",
@@ -17545,6 +17564,8 @@
   "2a0148ea9068a814": "Port HTTPS",
   "7f4f2ba57d3d1c76": "Podaj port z zakresu od 1 do 65535.",
   "82af9c66caf2f40c": "Punkt końcowy HTTPS",
+  "a4c28e7dce1cb898": "Wybierz komputery, z których pracujesz, aby zobaczyć je w jednym rzędzie, połączone ze sobą, a maszyny robocze poniżej.",
+  "174b6de3b9a9873d": "Wybierz maszyny główne…",
   "3f48a92617b7e6ce": "Przypięte",
   "f505b62311ba6476": "Pozostałe środowiska",
   "7925ae502ce5cf55": "wartość",
@@ -17851,6 +17872,331 @@
   "191fa21f1cfda1ef": "Host odrzucił logowanie tego urządzenia. Sparuj ten adres ponownie przez Dodaj trasę.",
   "219bc3612d646a01": "Usuń trasę",
   "e2095f820dbc3072": ["przez ", ["route"]],
+  "ac318723f7326f67": "Połączone w obie strony z",
+  "181612f458abc0bf": "Łączy do",
+  "f6cdc2e60a9a77b7": "Połączone z",
+  "44b33cecd5a5cf7b": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [" i ", 0, " więcej"],
+        "few": [" i ", 0, " więcej"],
+        "many": [" i ", 0, " więcej"],
+        "other": [" i ", 0, " więcej"]
+      }
+    ]
+  ],
+  "1540a3e0bce4f79a": "Nieosiągalne z tego urządzenia",
+  "2972f2817ea47c52": "Łączenie…",
+  "ccff83568af63351": "Połącz",
+  "9bc7ef59155a7ae4": "Dodaj…",
+  "49fbf8ba7db41503": ["Aplikacja: ", ["status"]],
+  "a261c7d0ec9fba84": ["Agenci: ", ["links"]],
+  "c3e77b8d24f24f41": "Aplikacja",
+  "c5b68c212e076670": "Agenci",
+  "b45a8f2424c1c7c1": [
+    "To urządzenie nie mogło połączyć się z ",
+    ["label"],
+    " pod połączonymi adresami."
+  ],
+  "b57049738a9f227c": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [0, " dodatkowa maszyna robocza"],
+        "few": [0, " dodatkowe maszyny robocze"],
+        "many": [0, " dodatkowych maszyn roboczych"],
+        "other": [0, " dodatkowych maszyn roboczych"]
+      }
+    ]
+  ],
+  "f4f68c28f94c5b6f": [["usable"], " dostępnych dla agentów"],
+  "5a42afbd6757501c": "Maszyny robocze",
+  "b4bcccd727949cd2": [
+    [
+      "homes",
+      "plural",
+      {
+        "one": [0, " maszyna główna"],
+        "few": [0, " maszyny główne"],
+        "many": [0, " maszyn głównych"],
+        "other": [0, " maszyn głównych"]
+      }
+    ],
+    ", ",
+    [
+      "workers",
+      "plural",
+      {
+        "=0": "brak maszyn roboczych",
+        "one": [0, " maszyna robocza"],
+        "few": [0, " maszyny robocze"],
+        "many": [0, " maszyn roboczych"],
+        "other": [0, " maszyn roboczych"]
+      }
+    ]
+  ],
+  "42b15eb6da1f5352": "Nie odczytano jeszcze żadnych łączy",
+  "f8466b51a2b17d6d": "Brak łączy",
+  "bacc7c327f85d291": [["usable"], " z ", ["total"], " łączy dostępnych dla agentów"],
+  "6e1713f2c6729b70": [["linked"], " z ", ["total"], " głównych par połączonych w obie strony"],
+  "fb2f047c93fbdd05": [
+    "Łącza utrzymywane przez ",
+    ["machines"],
+    " nie są pokazywane: ta aplikacja nie może ich teraz wymienić, więc brak wiersza nie dowodzi braku łącza."
+  ],
+  "fa2853e5d0acea89": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [
+          0,
+          " maszyna główna nie znajduje się w tej aplikacji ani w żadnym łączu, które może odczytać."
+        ],
+        "few": [
+          0,
+          " maszyny główne nie znajdują się w tej aplikacji ani w żadnym łączu, które może odczytać."
+        ],
+        "many": [
+          0,
+          " maszyn głównych nie znajduje się w tej aplikacji ani w żadnym łączu, które może odczytać."
+        ],
+        "other": [
+          0,
+          " maszyn głównych nie znajduje się w tej aplikacji ani w żadnym łączu, które może odczytać."
+        ]
+      }
+    ]
+  ],
+  "6cb0a7a329680be4": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [0, " łącze między maszynami głównymi brakuje."],
+        "few": [0, " łącza między maszynami głównymi brakuje."],
+        "many": [0, " łączy między maszynami głównymi brakuje."],
+        "other": [0, " łączy między maszynami głównymi brakuje."]
+      }
+    ]
+  ],
+  "80eea8bf570080ab": "Przejrzyj",
+  "8eaca83676c25e41": "Połączone w obie strony",
+  "6b59efdf032d5b9c": "Cięższe: większy dostęp",
+  "a9f1eb30b5560aae": "Wolno odpowiada",
+  "c8b93eff52f2cff2": "Błędne lub wygasłe",
+  "515e51144f464bb3": "Nie odpowiada",
+  "68e242fbb4e1a37a": "powiązane z",
+  "20b87e7f49f66711": "Szczegóły",
+  "59b78827eb2e4c11": "Brak łącza. Maszyny robocze tylko odbierają łącza.",
+  "f708fe396c32b6ba": "Brak łącza.",
+  "13874d6edd9e7ab1": [
+    "Nieznane: ta aplikacja nie może wymienić łączy, które utrzymuje ",
+    ["label"],
+    "."
+  ],
+  "b95c11bcd54bf70c": "Odnów…",
+  "e556b1baf47d9e1e": "Połącz…",
+  "b8b32fd9cc83a32d": "Ustaw jako maszynę roboczą",
+  "fc2bf0fbd7998d25": "Ustaw jako maszynę główną",
+  "e38558c488dc1871": "Maszyny robocze tylko odbierają łącza. Tylko maszyny główne rozpoczynają łącza agentów i wysyłają logowania dostawców.",
+  "c4992ee167924f0b": "Wybrano jako maszynę główną, ale ta aplikacja nie ma dla niej wpisu i żadne łącze, które może odczytać, jej nie wymienia.",
+  "fff6204c94ef6fb2": "Połączenie tej aplikacji działa. Zapisane trasy są wymienione poniżej.",
+  "ae0e32105d3967ae": [
+    "Połącz kojarzy tę aplikację z ",
+    ["label"],
+    " poprzez łącze o pełnym dostępie komputera ",
+    ["via"],
+    ", po sprawdzeniu, że odpowiada jako ten komputer. Na samym łączu nic się nie zmienia."
+  ],
+  "b750ce51b835175c": [
+    "Żadne łącze o pełnym dostępie, które odpowiada, nie może skojarzyć tej aplikacji z ",
+    ["label"],
+    ". Dodaj je kodem parowania z tego komputera: Ustawienia → Udostępnianie i dostęp → Autoryzowani klienci → Utwórz łącze."
+  ],
+  "4df84de1254eee35": [
+    "To urządzenie nie mogło połączyć się z ",
+    ["label"],
+    " pod połączonymi adresami. Dodaj je kodem parowania pod adresem, który to urządzenie może osiągnąć."
+  ],
+  "59e790e6c67bf7f9": [
+    "Ta aplikacja nie może teraz wymienić łączy, które utrzymuje ",
+    ["label"],
+    ", więc linie od niej mogą brakować."
+  ],
+  "edf844a23a544c8a": [["from"], ": łącze do ", ["to"], " wygasło."],
+  "11d36b81d9ee0144": [["from"], ": nie łączy się z ", ["to"], "."],
+  "fe3ce02a4869218c": "Mapa maszyn głównych",
+  "66c633cec36bb2bf": "Wybrano na mapie maszyn głównych",
+  "911f3d6653a796d4": "Każda maszyna robocza, w kolejności określonej przez mapę. Wybierz jedną, aby zobaczyć jej łącza i sterowanie.",
+  "b3f75956c0383b83": "Wygasło",
+  "64cb46f72002c126": "Awaria",
+  "b76bd86598f18228": "Osiągalny",
+  "2786de6f143eba15": [
+    [
+      "days",
+      "plural",
+      {
+        "few": ["Wygasa za ", ["days"], " dni"],
+        "many": ["Wygasa za ", ["days"], " dni"],
+        "one": ["Wygasa za ", ["days"], " dzień"],
+        "other": ["Wygasa za ", ["days"], " dni"]
+      }
+    ]
+  ],
+  "92d18d0e6303d40b": ["Połączono · ", ["route"]],
+  "5d0ba2a0ed888e1c": "Logowanie odrzucone na każdej trasie",
+  "959a8f9941ef5e8b": "Wyłączone w tej aplikacji",
+  "51f4e522e4360a9f": "Wymaga aktualizacji, aby się połączyć",
+  "3faeab8d01ba341c": "Niedodane do tej aplikacji",
+  "7e42ba5a68cca2de": "Nie znaleziono",
+  "88b828ed9946bc9a": [
+    [
+      "count",
+      "plural",
+      {
+        "=0": "Brak łączy w",
+        "one": [0, " łącze w"],
+        "few": [0, " łącza w"],
+        "many": [0, " łączy w"],
+        "other": [0, " łączy w"]
+      }
+    ]
+  ],
+  "d8eb16873a27c838": [["out"], " wysłanych · ", ["in"], " odebranych"],
+  "2c65616bc51cfc28": "Łączenie wyłączone tam",
+  "cbc14e9d7857bca9": "Ładowanie jej własnych łączy…",
+  "2bad44a77b0c77ad": "Nie udało się załadować jej własnych łączy",
+  "c5e2c87416a3bcad": "Jej własne łącza są nieznane",
+  "889a91816cf80e0c": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [0, " dodatkowa trasa w gotowości"],
+        "few": [0, " dodatkowe trasy w gotowości"],
+        "many": [0, " dodatkowych tras w gotowości"],
+        "other": [0, " dodatkowych tras w gotowości"]
+      }
+    ]
+  ],
+  "46db0dabb1663eab": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [0, " trasa odmówiła logowania"],
+        "few": [0, " trasy odmówiły logowania"],
+        "many": [0, " tras odmówiło logowania"],
+        "other": [0, " tras odmówiło logowania"]
+      }
+    ]
+  ],
+  "46db8ac602ac9df4": "Maszyna główna",
+  "75077a76ff46ac25": "Maszyna robocza",
+  "69d18e18f41915dc": ["Połącz tę aplikację z ", ["from"], ", aby łączyć się z niej."],
+  "6c0af040b1ed0841": [
+    "Włącz Połączone środowiska w ustawieniach Labs komputera ",
+    ["from"],
+    ", aby łączyć się z niej."
+  ],
+  "812f76ed6bca72b2": [
+    "Sesja tej aplikacji na ",
+    ["from"],
+    " może nie zarządzać dostępem, więc nie może łączyć się stamtąd."
+  ],
+  "e4205013d25c19c1": ["Dodaj ", ["from"], " do tej aplikacji, aby łączyć się z niej."],
+  "9d05421baf6e6d4b": "Local",
+  "af62f47adc48f93d": "Publiczne",
+  "fce3f6e470201cf9": "Serwer tej aplikacji",
+  "ecb3cb6877ce50d5": "Rejestracja maszyny głównej",
+  "51527c1c27fd8bc9": "ta aplikacja",
+  "80fd4f90f72c2b35": "aktualizuj listę maszyn głównych",
+  "b701ec0fa50de074": "lista maszyn głównych już zapisana",
+  "4381d39ef4f6ec22": ["Wyślij logowania dostawców z ", ["host"], " do ", ["target"]],
+  "30cc3c9501cd4ea5": ["Przestań wysyłać logowania dostawców z ", ["host"], " do ", ["target"]],
+  "8ac778925725d0b7": ["zacznij wysyłać logowania do ", ["targets"]],
+  "8e2f582475c73205": ["przestań wysyłać logowania do ", ["targets"]],
+  "99d738908775f68d": ["odbieraj logowania z ", ["hosts"]],
+  "96f92398f077a95b": "Nie znaleziono w tej aplikacji ani w jej łączach",
+  "6ee680ce140df035": "Znany tylko z powiązania",
+  "5e9c9161d231f145": ["Przenieś ", ["label"], " w lewo w rzędzie maszyn głównych"],
+  "1db9785dfa84ff19": ["Przenieś ", ["label"], " w prawo w rzędzie maszyn głównych"],
+  "58e2a23154ee1062": [["label"], " jest maszyną główną"],
+  "d86fe310832a6827": ["Nie synchronizuj logowań do ", ["label"]],
+  "5a342fa0fc09b7b2": ["Zmiany łączy dla ", ["label"]],
+  "3bb4686a5bea27bb": "Nie można zapisać na serwerze tej aplikacji tutaj",
+  "41087d52ddf0619e": [
+    "Odczytywanie połączeń z maszyny ",
+    ["label"],
+    ". Zmiany połączeń poczekają."
+  ],
+  "13fde7acb6ed83c3": [
+    "Odświeżanie połączeń z maszyny ",
+    ["label"],
+    ". Zmiany połączeń poczekają."
+  ],
+  "8aa9c1f907daf533": [
+    "Nie można odczytać połączeń z maszyny ",
+    ["label"],
+    ". Zmiany tych połączeń zostaną pominięte."
+  ],
+  "dac97bc8ff187df4": ["Zaktualizowano ", ["label"]],
+  "ba7fb461ce759c47": ["Nie udało się zaktualizować ", ["label"]],
+  "c7a145c1bfd6cc61": "Zapisz maszyny główne",
+  "63ee7b43e24cf8c4": [
+    "Nie można zaktualizować ",
+    ["label"],
+    ": ta aplikacja nie ma zapisanego połączenia z nią"
+  ],
+  "651dfab00df16979": ["Nie można jeszcze zaktualizować ", ["label"], ": nie jest połączona"],
+  "1ace9cdba3d40fd7": [
+    "Nie można zaktualizować ",
+    ["label"],
+    ": to połączenie nie może zmienić jego ustawień"
+  ],
+  "05d7f78bdf33723f": [
+    "Nie można jeszcze zaktualizować ",
+    ["label"],
+    ": nie udało się odczytać jego bieżących ustawień"
+  ],
+  "b75e40407ae41ae8": "to połączenie nie może ich zmienić",
+  "472711ccabe6a7e4": [["host"], " nie jest tutaj zapisaną maszyną"],
+  "9081ff809103ab53": [["host"], " nie jest jeszcze zarejestrowana ani możliwa do odczytania"],
+  "0c2d40e6bf4e3ba0": [["target"], " nie jest jeszcze zarejestrowana ani możliwa do odczytania"],
+  "f4cd47c96f20dfd8": [
+    "Nie rozpocznie wysyłania logowań z ",
+    ["host"],
+    " do ",
+    ["target"],
+    ": ",
+    ["reason"]
+  ],
+  "286893d322e9febd": [
+    "Nie przestanie wysyłać logowań z ",
+    ["host"],
+    " do ",
+    ["target"],
+    ": ",
+    ["reason"]
+  ],
+  "54ac4c58ca75680b": "Maszyny główne",
+  "8246a1c78db8784d": "Maszyny główne to te, z których pracujesz. Tylko one rozpoczynają łącza agentów i wysyłają logowania dostawców, i tylko przez łącza, w których to włączysz. Każda inna maszyna jest maszyną roboczą, która tylko odbiera łącza. Wybór nie zmienia żadnego istniejącego łącza, logowania ani dostępu, dopóki nie zapiszesz.",
+  "deb1c9e2299b5551": "Najpierw dodaj środowisko. Maszyny, które ta aplikacja zapisuje lub z którymi się łączy, są wymienione tutaj.",
+  "68a3c2da144bc26c": "Wysyłaj też logowania dostawców do tych maszyn",
+  "89b8267679311dfb": "Wybór maszyny głównej nie włącza udostępniania danych logowania. Tylko maszyny główne mogą je wysyłać przez połączenia z pełnym dostępem. Wyłącz opcję „Nie synchronizuj” na każdej maszynie, którą chcesz uwzględnić.",
+  "732f4cf6771c14fa": "logowania włączone teraz",
+  "7e16bd6e2e0793f3": "wyłączone teraz",
+  "9bbfd6082e5277cc": "Nie synchronizuj",
+  "f5336bad8b65ee6a": "Co zmieni zapisanie",
+  "344f5b01f1971c1f": "Zapisanie aktualizuje własne ustawienia każdej wymienionej maszyny tą samą listą maszyn głównych. Nie tworzy nowych łączy ani nie przyznaje nowego dostępu.",
+  "17a983af9c202cca": "Po usunięciu ostatniej maszyny głównej każda maszyna znów będzie mogła inicjować połączenia.",
+  "0ff28e8848efa4cf": "Nic się nie zmieni.",
+  "be7bccced27fd4e2": "Niektórych maszyn nie zaktualizowano. Napraw problem i zapisz ponownie, aby spróbować jeszcze raz.",
+  "5157aa113fd206b5": "Wyczyść maszyny główne",
   "b6c07ff58fac32f9": "Ta przeglądarka",
   "8d7e603e04935522": "Kliknij z Shiftem albo przeciągnij z Shiftem, aby wybrać kilka",
   "fd4641ee78daf931": "Znajdź komputer na mapie",
@@ -17999,27 +18345,9 @@
     ": ",
     ["back"]
   ],
-  "af62f47adc48f93d": "Publiczne",
   "49176210c2822002": "Wyłączona",
   "0fe287ef0e9482b7": "Wymagają aktualizacji",
-  "b3f75956c0383b83": "Wygasło",
-  "515e51144f464bb3": "Nie odpowiada",
-  "64cb46f72002c126": "Awaria",
-  "b76bd86598f18228": "Osiągalny",
-  "2786de6f143eba15": [
-    [
-      "days",
-      "plural",
-      {
-        "few": ["Wygasa za ", ["days"], " dni"],
-        "many": ["Wygasa za ", ["days"], " dni"],
-        "one": ["Wygasa za ", ["days"], " dzień"],
-        "other": ["Wygasa za ", ["days"], " dni"]
-      }
-    ]
-  ],
   "61f6d6b3d5470ca7": "Wyłączona",
-  "2972f2817ea47c52": "Łączenie…",
   "54749e4dbf685fcb": "Ponowne łączenie…",
   "f72516a40690ca9b": "Wczytywanie powiązań…",
   "d3f32dede5097df3": "Nie udało się wczytać powiązań",
@@ -18139,7 +18467,6 @@
       }
     ]
   ],
-  "6ee680ce140df035": "Znany tylko z powiązania",
   "f9e672cf5df2d078": "Nie jest połączony, więc jego powiązania nie są pokazane.",
   "a5a81207a4c4b080": [
     [
@@ -18154,7 +18481,6 @@
       }
     ]
   ],
-  "68e242fbb4e1a37a": "powiązane z",
   "dcc6b032569c1cb0": "Powiąż z powrotem…",
   "27f71c8c19d5b9e2": "Zapominanie…",
   "fe2704928c9f0189": "Zapomnij",
@@ -18173,6 +18499,7 @@
   "33eebd6e0005965c": ["Nie udało się wczytać powiązań ", ["label"], ": ", ["error"]],
   "e0817800dcff657b": "Wczytywanie powiązanych środowisk…",
   "795a90347cecb382": "Wygasło. Powiąż ponownie z nowym kodem parowania.",
+  "a4640fe53c8fb5c5": "Wolno odpowiada. Może się jeszcze budzi; spróbuj ponownie za chwilę.",
   "5b60debdda719afc": "Teraz nie odpowiada.",
   "8814083b2c0276ea": [
     [
@@ -18562,6 +18889,7 @@
   "80bbda74ee500b82": "Komputer",
   "613383a88d730855": "Powiąż kilka środowisk",
   "5b94e4df777b5267": ["Powiąż kilka komputerów z ", ["source"]],
+  "10e0071dee9fc143": "Tylko maszyny główne rozpoczynają łącza agentów.",
   "7a06c344a44a1337": "Odznacz wszystko",
   "9dd213c5175c8eca": "Zaznacz wszystkie",
   "9a39c49efb0558f8": [
@@ -18651,6 +18979,11 @@
   "0b6c86f601844b68": "Brak powiązanych środowisk",
   "1182325437a0fd2b": "Link another machine running Tess, such as a VPS, so agents here can launch and drive threads there.",
   "afd561149aa29e82": [" · Połączono automatycznie przez ", ["label"]],
+  "d7f0c33e9e3c1c86": ["Wyślij logowania dostawców do ", ["label"]],
+  "b361e7e083707c0d": "Wyślij logowania dostawców tutaj",
+  "12fcb424692af6f5": "Po wyłączeniu komputer nadal może instalować dostawców. Dane logowania pozostaną tutaj.",
+  "66d80d66c63dd4a4": "Tylko maszyny główne wysyłają logowania dostawców. Ten komputer nadal może instalować dostawców.",
+  "38b53c0ae1d0726a": "Ten komputer nie jest już maszyną główną. Wyłączanie wysyłania logowań nadal działa.",
   "193ef0f7d070bed2": [["via"], " nie udało się pobrać kodu parowania z ", ["target"]],
   "bd3cdefd7c725f7f": "Zamiast tego podaj jego adres i kod parowania z niego.",
   "0e731b3862330fb5": "Nie udało się powiązać środowiska",
@@ -18700,9 +19033,12 @@
   "cba32673d613be50": "Wyłączone",
   "7cbf6648fc51999c": "Automatycznie balansuj obciążenie",
   "0437f14dc850d81d": ["Preferencje obciążenia: ", ["environment"]],
+  "99c9cf02d95f25c6": "Preferencje dotyczą nowych wątków we wspólnych projektach i agentów uruchamianych tutaj. Maszyny połączone tylko przez link mogą wykonywać zadania agentów. Opcja „Tylko ręcznie” wyklucza maszynę z automatycznego wyboru.",
   "a49a651079f9664d": "Nowe wątki we współdzielonych projektach uruchamiają się na komputerze z największą ilością wolnego CPU i pamięci, ważonym zgodnie z preferencjami każdego komputera.",
   "a5c510be6394cee8": "All threads",
   "15321a8c1731a4b4": "Only work an agent started",
+  "90674c5ba6ef45a8": "Zawsze gdy jest miejsce",
+  "8325460d9904362d": "Tylko gdy zadanie ją wymienia",
   "c0a89b2c5f508fc0": "When it is struggling",
   "e006ec16b44c30b6": "As soon as it is busy",
   "6ad40238f898dc1a": "When this machine runs short of memory, disk space, or processing power, new work waits in a queue instead of making it unresponsive. Running turns keep going, and queued work starts by itself, oldest first, once the load drops. Each queued item has a Start now anyway button. Swap, event-loop stalls and disk I/O always count unless this is off.",
@@ -18724,6 +19060,10 @@
   "abb842a83a7ab3c5": "Disk free threshold in GiB",
   "6d3356dd4a159acf": "GiB free",
   "e37249d1a8040019": "Wait when disk space is low",
+  "617d782e9ca2889c": "Gdy subagent lub delegowane zadanie nie wymienia maszyny, Tess uruchamia je na połączonej maszynie, na której dostawca jest zalogowany, pozostał limit i jest miejsce. Wybierz „Tylko gdy zadanie ją wymienia” dla maszyny, przy której pracujesz.",
+  "845ff0a4e0b1cb6b": "Pomocnicy tutaj",
+  "aeeca79c23a2ab6d": "Subagenci i delegowane zadania, które mogą tu działać jednocześnie. Więcej czeka w kolejce i rozpoczyna się po zakończeniu innych. 0 oznacza brak limitu.",
+  "f28ed3aac6281622": "Najwięcej pomocników jednocześnie",
   "eee9cceb562f819c": "Nie udało się zmienić tego ustawienia.",
   "2c72b6c96170cafe": "Run agents on this computer. Turn off to use Tess only with remote environments.",
   "6dae9abc78e31699": "Wyłączono. Agenci uruchamiają się tylko w zdalnych środowiskach.",
@@ -19180,6 +19520,8 @@
   "965f8441ae89f0ab": ["Skopiowano polecenie aktualizacji ", ["provider"]],
   "f8629709823c09c4": "Uruchom je w terminalu, gdy będziesz gotowy do aktualizacji.",
   "1dab73615bc88ab3": ["Nie udało się skopiować polecenia aktualizacji ", ["provider"]],
+  "ff7afc361cca444d": ["Logowanie ostatnio zsynchronizowane z ", ["machine"], "."],
+  "ca8d27c23c244873": "Udostępnia dane logowania tylko komputerom włączonym w połączonych środowiskach. Wyłącz, aby zatrzymać synchronizację.",
   "d756b352c0ab8b98": "Niekompatybilny",
   "cefb1c0307768675": "Nieobsługiwany",
   "bd07ccc79ad985fc": "Ograniczona obsługa",
@@ -19196,6 +19538,11 @@
   "502e1de56ce98af5": "Etykieta instancji",
   "9cd256a649ccf009": "Dostęp do użycia",
   "8b47a54db7cec7b7": ["Dostęp do użycia dla ", ["provider"]],
+  "6fcc2ce9c9fc066c": "Synchronizuj z moimi innymi maszynami",
+  "9a2a217f0c7be423": ["Synchronizuj logowanie ", ["provider"], " z połączonymi maszynami"],
+  "5be14c08b04fdf50": "Kopie na innych maszynach",
+  "36fcf318490b1769": "Usuń skopiowane logowanie tego dostawcy z połączonych maszyn.",
+  "25ca4e4d477b4957": "Usuń z innych maszyn",
   "35ec87449559ba42": "Konfiguracja",
   "245c4473a9c5c88f": "Modele",
   "e141c49816ed7a1f": "Nadpisane dla tego projektu",
@@ -19271,13 +19618,26 @@
   "f3208165e06efd92": "Przenieś w dół",
   "b6ad307ba765d6f4": "Edytuj nazwę i opcje",
   "082c6baa31baf1c7": "Usuń model niestandardowy",
+  "42ac48c51a4858ff": "Szukaj dostawców",
+  "2b2a670d42a82cb0": "Wyłączone",
+  "5d91deb6e6c5cb88": "Ready",
+  "52458fddde851df6": ["Gotowe na ", ["ready"], " z ", ["total"], " komputerów"],
+  "b7d2b3e87fd73e81": ["Zostało ", ["remaining"], "%"],
+  "5bbf2eac46cb9e21": "Nie zsynchronizowano",
+  "5b8d2243b04e2763": "Synchronizuj logowanie",
+  "5956e1dbe22d1cb1": "Żaden dostawca nie pasuje do wyszukiwania.",
+  "2da10feda785e931": "Nie zalogowano",
+  "969c6dfdfacd5f51": "Wymaga uwagi",
+  "85697da1df22eb98": [["machine"], ": ", ["problem"], " · ", ["count"], " więcej"],
+  "1c55b477b4cf399a": [["machine"], ": ", ["problem"]],
+  "70637b2572ccdabd": "Ograniczone uprawnienia",
   "6dd647ab5f06aad0": "Argumenty uruchamiania",
   "1133859d617c8eea": "Ścieżka CLAUDE_CONFIG_DIR",
   "edc61db5a86061b3": "Automatyczne kompaktowanie po",
   "7fd508716da071e1": "Kompaktuj bezczynne wątki",
   "54d2358efdae8e57": "Identyfikator modelu",
-  "9be73a9db98483ce": "Utwórz klucz w OpenDesign Cloud. Tess przechowuje go oddzielnie na tym komputerze.",
-  "9f6e89d05220881c": "Wklej identyfikator modelu z OpenDesign Cloud, jeśli Tess nie może wczytać katalogu.",
+  "5a4a841499fa661f": "Użyj klucza API ze swojego obszaru roboczego OpenDesign Go. Tess zapisuje go oddzielnie na tej maszynie.",
+  "ad89e0938ea1c6e3": "Jeśli Tess nie może wczytać katalogu, wklej identyfikator modelu z OpenDesign Go.",
   "5c23fb5b38762b09": "Projekt GCP",
   "fddda8ab066bb6b8": "Lokalizacja GCP",
   "ec1c7c1a84bb3b28": "Źródło ACP",
@@ -19338,9 +19698,6 @@
   "deb8ed2903a131cd": "Dodaj argument",
   "3b21cf1c0ea2f677": "Wpisz poprawną wartość. Nie została zapisana.",
   "9d724d24906767b7": "Jego zapisane ustawienia, w tym niestandardowa ścieżka pliku binarnego, zostaną usunięte.",
-  "b43d4173a5e01eb9": "Urządzenie główne",
-  "d1e5de2eda5d830b": "Urządzenie lokalne",
-  "e7b9b5e4a3ea91e6": "Urządzenie zdalne",
   "1f6bf8c7cb64883d": "Ładowanie ustawień dostawcy",
   "1751d18a38fa7550": "Nie udało się połączyć z tym urządzeniem",
   "f5e6fabea1e206a2": "Ustawienia dostawcy są niedostępne",
@@ -19368,7 +19725,6 @@
   "a8c47158ab868bc5": "Zostanie on również wyłączony.",
   "83df3974f69b8f9e": "Nie udało się przywrócić instancji dostawcy",
   "0886ab613479add3": "Odświeżanie dostawców",
-  "70637b2572ccdabd": "Ograniczone uprawnienia",
   "edfb4e1dda239c75": [
     "Ta sesja może wyświetlać dostawców ",
     ["environment"],
@@ -19780,6 +20136,109 @@
   ],
   "e3f32bcf2e8f7f4e": "Bajty logiczne według operacji",
   "d569919e62b36eb2": "Native counters identify which process is reading or writing. These application-level counters identify known Tess operations so process spikes can be correlated with specific persistence and logging paths.",
+  "268b4fd0dd3f2125": "Tej piaskownicy nie można utworzyć tutaj, ponieważ ta przeglądarka nie może wygenerować bezpiecznego identyfikatora żądania. Otwórz Tess przez HTTPS lub localhost i spróbuj ponownie.",
+  "e3c808821e71e186": ["Utworzono i połączono piaskownicę ", ["name"]],
+  "16754985ae4cb8ee": "Ten komputer może teraz wysyłać pracę do piaskownicy.",
+  "e1835516456cec7f": ["Utworzono piaskownicę ", ["name"]],
+  "92c56fbc64e02260": "Konfiguracja nie została ukończona. Użyj Połącz w jej wierszu, aby dokończyć bez tworzenia kolejnej piaskownicy.",
+  "513919b3255ad99e": "Możesz połączyć tę piaskownicę później przez Połącz z Tess.",
+  "1bf77da1a2b134e4": [
+    "Nie udało się potwierdzić utworzenia piaskownicy. Spróbuj ponownie z nazwą „",
+    ["name"],
+    "”, aby ponowić to samo żądanie. Inna nazwa może spowodować utworzenie drugiej płatnej piaskownicy."
+  ],
+  "9b93487f59e33bf5": ["Usunięto piaskownicę ", ["name"]],
+  "27a9f94aa03e7d1d": ["Piaskownica została usunięta z konta ", ["provider"], "."],
+  "16c8b3aa436aff28": "Nie udało się potwierdzić usunięcia. Jeśli nadal jest wymieniona, spróbuj ponownie.",
+  "d6021e1720bd32aa": ["Połączono piaskownicę ", ["name"]],
+  "5145e5e40cd72aa7": "Konfiguracja nie została ukończona. Odśwież listę i spróbuj Połącz ponownie. Nie zostanie utworzona nowa piaskownica.",
+  "33e2284c513933cb": "Wycofano połączenie z piaskownicą",
+  "e8bda4a60dd0aa62": "Twoje wątki i historia pozostają. Tutaj znika tylko zarządzany wpis tej piaskownicy.",
+  "5b132854834064d3": "Piaskownice",
+  "9c691d87cb2c8b46": "Piaskownice w chmurze",
+  "1f5c65362aa7f960": "Na tym urządzeniu nie ma dostępnego głównego środowiska.",
+  "6c491fc39d182225": [
+    "Piaskownice w chmurze przez ",
+    ["provider"],
+    " na tym komputerze. Nic nie jest ładowane, dopóki nie otworzysz tej sekcji."
+  ],
+  "dcf2cc19288227d6": "Brak głównego środowiska",
+  "386c2b4abcfea62d": "Piaskownice są zarządzane w głównym środowisku tego komputera, które obecnie nie jest dostępne.",
+  "c5521296f423d4c2": ["Konto ", ["provider"], " na tym komputerze"],
+  "e62fb6eedf958262": "Piaskownice w środowisku głównym. Połącz działającą z Tess, gdy chcesz, aby była tu dostępna.",
+  "1444c1110ac1412d": "Ta lista powtarza piaskownicę",
+  "96644d5347e58c75": "Usuwanie jest wyłączone, dopóki nowa lista nie pokaże każdej piaskownicy raz.",
+  "a1ab6178d9e02a79": "Nie udało się załadować piaskownic",
+  "a9878cef2732372c": "Ładowanie piaskownic…",
+  "36f0c55356c9bb2c": "Brak piaskownic",
+  "e433c6a579414fb3": ["Na tym koncie ", ["provider"], " nie ma piaskownic."],
+  "ab33356c8b1c56de": [
+    ["state"],
+    " · ",
+    ["provider"],
+    " · Konto ",
+    ["accountId"],
+    " · ",
+    ["boxId"]
+  ],
+  "89c29a35f0f9c44f": "Połącz z Tess",
+  "795f6b613f378165": "Remove",
+  "55ad47be63919acd": ["Brakująca piaskownica ", ["boxId"]],
+  "2f6c59ccc0b0b5fc": [
+    "Ta piaskownica nie znajduje się już na Twoim koncie ",
+    ["provider"],
+    ". Wycofanie jej połączenia tutaj zachowa Twoje wątki i historię."
+  ],
+  "7a3baefdf6a9a40a": "Wycofaj połączenie",
+  "6a50ebc1213b56c8": "Nazwa piaskownicy",
+  "8c7782e604ded9f8": "Rozumiem, że utworzenie tej piaskownicy może wiązać się z kosztami",
+  "8e51c4f3ceda2e20": "Skonfiguruj Tess w tej piaskownicy",
+  "9754a05005797367": "Utwórz piaskownicę",
+  "d0e48d792b9700e7": ["Połączyć ", ["name"], " z Tess?"],
+  "f58377dd286424de": "Połączyć z Tess?",
+  "f9c3d0c9c79c2e6b": "Połącz piaskownicę",
+  "3d82e47755a19e14": ["Usunąć ", ["name"], "?"],
+  "05d5b8e186165368": "Usunąć piaskownicę?",
+  "aea03a67afd8e741": [
+    "Spowoduje to trwałe usunięcie ",
+    ["name"],
+    " z Twojego konta ",
+    ["provider"],
+    ". Wszystkie jej pliki i dane zostaną utracone. Zarządzane połączenie tutaj zostanie wycofane; Twoje wątki i historia pozostaną."
+  ],
+  "3d65e5f9852a76ef": ["Wpisz ", ["name"], ", aby potwierdzić"],
+  "7756ac188feba3c1": "Wpisz nazwę piaskownicy, aby potwierdzić",
+  "af1abb8d2a4ec326": "Usuń trwale",
+  "2cc370c03c6e037a": "Wycofywanie…",
+  "921e608e5fef7ef6": "Błąd",
+  "605ed96ad765e74e": "Pokaż piaskownice",
+  "23a98d3f9b9adcd8": "Ukryj piaskownice",
+  "40d89cca524849fa": "Utwórz piaskownicę",
+  "c1e955de96831cf0": "Nie można zaufać tej liście przy usuwaniu.",
+  "8fcd9cf23d2c00aa": "Wymienianie nie powiodło się.",
+  "456067b8efc83eb5": "Nieznany stan. Odśwież, aby sprawdzić ponownie; usuwanie jest niedostępne.",
+  "e7e3596b7ae6e9b8": "Połączono tutaj.",
+  "ad319e30c782d5bf": "Nie połączono. Ta piaskownica zniknęła; oczyszczanie jest w toku.",
+  "14c098e4d5e2cb17": "Nie połączono jeszcze. Połącz z Tess, aby dokończyć konfigurację.",
+  "44b3d9c8f581dde3": "Jeszcze tu nie połączono.",
+  "9c32e47e3a3e0f12": [
+    "Utwórz piaskownicę w chmurze przez ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " na tym komputerze. Może to wiązać się z kosztami. Konfiguracja Tess jest opcjonalna."
+  ],
+  "882c36f1972999bc": "Nazwa piaskownicy",
+  "057dda76737185f4": "Użyj od 1 do 64 znaków, zaczynając od litery lub cyfry, a następnie liter, cyfr, spacji, kropek, myślników lub podkreśleń.",
+  "12e594dba901825b": "Rozumiem, że utworzenie tej piaskownicy może wiązać się z kosztami.",
+  "f2f6913a1be49873": "Skonfiguruj Tess w tej piaskownicy.",
+  "00301b86dec7a61a": "Tess zostanie zainstalowana i uruchomiona w piaskownicy pod publicznym adresem HTTPS chronionym logowaniem Tess. Ten komputer może wysyłać pracę do piaskownicy. Logowania dostawców pozostają tutaj.",
+  "509cfed476ae41ab": "Twoje połączenie nie ma uprawnień do tworzenia piaskownic tutaj.",
+  "c7dac84ac28e6935": "Usunąć tę piaskownicę?",
+  "1e6c774705ab6378": "Wpisz nazwę piaskownicy, aby potwierdzić",
+  "af9f00402557d9ed": "Wycofać połączenie z tą piaskownicą?",
+  "8838c47329bbad04": "Ta piaskownica nie znajduje się już na Twoim koncie instabox. Wycofanie jej połączenia tutaj usuwa tylko zarządzany wpis tego komputera dla niej. Twoje wątki, praca i historia pozostają.",
   "7df42b68a7c35187": ["Ponowne łączenie: ", ["error"]],
   "03c0131f9b8891fe": ["Połączenie nie powiodło się: ", ["error"]],
   "217b8df0fc8e3f8c": "Schowek jest niedostępny podczas kopiowania adresu URL MCP.",
@@ -20266,6 +20725,7 @@
   "086390aaf8ac8864": "Pokazuj umiejętności w menu slash",
   "a8b9148b7c375981": "Composer tekstu sformatowanego",
   "707775b217e0ff0b": "Skrót wysyłania",
+  "291741e84bb0c0fd": "Zmieniaj rozmiar załączonych obrazów",
   "606a5e428d8689d7": "Zachowanie kontynuacji",
   "a31a6194d7041928": "Otwieraj subagentów i rozmowy boczne w",
   "9ef3a733ac26bb62": "Wywołania narzędzi w czacie",
@@ -20319,6 +20779,8 @@
   "38eb041dfa98da64": "Zresetuj composer tekstu sformatowanego do domyślnego",
   "eeaf7e17a6924e98": "Wybierz, kiedy Enter wysyła prompt lub wstawia nowy wiersz",
   "9258c0e31a62c306": "Zresetuj skrót wysyłania do domyślnego",
+  "0385e3e3daecde0e": "Skaluj załączone obrazy do maksymalnie 2000px na dłuższym boku. Wyłącz, aby zachować oryginalne wymiary do 10 MB; niektórzy dostawcy odrzucają zbyt duże obrazy w długich wątkach. Zapisane na tym urządzeniu.",
+  "1665f300c7036112": "Przywróć domyślne skalowanie załączonych obrazów",
   "67684646fd3d0740": "Uwzględnij też umiejętności w menu poleceń /. Umiejętności pojawiają się zawsze, gdy wpisujesz $.",
   "5330d83faeb09d76": "Zresetuj umiejętności w menu slash do domyślnych",
   "35e215c75ee4d42c": "Kontynuacje",
@@ -21616,7 +22078,6 @@
   "9db30902441e85e6": "Reviewing",
   "c854729e8601fdde": "Judge",
   "dc2a6d999d0f1c18": "Cloud",
-  "9d05421baf6e6d4b": "Local",
   "55eb56e09f6312b3": "Background models",
   "4ef352c3ef1ee133": "This background job is paused.",
   "f5edece3b1022153": "The local model server is not answering, so this job will not run.",
@@ -21654,7 +22115,6 @@
   "9e80ea752c47ada6": "Wrong",
   "8d6fe73fd5a35d6e": "Aliases",
   "c82d63fb2245c183": "No aliases yet.",
-  "795f6b613f378165": "Remove",
   "96a3fe099564149a": "Add an alias",
   "d6eed2adb47f4174": "A phrase you use, and who or what Tess should take it to mean.",
   "13edf6366d846727": "When I say",
@@ -21679,7 +22139,6 @@
   "9bd8966ac78f178b": "Home repo",
   "9464e4c7d8ed1989": [["count"], " improvements waiting for your approval on their own branches."],
   "f7f64e6cbfb80472": "Created the first time Tess proposes an improvement or takes on a one-off task.",
-  "5d91deb6e6c5cb88": "Ready",
   "16c0f2898b197d78": "Not created yet",
   "b3b53daa06f58cb0": "Accepted improvements",
   "0d57b651d5ba45a7": "No commits yet.",
@@ -22196,7 +22655,6 @@
   "93bcc448d9f131d0": "Kontrolki paska bocznego",
   "5351d8c32e601f49": "Zaznaczenie paska bocznego",
   "4206a8260db40259": "Tło terminala",
-  "921e608e5fef7ef6": "Błąd",
   "f9dacebb4b0c056b": [
     "„",
     ["label"],
@@ -22746,7 +23204,6 @@
   "f07b905ec4f8c3cb": "Nie wykryto CLI w PATH.",
   "08edaeb8f59af541": ["Brak uwierzytelnienia · ", ["method"]],
   "95ed222ecd6d69b3": "Zainstalowano · logowanie niesprawdzone",
-  "969c6dfdfacd5f51": "Wymaga uwagi",
   "847d799e8022d258": "Dostawca jest zainstalowany, ale serwer nie mógł go w pełni zweryfikować.",
   "93195db6f63012c0": "Niedostępne",
   "0beaafddbbdc15ea": "Dostawca nie przeszedł sprawdzeń startowych.",
@@ -22937,6 +23394,7 @@
   "4a474a930795b92a": "menu komend dolar $ ukośnik /",
   "6f260bda07e34519": "composer rich text tiptap pogrubienie kursywa markdown stylizowany wysiwyg",
   "6aa85bf2d9d5f5e1": "enter return komenda ctrl wielolinijkowy prompt nowa linia composer",
+  "299583213d216715": "skalowanie zmniejszanie 2000px oryginał pełna rozdzielczość zdjęcie zrzut ekranu przesyłanie edytor",
   "f4746c09bca05263": "kolejka steruj uruchomione tura wyślij domyślne zachowanie composer",
   "638e14382e89a758": "podagent czat boczny powiązany wątek kliknięcie prawy panel panel boczny widok główny komenda ctrl środkowe kliknięcie",
   "dc537c6650e2c7b3": "zainstalowane wersje cli nowsza dostępna codex claude cursor grok fx kiro opencode",
@@ -22954,6 +23412,9 @@
   "e782eebe65c6b644": "load guard cpu load average per core threshold queue wait",
   "d9691328d43afe16": "Disk space threshold for queueing",
   "8ec366f326aa497d": "load guard disk free space gib threshold queue wait",
+  "e3b051e15406ab80": "Pomocnicy na tym komputerze",
+  "3d9b5fa6de57465d": "pomocnicy subagenci delegowane zadania rozmieszczenie inny komputer połączony tylko na żądanie",
+  "10e7ffd34fe88e7c": "pomocnicy subagenci delegowane limit maksymalnie jednocześnie kolejka czekanie",
   "97da9f198299a802": "zrównoważony wydajność oszczędzanie baterii zaawansowane git fetch dostawca zdrowie odśwież host zasilanie monitor bezczynność zasady",
   "2daed4667c7dad3b": "domyślny obszar roboczy tryb szkic lokalny worktree",
   "bc2c491bd598d957": "Submoduły",
@@ -23301,6 +23762,7 @@
   ],
   "5b43574dce682f85": "Wystąpił błąd",
   "f923e3ed6cf7fd31": "Uśpij wątek",
+  "9132026329ae25da": "W kolejce",
   "9440a93941cd8f94": "Konfigurowanie",
   "9d97a7f9e1151ede": "Cel",
   "a64bf8a49e0b84ca": "Pracuje",
@@ -23954,13 +24416,23 @@
   ],
   "1ce8ed8a85af072d": ["Wykorzystano ", ["used"], "% · okna zostało ", ["timeLeft"], "%"],
   "6977df3fb154ad9c": ["Zostało ", ["remaining"], "% · okna zostało ", ["timeLeft"], "%"],
-  "b7d2b3e87fd73e81": ["Zostało ", ["remaining"], "%"],
   "8916271b7399914a": ["Resetuje się ", ["resetsAt"], " · ", ["resetsIn"]],
   "655e5ff47f47156c": ["Resetuje się ", ["resetsAt"]],
   "c517732cc9303a51": "Używanie…",
   "59e6cdf357f52c19": "Linia pokazuje, gdzie byłoby zużycie w równym tempie.",
   "82f94ffdb2c10992": "Wykorzystać kredyt resetu?",
   "2ddc8e12899a5f25": "Wykorzystaj kredyt",
+  "8a793773f92e8014": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Nie skonfigurowano na ", ["count"], " maszynie"],
+        "other": ["Nie skonfigurowano na ", ["count"], " maszynach"]
+      }
+    ]
+  ],
+  "9de56438b790ea40": "Ustawienia dostawcy",
   "41f3328940bf1211": ["Konto ", ["initials"]],
   "21fbd82ecb2862c7": "Plan",
   "542b6cc324265cb6": "Przez",
@@ -23978,6 +24450,20 @@
   "a8a79aa2f38c0d46": "Segment",
   "6bbf019322d4310a": "Limit $0",
   "809a44f7d19a7a67": "Zarządzaj użyciem",
+  "3463b74d903987e8": [
+    ["label"],
+    " · ",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " uruchomienie w kolejce"],
+        "other": [["count"], " uruchomień w kolejce"],
+        "few": [["count"], " uruchomienia w kolejce"],
+        "many": [["count"], " uruchomień w kolejce"]
+      }
+    ]
+  ],
   "8df7cab528d61531": "wykorzystano",
   "a00e74aaa421c524": "zostało",
   "13dbd2758ed966d5": [
@@ -24215,6 +24701,9 @@
   "31d67745f32ff01e": "7 dni",
   "034099202926ab1d": "30 dni",
   "c641e18bae73f231": "90 dni",
+  "c963a292d394010c": "Sprawdź, czy maszyna jest online i czy możesz zarządzać jej dostawcami.",
+  "6efdd2846731d2bb": "Sprawdź maszyny główne i udostępnianie danych logowania w sekcji Ustawienia → Połączenia.",
+  "efa279ddd605285d": "Żadna maszyna nie potwierdziła odbioru. Sprawdź to konto w sekcji Ustawienia → Dostawcy.",
   "a2793abefef0a765": "Could not change Tess's model",
   "022eed26a0cbc1be": "Tess model",
   "00305f5d8de99b40": "Listening…",
@@ -24884,22 +25373,5 @@
   "8a7fde7c3ead39fc": "Przewodnik przeglądu gotowy",
   "6d7f7e9d1c304fbf": "Przewodnik przeglądu nie powiódł się",
   "3c0251c48f1b09b1": "Otwórz przewodnik",
-  "f105ebba00bd4f07": "Nie udało się rozpocząć przewodnika przeglądu",
-  "63765670d612e2c0": [
-    [
-      "count",
-      "plural",
-      {
-        "few": [["count"], " aktywne agenty"],
-        "many": [["count"], " aktywnych agentów"],
-        "one": [["count"], " aktywny agent"],
-        "other": [["count"], " aktywnych agentów"]
-      }
-    ]
-  ],
-  "291741e84bb0c0fd": "Zmieniaj rozmiar załączonych obrazów",
-  "0385e3e3daecde0e": "Skaluj załączone obrazy do maksymalnie 2000px na dłuższym boku. Wyłącz, aby zachować oryginalne wymiary do 10 MB; niektórzy dostawcy odrzucają zbyt duże obrazy w długich wątkach. Zapisane na tym urządzeniu.",
-  "1665f300c7036112": "Przywróć domyślne skalowanie załączonych obrazów",
-  "299583213d216715": "skalowanie zmniejszanie 2000px oryginał pełna rozdzielczość zdjęcie zrzut ekranu przesyłanie edytor",
-  "eaf3beb8101eccd9": "Nic nie wybrano"
+  "f105ebba00bd4f07": "Nie udało się rozpocząć przewodnika przeglądu"
 }

@@ -1,4 +1,5 @@
 import { CommandId, messageIsAgentWork, type RunId, type ThreadId } from "@t3tools/contracts";
+import { deriveParentBlockedOnChildWait } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -145,17 +146,44 @@ export const layerExecutor: Layer.Layer<
         const message = (yield* projectionStore.getMessagesById(threadId, [run.userMessageId])).get(
           run.userMessageId,
         );
-        return {
-          exempt:
-            run.restartContinuationOfRunId !== undefined ||
-            run.usageLimitContinuationOfRunId !== undefined ||
-            run.manualContinuationOfRunId !== undefined ||
-            message?.delegatedCompletion !== undefined,
-          origin:
-            message !== undefined && messageIsAgentWork(message)
-              ? ("agent" as const)
-              : ("user" as const),
-        };
+        const origin =
+          message !== undefined && messageIsAgentWork(message)
+            ? ("agent" as const)
+            : ("user" as const);
+        if (
+          run.restartContinuationOfRunId !== undefined ||
+          run.usageLimitContinuationOfRunId !== undefined ||
+          run.manualContinuationOfRunId !== undefined ||
+          message?.delegatedCompletion !== undefined
+        ) {
+          return { exempt: true, origin };
+        }
+        // A nested helper its parent is blocked on in a delegate_task wait must not sit in
+        // the helper queue: the slot it waits for frees only when the child finishes. The
+        // exemption is recomputed on every admit attempt, so it lasts only while the
+        // parent is actually blocked on a wait.
+        if (origin === "agent") {
+          const thread = yield* projectionStore.findThread(threadId);
+          const parentThreadId = thread?.lineage.parentThreadId ?? null;
+          if (parentThreadId !== null) {
+            const parent = yield* projectionStore.getThreadRecords(parentThreadId, [
+              "runs",
+              "turnItems",
+              "subagents",
+            ]);
+            const blocked = deriveParentBlockedOnChildWait({
+              parentThreadId,
+              activeRun: parent.runs.find((parentRun) => parentRun.status === "running") ?? null,
+              turnItems: parent.turnItems,
+              subagents: parent.subagents,
+              childThreadId: threadId,
+              childRunId: runId,
+              delegatedTaskId: run.delegatedTaskId,
+            });
+            if (blocked) return { exempt: true, origin };
+          }
+        }
+        return { exempt: false, origin };
       },
       Effect.orElseSucceed(() => ({ exempt: false, origin: "user" as const })),
     );

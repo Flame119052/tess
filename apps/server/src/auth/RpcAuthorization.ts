@@ -6,6 +6,7 @@ import {
   authScopeRequiredResponse,
   AssetCreateUrlInput,
   AuthAccessReadScope,
+  AuthAccessWriteScope,
   ServerSettingsPatch,
   ProviderInstanceMutation,
   requiredScopesForServerSettingsPatch,
@@ -109,6 +110,20 @@ export const RPC_REQUIRED_SCOPES = {
   // Other agents' configs can name private URLs and commands; only someone who manages agents sees them.
   [WS_METHODS.toolsAgentMcpServers]: AuthProvidersManageScope,
   [WS_METHODS.peerLinksList]: AuthAccessReadScope,
+  // Base scopes only: requiredScopesForRpcCall prefers clientRpcRequiredScopes,
+  // which requires access:write + terminal:operate for provision/remove, so
+  // these entries never shadow that check. They run the host CLI, so a
+  // partial peer/guest grant is never enough.
+  [WS_METHODS.sandboxesList]: AuthAccessReadScope,
+  [WS_METHODS.sandboxesProvision]: AuthAccessWriteScope,
+  [WS_METHODS.sandboxesRemove]: AuthAccessWriteScope,
+  [WS_METHODS.sandboxesAdopt]: AuthAccessWriteScope,
+  [WS_METHODS.sandboxesForgetManaged]: AuthAccessWriteScope,
+  [WS_METHODS.providerCredentialSyncStatus]: AuthOrchestrationReadScope,
+  [WS_METHODS.providerCredentialSyncNow]: AuthProvidersManageScope,
+  [WS_METHODS.providerCredentialSyncRemove]: AuthProvidersManageScope,
+  [WS_METHODS.providerCredentialSyncFromLinkedMachines]: AuthProvidersManageScope,
+  [WS_METHODS.providerCredentialSyncPushToLinkedMachine]: AuthProvidersManageScope,
   // Names only, so a client that reads threads can open a linked environment's.
   [WS_METHODS.peerLinksNames]: AuthOrchestrationReadScope,
   // A linked environment's thread is read as this one's own are.

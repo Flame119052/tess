@@ -92,6 +92,9 @@ export const followHostProviders = (
       ...(instance.accentColor === undefined ? {} : { accentColor: instance.accentColor }),
       ...(environment === undefined || environment.length === 0 ? {} : { environment }),
       ...(enabled === undefined ? {} : { enabled }),
+      ...(instance.syncToLinkedMachines === undefined
+        ? {}
+        : { syncToLinkedMachines: instance.syncToLinkedMachines }),
       ...(instance.usageAccess === undefined ? {} : { usageAccess: instance.usageAccess }),
       ...(config.config === undefined ? {} : { config: config.config }),
     };

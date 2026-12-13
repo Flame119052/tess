@@ -27,6 +27,7 @@ import { makeUsageLimits } from "@t3tools/provider-core/server/usageLimits";
 import { enrichMuseSnapshot, latestMuseVersion, museMaintenance } from "./maintenance.ts";
 import { makeMuseEnvironment } from "./sdk.ts";
 import { museUsageReader } from "./usage.ts";
+import { resolveMuseBinary } from "./managedBinary.ts";
 import type * as MuseUsageHome from "./MuseUsageHome.ts";
 import {
   defaultProviderContinuationIdentity,
@@ -62,7 +63,7 @@ export type MuseDriverEnv =
 export const MuseDriver: ProviderDriver<
   MuseSettings,
   MuseDriverEnv,
-  Path.Path | MuseUsageHome.MuseUsageHome
+  Path.Path | MuseUsageHome.MuseUsageHome | FileSystem.FileSystem
 > = {
   driverKind: DRIVER_KIND,
   metadata: { displayName: "Muse Code", supportsMultipleInstances: true },
@@ -92,10 +93,15 @@ export const MuseDriver: ProviderDriver<
       environment,
       makeMuseEnvironment(hostEnvironment),
     );
+    const binaryPath = yield* resolveMuseBinary(
+      expandHomePath(config.binaryPath, yield* HostProcess.HomeDirectory),
+      processEnvironment,
+      host.paths.baseDir,
+    );
     const effectiveConfig = {
       ...config,
       enabled,
-      binaryPath: expandHomePath(config.binaryPath, yield* HostProcess.HomeDirectory),
+      binaryPath,
     } satisfies MuseSettings;
     const continuationIdentity = defaultProviderContinuationIdentity({
       driverKind: DRIVER_KIND,

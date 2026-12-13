@@ -46,6 +46,7 @@ import { isLocalLoopbackHost, isTailnetHost } from "@t3tools/shared/hostClassifi
 import * as HostProcess from "@t3tools/shared/HostProcess";
 
 import { makePeerAutoLink, type PeerAutoLink } from "./PeerAutoLink.ts";
+import { autoLinkMayReceive, peerLinkMayCreate, peerTopologyKind } from "./PeerTopology.ts";
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
@@ -84,6 +85,8 @@ const listProbeTimeout = (urls: ReadonlyArray<string>) => {
   });
   return tailnet === undefined ? LIST_PROBE_TIMEOUT : probeTimeout(tailnet);
 };
+
+const RECENTLY_REACHED = Duration.minutes(15);
 
 /** Node's TLS verification code in a failed request's cause chain, if any. */
 export const certificateErrorCode = (error: unknown) => {
@@ -135,6 +138,8 @@ export class PeerLinks extends Context.Service<
     readonly autoLinkRemoved: (
       environmentId: EnvironmentId,
     ) => Effect.Effect<boolean, PeerLinkError>;
+    /** This environment's enrolled home machines; empty keeps the legacy mesh. */
+    readonly homeEnvironments: Effect.Effect<ReadonlyArray<EnvironmentId>>;
     readonly link: (
       input: PeerLinkCreateInput,
       options?: {
@@ -176,6 +181,13 @@ export class PeerLinks extends Context.Service<
       environmentId: EnvironmentId,
       outcome: { readonly error: string | null },
     ) => Effect.Effect<void>;
+    /** The peer refused this link's token as too old: it shows as expired until linked again. */
+    readonly requireRelink: (environmentId: EnvironmentId) => Effect.Effect<void>;
+    /** Whether provider sign-ins may be sent to this linked machine. Off still allows install tells. */
+    readonly setProviderLoginSync: (
+      environmentId: EnvironmentId,
+      enabled: boolean,
+    ) => Effect.Effect<PeerLink, PeerLinkError>;
     /** Records a later end the peer gives the link's session: using a link renews it there. */
     readonly recordExpiry: (
       environmentId: EnvironmentId,
@@ -225,6 +237,7 @@ interface PeerLinkRow {
   readonly fenced: number;
   readonly auto_via_environment_id: string | null;
   readonly auto_via_label: string | null;
+  readonly provider_login_sync?: number | null;
 }
 
 const decodeUrls = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Array(Schema.String)));
@@ -340,6 +353,10 @@ const make = Effect.gen(function* () {
     Effect.map((settings) => settings.autoLinkEnvironmentsEnabled),
     Effect.orElseSucceed(() => false),
   );
+  const homeEnvironments = serverSettings.getSettings.pipe(
+    Effect.map((settings) => settings.homeEnvironmentIds),
+    Effect.orElseSucceed(() => [] as ReadonlyArray<EnvironmentId>),
+  );
   // Filled in once the service below exists; a link made meanwhile introduces nothing.
   const autoLinkRef: { -readonly [K in keyof PeerAutoLink]: PeerAutoLink[K] } = {
     introduce: () => Effect.void,
@@ -453,6 +470,7 @@ const make = Effect.gen(function* () {
             autoLinkedViaLabel: row.auto_via_label ?? "",
           }
         : {}),
+      providerLoginSync: row.provider_login_sync === 1,
     } satisfies PeerLink;
   }, Effect.catch(failStorage));
 
@@ -704,6 +722,17 @@ const make = Effect.gen(function* () {
         });
       }
     } else {
+      // A worker never creates an outgoing link, by hand or by answer card —
+      // refused before an address is probed or a code redeemed, and again
+      // below where the link row commits.
+      const selfDescriptor = yield* environment.getDescriptor;
+      if (!peerLinkMayCreate(selfDescriptor.environmentId, yield* homeEnvironments)) {
+        return yield* new PeerLinkError({
+          reason: "pairing_rejected",
+          message:
+            "This machine is a worker, not an enrolled home machine, so it does not link to other machines.",
+        });
+      }
       yield* enableForOnboarding();
     }
     const urls = [input.url, ...(input.alternateUrls ?? [])];
@@ -764,6 +793,18 @@ const make = Effect.gen(function* () {
           message: `${peer.label} was removed on this machine, so it is not linked again automatically. Link it by hand if that was a mistake.`,
         });
       }
+      // The last word before an automatic link commits: this machine must be
+      // allowed to take this offer right now, whatever the offer claims.
+      const homes = yield* homeEnvironments;
+      if (!autoLinkMayReceive(self.environmentId, homes, autoVia.environmentId)) {
+        return yield* new PeerLinkError({
+          reason: "pairing_rejected",
+          message:
+            peerTopologyKind(self.environmentId, homes) === "worker"
+              ? "This machine is a worker, not an enrolled home machine, so it does not link automatically."
+              : `${autoVia.label || autoVia.environmentId} is not an enrolled home machine, so its introduction is not accepted.`,
+        });
+      }
     }
     const issued = yield* signIn(
       primary,
@@ -795,16 +836,31 @@ const make = Effect.gen(function* () {
     const previous = yield* Effect.gen(function* () {
       const urlsJson = yield* encodeUrls(origins).pipe(Effect.catch(failStorage));
       const previous = yield* readRow(peer.environmentId);
+      // The fleet can be reconfigured while the peer is probed and signed in,
+      // so the role checks run again where the link row commits.
+      const homesNow = yield* homeEnvironments;
+      if (
+        !peerLinkMayCreate(self.environmentId, homesNow) ||
+        (autoVia !== undefined &&
+          !autoLinkMayReceive(self.environmentId, homesNow, autoVia.environmentId))
+      ) {
+        return yield* new PeerLinkError({
+          reason: "pairing_rejected",
+          message: "This link no longer fits the enrolled home machines configured here.",
+        });
+      }
       yield* sql`
         INSERT INTO peer_environment_links (
           environment_id, secret_name, label, urls_json, access, linked_at, expires_at,
-          last_reached_at, last_error, fenced, auto_via_environment_id, auto_via_label
+          last_reached_at, last_error, fenced, auto_via_environment_id, auto_via_label,
+          provider_login_sync
         ) VALUES (
           ${linked.environmentId}, ${secretName}, ${linked.label}, ${urlsJson}, ${linked.access},
           ${DateTime.formatIso(linked.linkedAt)}, ${DateTime.formatIso(linked.expiresAt)},
           ${DateTime.formatIso(now)}, NULL, 1,
           ${autoVia === undefined ? null : autoVia.environmentId},
-          ${autoVia === undefined ? null : autoVia.label}
+          ${autoVia === undefined ? null : autoVia.label},
+          0
         )
         ON CONFLICT (environment_id) DO UPDATE SET
           secret_name = excluded.secret_name,
@@ -843,7 +899,8 @@ const make = Effect.gen(function* () {
         yield* Effect.forkDetach(autoLinkRef.introduce(linked.environmentId)).pipe(Effect.ignore);
       }
     }
-    return { link: linked, alreadyLinked: false };
+    const providerLoginSync = Option.isSome(previous) && previous.value.provider_login_sync === 1;
+    return { link: { ...linked, providerLoginSync }, alreadyLinked: false };
   });
 
   const link: PeerLinks["Service"]["link"] = (input, options) =>
@@ -893,12 +950,27 @@ const make = Effect.gen(function* () {
     if (DateTime.isLessThanOrEqualTo(link.expiresAt, now)) return { ...link, status: "expired" };
     // A race over no addresses never settles.
     if (link.urls.length === 0) return { ...link, status: "unreachable" };
+    const budget = listProbeTimeout(link.urls);
+    const startedAt = yield* Clock.currentTimeMillis;
     const answered = yield* Effect.raceAll(
       peerRoutes(link.urls).map((url) =>
         answersAs(url, link.environmentId).pipe(Effect.flatMap(Effect.fromOption)),
       ),
-    ).pipe(Effect.timeoutOption(listProbeTimeout(link.urls)), Effect.orElseSucceed(Option.none));
-    if (Option.isNone(answered)) return { ...link, status: "unreachable" };
+    ).pipe(Effect.timeoutOption(budget), Effect.orElseSucceed(Option.none));
+    if (Option.isNone(answered)) {
+      // Still waiting when the budget ran out, from a peer that answered a call
+      // lately, is slow rather than gone; a peer switched off stays unreachable.
+      const waitedOut = (yield* Clock.currentTimeMillis) - startedAt >= Duration.toMillis(budget);
+      const answeredLately =
+        link.lastReachedAt !== null &&
+        DateTime.isGreaterThan(
+          link.lastReachedAt,
+          DateTime.subtractDuration(now, RECENTLY_REACHED),
+        );
+      return waitedOut && answeredLately
+        ? { ...link, status: "unreachable", slow: true }
+        : { ...link, status: "unreachable" };
+    }
     return {
       ...(yield* withLabel(yield* healRoutes(link), answered.value.label)),
       status: "reachable",
@@ -1161,6 +1233,42 @@ const make = Effect.gen(function* () {
       Effect.ignoreCause({ log: true }),
     );
 
+  const requireRelink: PeerLinks["Service"]["requireRelink"] = (environmentId) =>
+    sql`
+      UPDATE peer_environment_links SET fenced = 0 WHERE environment_id = ${environmentId}
+    `.pipe(Effect.asVoid, Effect.ignoreCause({ log: true }));
+
+  const setProviderLoginSync = Effect.fn("PeerLinks.setProviderLoginSync")(
+    (environmentId: EnvironmentId, enabled: boolean) =>
+      Effect.gen(function* () {
+        // A worker only receives provider sign-ins; sending them out would
+        // pass its credentials along a link it was not meant to hold.
+        if (enabled) {
+          const selfDescriptor = yield* environment.getDescriptor;
+          if (!peerLinkMayCreate(selfDescriptor.environmentId, yield* homeEnvironments)) {
+            return yield* new PeerLinkError({
+              reason: "pairing_rejected",
+              message:
+                "This machine is a worker, not an enrolled home machine, so it does not send provider sign-ins to linked machines.",
+            });
+          }
+        }
+        yield* sql`
+        UPDATE peer_environment_links
+        SET provider_login_sync = ${enabled ? 1 : 0}
+        WHERE environment_id = ${environmentId}
+      `.pipe(Effect.catch(failStorage));
+        const row = yield* readRow(environmentId);
+        if (Option.isNone(row)) {
+          return yield* new PeerLinkError({
+            reason: "unknown_link",
+            message: "That linked machine is not linked here anymore.",
+          });
+        }
+        return yield* toLink(row.value);
+      }),
+  );
+
   const recordExpiry: PeerLinks["Service"]["recordExpiry"] = (environmentId, expiresAt) =>
     sql`
       UPDATE peer_environment_links SET expires_at = ${DateTime.formatIso(expiresAt)}
@@ -1175,6 +1283,7 @@ const make = Effect.gen(function* () {
     enabled,
     autoLinkEnabled,
     autoLinkRemoved: isAutoLinkRemoved,
+    homeEnvironments,
     link,
     linkUnlessLinked,
     list,
@@ -1183,6 +1292,8 @@ const make = Effect.gen(function* () {
     unlink,
     resolve,
     recordOutcome,
+    requireRelink,
+    setProviderLoginSync,
     recordExpiry,
     storedLinks,
     introduceAutoLinks: Effect.fn("PeerLinks.introduceAutoLinks")(

@@ -9,6 +9,7 @@ export type ThreadListStatus =
   | "input"
   | "request"
   | "preparing"
+  | "queued"
   | "working"
   | "waiting"
   | "failed"
@@ -27,6 +28,8 @@ export type ThreadListStatusInput = Pick<
   | "remoteWorking"
 > & {
   readonly pendingBackgroundTasks?: EnvironmentThreadShell["pendingBackgroundTasks"] | undefined;
+  /** The thread's run is waiting in the load guard queue and has not started. */
+  readonly loadGuardQueued?: boolean | undefined;
 };
 
 export type ThreadUnseenCompletionInput = Pick<EnvironmentThreadShell, "latestRun"> & {
@@ -62,6 +65,8 @@ export function resolveThreadListStatus(thread: ThreadListStatusInput): ThreadLi
   }
   const connectionStatus = resolveThreadConnectionStatus(thread);
   if (connectionStatus !== null) return connectionStatus;
+  // A held run reads as queued, not as the work it is waiting to start.
+  if (thread.loadGuardQueued === true) return "queued";
   if (thread.runtime?.status === "running" && thread.blockedOnThreadWait === true) {
     return "waiting";
   }
@@ -108,7 +113,12 @@ export function shouldRecedeThreadListRow(input: {
   ) {
     return false;
   }
-  if (input.status === "preparing" || input.status === "working" || input.status === "waiting") {
+  if (
+    input.status === "preparing" ||
+    input.status === "queued" ||
+    input.status === "working" ||
+    input.status === "waiting"
+  ) {
     return true;
   }
   if (input.status === "ready" || input.status === "approval") {

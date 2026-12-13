@@ -39,7 +39,7 @@ const dependencies = Layer.mergeAll(
   Layer.mock(Launch.ThreadLaunchService)({}),
   Layer.mock(Git.GitVcsDriver)({}),
   Layer.mock(Secrets.SecretRequests)({}),
-  Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+  Layer.mock(RemoteDelegation.RemoteDelegation)({ linkedMachines: () => Effect.succeed([]) }),
   Layer.mock(Scheduler.Scheduler)({ register: () => Effect.void }),
 );
 

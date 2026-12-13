@@ -3,6 +3,7 @@ import {
   type EnvironmentId,
   type ProviderConsumeResetCreditOutcome,
   ProviderConsumeResetCreditInput,
+  ProviderInstanceId,
   ServerProvider,
   ServerProviderResetCredits,
   ServerProviderUsageWindow,
@@ -25,7 +26,7 @@ import { Fragment, useLayoutEffect, useState } from "react";
 
 import { useClientSettings, usePrimarySettings } from "../../hooks/useSettings";
 import { observeResize } from "../../lib/observeResize";
-import { environmentPresentations } from "../../state/presentation";
+import { environmentLoadGuardAtom, environmentPresentations } from "../../state/presentation";
 import { useEnvironmentScope, readEnvironmentScope } from "../../state/session";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -41,6 +42,7 @@ import {
 } from "../ui/alert-dialog";
 import { Button } from "../ui/button";
 import { UsageLimitsPooled } from "./UsageLimitsPooled";
+import { useProviderSignInSync } from "./useProviderSignInSync";
 import { formatResetsIn, resetCreditChoices } from "@t3tools/shared/usageLimitsCopy";
 import { PROVIDER_PRESENTATION } from "./usageProviders";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
@@ -441,5 +443,44 @@ export function UsageLimitsSection({
       ];
     }),
   );
-  return <UsageLimitsPooled presentations={selected} now={now} />;
+  const loadGuard = useAtomValue(environmentLoadGuardAtom);
+  const queuedByEnvironment = new Map(
+    [...selected].flatMap(([environmentId, presentation]) => {
+      const held = loadGuard.get(environmentId)?.held.length ?? 0;
+      return held > 0
+        ? [
+            [
+              String(environmentId),
+              { label: presentation.entry.target.label, count: held },
+            ] as const,
+          ]
+        : [];
+    }),
+  );
+  const requestSync = useProviderSignInSync();
+  const recheckProvider = useAtomCommand(serverEnvironment.refreshProviders, {
+    label: "check provider again from usage limits",
+  });
+
+  return (
+    <UsageLimitsPooled
+      presentations={selected}
+      now={now}
+      queuedByEnvironment={queuedByEnvironment}
+      onRequestSync={requestSync}
+      onRequestRetry={(entry) =>
+        entry.instanceId === undefined
+          ? undefined
+          : // A fresh scan of only this account, so it cannot reuse a check from before the failure.
+            recheckProvider({
+              environmentId: entry.environmentId as EnvironmentId,
+              input: {
+                instanceId: ProviderInstanceId.make(entry.instanceId),
+                fresh: true,
+                reloadSecrets: true,
+              },
+            })
+      }
+    />
+  );
 }

@@ -786,7 +786,9 @@ it.effect("hides act-as-caller tools from a client caller", () =>
         Layer.provide(Layer.mock(SecretRequests.SecretRequests)({})),
         Layer.provide(
           Layer.merge(
-            Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+            Layer.mock(RemoteDelegation.RemoteDelegation)({
+              linkedMachines: () => Effect.succeed([]),
+            }),
             HandoffTestkit.layerUnused,
           ),
         ),
@@ -855,7 +857,9 @@ it.effect("a caller cannot rewrite a scheduled task that runs above its own mode
         Layer.provide(Layer.mock(PeerLinks.PeerLinks)({})),
         Layer.provide(
           Layer.merge(
-            Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+            Layer.mock(RemoteDelegation.RemoteDelegation)({
+              linkedMachines: () => Effect.succeed([]),
+            }),
             HandoffTestkit.layerUnused,
           ),
         ),
@@ -950,7 +954,9 @@ it.effect.each([
           Layer.provide(Layer.mock(SecretRequests.SecretRequests)({})),
           Layer.provide(
             Layer.merge(
-              Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+              Layer.mock(RemoteDelegation.RemoteDelegation)({
+                linkedMachines: () => Effect.succeed([]),
+              }),
               HandoffTestkit.layerUnused,
             ),
           ),
@@ -1015,7 +1021,9 @@ it.effect(
           Layer.provide(Layer.mock(SecretRequests.SecretRequests)({})),
           Layer.provide(
             Layer.merge(
-              Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+              Layer.mock(RemoteDelegation.RemoteDelegation)({
+                linkedMachines: () => Effect.succeed([]),
+              }),
               HandoffTestkit.layerUnused,
             ),
           ),
@@ -1121,7 +1129,9 @@ it.effect("discovers workflow stop targets and requires orchestration capability
         Layer.provide(Layer.mock(SecretRequests.SecretRequests)({})),
         Layer.provide(
           Layer.merge(
-            Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+            Layer.mock(RemoteDelegation.RemoteDelegation)({
+              linkedMachines: () => Effect.succeed([]),
+            }),
             HandoffTestkit.layerUnused,
           ),
         ),

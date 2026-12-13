@@ -1,6 +1,7 @@
 import * as Schema from "effect/Schema";
 import { GitPreparePullRequestThreadInput, GitRunStackedActionInput } from "./git.ts";
 import {
+  AuthAccessReadScope,
   AuthAccessWriteScope,
   AuthEnvironmentMaintainScope,
   AuthOrchestrationOperateScope,
@@ -131,10 +132,20 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.guestShareCreate]: AuthAccessWriteScope,
   [WS_METHODS.peerLinksLink]: AuthAccessWriteScope,
   [WS_METHODS.peerLinksUnlink]: AuthAccessWriteScope,
+  [WS_METHODS.peerLinksSetProviderLoginSync]: AuthAccessWriteScope,
+  // Inventory names the host's CLI account boxes. Provision/remove are guarded
+  // only by clientRpcRequiredScopes below, so no single-scope map entry here
+  // can shadow their two-scope check on either client or server.
+  [WS_METHODS.sandboxesList]: AuthAccessReadScope,
   // A link lets every agent here reach the other environment: Settings' bar.
   [WS_METHODS.peerLinksAnswerRequest]: AuthAccessWriteScope,
   [WS_METHODS.peerLinksPairClient]: AuthAccessWriteScope,
   [WS_METHODS.peerLinksPairLink]: AuthAccessWriteScope,
+  // Syncing provider credentials copies a login to linked machines; removing them takes it off.
+  [WS_METHODS.providerCredentialSyncNow]: AuthProvidersManageScope,
+  [WS_METHODS.providerCredentialSyncRemove]: AuthProvidersManageScope,
+  [WS_METHODS.providerCredentialSyncFromLinkedMachines]: AuthProvidersManageScope,
+  [WS_METHODS.providerCredentialSyncPushToLinkedMachine]: AuthProvidersManageScope,
   // Moving a thread ends its work here and starts it on the linked environment.
   [WS_METHODS.threadHandoffStart]: AuthOrchestrationOperateScope,
   [WS_METHODS.threadHandoffCancel]: AuthOrchestrationOperateScope,
@@ -167,6 +178,21 @@ export function clientRpcRequiredScopes(
   if (method === WS_METHODS.peerLinksPairLink && input !== undefined) {
     const held = mcpClientScopes(decodeLinkPairing(input).access);
     return [AuthAccessWriteScope, ...held];
+  }
+  if (method === WS_METHODS.peerLinksSetProviderLoginSync) {
+    return [AuthAccessWriteScope, AuthProvidersManageScope];
+  }
+  // Provisioning and removal run the host's instabox CLI, as a terminal does,
+  // and can create billable boxes: partial peer/guest grants never hold both.
+  // Adopting or retiring a managed connection changes this environment's own
+  // sandbox records with the same reach, so it takes the same two scopes.
+  if (
+    method === WS_METHODS.sandboxesProvision ||
+    method === WS_METHODS.sandboxesRemove ||
+    method === WS_METHODS.sandboxesAdopt ||
+    method === WS_METHODS.sandboxesForgetManaged
+  ) {
+    return [AuthAccessWriteScope, AuthTerminalOperateScope];
   }
   if (method === WS_METHODS.guestShareCreate) {
     return [AuthAccessWriteScope, AuthOrchestrationReadScope];

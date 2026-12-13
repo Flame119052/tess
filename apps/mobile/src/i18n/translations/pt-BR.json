@@ -3333,6 +3333,7 @@
     ]
   ],
   "f5655e9e3559a718": "Trabalhando",
+  "5fd3e9d8430ef53c": "Na fila",
   "8f87dd57633cf866": "Precisa de aprovação",
   "775c4a4f12684201": "Precisa da sua resposta",
   "0a85b907cb9dc873": "Concluído",
@@ -5740,13 +5741,14 @@
   "441f9d61a434f31a": "Limits appear after this agent reports usage during a turn.",
   "a09e365251e9cc30": "Não foi possível confirmar o login deste agente.",
   "e67a0002ce22b987": "No subscription usage source is available.",
+  "278e1710eb5a094a": "Adicione sua chave de API do OpenDesign Go em Configurações → Provedores.",
   "0c6e1cc420310b66": [
     ["source"],
     ": nenhuma conta do Codex, Claude ou Grok. Ignorados: ",
     ["providers"],
     "."
   ],
-  "ae26cde57e70ff51": [["source"], ": nenhuma conta informada."],
+  "31b64d7c9c779760": "Nenhuma conta informada.",
   "b8b564f4038a8c82": [["days"], "d ", ["hours"], "h"],
   "f721d8b0131c9d36": [["label"], " · ", ["count"], " restantes · expira em ", ["expires"]],
   "14ee7ef93475b6cf": [["label"], " · ", ["count"], " restantes"],
@@ -6915,6 +6917,7 @@
   "03860d65c4052ab5": "Verificando quais máquinas já estão vinculadas…",
   "78258a630e2c20fe": ["Vinculado a partir de ", ["environment"]],
   "795a90347cecb382": "Expirado. Vincule novamente com um novo código de pareamento.",
+  "a4640fe53c8fb5c5": "Lenta para responder. Ela ainda pode estar iniciando; tente de novo em um instante.",
   "5b60debdda719afc": "Sem resposta no momento.",
   "03620c7b7897054d": [
     [
@@ -10760,6 +10763,7 @@
   "4346b13b879dddc4": "O T3 Code está demorando para responder. Começa quando a carga cair.",
   "58b0fc94f12291c9": "O espaço em disco está acabando. Começa quando houver espaço livre.",
   "73c37ee5171d2989": ["Disk: ", ["reading"], " free. It starts when space frees up."],
+  "7780d276b7778d92": "Esta máquina executa tantos ajudantes quanto você permitir. Outro começa quando um termina.",
   "977cfc4547402d7d": "Na fila: esta máquina está ocupada",
   "2eeb2777b4b59949": "Iniciar agora mesmo assim",
   "07738a0c196148f6": ["Start now anyway. ", ["cause"]],
@@ -11673,6 +11677,7 @@
   "6e1d559a3856612e": "Resposta",
   "9c1bd163f5d267d7": "Pedido",
   "a7c7e020c4e22e3b": "Configurando",
+  "9132026329ae25da": "Na fila",
   "a64bf8a49e0b84ca": "Trabalhando",
   "9842880493c5d4b3": "Aguardando",
   "f2c2d92538d121a6": "Falhou",

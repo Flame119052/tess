@@ -5,6 +5,10 @@ import * as NodeChildProcess from "node:child_process";
 
 import { withTerminalLease } from "../workspace/workspaceLease.ts";
 import {
+  resolveStoredPathSync,
+  volumeRelocationBlockMessage,
+} from "../workspace/volumeRelocation.ts";
+import {
   DEFAULT_TERMINAL_ID,
   DEFAULT_MAX_TERMINAL_BUFFER_BYTES,
   retainTerminalSnapshotHistory,
@@ -3086,7 +3090,14 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
   });
 
   const assertValidCwd = Effect.fn("terminal.assertValidCwd")(function* (cwd: string) {
-    const stat = fileSystem.stat(cwd).pipe(
+    const relocation = resolveStoredPathSync(path.resolve(cwd));
+    if (relocation.status === "blocked") {
+      return yield* new TerminalCwdStatError({
+        cwd,
+        cause: volumeRelocationBlockMessage(relocation),
+      });
+    }
+    const stat = fileSystem.stat(relocation.path).pipe(
       Effect.catchTags({
         PlatformError: (cause) =>
           cause.reason._tag === "NotFound"
@@ -4063,15 +4074,46 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
     return liveSession;
   });
 
+  const operationalOpenInput = Effect.fnUntraced(function* (
+    input: TerminalOpenInput & LaunchEnvironmentUnset,
+  ) {
+    const cwdResolution = resolveStoredPathSync(path.resolve(input.cwd));
+    if (cwdResolution.status === "blocked") {
+      return yield* new TerminalCwdStatError({
+        cwd: input.cwd,
+        cause: volumeRelocationBlockMessage(cwdResolution),
+      });
+    }
+    const worktreeResolution =
+      input.worktreePath == null
+        ? undefined
+        : resolveStoredPathSync(path.resolve(input.worktreePath));
+    if (worktreeResolution?.status === "blocked") {
+      return yield* new TerminalCwdStatError({
+        cwd: input.cwd,
+        cause: volumeRelocationBlockMessage(worktreeResolution),
+      });
+    }
+    return {
+      ...input,
+      cwd: cwdResolution.path,
+      ...(input.worktreePath === undefined
+        ? {}
+        : { worktreePath: worktreeResolution?.path ?? null }),
+    };
+  });
+
   const openLocked = (
     input: TerminalOpenInput & LaunchEnvironmentUnset,
     supportsSnapshotSequenceState?: boolean,
   ) =>
-    withTerminalLease(
-      path.resolve(input.worktreePath ?? input.cwd),
-      openWithWorkspaceLease(input).pipe(
-        Effect.scoped,
-        Effect.map((session) => snapshot(session, supportsSnapshotSequenceState)),
+    Effect.flatMap(operationalOpenInput(input), (operationalInput) =>
+      withTerminalLease(
+        path.resolve(operationalInput.worktreePath ?? operationalInput.cwd),
+        openWithWorkspaceLease(operationalInput).pipe(
+          Effect.scoped,
+          Effect.map((session) => snapshot(session, supportsSnapshotSequenceState)),
+        ),
       ),
     );
 

@@ -25,6 +25,10 @@ import type * as ServerSettings from "../serverSettings.ts";
 import { makeIsManagedWorktreePath } from "../worktreesDirectory.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
 import {
+  resolveStoredPathSync,
+  volumeRelocationBlockMessage,
+} from "../workspace/volumeRelocation.ts";
+import {
   withCheckpointRestoreReservation,
   withWorkspaceLease,
 } from "../workspace/workspaceLease.ts";
@@ -207,7 +211,22 @@ export const layer: Layer.Layer<
       const { providerThread, checkpoint, scope, targetAttempt, runsToRollback, staleCheckpoints } =
         context;
       const restoreFiles = input.restoreFiles !== false;
-      const { worktreePath, branch } = context.thread;
+      const branch = context.thread.branch;
+      const worktreeResolution =
+        context.thread.worktreePath === null
+          ? null
+          : resolveStoredPathSync(path.resolve(context.thread.worktreePath));
+      if (worktreeResolution?.status === "blocked") {
+        return yield* new CheckpointRollbackExecutionError({
+          reason: "unexpected-failure",
+          threadId: input.threadId,
+          providerThreadId: input.providerThreadId,
+          checkpointId: input.checkpointId,
+          cause: volumeRelocationBlockMessage(worktreeResolution),
+        });
+      }
+      const worktreePath = worktreeResolution?.path ?? null;
+      const operationalThread = { ...context.thread, worktreePath };
       const taskFolder = worktreePath === null ? null : yield* taskFolders.find(worktreePath);
       // A linked project folder is not a repository: it has no snapshot, by design.
       const linkedProjectFolder = taskFolder !== null && !taskFolder.projectIsWorktree;
@@ -245,6 +264,18 @@ export const layer: Layer.Layer<
           checkpointId: input.checkpointId,
         });
       }
+
+      const scopeResolution = resolveStoredPathSync(path.resolve(scope.cwd));
+      if (scopeResolution.status === "blocked") {
+        return yield* new CheckpointRollbackExecutionError({
+          reason: "unexpected-failure",
+          threadId: input.threadId,
+          providerThreadId: input.providerThreadId,
+          checkpointId: input.checkpointId,
+          cause: volumeRelocationBlockMessage(scopeResolution),
+        });
+      }
+      const operationalScope = { ...scope, cwd: scopeResolution.path };
 
       const intermediateBaseline = isIntermediateCheckpointBaseline(checkpoint);
       const rewindHandoff = context.rewindHandoff;
@@ -293,12 +324,17 @@ export const layer: Layer.Layer<
         };
       }
 
-      const isolated = isCheckpointRestoreIsolated(context.thread, scope, taskFolder, {
-        fileSystem,
-        projections,
-        projects,
-        path,
-      });
+      const isolated = isCheckpointRestoreIsolated(
+        operationalThread,
+        operationalScope,
+        taskFolder,
+        {
+          fileSystem,
+          projections,
+          projects,
+          path,
+        },
+      );
       const sharedWorkspace = () =>
         new CheckpointRollbackExecutionError({
           reason: "shared-workspace",
@@ -348,12 +384,24 @@ export const layer: Layer.Layer<
           yield* ensureProviderCanOpen;
           const project = yield* projects.get(context.thread.projectId);
           if (Option.isSome(project)) {
+            const projectRootResolution = resolveStoredPathSync(
+              path.resolve(project.value.workspaceRoot),
+            );
+            if (projectRootResolution.status === "blocked") {
+              return yield* new CheckpointRollbackExecutionError({
+                reason: "unexpected-failure",
+                threadId: input.threadId,
+                providerThreadId: input.providerThreadId,
+                checkpointId: input.checkpointId,
+                cause: volumeRelocationBlockMessage(projectRootResolution),
+              });
+            }
             const recreate = gitWorkflow
-              .pruneWorktrees({ cwd: project.value.workspaceRoot })
+              .pruneWorktrees({ cwd: projectRootResolution.path })
               .pipe(
                 Effect.andThen(
                   gitWorkflow.createWorktree(
-                    { cwd: project.value.workspaceRoot, refName: branch, path: worktreePath },
+                    { cwd: projectRootResolution.path, refName: branch, path: worktreePath },
                     { refreshIndexBeforeReturning: true },
                   ),
                 ),
@@ -384,7 +432,7 @@ export const layer: Layer.Layer<
       const readable =
         restoreFiles && taskFolder !== null
           ? yield* checkpoints.repositoryScopesIfReadable({
-              rootScope: scope,
+              rootScope: operationalScope,
               projectId: context.thread.projectId,
               worktreePath,
             })
@@ -429,14 +477,14 @@ export const layer: Layer.Layer<
         });
       }
       const restoreTargets = [
-        ...(checkpoint.status === "ready" ? [{ scope, checkpoint }] : []),
+        ...(checkpoint.status === "ready" ? [{ scope: operationalScope, checkpoint }] : []),
         ...repositoryTargets,
       ];
       if (restoreFiles && restoreTargets.length === 0) return yield* invalidTarget();
 
       const modelSelection = context.thread.modelSelection;
       const resolvedRuntimePolicy = yield* runtimePolicy.resolve({
-        thread: context.thread,
+        thread: operationalThread,
         modelSelection,
       });
       const existingSession = context.providerSession;
@@ -494,7 +542,10 @@ export const layer: Layer.Layer<
               providerThreadTurns,
             });
       if (restoreFiles) {
-        yield* checkpoints.restore({ targets: restoreTargets, scopes: [scope, ...repositories] });
+        yield* checkpoints.restore({
+          targets: restoreTargets,
+          scopes: [operationalScope, ...repositories],
+        });
       }
       // Lock against full-row thread writes that could restore the old native session after rollback.
       yield* threadCommands.withLock(
@@ -638,18 +689,20 @@ export const layer: Layer.Layer<
       // is taken after them.
       const staleScopeCheckpoints = staleCheckpoints.filter((stale) => stale.scopeId === scope.id);
       if (staleScopeCheckpoints.length > 0) {
-        yield* checkpoints.deleteStaleRefs({ scope, checkpoints: staleScopeCheckpoints }).pipe(
-          Effect.catch((cause) =>
-            Effect.logWarning("Edit from here kept stale checkpoint refs", {
-              threadId: input.threadId,
-              cause,
-            }),
-          ),
-        );
+        yield* checkpoints
+          .deleteStaleRefs({ scope: operationalScope, checkpoints: staleScopeCheckpoints })
+          .pipe(
+            Effect.catch((cause) =>
+              Effect.logWarning("Edit from here kept stale checkpoint refs", {
+                threadId: input.threadId,
+                cause,
+              }),
+            ),
+          );
       }
       yield* checkpoints.discardRepositorySnapshots({
-        rootScope: scope,
-        thread: context.thread,
+        rootScope: operationalScope,
+        thread: operationalThread,
         ordinals: runsToRollback.map((run) => run.ordinal),
       });
     }, Effect.scoped);
@@ -661,7 +714,18 @@ export const layer: Layer.Layer<
           // Storage cleanup removes worktrees under the same lease.
           const thread = yield* projections.getThread(input.threadId);
           if (thread.worktreePath === null) return yield* execute(input);
-          const worktreePath = path.resolve(thread.worktreePath);
+          const storedWorktreePath = path.resolve(thread.worktreePath);
+          const worktreeResolution = resolveStoredPathSync(storedWorktreePath);
+          if (worktreeResolution.status === "blocked") {
+            return yield* new CheckpointRollbackExecutionError({
+              reason: "unexpected-failure",
+              threadId: input.threadId,
+              providerThreadId: input.providerThreadId,
+              checkpointId: input.checkpointId,
+              cause: volumeRelocationBlockMessage(worktreeResolution),
+            });
+          }
+          const worktreePath = worktreeResolution.path;
           const rollback = withWorkspaceLease(worktreePath, execute(input));
           // Shared-workspace restores are rejected and conversation-only rewinds
           // touch no files; reserving for them would stall turn starts on the

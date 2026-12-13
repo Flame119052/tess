@@ -53,6 +53,8 @@ function useReasonLabel() {
         return reading === undefined
           ? gt`Disk space is running low. It starts when space frees up.`
           : gt`Disk: ${{ reading }} free. It starts when space frees up.`;
+      case "helperLimit":
+        return gt`This machine runs as many helpers as you allow. It starts when one finishes.`;
     }
   };
 }
@@ -76,7 +78,7 @@ export function LoadGuardNotice(props: {
   const cause = reasonLabel(held.reason, held.measure);
   return (
     <View className="gap-2 px-4 pb-3">
-      <Notice message={queued} icon="clock" />
+      <Notice message={queued} icon="hourglass" />
       <AppText textRole="footnote" className="text-foreground-muted">
         {cause}
       </AppText>

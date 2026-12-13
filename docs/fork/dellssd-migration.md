@@ -6,6 +6,31 @@ and only a reboot reliably clears it. So nothing active may depend on the image.
 is the runbook; the measured inventory is
 `/Users/krishay/Developer/tess-ops/dellssd-inventory.md` (outside this repo).
 
+## Reopening a project after a remount
+
+macOS can add a numeric suffix to an image’s mount name when a share occupies its old
+path. For existing projects, pin the image with the **Volume UUID** from
+`diskutil info "/Volumes/Example 1"`. Check the mount and filesystem before using it.
+Put the following structure in `~/.t3/volume-relocations.json` on the Mac, replacing the
+example values. A server can use a different file via `T3CODE_VOLUME_RELOCATIONS_PATH`.
+
+```json
+{
+  "version": 1,
+  "volumes": [{ "volumeUuid": "11111111-2222-3333-4444-555555555555", "mountNames": ["Example"] }]
+}
+```
+
+The name covers later numeric suffixes. Tess asks macOS where the pinned volume is
+mounted and checks its device before using it. If the volume is unavailable, remount
+the original image before resuming a turn. The stored project and thread paths stay
+unchanged. Git worktrees with absolute references may still need separate repair.
+If Tess cannot parse the mapping file, it pauses access to paths under `/Volumes`
+until you correct it. Internal folders remain available. Check each UUID and make
+sure that two disks do not claim the same mount name.
+To stop using a mapping, first verify the original mount is back, then remove the
+entry or move the file aside if it was the last entry.
+
 ## Principles
 
 - One class of files at a time. Copy, verify against a sha256 manifest, prove a test

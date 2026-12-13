@@ -176,6 +176,25 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
     }).pipe(Effect.provide(layerServerSettings())),
   );
 
+  it.effect("persists helper placement and limits across separate settings writes", () =>
+    Effect.gen(function* () {
+      const service = yield* ServerSettingsModule.ServerSettingsService;
+      const config = yield* ServerConfig.ServerConfig;
+      const fs = yield* FileSystem.FileSystem;
+      yield* service.updateSettings({ loadGuard: { helpersHere: "whenAsked" } });
+      yield* service.updateSettings({ loadGuard: { maxHelpers: 3 } });
+      const raw = yield* fs.readFileString(config.settingsPath);
+      assert.deepStrictEqual(JSON.parse(raw).loadGuard, {
+        helpersHere: "whenAsked",
+        maxHelpers: 3,
+      });
+      const stored = yield* decodeServerSettingsJson(raw);
+      assert.equal(stored.loadGuard.helpersHere, "whenAsked");
+      assert.equal(stored.loadGuard.maxHelpers, 3);
+      assert.isTrue(stored.loadGuard.enabled);
+    }).pipe(Effect.provide(layerServerSettings())),
+  );
+
   it.effect("persists and broadcasts model preferences to other connected clients", () =>
     Effect.scoped(
       Effect.gen(function* () {
@@ -1091,6 +1110,22 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
           "config-secret",
         );
 
+        const afterStaleDiscovery = yield* service.updateProviderInstance({
+          operation: "upsert",
+          fromSync: true,
+          instanceId,
+          instance: { driver: renamed.providerInstances[instanceId]!.driver, enabled: true },
+        });
+        assert.propertyVal(
+          afterStaleDiscovery.providerInstances[instanceId]?.config,
+          "apiKey",
+          "config-secret",
+        );
+        assert.propertyVal(
+          afterStaleDiscovery.providerInstances[instanceId],
+          "displayName",
+          "Renamed",
+        );
         for (const apiKey of ["replacement-secret", ""]) {
           const changed = yield* service.updateProviderInstance({
             operation: "upsert",

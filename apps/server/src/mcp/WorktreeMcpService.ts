@@ -1,6 +1,6 @@
 import {
   CommandId,
-  type GitCommandError,
+  GitCommandError,
   type TaskFolderError,
   MessageId,
   type ProjectId,
@@ -31,6 +31,10 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as VcsStatusBroadcaster from "../vcs/VcsStatusBroadcaster.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
+import {
+  resolveStoredPathSync,
+  volumeRelocationBlockMessage,
+} from "../workspace/volumeRelocation.ts";
 import type { McpInvocationScope, McpThreadInvocationScope } from "./McpInvocationContext.ts";
 
 export class WorktreeMcpService extends Context.Service<
@@ -181,7 +185,14 @@ const make = Effect.gen(function* () {
     }
 
     const project = yield* loadProject(scope, projection.thread.projectId);
-    const projectCwd = project.workspaceRoot;
+    const projectRootResolution = resolveStoredPathSync(project.workspaceRoot);
+    if (projectRootResolution.status === "blocked") {
+      return yield* failure(
+        "operation_failed",
+        volumeRelocationBlockMessage(projectRootResolution),
+      );
+    }
+    const projectCwd = projectRootResolution.path;
     // The agent asks, so its thread's modes decide what of the project's own code runs for it:
     // as they are when each piece is about to run, since the fetch in between can take a while.
     const projectCommandsNow = loadThread(scope).pipe(
@@ -557,10 +568,29 @@ const make = Effect.gen(function* () {
     "WorktreeMcpService.listRefs",
   )(function* ({ worktreePath, workspaceRoot, ...refs }) {
     // Storage cleanup removes a worktree but keeps its path on the thread.
+    const worktreeResolution = worktreePath === null ? null : resolveStoredPathSync(worktreePath);
+    if (worktreeResolution?.status === "blocked") {
+      return yield* new GitCommandError({
+        operation: "WorktreeMcpService.listRefs",
+        command: "git refs",
+        cwd: worktreeResolution.path,
+        detail: volumeRelocationBlockMessage(worktreeResolution),
+      });
+    }
+    const operationalWorktreePath = worktreeResolution?.path ?? null;
+    const workspaceRootResolution = resolveStoredPathSync(workspaceRoot);
+    if (workspaceRootResolution.status === "blocked") {
+      return yield* new GitCommandError({
+        operation: "WorktreeMcpService.listRefs",
+        command: "git refs",
+        cwd: workspaceRootResolution.path,
+        detail: volumeRelocationBlockMessage(workspaceRootResolution),
+      });
+    }
     const cwd =
-      worktreePath !== null && (yield* fileSystem.exists(worktreePath))
-        ? worktreePath
-        : workspaceRoot;
+      operationalWorktreePath !== null && (yield* fileSystem.exists(operationalWorktreePath))
+        ? operationalWorktreePath
+        : workspaceRootResolution.path;
     return yield* gitWorkflow.listRefs({ ...refs, cwd });
   });
 

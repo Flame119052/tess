@@ -27,21 +27,39 @@ side lists and revokes it in Sharing & access like any other session, and owns i
 
 - **Registration alone turns nothing on.** Public peer-link registration never enables Linked
   environments; only redeeming the pairing code for the link does, so the owner's off switch sticks.
-- **A newly linked machine is introduced to the mesh.** Linking a machine at full access offers
-  it, both ways, to every other machine linked at full access, without a pairing code per pair;
-  each receiving machine creates its link itself after its own checks (see
-  [environment auth](./04_environment-auth.md#non-standard-principals)). Both machines are
-  preflighted and both codes minted before either offer is delivered, so a refusal on either
-  side—its automatic-linking switch off, or its owner removed the other machine there—creates
-  neither link and delivers no code. Automatic links are marked with the introducing machine
-  in Connections. Unlinking a machine here also revokes the peer-link sessions it holds here,
-  and an undelivered introduction backs off, then stays visibly skipped.
+- **Home machines control the direction of introductions.** With an empty home list, two
+  full-access peers can still receive offers in both directions. With a home list, only homes
+  initiate links. An introduction between a home and a worker offers the worker to the home.
+  Two workers receive no offer. Check the current policy again when retrying a pending offer
+  and when saving a link, since membership can change while a pairing code is in flight.
+  Each recipient checks its own automatic-linking setting, the introducing home and any
+  earlier removal before linking (see [environment auth](./04_environment-auth.md#non-standard-principals)).
+  Removing a link also revokes that peer’s sessions here. Failed introductions back off
+  and eventually show as skipped.
 - **A host-held GitHub App brokers repository reads.** A machine the host approved may refresh
   short-lived installation tokens for the one repository through the host's broker
   (`/api/github-app/installation-token`, full-access peer links only—the one `mcp-client` route
   outside `/mcp`); the app key never leaves the host. Unlinking a peer revokes its grant, so
   relinking needs fresh approval, and an owner reset deletes the app record, its secrets, and all
   grants.
+- **Provider sign-ins follow the direction of a full-access link.** A nonempty home
+  list restricts senders on both ends. With an empty list the link policy still applies.
+  Login sharing starts off and requires both link and provider management authority.
+  The sender checks opt-outs, identity and current link access again after the receiver
+  prepares the encrypted handoff. An exact instance must match on both sides. A shared
+  credential file cannot identify a custom home or one of several accounts.
+- **Installation and sign-in are separate.** A linked machine can install a missing tool
+  without receiving a login. An install attempt is pending until the receiver finds
+  the executable. Providers with device-bound logins require a local sign-in.
+  See [the provider map](../../apps/server/src/provider/providerCredentialMap.ts).
+- **Credential changes keep their original timestamps.** A received copy retains the
+  sender’s change time while its bytes match. This keeps two homes from continually
+  sending each other the same sign-in. Empty payloads never erase credentials.
+  Turning off sharing stops future sends. Explicit removal also disables that account’s
+  future sends and can remove only copies that still match the recorded sender,
+  account and digest. A former home can remove its own unchanged copies.
+  A missing reverse link alone is expected on a worker. Startup cleanup requires the
+  sender’s link session to have ended as well.
 - **Mode ceilings always narrow.** Forwarded calls carry the calling agent's modes in
   `T3-Mode-Limit`, which the receiving `/mcp` can only intersect downward with the link's approved
   access.

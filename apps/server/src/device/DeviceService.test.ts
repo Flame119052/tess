@@ -447,6 +447,7 @@ const fixture = Effect.fn("fixture")(function* (
         updateProviderInstance: () => Effect.die("Unexpected provider mutation"),
         updateProjectMcpServer: () => Effect.die("Unexpected project MCP mutation"),
         withSettingsSnapshot: (use) => Effect.flatMap(Ref.get(settings), use),
+        refreshSettingsSecrets: Effect.void,
         start: Effect.void,
         ready: Effect.void,
         getSettings: Ref.get(settings),

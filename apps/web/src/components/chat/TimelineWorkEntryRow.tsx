@@ -15,7 +15,10 @@ import {
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { useSyncLayout } from "@legendapp/list/react";
 import { Link } from "@tanstack/react-router";
-import { notificationChildThreadId } from "@t3tools/client-runtime/state/thread-execution";
+import {
+  notificationChildThreadId,
+  notificationRemoteChild,
+} from "@t3tools/client-runtime/state/thread-execution";
 import {
   resolveViewedImageAsset,
   resolveWorkEntryToolPresentation,
@@ -349,14 +352,17 @@ export const SimpleWorkEntryRow = memo(function SimpleWorkEntryRow(props: WorkEn
   const item = props.workEntry.projectedItem?.item;
   const childThreadId =
     item?.type === "notification" ? notificationChildThreadId(item.source) : undefined;
-  if (item?.type !== "notification" || childThreadId === undefined) {
+  const remoteChild =
+    item?.type === "notification" ? notificationRemoteChild(item.source) : undefined;
+  if (item?.type !== "notification" || (childThreadId === undefined && remoteChild === undefined)) {
     return <WorkEntryLogRow {...props} />;
   }
   const ctx = use(TimelineRowCtx);
   return (
     <SubagentNotificationLink
       parentRef={scopeThreadRef(ctx.activeThreadEnvironmentId, item.threadId)}
-      childThreadId={childThreadId}
+      childThreadId={childThreadId ?? null}
+      remoteChild={remoteChild}
       taskIds={item.source.kind === "delegated_task" ? item.source.taskIds : undefined}
       outcome={item.outcome}
       createdAt={props.workEntry.createdAt}
@@ -420,6 +426,11 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
     workEntry.projectedItem?.item.type === "notification"
       ? notificationChildThreadId(workEntry.projectedItem.item.source)
       : undefined;
+  const notifiedRemoteChild =
+    workEntry.projectedItem?.item.type === "notification"
+      ? notificationRemoteChild(workEntry.projectedItem.item.source)
+      : undefined;
+  const notifiedThreadId = notifiedSubagentThreadId ?? notifiedRemoteChild?.threadId;
   const groupView = use(WorkGroupViewCtx);
   const expandedEntries =
     groupView?.state.expandedEntries ?? ctx.workGroupViewState.expandedEntries;
@@ -817,9 +828,14 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
               <T>Open chat</T>
             </button>
           ) : null}
-          {notifiedSubagentThreadId ? (
+          {notifiedThreadId ? (
             <NotifiedSubagentOpenButton
-              threadId={notifiedSubagentThreadId}
+              threadId={notifiedThreadId}
+              environmentId={
+                notifiedSubagentThreadId === undefined
+                  ? notifiedRemoteChild?.environmentId
+                  : undefined
+              }
               onOpenThread={ctx.onOpenThread}
               onKeyDown={stopRowToggle}
             />
@@ -981,6 +997,7 @@ function QuestionAnswerHistory({
 
 function NotifiedSubagentOpenButton(props: {
   readonly threadId: ThreadId;
+  readonly environmentId?: EnvironmentId | undefined;
   readonly onOpenThread: (
     threadId: ThreadId,
     environmentId?: EnvironmentId,
@@ -990,7 +1007,9 @@ function NotifiedSubagentOpenButton(props: {
 }) {
   const gt = useGT();
   const trigger = useSideThreadTrigger();
-  const handlers = trigger((intent) => props.onOpenThread(props.threadId, undefined, intent));
+  const handlers = trigger((intent) =>
+    props.onOpenThread(props.threadId, props.environmentId, intent),
+  );
   return (
     <InlineButton
       aria-label={gt`Open subagent thread`}

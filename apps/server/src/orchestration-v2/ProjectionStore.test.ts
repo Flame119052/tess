@@ -3893,6 +3893,14 @@ it.effect("a fork's bounded snapshot pages into an inherited turn longer than a 
 );
 
 it.layer(layerTest)("ProjectionStoreV2", (it) => {
+  it.effect("counts running helpers with or without threads left out", () =>
+    Effect.gen(function* () {
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      assert.strictEqual(yield* store.countRunningHelpers([]), 0);
+      assert.strictEqual(yield* store.countRunningHelpers([ThreadId.make("thread:held")]), 0);
+    }),
+  );
+
   it.effect("loads history whose saved provider instance was ZCode", () =>
     Effect.gen(function* () {
       const store = yield* ProjectionStore.ProjectionStoreV2;

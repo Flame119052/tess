@@ -17,6 +17,10 @@ import * as Schema from "effect/Schema";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ServerSettings from "../serverSettings.ts";
+import {
+  resolveStoredPathSync,
+  volumeRelocationBlockMessage,
+} from "../workspace/volumeRelocation.ts";
 import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 
@@ -152,7 +156,7 @@ export const layerFromProjectStore: Layer.Layer<
           instance === undefined
             ? undefined
             : (yield* instance.snapshot.getSnapshot).supportedRuntimeModes;
-        const cwd =
+        const storedCwd =
           input.thread.worktreePath ??
           (yield* projects.get(input.thread.projectId).pipe(
             Effect.mapError(
@@ -177,11 +181,20 @@ export const layerFromProjectStore: Layer.Layer<
               }),
             ),
           ));
+        const cwdResolution = resolveStoredPathSync(storedCwd);
+        if (cwdResolution.status === "blocked") {
+          return yield* new RuntimePolicyResolveError({
+            projectId: input.thread.projectId,
+            providerInstanceId: input.modelSelection.instanceId,
+            cause: volumeRelocationBlockMessage(cwdResolution),
+          });
+        }
+        const cwd = cwdResolution.path;
         // The turn can still run in its own cwd, as a single-folder thread does.
         const workspace = yield* workspaceFolders
           .forThread({
             projectId: input.thread.projectId,
-            worktreePath: input.thread.worktreePath,
+            worktreePath: input.thread.worktreePath === null ? null : cwd,
           })
           .pipe(
             Effect.catch((cause) =>
@@ -212,21 +225,36 @@ export function layerWithOverride(
       return {
         resolve: (input) =>
           base.resolve(input).pipe(
-            Effect.map((policy) =>
-              ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
-                ...policy,
-                ...(override.cwd === undefined ? {} : { cwd: override.cwd }),
-                ...(override.approvalPolicy === undefined
-                  ? {}
-                  : { approvalPolicy: override.approvalPolicy }),
-                ...(override.sandboxPolicy === undefined
-                  ? {}
-                  : { sandboxPolicy: override.sandboxPolicy }),
-                ...(override.reasoningEffort === undefined
-                  ? {}
-                  : { reasoningEffort: override.reasoningEffort }),
-              }),
-            ),
+            Effect.flatMap((policy) => {
+              const overrideCwdResolution =
+                override.cwd === undefined ? undefined : resolveStoredPathSync(override.cwd);
+              if (overrideCwdResolution?.status === "blocked") {
+                return Effect.fail(
+                  new RuntimePolicyResolveError({
+                    projectId: input.thread.projectId,
+                    providerInstanceId: input.modelSelection.instanceId,
+                    cause: volumeRelocationBlockMessage(overrideCwdResolution),
+                  }),
+                );
+              }
+              return Effect.succeed(
+                ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+                  ...policy,
+                  ...(overrideCwdResolution === undefined
+                    ? {}
+                    : { cwd: overrideCwdResolution.path }),
+                  ...(override.approvalPolicy === undefined
+                    ? {}
+                    : { approvalPolicy: override.approvalPolicy }),
+                  ...(override.sandboxPolicy === undefined
+                    ? {}
+                    : { sandboxPolicy: override.sandboxPolicy }),
+                  ...(override.reasoningEffort === undefined
+                    ? {}
+                    : { reasoningEffort: override.reasoningEffort }),
+                }),
+              );
+            }),
           ),
       } satisfies RuntimePolicyV2Shape;
     }),

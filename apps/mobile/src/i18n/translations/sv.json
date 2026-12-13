@@ -3306,6 +3306,7 @@
     ]
   ],
   "f5655e9e3559a718": "Arbetar",
+  "5fd3e9d8430ef53c": "Köad",
   "8f87dd57633cf866": "Behöver godkännande",
   "775c4a4f12684201": "Behöver din input",
   "0a85b907cb9dc873": "Klar",
@@ -5709,13 +5710,14 @@
   "441f9d61a434f31a": "Limits appear after this agent reports usage during a turn.",
   "a09e365251e9cc30": "Det gick inte att verifiera den här agentens inloggning.",
   "e67a0002ce22b987": "No subscription usage source is available.",
+  "278e1710eb5a094a": "Lägg till din API-nyckel för OpenDesign Go under Inställningar → Leverantörer.",
   "0c6e1cc420310b66": [
     ["source"],
     ": inga Codex-, Claude- eller Grok-konton. Hoppade över ",
     ["providers"],
     "."
   ],
-  "ae26cde57e70ff51": [["source"], ": inga konton rapporterades."],
+  "31b64d7c9c779760": "Inga konton rapporterade.",
   "b8b564f4038a8c82": [["days"], " d ", ["hours"], " h"],
   "f721d8b0131c9d36": [["label"], " · ", ["count"], " kvar · går ut om ", ["expires"]],
   "14ee7ef93475b6cf": [["label"], " · ", ["count"], " kvar"],
@@ -6880,6 +6882,7 @@
   "03860d65c4052ab5": "Kontrollerar vilka datorer som redan är länkade…",
   "78258a630e2c20fe": ["Länkad från ", ["environment"]],
   "795a90347cecb382": "Har gått ut. Länka den igen med en ny parkopplingskod.",
+  "a4640fe53c8fb5c5": "Långsam att svara. Den kanske fortfarande håller på att starta; försök igen om en stund.",
   "5b60debdda719afc": "Svarar inte just nu.",
   "03620c7b7897054d": [
     [
@@ -10680,6 +10683,7 @@
   "4346b13b879dddc4": "T3 Code svarar långsamt. Det startar när belastningen sjunker.",
   "58b0fc94f12291c9": "Diskutrymmet börjar ta slut. Det startar när det finns mer utrymme.",
   "73c37ee5171d2989": ["Disk: ", ["reading"], " free. It starts when space frees up."],
+  "7780d276b7778d92": "Den här datorn kör så många hjälpare som du tillåter. En startar när en annan är klar.",
   "977cfc4547402d7d": "I kö: den här datorn är upptagen",
   "2eeb2777b4b59949": "Starta ändå nu",
   "07738a0c196148f6": ["Start now anyway. ", ["cause"]],
@@ -11579,6 +11583,7 @@
   "6e1d559a3856612e": "Indata",
   "9c1bd163f5d267d7": "Förfrågan",
   "a7c7e020c4e22e3b": "Konfigurerar",
+  "9132026329ae25da": "Köad",
   "a64bf8a49e0b84ca": "Arbetar",
   "9842880493c5d4b3": "Väntar",
   "f2c2d92538d121a6": "Misslyckades",

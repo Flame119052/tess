@@ -60,7 +60,7 @@ it("shows the scope and one switch and threshold for every criterion", async () 
   await using screen = await render(panel());
   await expect
     .element(screen.getByRole("combobox", { name: "What waits" }))
-    .toHaveTextContent("All threads");
+    .toHaveTextContent("Only work an agent started");
   await expect
     .element(screen.getByRole("combobox", { name: "When to wait" }))
     .toHaveTextContent("When it is struggling");
@@ -116,8 +116,8 @@ it("changes what the guard covers from the scope menu", async () => {
   setup();
   await using screen = await render(panel());
   await screen.getByRole("combobox", { name: "What waits" }).click();
-  await page.getByRole("option", { name: "Only work an agent started" }).click();
-  expect(saves()).toEqual([{ scope: "agentStarted" }]);
+  await page.getByRole("option", { name: "All threads" }).click();
+  expect(saves()).toEqual([{ scope: "all" }]);
 });
 
 it("changes how busy the machine must be from its menu", async () => {
@@ -130,6 +130,11 @@ it("changes how busy the machine must be from its menu", async () => {
 
 it("promises only agent-started work waits once that scope is chosen", async () => {
   setup();
+  // The default already promises this; start from "all" to show the contrast.
+  state.settings = {
+    ...state.settings,
+    loadGuard: { ...state.settings.loadGuard, scope: "all" },
+  };
   await using screen = await render(panel());
   await expect.element(screen.getByText(/Every thread waits/)).toBeVisible();
   await expect
@@ -142,4 +147,18 @@ it("promises only agent-started work waits once that scope is chosen", async () 
   await screen.rerender(panel());
   await expect.element(screen.getByText(/Turns you start yourself always start/)).toBeVisible();
   expect(screen.container.textContent).not.toContain("Every thread waits");
+});
+
+it("keeps helpers off this machine unless asked, and caps how many run here", async () => {
+  setup();
+  await using screen = await render(panel());
+  await screen.getByRole("combobox", { name: "Helpers here" }).click();
+  await page.getByRole("option", { name: "Only when a task names it" }).click();
+  expect(saves()).toEqual([{ helpersHere: "whenAsked" }]);
+
+  state.update.mockReset();
+  await expect.element(threshold(screen, "Most helpers at once")).toHaveValue(0);
+  await userEvent.fill(threshold(screen, "Most helpers at once"), "3");
+  await userEvent.keyboard("{Enter}");
+  expect(saves()).toEqual([{ maxHelpers: 3 }]);
 });

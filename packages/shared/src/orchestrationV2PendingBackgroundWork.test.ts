@@ -1,10 +1,20 @@
 import { describe, expect, it } from "vite-plus/test";
-import { ProviderInstanceId, ProviderThreadId } from "@t3tools/contracts";
+import {
+  NodeId,
+  ProviderInstanceId,
+  ProviderThreadId,
+  RunId,
+  ThreadId,
+  type OrchestrationV2TurnItem,
+} from "@t3tools/contracts";
 import {
   backgroundWorkHoldsCompletion,
+  deriveBlockedOnThreadWait,
+  deriveParentBlockedOnChildWait,
   derivePendingBackgroundWork,
   deriveRunningSubagentCount,
   monitorHoldsWakeCompletion,
+  type BlockedOnChildWaitSubagent,
 } from "./orchestrationV2PendingBackgroundWork.ts";
 
 describe("backgroundWorkHoldsCompletion", () => {
@@ -623,5 +633,307 @@ describe("deriveRunningSubagentCount", () => {
         ],
       }),
     ).toBe(1);
+  });
+});
+
+describe("deriveParentBlockedOnChildWait", () => {
+  const parentThreadId = ThreadId.make("thread:parent");
+  const childThreadId = ThreadId.make("thread:child");
+  const otherThreadId = ThreadId.make("thread:other");
+  const parentRunId = RunId.make("run:parent");
+  const earlierParentRunId = RunId.make("run:parent-earlier");
+  const childRunId = RunId.make("run:child");
+  const otherRunId = RunId.make("run:other");
+  const taskId = NodeId.make("task:child");
+  const otherTaskId = NodeId.make("task:other");
+
+  const subagent = (
+    overrides: Partial<BlockedOnChildWaitSubagent> = {},
+  ): BlockedOnChildWaitSubagent => ({
+    id: taskId,
+    threadId: parentThreadId,
+    origin: "app_owned",
+    runId: parentRunId,
+    childThreadId,
+    status: "pending",
+    completionWake: "settled_only",
+    ...overrides,
+  });
+
+  // Only the fields the derivation reads; the rest of a turn item is irrelevant here.
+  const turnItems = (items: ReadonlyArray<unknown>): ReadonlyArray<OrchestrationV2TurnItem> =>
+    items as unknown as ReadonlyArray<OrchestrationV2TurnItem>;
+
+  const runningShell = {
+    type: "command_execution",
+    status: "running",
+    runId: parentRunId,
+    toolName: null,
+    input: "vp run dev",
+  };
+
+  const blocked = (
+    input: Partial<Parameters<typeof deriveParentBlockedOnChildWait>[0]> = {},
+  ): boolean =>
+    deriveParentBlockedOnChildWait({
+      parentThreadId,
+      activeRun: { id: parentRunId, status: "running" },
+      turnItems: [],
+      subagents: [subagent()],
+      childThreadId,
+      childRunId,
+      delegatedTaskId: taskId,
+      ...input,
+    });
+
+  it("is blocked on the exact child of a running delegate_task wait, despite a running shell", () => {
+    expect(
+      blocked({
+        turnItems: turnItems([
+          runningShell,
+          {
+            type: "dynamic_tool",
+            status: "running",
+            runId: parentRunId,
+            toolName: "delegate_task",
+            input: { mode: "wait", task: "Review the diff" },
+          },
+        ]),
+      }),
+    ).toBe(true);
+  });
+
+  it("is blocked on the exact thread and run of a running t3_thread_wait, despite a running shell", () => {
+    expect(
+      blocked({
+        // An async delegation the parent later waits on with t3_thread_wait.
+        subagents: [subagent({ completionWake: "always" })],
+        turnItems: turnItems([
+          runningShell,
+          {
+            type: "dynamic_tool",
+            status: "running",
+            runId: parentRunId,
+            toolName: "t3_thread_wait",
+            input: { threadId: childThreadId, runId: childRunId },
+          },
+        ]),
+      }),
+    ).toBe(true);
+    // A follow-up run carries no delegated task id; the wait naming this thread is the proof.
+    expect(
+      blocked({
+        delegatedTaskId: undefined,
+        turnItems: turnItems([
+          {
+            type: "dynamic_tool",
+            status: "waiting",
+            runId: parentRunId,
+            toolName: "t3_thread_wait",
+            input: { threadId: childThreadId },
+          },
+        ]),
+      }),
+    ).toBe(true);
+  });
+
+  it("is blocked when a later parent run waits on a child delegated by an earlier run", () => {
+    expect(
+      blocked({
+        delegatedTaskId: undefined,
+        subagents: [subagent({ runId: earlierParentRunId, completionWake: "always" })],
+        turnItems: turnItems([
+          {
+            type: "dynamic_tool",
+            status: "waiting",
+            runId: parentRunId,
+            toolName: "t3_thread_wait",
+            input: { threadId: childThreadId },
+          },
+        ]),
+      }),
+    ).toBe(true);
+  });
+
+  it("exempts only the waited-on child, not a concurrent async sibling", () => {
+    const turnItemsFixture = turnItems([
+      {
+        type: "dynamic_tool",
+        status: "running",
+        runId: parentRunId,
+        toolName: "delegate_task",
+        input: { mode: "wait", task: "Review the diff" },
+      },
+    ]);
+    const subagents = [
+      // This child: delegated async earlier in the same parent run.
+      subagent({ completionWake: "always" }),
+      // The sibling the blocking delegate_task is waiting on.
+      subagent({
+        id: otherTaskId,
+        childThreadId: otherThreadId,
+        completionWake: "settled_only",
+      }),
+    ];
+    expect(blocked({ turnItems: turnItemsFixture, subagents })).toBe(false);
+    expect(
+      blocked({
+        turnItems: turnItemsFixture,
+        subagents,
+        childThreadId: otherThreadId,
+        childRunId: otherRunId,
+        delegatedTaskId: otherTaskId,
+      }),
+    ).toBe(true);
+  });
+
+  it.each([
+    ["the delegate wait completed", "completed", "delegate_task", { mode: "wait" }],
+    ["the thread wait completed", "completed", "t3_thread_wait", { threadId: childThreadId }],
+    [
+      "the thread wait names another run",
+      "running",
+      "t3_thread_wait",
+      { threadId: childThreadId, runId: otherRunId },
+    ],
+  ] as const)("is not blocked when %s", (_name, status, toolName, input) => {
+    expect(
+      blocked({
+        turnItems: turnItems([
+          { type: "dynamic_tool", status, runId: parentRunId, toolName, input },
+        ]),
+      }),
+    ).toBe(false);
+  });
+
+  it("is not blocked when the parent run is no longer live or the task is from an earlier run", () => {
+    const turnItemsFixture = turnItems([
+      {
+        type: "dynamic_tool",
+        status: "running",
+        runId: parentRunId,
+        toolName: "delegate_task",
+        input: { mode: "wait" },
+      },
+    ]);
+    expect(
+      blocked({ turnItems: turnItemsFixture, activeRun: { id: parentRunId, status: "completed" } }),
+    ).toBe(false);
+    expect(
+      blocked({
+        turnItems: turnItemsFixture,
+        subagents: [subagent({ runId: earlierParentRunId })],
+      }),
+    ).toBe(false);
+    expect(
+      blocked({ turnItems: turnItemsFixture, subagents: [subagent({ status: "completed" })] }),
+    ).toBe(false);
+  });
+
+  it("is not blocked by a wait on an unrelated thread", () => {
+    expect(
+      blocked({
+        turnItems: turnItems([
+          {
+            type: "dynamic_tool",
+            status: "running",
+            runId: parentRunId,
+            toolName: "t3_thread_wait",
+            input: { threadId: otherThreadId, runId: childRunId },
+          },
+        ]),
+      }),
+    ).toBe(false);
+  });
+
+  it("has no proof when the delegation recorded no wake mode, the run names no/other task, or the call was not a wait", () => {
+    const delegateWait = turnItems([
+      {
+        type: "dynamic_tool",
+        status: "running",
+        runId: parentRunId,
+        toolName: "delegate_task",
+        input: { mode: "wait" },
+      },
+    ]);
+    const noWakeMode: BlockedOnChildWaitSubagent = {
+      id: taskId,
+      threadId: parentThreadId,
+      origin: "app_owned",
+      runId: parentRunId,
+      childThreadId,
+      status: "pending",
+    };
+    expect(blocked({ turnItems: delegateWait, subagents: [noWakeMode] })).toBe(false);
+    expect(blocked({ turnItems: delegateWait, delegatedTaskId: undefined })).toBe(false);
+    expect(blocked({ turnItems: delegateWait, delegatedTaskId: otherTaskId })).toBe(false);
+    expect(
+      blocked({
+        turnItems: turnItems([
+          {
+            type: "dynamic_tool",
+            status: "running",
+            runId: parentRunId,
+            toolName: "delegate_task",
+            input: { mode: "async" },
+          },
+        ]),
+      }),
+    ).toBe(false);
+  });
+
+  it("has no proof when a t3_thread_wait names no thread", () => {
+    expect(
+      blocked({
+        turnItems: turnItems([
+          {
+            type: "dynamic_tool",
+            status: "running",
+            runId: parentRunId,
+            toolName: "t3_thread_wait",
+            input: { timeoutMs: 60_000 },
+          },
+        ]),
+      }),
+    ).toBe(false);
+  });
+});
+
+describe("deriveBlockedOnThreadWait (unchanged for its other callers)", () => {
+  const parentRunId = RunId.make("run:parent");
+
+  it("still treats any other running execution item as not blocked", () => {
+    expect(
+      deriveBlockedOnThreadWait({
+        activeRun: { id: parentRunId, status: "running" },
+        turnItems: [
+          { type: "command_execution", status: "running", runId: parentRunId },
+          {
+            type: "dynamic_tool",
+            status: "running",
+            runId: parentRunId,
+            toolName: "t3_thread_wait",
+            input: {},
+          },
+        ] as unknown as ReadonlyArray<OrchestrationV2TurnItem>,
+      }),
+    ).toBe(false);
+  });
+
+  it("still reports a lone running wait as blocked", () => {
+    expect(
+      deriveBlockedOnThreadWait({
+        activeRun: { id: parentRunId, status: "running" },
+        turnItems: [
+          {
+            type: "dynamic_tool",
+            status: "running",
+            runId: parentRunId,
+            toolName: "delegate_task",
+            input: { mode: "wait" },
+          },
+        ] as unknown as ReadonlyArray<OrchestrationV2TurnItem>,
+      }),
+    ).toBe(true);
   });
 });

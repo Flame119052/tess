@@ -114,12 +114,14 @@ const PACKAGE_FIELD_TEXT: ReadonlyMap<string, string | Msg> = new Map([
   ["API key", msg("API key")],
   ["Model ID", msg("Model ID")],
   [
-    "Create a key in OpenDesign Cloud. Tess stores it separately on this host.",
-    msg("Create a key in OpenDesign Cloud. Tess stores it separately on this host."),
+    "Use the API key from your OpenDesign Go workspace. Tess stores it separately on this machine.",
+    msg(
+      "Use the API key from your OpenDesign Go workspace. Tess stores it separately on this machine.",
+    ),
   ],
   [
-    "Paste a model ID from OpenDesign Cloud if Tess cannot load the catalog.",
-    msg("Paste a model ID from OpenDesign Cloud if Tess cannot load the catalog."),
+    "Paste a model ID from OpenDesign Go if Tess cannot load the catalog.",
+    msg("Paste a model ID from OpenDesign Go if Tess cannot load the catalog."),
   ],
   ["GCP project", msg("GCP project")],
   ["GCP location", msg("GCP location")],

@@ -62,6 +62,29 @@ const MAX_DESCRIPTION_LENGTH = 1_024;
 const THOUGHT_LEVELS = ["low", "medium", "high", "xhigh", "max"] as const;
 const SPEEDS = ["standard", "ultrafast", "lightning"] as const;
 
+// Devin's SWE transport IDs encode only their default effort; effort remains configurable.
+const SWE_TRANSPORT_MODEL_NAMES: Readonly<Record<string, string>> = {
+  "swe-2-1-medium": "SWE-2.1",
+  "swe-2-1-priority": "SWE-2.1 Priority",
+  "swe-2-high": "SWE-2",
+  "swe-2-medium-priority": "SWE-2 Priority",
+  "swe-2-flash-medium": "SWE-2 Flash",
+  "swe-2-flash-medium-priority": "SWE-2 Flash Priority",
+};
+
+function devinModelDisplayNames(models: ReadonlyArray<DevinDiscoveredModel>) {
+  const proposed = models.map((model) => SWE_TRANSPORT_MODEL_NAMES[model.id] ?? model.name);
+  const counts = new Map<string, number>();
+  for (const name of proposed) {
+    const key = name.toLowerCase();
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  return models.map((model, index) => {
+    const name = proposed[index] ?? model.name;
+    return name !== model.name && (counts.get(name.toLowerCase()) ?? 0) > 1 ? model.name : name;
+  });
+}
+
 function orderDevinOptions(option: ProviderOptionDescriptor): ProviderOptionDescriptor {
   if (option.type !== "select") return option;
   const order: ReadonlyArray<string> | undefined =
@@ -186,17 +209,17 @@ function devinModelsFromCatalog(
   customModels: DevinSettings["customModels"],
 ): ReadonlyArray<ServerProviderModel> {
   const selectable = new Set(state.selectableModelIds);
-  const builtIn = state.models
-    .filter((model) => selectable.has(model.id))
-    .map((model): ServerProviderModel => ({
-      slug: model.id,
-      name: model.name,
-      isCustom: false,
-      ...(model.id === state.currentModelId ? { isDefault: true } : {}),
-      capabilities: createModelCapabilities({
-        optionDescriptors: mergeOptions(state.sharedOptions, state.modelOptions[model.id]),
-      }),
-    }));
+  const selectableModels = state.models.filter((model) => selectable.has(model.id));
+  const displayNames = devinModelDisplayNames(selectableModels);
+  const builtIn = selectableModels.map((model, index): ServerProviderModel => ({
+    slug: model.id,
+    name: displayNames[index] ?? model.name,
+    isCustom: false,
+    ...(model.id === state.currentModelId ? { isDefault: true } : {}),
+    capabilities: createModelCapabilities({
+      optionDescriptors: mergeOptions(state.sharedOptions, state.modelOptions[model.id]),
+    }),
+  }));
   return providerModelsFromSettings(
     builtIn,
     customModels,
@@ -310,10 +333,19 @@ export const makeDevinModelCatalogStore = Effect.fn("makeDevinModelCatalogStore"
           }
           // CLI inventory can include models the ACP account cannot select.
           const hasAdvertisedModels = configuration.models.length > 0;
-          // A quota-limited account can temporarily advertise only its fallback models.
-          const narrower =
-            hasAdvertisedModels &&
-            configuration.models.length < (current.selectableModelIds?.length ?? 0);
+          const advertisedIds = configuration.models.map((model) => model.id);
+          const confirmedIds = current.selectableModelIds ?? [];
+          const confirmedSet = new Set(confirmedIds);
+          // A pooled session may advertise a subset plus newly available models.
+          // An unchanged list can still bring fresh Thinking and Speed settings.
+          const partial =
+            advertisedIds.length <= confirmedIds.length &&
+            advertisedIds.some((id) => confirmedSet.has(id)) &&
+            (advertisedIds.length < confirmedIds.length ||
+              advertisedIds.some((id) => !confirmedSet.has(id)));
+          const selectableModelIds = partial
+            ? [...new Set([...confirmedIds, ...advertisedIds])].slice(-MAX_MODELS)
+            : advertisedIds;
           const seen = new Set(current.models.map((model) => model.id));
           const additions = configuration.models.filter((model) => !seen.has(model.id));
           const currentModelId = configuration.currentModelId ?? current.currentModelId;
@@ -325,19 +357,22 @@ export const makeDevinModelCatalogStore = Effect.fn("makeDevinModelCatalogStore"
             modelOptionIds.has(option.id),
           );
           const modelOptions =
-            configuration.currentModelId !== null &&
-            (!narrower || !Object.hasOwn(current.modelOptions, configuration.currentModelId))
-              ? { ...current.modelOptions, [configuration.currentModelId]: ownOptions }
+            configuration.currentModelId !== null && ownOptions.length > 0
+              ? {
+                  ...current.modelOptions,
+                  [configuration.currentModelId]: mergeOptions(
+                    current.modelOptions[configuration.currentModelId],
+                    ownOptions,
+                  ),
+                }
               : current.modelOptions;
           return {
             ...current,
             models: additions.length > 0 ? [...current.models, ...additions] : current.models,
             currentModelId,
-            ...(hasAdvertisedModels && !narrower
-              ? { selectableModelIds: configuration.models.map((model) => model.id) }
-              : {}),
+            ...(hasAdvertisedModels ? { selectableModelIds } : {}),
             sharedOptions:
-              !narrower && (hasAdvertisedModels || sharedOptions.length > 0)
+              !partial && (hasAdvertisedModels || sharedOptions.length > 0)
                 ? sharedOptions
                 : current.sharedOptions,
             modelOptions,

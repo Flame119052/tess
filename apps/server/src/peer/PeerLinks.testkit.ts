@@ -71,10 +71,11 @@ export const descriptorOf = (
 });
 
 /** A served peer with no outgoing links of its own: offers answer skipped, like a machine without the service. */
-const noLinks: PeerLinks.PeerLinks["Service"] = {
+export const noLinks: PeerLinks.PeerLinks["Service"] = {
   enabled: Effect.succeed(false),
   autoLinkEnabled: Effect.succeed(false),
   autoLinkRemoved: () => Effect.succeed(false),
+  homeEnvironments: Effect.succeed([]),
   link: () => Effect.die("this peer links nowhere"),
   linkUnlessLinked: () => Effect.die("this peer links nowhere"),
   list: Effect.die("this peer links nowhere"),
@@ -83,6 +84,8 @@ const noLinks: PeerLinks.PeerLinks["Service"] = {
   unlink: () => Effect.succeed({ removed: false, endedThere: false }),
   resolve: () => Effect.die("this peer links nowhere"),
   recordOutcome: () => Effect.void,
+  requireRelink: () => Effect.void,
+  setProviderLoginSync: () => Effect.die("this peer links nowhere"),
   recordExpiry: () => Effect.void,
   storedLinks: Effect.succeed([]),
   introduceAutoLinks: () => Effect.void,

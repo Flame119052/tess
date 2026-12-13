@@ -7,6 +7,7 @@ import {
 import { isShownUnderParent } from "@t3tools/client-runtime/state/threads";
 import {
   filterVisibleThreadListThreads,
+  resolveProjectFolderDot,
   type ThreadListSection,
 } from "@t3tools/client-runtime/state/thread-list";
 import {
@@ -899,6 +900,7 @@ type ThreadStatusInput = Pick<
   lastVisitedAt?: string | null | undefined;
   pendingBackgroundTasks?: SidebarThreadSummary["pendingBackgroundTasks"] | undefined;
   blockedOnThreadWait?: boolean | undefined;
+  loadGuardQueued?: boolean | undefined;
 };
 
 // Read at event time: subscribing Sidebar to terminal or modifier state re-renders every row.
@@ -1153,6 +1155,8 @@ export function resolveWindowTitleThreadStatus(
     case "preparing":
     case "working":
       return resolve(THREAD_STATUS_TEXT.working);
+    case "queued":
+      return resolve(THREAD_STATUS_TEXT.queued);
     case "waiting":
       // Waiting on a child thread is still this turn, so it must not read as finished.
       return thread.runtime?.status === "running" ? resolve(THREAD_STATUS_TEXT.working) : null;
@@ -1161,7 +1165,22 @@ export function resolveWindowTitleThreadStatus(
   }
 }
 
-export { resolveProjectFolderDot as resolveSidebarFolderDot } from "@t3tools/client-runtime/state/thread-list";
+/**
+ * The dot on a closed boring-sidebar folder: the most urgent state among its
+ * hidden threads. Waiting threads stay quiet, like their rows. A held run is
+ * queued rather than working, but its folder still shows working.
+ */
+export function resolveSidebarFolderDot(
+  threads: ReadonlyArray<ThreadStatusInput & ThreadListStatusInput>,
+): "attention" | "failed" | "unread" | "working" | null {
+  const dot = resolveProjectFolderDot(threads);
+  if (dot !== null) return dot;
+  return threads.some(
+    (thread) => thread.loadGuardQueued === true || thread.runtime?.status === "queued",
+  )
+    ? "working"
+    : null;
+}
 
 /**
  * Keys the old per-project sidebar saved folder open state under, most
@@ -1312,6 +1331,16 @@ export function resolveThreadStatusPill(input: {
             : msg("Offline"),
       colorClass: "text-sidebar-muted-foreground",
       dotClass: "bg-sidebar-muted-foreground",
+      pulse: false,
+    };
+  }
+
+  // A held run has not started, so it is queued rather than working.
+  if (thread.loadGuardQueued === true) {
+    return {
+      label: msg("Queued"),
+      colorClass: "text-amber-600 dark:text-amber-300/90",
+      dotClass: "bg-amber-500 dark:bg-amber-300/90",
       pulse: false,
     };
   }

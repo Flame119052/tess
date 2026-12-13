@@ -26,7 +26,7 @@ import {
   ScheduledTaskSchedule,
   ScheduledTaskUpsertSchedule,
 } from "./scheduledTask.ts";
-import { LoadGuardReason } from "./loadGuard.ts";
+import { LoadGuardHelpersHere, LoadGuardLevel, LoadGuardReason } from "./loadGuard.ts";
 import { ProviderInteractionMode, ProviderRequestKind, RuntimeMode } from "./providerPolicy.ts";
 import { PullRequestState } from "./pullRequest.ts";
 import {
@@ -147,6 +147,12 @@ export const OrchestratorMcpTarget = Schema.Struct({
         "With `environmentId`: its project to run in. Default: the one with this project's repository.",
     }),
   ),
+  placement: Schema.optional(
+    Schema.Literals(["auto", "cloud"]).annotate({
+      description:
+        "'auto': pick the linked machine by reachability, load-guard state, free CPU, RAM and disk, and signed-in providers, spreading work so none piles up; the iMac host gets the least. 'cloud': run a build/test profile on GitHub Actions at this checkout's exact commit instead of any machine. Omit `environmentId` with either.",
+    }),
+  ),
 });
 export type OrchestratorMcpTarget = typeof OrchestratorMcpTarget.Type;
 
@@ -199,7 +205,11 @@ export const OrchestratorMcpDelegateTaskInput = Schema.Struct({
     Schema.Union([OrchestratorMcpTarget, Schema.fromJsonString(OrchestratorMcpTarget)]),
   ),
   title: Schema.optional(OrchestratorMcpTitle),
-  role: Schema.optional(OrchestratorMcpTaskRole),
+  role: Schema.optional(
+    OrchestratorMcpTaskRole.annotate({
+      description: "'review' without target.model: reviewer from another model family.",
+    }),
+  ),
   isolation: Schema.optional(
     Schema.Literals(["shared", "worktree"]).annotate({
       description:
@@ -323,6 +333,18 @@ export const OrchestratorMcpDelegateTaskResult = Schema.Struct({
   }),
   next: Schema.optional(OrchestratorMcpRunningTaskNext),
   machineBusy: Schema.optional(OrchestratorMcpMachineBusy),
+  placement: Schema.optional(
+    Schema.String.annotate({ description: "Why it runs on this machine, when Tess picked it." }),
+  ),
+  spent: Schema.optional(
+    Schema.Struct({
+      turns: NonNegativeInt,
+      inputTokens: NonNegativeInt,
+      outputTokens: NonNegativeInt,
+    }),
+  ).annotate({
+    description: "Tokens the child's provider reported so far. Absent when it reported none.",
+  }),
 });
 export type OrchestratorMcpDelegateTaskResult = typeof OrchestratorMcpDelegateTaskResult.Type;
 
@@ -769,6 +791,10 @@ export const OrchestratorMcpProviderCapability = Schema.Struct({
       options: Schema.optional(Schema.Array(OrchestratorMcpModelOption)),
       /** Set only on the user's favorite models. */
       favorite: Schema.optional(Schema.Literal(true)),
+      outOfQuotaUntil: Schema.optional(Schema.NullOr(Schema.String)).annotate({
+        description:
+          "Set when this model's usage limit is used up: the reset time, or null when unknown. Helpers on it are refused until then.",
+      }),
     }),
   ),
   /** Models left out of `models`: unlisted visible models, or matches past the cap with `search`. */
@@ -914,6 +940,16 @@ export const OrchestratorMcpCapabilitiesResult = Schema.Struct({
   runtimeMode: RuntimeMode,
   interactionMode: ProviderInteractionMode,
   providers: Schema.Array(OrchestratorMcpProviderCapability),
+  /** How this machine takes helpers. Optional: older machines omit it. */
+  machine: Schema.optional(
+    Schema.Struct({
+      helpersHere: LoadGuardHelpersHere,
+      runningHelpers: NonNegativeInt,
+      /** Null when the owner set no limit. */
+      maxHelpers: Schema.NullOr(NonNegativeInt),
+      load: LoadGuardLevel,
+    }),
+  ),
   features: Schema.Struct({
     appOwnedSubagents: Schema.Boolean,
     asyncPolling: Schema.Boolean,

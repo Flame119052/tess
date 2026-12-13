@@ -74,6 +74,19 @@ it.layer(NodeServices.layer)("Muse status", (it) => {
     }),
   );
 
+  it.effect("names the mise install step when the version check fails through a mise shim", () =>
+    Effect.gen(function* () {
+      const binaryPath = yield* fakeCli(
+        'process.stderr.write("mise ERROR tool muse is not installed");process.exit(2);',
+      );
+      const snapshot = yield* checkMuseProviderStatus(settings({ enabled: true, binaryPath }));
+      expect(snapshot.installed).toBe(true);
+      expect(snapshot.status).toBe("error");
+      expect(snapshot.message).toContain("mise install muse");
+      expect(snapshot.message).not.toContain("tool muse is not installed");
+    }),
+  );
+
   it.effect("discovers the Meta catalog without treating it as authentication proof", () =>
     Effect.gen(function* () {
       const binaryPath = yield* fakeCli();

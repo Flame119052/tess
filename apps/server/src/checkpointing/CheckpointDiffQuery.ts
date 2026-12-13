@@ -30,8 +30,14 @@ import {
   CheckpointThreadNotFoundError,
   CheckpointTurnRangeUnavailableError,
   CheckpointWorkspacePathMissingError,
+  CheckpointWorkspacePathUnavailableError,
+  type CheckpointDiffOperation,
   type CheckpointServiceError,
 } from "./Errors.ts";
+import {
+  resolveStoredPathSync,
+  volumeRelocationBlockMessage,
+} from "../workspace/volumeRelocation.ts";
 import * as CheckpointStore from "./CheckpointStore.ts";
 import { collapseBinaryFormatPatches } from "../vcs/binaryFormatDiff.ts";
 import { isGitImport, parseTurnDiffFilesFromNumstat, type TurnDiffFileSummary } from "./Diffs.ts";
@@ -124,6 +130,23 @@ export const make = Effect.gen(function* () {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
 
+  type CheckpointScope = ProjectionCheckpointContext["checkpointScopes"][number];
+  const requireOperationalScope = Effect.fnUntraced(function* (
+    scope: CheckpointScope,
+    operation: CheckpointDiffOperation,
+    threadId: ThreadId,
+  ) {
+    const resolution = resolveStoredPathSync(path.resolve(scope.cwd));
+    if (resolution.status === "blocked") {
+      return yield* new CheckpointWorkspacePathUnavailableError({
+        operation,
+        threadId,
+        detail: volumeRelocationBlockMessage(resolution),
+      });
+    }
+    return { ...scope, cwd: resolution.path };
+  });
+
   interface Comparison {
     readonly cwd: string;
     readonly fromCheckpointRef: CheckpointRef;
@@ -209,9 +232,17 @@ export const make = Effect.gen(function* () {
           input,
         );
         if (range === undefined) return Effect.succeed([]);
+        const resolution = resolveStoredPathSync(path.resolve(scope.cwd));
+        if (resolution.status === "blocked") {
+          return Effect.logWarning("checkpoint repository diff unavailable", {
+            scopeId: scope.id,
+            cause: volumeRelocationBlockMessage(resolution),
+          }).pipe(Effect.as([]));
+        }
+        const operationalScope = { ...scope, cwd: resolution.path };
         const excludePaths = input.nested.get(scope.id);
         const comparison: Comparison = {
-          cwd: scope.cwd,
+          cwd: operationalScope.cwd,
           fromCheckpointRef: range.from.ref,
           toCheckpointRef: range.to.ref,
           fallbackFromToHead: false,
@@ -219,7 +250,9 @@ export const make = Effect.gen(function* () {
           ...(excludePaths === undefined ? {} : { excludePaths }),
         };
         return checkpointStore.diffCheckpoints({ ...comparison, format: "numstat" }).pipe(
-          Effect.map((numstat) => (numstat === "" ? [] : [{ scope, comparison }])),
+          Effect.map((numstat) =>
+            numstat === "" ? [] : [{ scope: operationalScope, comparison }],
+          ),
           Effect.catch((cause) =>
             Effect.logWarning("checkpoint repository diff unavailable", {
               scopeId: scope.id,
@@ -346,10 +379,11 @@ export const make = Effect.gen(function* () {
           threadId: input.threadId,
         });
       }
+      const operationalToScope = yield* requireOperationalScope(toScope, operation, input.threadId);
 
       const nested = hasRepositories
         ? yield* nestedScopePaths([
-            toScope,
+            operationalToScope,
             // A folder that became a repository after the range still belongs to the thread's patch.
             ...projection.checkpointScopes.filter(
               (scope) =>
@@ -372,7 +406,7 @@ export const make = Effect.gen(function* () {
             ? undefined
             : yield* repositoryDiffs({
                 projection,
-                threadCwd: toScope.cwd,
+                threadCwd: operationalToScope.cwd,
                 fromTurnCount: input.fromTurnCount,
                 toTurnCount: input.toTurnCount,
                 ignoreWhitespace,
@@ -429,10 +463,10 @@ export const make = Effect.gen(function* () {
         });
       }
 
-      const excludePaths = nested?.get(toScope.id);
+      const excludePaths = nested?.get(operationalToScope.id);
       const diff = yield* patchBetween(
         {
-          cwd: toScope.cwd,
+          cwd: operationalToScope.cwd,
           fromCheckpointRef,
           toCheckpointRef: toCheckpoint.ref,
           fallbackFromToHead: false,

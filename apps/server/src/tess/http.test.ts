@@ -83,6 +83,7 @@ import {
   TESS_ENTITY_LOG_PATH,
   TESS_ENTITY_EVENTS_PATH,
   TESS_ENTITY_PEER_PIN_PATH,
+  TESS_ENTITY_PEER_COMPLETE_PAIRING_PATH,
   TESS_ENTITY_PEER_ENROLL_DEVICE_PATH,
 } from "@t3tools/contracts";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
@@ -1841,6 +1842,49 @@ describe("Tess runtime routes", () => {
         expect(response.status).toBe(403);
         expect(yield* Effect.promise(() => response.json())).toEqual({
           error: "full_access_required",
+        });
+      }),
+    ),
+  );
+
+  it.effect("asks a link from before named sessions to link again instead of enrolling it", () =>
+    withServer({ replies: [] }, ({ call }) =>
+      Effect.gen(function* () {
+        const enroll = yield* Effect.promise(() =>
+          postJson(
+            TESS_ENTITY_PEER_ENROLL_DEVICE_PATH,
+            {
+              environmentId: "env-caller",
+              label: "Fixture environment",
+              device: {
+                deviceId: "fixture-device",
+                algorithm: "ES256",
+                publicKey: "fixture-key",
+                keyStorage: "software_file",
+              },
+              operations: [],
+            },
+            call,
+          ),
+        );
+        expect(enroll.status).toBe(403);
+        expect(yield* Effect.promise(() => enroll.json())).toEqual({ error: "relink_required" });
+
+        const complete = yield* Effect.promise(() =>
+          postJson(
+            TESS_ENTITY_PEER_COMPLETE_PAIRING_PATH,
+            {
+              url: "https://fixture.test",
+              pairingCode: "fixture-code",
+              access: "full-access",
+              expectedEnvironmentId: "env-caller",
+            },
+            call,
+          ),
+        );
+        expect(complete.status).toBe(403);
+        expect(yield* Effect.promise(() => complete.json())).toEqual({
+          error: "relink_required",
         });
       }),
     ),

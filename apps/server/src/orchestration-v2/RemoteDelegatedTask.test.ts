@@ -266,7 +266,13 @@ it.layer(layerTest)("a delegated task in a linked environment", (it) => {
       const openFor = projections.getOpenRemoteDelegatedTasks.pipe(
         Effect.map((open) => open.filter((task) => task.parentThreadId === parent.threadId)),
       );
-      assert.deepEqual(yield* openFor, [{ parentThreadId: parent.threadId, taskId: taskId! }]);
+      assert.deepEqual(yield* openFor, [
+        {
+          parentThreadId: parent.threadId,
+          taskId: taskId!,
+          remoteEnvironmentId: remoteChild.environmentId,
+        },
+      ]);
       const offers = yield* Offers;
       yield* Ref.set(offers, []);
       const complete = (result: string) =>

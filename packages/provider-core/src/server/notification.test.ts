@@ -1,5 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
 import {
+  EnvironmentId,
   MessageId,
   NodeId,
   type OrchestrationV2Subagent,
@@ -105,6 +106,29 @@ describe("notificationTurnItem", () => {
     task("b", "Write tests", "completed"),
     task("c", "Update docs", "running"),
   ];
+
+  it("carries the linked thread of a single remote delegated task", () => {
+    const remoteChild = {
+      environmentId: EnvironmentId.make("env-box"),
+      threadId: ThreadId.make("thread:remote"),
+      label: "Box",
+    };
+    const remoteTask = {
+      ...task("r", "Remote work", "completed"),
+      childThreadId: null,
+      remoteChild,
+    } as OrchestrationV2Subagent;
+    const item = notificationTurnItem(userMessage, delivery(["r"]), [remoteTask]);
+    assert.deepInclude(item, {
+      type: "notification",
+      summary: 'Delegated task "Remote work" finished',
+      source: {
+        kind: "delegated_task",
+        taskIds: [NodeId.make("r")],
+        remoteChild,
+      },
+    });
+  });
 
   it("opens the child thread of a single delegated task", () => {
     const item = notificationTurnItem(userMessage, delivery(["a"]), tasks);

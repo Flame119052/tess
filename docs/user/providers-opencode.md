@@ -2,7 +2,7 @@
 
 Use OpenCode 1.14.19 or later on 1.x, or 2.0.18 or later on 2.x. Install and sign in on the host, then enable the provider. [Provider setup](./install.md#providers)
 
-To use OpenDesign Cloud credits with OpenCode, add the separate [OpenDesign provider](./opendesign.md).
+To use your OpenDesign Go subscription with OpenCode, add the separate [OpenDesign provider](./opendesign.md).
 
 ## OpenCode 1.x vs. 2.x
 

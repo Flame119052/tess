@@ -75,7 +75,8 @@ export const OpenDesignSettings = makeProviderSettingsSchema(
       Schema.withDecodingDefault(Effect.succeed("")),
       Schema.annotateKey({
         title: "API key",
-        description: "Create a key in OpenDesign Cloud. Tess stores it separately on this host.",
+        description:
+          "Use the API key from your OpenDesign Go workspace. Tess stores it separately on this machine.",
         providerSettingsForm: { control: "password", clearWhenEmpty: "omit" },
       }),
     ),
@@ -83,7 +84,7 @@ export const OpenDesignSettings = makeProviderSettingsSchema(
       Schema.withDecodingDefault(Effect.succeed("")),
       Schema.annotateKey({
         title: "Model ID",
-        description: "Paste a model ID from OpenDesign Cloud if Tess cannot load the catalog.",
+        description: "Paste a model ID from OpenDesign Go if Tess cannot load the catalog.",
         providerSettingsForm: { clearWhenEmpty: "omit" },
       }),
     ),

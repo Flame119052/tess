@@ -24,7 +24,9 @@ Put both devices on a tailnet with [MagicDNS and HTTPS certificates](https://tai
 
 ### Balance new threads across machines
 
-With at least two machines connected on web or desktop, enable **Settings → Environments → Load balancing** on that client. New threads in shared projects can then choose a host automatically. Set **Prefer**, **Normal**, **Less often**, or **Manual only** per machine.
+In Settings, open **Environments** under **Connections**. On web and desktop, **Load balancing** appears when you have at least two machines. Set **Prefer**, **Normal**, **Less often**, or **Manual only** for each machine. The preferences guide new threads in shared projects and work your agents start. A machine reachable only through an agent link can still take delegated work.
+
+To limit how many helpers run on a machine, open **Settings → Maintenance → Background activity**. Turn on **Queue new work when this machine is busy** and set **Most helpers at once**. Set it to zero to remove the limit. Your own messages and replies bypass the helper limit. A provider can still refuse work if it needs a sign-in or has run out of quota.
 
 ### Machines that are often offline
 
@@ -68,6 +70,28 @@ Link two Tess hosts to let agents on one start, message, delegate to, or manage 
 3. Enable the link back option if you want a link in both directions. Links do not chain, and they expire after 30 idle days. Revoke a link under **Settings → Sharing & access** or forget it in the linked environments list.
 
 The receiving agent is limited by the link's access level and the originating thread's mode.
+
+### Choose home machines and share sign-ins
+
+In **Settings → Environments → Home machines**, choose the computers you work from. They appear together in **Home**, with the machines they send work to below. Homes can link to one another in both directions. Workers receive links without needing a link back. Choosing homes leaves existing links in place. Forget any old links you no longer want. Clearing the home list lets any machine start new links again.
+
+**App** shows whether this client can reach a machine. **Agents** shows whether other machines can work with it. If you can see a machine only through a link, use **Connect** or **Add** to pair it with this app. Use **All routes** to inspect individual connections. An unavailable route can coexist with a working connection over another route.
+
+To share provider sign-ins, update both machines, choose **Also send provider sign-ins to these machines**, and review the destinations. Mark **Don’t sync** beside any machine to exclude. Check the preview before choosing **Save home machines**. A full-access link is required. If a machine was unavailable, reconnect and save again to retry.
+
+Tess checks for missing provider tools and installs supported ones in the background. An installed tool can still require a separate login. For example, a Muse subscription may require browser approval on the receiving machine. Opening a provider’s model list alone does not verify its login.
+
+Open **Settings → Providers** to search across computers. Expand a provider to see which account needs attention. In **Usage**, **Retry** checks that account again. **Sync sign-in** requests just that account on the computer named in the row. For OpenDesign Go, add the subscription API key to the OpenDesign account on a home computer first.
+
+Turn off **Sync to my other machines** in a provider’s settings to stop future sharing of that account. To also remove unchanged copies sent from this machine, choose **Remove from other machines** while those machines are reachable. Local changes to the sign-in are kept.
+
+### Connect a sandbox
+
+Install the Instabox command-line tool and sign in on the primary machine. Open **Settings → Environments → Sandboxes**. For a running box, choose **Connect to Tess**. For a new box, review the cost and select **Set up Tess on this sandbox** if you want a connection. If setup stops, retry on that same box to avoid paying for a second one.
+
+Setup starts Tess at a public HTTPS address protected by Tess sign-in and lets this computer send work using Auto access. It leaves provider sign-in sharing off. Wait for **Connected here** before sending work.
+
+Save your work elsewhere before removing a box. Check the account and box ID and enter its exact name to confirm deletion. If you deleted it through Instabox, refresh the list and use **Retire connection** to clear the sandbox record when its jobs finish. Threads and other linked environments stay in place.
 
 ### Read a linked machine's threads
 

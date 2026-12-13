@@ -28,6 +28,11 @@ import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { isWithinRoot } from "./KnownWorkspaces.ts";
 import * as TaskFolderStore from "./TaskFolderStore.ts";
+import {
+  resolveStoredPathSync,
+  volumeAwareProjectPathKeySync,
+  volumeRelocationBlockMessage,
+} from "./volumeRelocation.ts";
 
 /** A tracked folder a thread works in, besides its own cwd. */
 export interface ThreadFolder {
@@ -257,9 +262,17 @@ const scanFolders = Effect.fn("WorkspaceFolders.scan")(function* (
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const { exists, realPath, classify, ownsHistory, childFolders } = yield* folderProbes;
-  const root = path.resolve(
+  const storedRoot = path.resolve(
     expandHomePath(input.workspaceRoot.trim(), yield* HostProcess.HomeDirectory),
   );
+  const rootResolution = resolveStoredPathSync(storedRoot);
+  if (rootResolution.status === "blocked") {
+    return yield* new WorkspaceFoldersError({
+      operation: "scan",
+      detail: volumeRelocationBlockMessage(rootResolution),
+    });
+  }
+  const root = rootResolution.path;
   const names = (yield* fileSystem.readDirectory(root).pipe(
     Effect.mapError(
       // oxlint-disable-next-line t3code/require-error-cause -- RPC wire error with no cause field; clients show only this detail
@@ -312,19 +325,28 @@ const scanFolders = Effect.fn("WorkspaceFolders.scan")(function* (
       ...(listed ?? []).map((folder) => ({ ...folder, source: "code-workspace" as const })),
       ...children.flat().map((folder) => ({ ...folder, source: "child" as const })),
     ],
-    (folder) => realPath(folder.path).pipe(Effect.map((real) => ({ folder, real }))),
+    (folder) => {
+      const resolution = resolveStoredPathSync(path.resolve(folder.path));
+      if (resolution.status === "blocked") return Effect.succeed(null);
+      const operationalFolder = { ...folder, path: resolution.path };
+      return realPath(resolution.path).pipe(
+        Effect.map((real) => ({ folder: operationalFolder, real })),
+      );
+    },
     { concurrency: DETECTION_CONCURRENCY },
   );
   const seen = new Set<string>();
-  const candidates = resolved.flatMap(({ folder, real }) => {
-    // The scanned folder and its parents are never tracked, however a symlink names them.
-    if (seen.has(real) || isWithinRoot(path, realRoot, real)) return [];
-    seen.add(real);
-    // Submodules follow their parent repository.
-    return submodules.has(path.relative(root, folder.path).split(path.sep).join("/"))
-      ? []
-      : [folder];
-  });
+  const candidates = resolved
+    .flatMap((entry) => (entry === null ? [] : [entry]))
+    .flatMap(({ folder, real }) => {
+      // The scanned folder and its parents are never tracked, however a symlink names them.
+      if (seen.has(real) || isWithinRoot(path, realRoot, real)) return [];
+      seen.add(real);
+      // Submodules follow their parent repository.
+      return submodules.has(path.relative(root, folder.path).split(path.sep).join("/"))
+        ? []
+        : [folder];
+    });
   // Capped after the missing ones are dropped: dead entries must not hide the folders that exist.
   const folders = yield* Effect.forEach(
     candidates,
@@ -356,7 +378,12 @@ export const discoverFolders = Effect.fn("WorkspaceFolders.discover")(function* 
 ): Effect.fn.Return<ReadonlyArray<ProjectTrackedFolder>, never, FileSystem.FileSystem | Path.Path> {
   const path = yield* Path.Path;
   const { realPath, ownsHistory } = yield* folderProbes;
-  const root = path.resolve(expandHomePath(workspaceRoot.trim(), yield* HostProcess.HomeDirectory));
+  const storedRoot = path.resolve(
+    expandHomePath(workspaceRoot.trim(), yield* HostProcess.HomeDirectory),
+  );
+  const rootResolution = resolveStoredPathSync(storedRoot);
+  if (rootResolution.status === "blocked") return [];
+  const root = rootResolution.path;
   const ignored = (
     parseT3ProjectFile(
       yield* readRegularFile(path.join(root, T3_PROJECT_FILE_NAME)).pipe(
@@ -397,9 +424,12 @@ export const mergeProjectFolders = (
   discovered: ReadonlyArray<ProjectTrackedFolder>,
   trackedFolders: ReadonlyArray<ProjectTrackedFolder>,
 ): ReadonlyArray<ProjectTrackedFolder> => {
-  const found = new Set(discovered.map((folder) => folder.path));
+  const found = new Set(discovered.map((folder) => volumeAwareProjectPathKeySync(folder.path)));
   const added = trackedFolders
-    .filter((folder) => folder.discovered !== true && !found.has(folder.path))
+    .filter(
+      (folder) =>
+        folder.discovered !== true && !found.has(volumeAwareProjectPathKeySync(folder.path)),
+    )
     .slice(0, PROJECT_TRACKED_FOLDERS_MAX);
   return [...discovered.slice(0, PROJECT_TRACKED_FOLDERS_MAX - added.length), ...added];
 };
@@ -428,7 +458,7 @@ export const sameProjectFolders = (
   left.every((folder, index) => {
     const other = right[index]!;
     return (
-      folder.path === other.path &&
+      volumeAwareProjectPathKeySync(folder.path) === volumeAwareProjectPathKeySync(other.path) &&
       folder.name === other.name &&
       (folder.discovered === true) === (other.discovered === true)
     );
@@ -469,6 +499,39 @@ const make = Effect.gen(function* () {
       Effect.provideService(FileSystem.FileSystem, fileSystem),
       Effect.provideService(Path.Path, path),
     );
+
+  const requireOperationalRoot = (
+    workspaceRoot: string,
+  ): Effect.Effect<string, WorkspaceFoldersError> => {
+    const resolution = resolveStoredPathSync(path.resolve(workspaceRoot));
+    return resolution.status === "blocked"
+      ? Effect.fail(
+          new WorkspaceFoldersError({
+            operation: "list",
+            detail: volumeRelocationBlockMessage(resolution),
+          }),
+        )
+      : Effect.succeed(resolution.path);
+  };
+
+  const requireOperationalFolders = (
+    folders: ReadonlyArray<ProjectTrackedFolder>,
+  ): Effect.Effect<ReadonlyArray<ProjectTrackedFolder>, WorkspaceFoldersError> => {
+    const resolved: Array<ProjectTrackedFolder> = [];
+    for (const folder of folders) {
+      const resolution = resolveStoredPathSync(path.resolve(folder.path));
+      if (resolution.status === "blocked") {
+        return Effect.fail(
+          new WorkspaceFoldersError({
+            operation: "list",
+            detail: volumeRelocationBlockMessage(resolution),
+          }),
+        );
+      }
+      resolved.push({ ...folder, path: resolution.path });
+    }
+    return Effect.succeed(resolved);
+  };
 
   // `identity` is `root` in the checkout the thread's was made from: it names the same submodule
   // in every worktree. `budget` is shared by one listing: a `.gitmodules` file is untrusted, and
@@ -533,6 +596,11 @@ const make = Effect.gen(function* () {
   const checkedOutSince = Effect.fnUntraced(function* (cwd: string, taskFolder: TaskFolder) {
     const project = yield* readProject(taskFolder.projectId).pipe(Effect.option);
     if (Option.isNone(project)) return [];
+    const workspaceRoot = yield* requireOperationalRoot(project.value.workspaceRoot);
+    const projectFoldersOperational = yield* foldersOf({
+      ...project.value,
+      workspaceRoot,
+    }).pipe(Effect.flatMap(requireOperationalFolders));
     const recorded = new Set(
       taskFolder.repositories.flatMap((repository) => [
         repository.repositoryPath,
@@ -540,7 +608,7 @@ const make = Effect.gen(function* () {
       ]),
     );
     const found = yield* Effect.forEach(
-      yield* foldersOf(project.value),
+      projectFoldersOperational,
       Effect.fnUntraced(function* (folder) {
         if (recorded.has(folder.path) || !isWithinRoot(path, folder.path, taskFolder.anchor))
           return [];
@@ -559,7 +627,20 @@ const make = Effect.gen(function* () {
 
   // A task folder's worktrees stand in for the tracked folders: the thread is told about, granted
   // and checkpoints only those, never the checkouts they were made from.
-  const forTaskFolder = Effect.fnUntraced(function* (worktreePath: string, taskFolder: TaskFolder) {
+  const forTaskFolder = Effect.fnUntraced(function* (
+    worktreePath: string,
+    storedTaskFolder: TaskFolder,
+  ) {
+    const operational = TaskFolderStore.operationalTaskFolder(storedTaskFolder, (target) =>
+      resolveStoredPathSync(path.resolve(target)),
+    );
+    if (!operational.ok) {
+      return yield* new WorkspaceFoldersError({
+        operation: "list",
+        detail: volumeRelocationBlockMessage(operational.resolution),
+      });
+    }
+    const taskFolder = operational.value;
     const cwd = yield* realPath(worktreePath);
     const recorded = taskFolder.repositories.map((repository) => ({
       name: repository.name,
@@ -583,27 +664,36 @@ const make = Effect.gen(function* () {
     "WorkspaceFolders.forThread",
   )(function* (input) {
     if (input.worktreePath !== null) {
+      const worktreeResolution = resolveStoredPathSync(path.resolve(input.worktreePath));
+      if (worktreeResolution.status === "blocked") {
+        return yield* new WorkspaceFoldersError({
+          operation: "list",
+          detail: volumeRelocationBlockMessage(worktreeResolution),
+        });
+      }
+      const worktreePath = worktreeResolution.path;
       const taskFolder = yield* taskFolders
-        .findContaining(input.worktreePath)
+        .findContaining(worktreePath)
         .pipe(
           Effect.mapError(
             (cause) => new WorkspaceFoldersError({ operation: "list", detail: cause.detail }),
           ),
         );
-      return taskFolder === null
-        ? EMPTY_WORKSPACE
-        : yield* forTaskFolder(input.worktreePath, taskFolder);
+      return taskFolder === null ? EMPTY_WORKSPACE : yield* forTaskFolder(worktreePath, taskFolder);
     }
     const project = yield* readProject(input.projectId);
-    const tracked = yield* foldersOf(project);
+    const workspaceRoot = yield* requireOperationalRoot(project.workspaceRoot);
+    const tracked = yield* foldersOf({ ...project, workspaceRoot }).pipe(
+      Effect.flatMap(requireOperationalFolders),
+    );
     if (tracked.length === 0) return EMPTY_WORKSPACE;
     const folders = (yield* classifyAll(tracked)).flatMap((folder) =>
       folder.state === "missing"
         ? []
         : [{ name: folder.name, path: folder.path, isGitRepository: folder.state === "git" }],
     );
-    const projectRoot = yield* realPath(project.workspaceRoot);
-    // Both spellings are granted: agents are told the stored path, sandboxes check the real one.
+    const projectRoot = yield* realPath(workspaceRoot);
+    // Both spellings are granted: agents are told the operational path, sandboxes check the real one.
     const outside = yield* Effect.forEach(
       folders,
       (folder) =>
@@ -619,28 +709,58 @@ const make = Effect.gen(function* () {
     "WorkspaceFolders.submodules",
   )(function* (input) {
     // A worktree can outlive its project record; its submodules are then named by where they are.
-    const projectRoot = yield* readProject(input.projectId).pipe(
-      Effect.map((project) => path.resolve(project.workspaceRoot)),
-      Effect.option,
-    );
-    const own = input.worktreePath === null ? null : path.resolve(input.worktreePath);
-    const root = own ?? Option.getOrNull(projectRoot);
+    const project = yield* readProject(input.projectId).pipe(Effect.option);
+    const projectRoot = Option.isSome(project)
+      ? yield* requireOperationalRoot(project.value.workspaceRoot)
+      : null;
+    const ownResolution =
+      input.worktreePath === null ? null : resolveStoredPathSync(path.resolve(input.worktreePath));
+    if (ownResolution?.status === "blocked") {
+      return yield* new WorkspaceFoldersError({
+        operation: "list",
+        detail: volumeRelocationBlockMessage(ownResolution),
+      });
+    }
+    const root = ownResolution?.path ?? projectRoot;
     if (root === null) return [];
-    const identity = Option.getOrElse(projectRoot, () => root);
-    return yield* submodulesOf([
-      { path: root, identity },
-      ...input.folders.flatMap((folder) =>
-        folder.isGitRepository
-          ? [{ path: folder.path, identity: folder.repositoryPath ?? folder.path }]
-          : [],
-      ),
-    ]);
+    const identity = projectRoot ?? root;
+    const folders: Array<{ readonly path: string; readonly identity: string }> = [];
+    for (const folder of input.folders) {
+      if (!folder.isGitRepository) continue;
+      const folderResolution = resolveStoredPathSync(path.resolve(folder.path));
+      if (folderResolution.status === "blocked") {
+        return yield* new WorkspaceFoldersError({
+          operation: "list",
+          detail: volumeRelocationBlockMessage(folderResolution),
+        });
+      }
+      const repositoryResolution =
+        folder.repositoryPath === undefined
+          ? null
+          : resolveStoredPathSync(path.resolve(folder.repositoryPath));
+      if (repositoryResolution?.status === "blocked") {
+        return yield* new WorkspaceFoldersError({
+          operation: "list",
+          detail: volumeRelocationBlockMessage(repositoryResolution),
+        });
+      }
+      folders.push({
+        path: folderResolution.path,
+        identity: repositoryResolution?.path ?? folderResolution.path,
+      });
+    }
+    return yield* submodulesOf([{ path: root, identity }, ...folders]);
   });
 
   const list: WorkspaceFolders["Service"]["list"] = Effect.fn("WorkspaceFolders.list")(
     function* (input) {
       const project = yield* readProject(input.projectId);
-      const folders = yield* classifyAll(yield* foldersOf(project));
+      const workspaceRoot = yield* requireOperationalRoot(project.workspaceRoot);
+      const folders = yield* classifyAll(
+        yield* foldersOf({ ...project, workspaceRoot }).pipe(
+          Effect.flatMap(requireOperationalFolders),
+        ),
+      );
       return {
         folders: yield* Effect.forEach(
           folders,

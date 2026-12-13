@@ -17,6 +17,7 @@ import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import { ChildProcessSpawner } from "effect/process";
 
+import { RunningHelpers } from "../loadGuard/RunningHelpers.ts";
 import * as LoadGuard from "../loadGuard/LoadGuard.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as HostResources from "../resourceTelemetry/HostResources.ts";
@@ -62,6 +63,7 @@ const makeHarness = (
   const guard = LoadGuard.layer.pipe(
     Layer.provide(
       Layer.mergeAll(
+        Layer.succeed(RunningHelpers, { count: () => Effect.succeed(0) }),
         Layer.succeed(HostResources.HostResources, {
           read: Effect.never,
           pressure: Stream.empty,
@@ -87,6 +89,7 @@ const makeHarness = (
         Layer.mock(ThreadTitles.ThreadTitleRegenerationService)({}),
         Layer.mock(ThreadManagement.ThreadManagementService)({}),
         Layer.mock(ProjectionStore.ProjectionStoreV2)({
+          findThread: () => Effect.succeed(null),
           getRun: (_thread, runId) =>
             Effect.succeed({
               id: runId,
@@ -151,7 +154,7 @@ describe("LoadGuardQueue", () => {
           assert.deepStrictEqual(started, [first.request.runId]);
           assert.strictEqual(Option.getOrThrow(yield* queue.get(first.id)).status, "succeeded");
           assert.deepStrictEqual((yield* guard.state).held, []);
-        }).pipe(Effect.provide(makeHarness(pressure, started)));
+        }).pipe(Effect.provide(makeHarness(pressure, started, { loadGuard: { scope: "all" } })));
       });
     },
   );
@@ -182,7 +185,7 @@ describe("LoadGuardQueue", () => {
         yield* TestClock.adjust("50 seconds");
         yield* worker.runOnce();
         assert.deepStrictEqual(started, [first.request.runId, second.request.runId]);
-      }).pipe(Effect.provide(makeHarness(pressure, started)));
+      }).pipe(Effect.provide(makeHarness(pressure, started, { loadGuard: { scope: "all" } })));
     });
   });
 

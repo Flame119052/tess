@@ -35,6 +35,7 @@ import * as GitManager from "./GitManager.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
 import { withGitCheckoutLease } from "../workspace/workspaceLease.ts";
+import { resolveStoredPathSync } from "../workspace/volumeRelocation.ts";
 
 export class GitWorkflowService extends Context.Service<
   GitWorkflowService,
@@ -452,11 +453,15 @@ const makeWithGitManager = Effect.fn("GitWorkflowService.makeWithGitManager")(fu
     invalidateStatus: gitManager.invalidateStatus,
     headPath: Effect.fn("GitWorkflowService.headPath")(function* (cwd) {
       // Clients keep watching threads whose worktree was removed; spawning there fails noisily.
-      if (!(yield* fileSystem.exists(cwd).pipe(Effect.orElseSucceed(() => true)))) return null;
+      const resolution = resolveStoredPathSync(cwd);
+      if (resolution.status === "blocked") return null;
+      const operationalCwd = resolution.path;
+      if (!(yield* fileSystem.exists(operationalCwd).pipe(Effect.orElseSucceed(() => true))))
+        return null;
       return yield* git
         .execute({
           operation: "GitWorkflowService.headPath",
-          cwd,
+          cwd: operationalCwd,
           args: ["rev-parse", "--path-format=absolute", "--git-path", "HEAD"],
           allowNonZeroExit: true,
         })

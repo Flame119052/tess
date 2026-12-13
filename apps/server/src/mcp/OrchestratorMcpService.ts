@@ -1,6 +1,8 @@
 import {
   CommandId,
   ProviderDriverKind,
+  ProviderInstanceId,
+  type EnvironmentId,
   type RunId,
   type LoadGuardState,
   idleCompactionOf,
@@ -94,6 +96,7 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Result from "effect/Result";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
@@ -130,6 +133,18 @@ import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { isSnoozed } from "../orchestration-v2/ThreadSettlementService.ts";
 import { userFacingDispatchErrorMessage } from "../orchestration-v2/UserFacingErrors.ts";
 import * as ProjectService from "../project/ProjectService.ts";
+import { ProviderBlocks } from "../provider/ProviderBlocks.ts";
+import { helperStartRefusal } from "../provider/ProviderStartCheck.ts";
+import {
+  type Placement,
+  type PlacementMachine,
+  placeHelper,
+  machineWeight,
+  placementMachine,
+  placementNote,
+  unreachableMachine,
+} from "./helperPlacement.ts";
+import { modelFamily, reviewerChoices } from "./modelFamily.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -164,6 +179,8 @@ import { WITHHELD, withoutWebhookUrlToken } from "../scheduledTasks/webhookUrlTo
 import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
 import * as RemoteDelegation from "../peer/RemoteDelegation.ts";
+import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+import { exhaustedUsageWindow } from "@t3tools/shared/usageLimits";
 
 const DEFAULT_SECRET_REQUEST_TIMEOUT_MS = 10 * 60 * 1_000;
 const MAX_SECRET_REQUEST_TIMEOUT_MS = 60 * 60 * 1_000;
@@ -705,6 +722,23 @@ function isTerminalTaskStatus(
     status === "interrupted" ||
     status === "folded"
   );
+}
+
+/** What a helper cost, from the token counts its provider reported per turn. */
+export function taskSpend(
+  providerTurns: OrchestrationV2ThreadProjection["providerTurns"],
+): Pick<OrchestratorMcpDelegateTaskResult, "spent"> {
+  let turns = 0;
+  let inputTokens = 0;
+  let outputTokens = 0;
+  for (const turn of providerTurns) {
+    const usage = turn.turnTokenUsage;
+    if (usage === undefined || usage.localCommand === true) continue;
+    turns += 1;
+    inputTokens += (usage.inputTokens ?? 0) + (usage.otherUsage?.inputTokens ?? 0);
+    outputTokens += (usage.outputTokens ?? 0) + (usage.otherUsage?.outputTokens ?? 0);
+  }
+  return turns === 0 ? {} : { spent: { turns, inputTokens, outputTokens } };
 }
 
 function endsTaskWait(result: OrchestratorMcpDelegateTaskResult): boolean {
@@ -1544,6 +1578,7 @@ const make = Effect.gen(function* () {
   const random = yield* SecureRandom.SecureRandom;
   const threadManagement = yield* ThreadManagementService.ThreadManagementService;
   const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
+  const providerBlocks = yield* ProviderBlocks;
   const providerAdapters = yield* ProviderAdapterRegistry.ProviderAdapterRegistryV2;
   const scheduledTasks = yield* ScheduledTaskService.ScheduledTaskService;
   const projects = yield* ProjectService.ProjectService;
@@ -1840,15 +1875,19 @@ const make = Effect.gen(function* () {
   const loadProviders = providerRegistry.getProviders;
 
   /** The folder the composer's model picker scans for this thread. */
-  const parentWorkspaceCwd = (parent: Pick<OrchestrationV2ThreadProjection, "thread">) =>
-    parent.thread.worktreePath
-      ? Effect.succeed(parent.thread.worktreePath)
-      : projects.getById(parent.thread.projectId).pipe(
-          Effect.map((project) =>
-            Option.getOrUndefined(Option.map(project, ({ workspaceRoot }) => workspaceRoot)),
-          ),
-          Effect.orElseSucceed(() => undefined),
-        );
+  const parentWorkspaceCwd = Effect.fn("OrchestratorMcpService.parentWorkspaceCwd")(function* (
+    parent: Pick<OrchestrationV2ThreadProjection, "thread">,
+  ) {
+    const stored =
+      parent.thread.worktreePath ??
+      (yield* projects.getById(parent.thread.projectId).pipe(
+        Effect.map(Option.getOrUndefined),
+        Effect.orElseSucceed(() => undefined),
+      ))?.workspaceRoot;
+    return stored === undefined
+      ? undefined
+      : yield* RemoteDelegation.delegationCwd(stored).pipe(Effect.orElseSucceed(() => undefined));
+  });
 
   const scanWorkspace = (instanceId: ServerProvider["instanceId"], cwd: string) =>
     projects
@@ -1875,6 +1914,285 @@ const make = Effect.gen(function* () {
         instanceId: target.modelSelection.instanceId,
       })
       .pipe(Effect.mapError(threadManagementFailure));
+
+  const placementSettings = serverSettings.getSettings.pipe(
+    Effect.map((settings) => settings.loadGuard),
+    Effect.mapError(() => failure("orchestration_error", "Unable to read machine preferences.")),
+  );
+
+  const placementGuard = placementSettings.pipe(
+    Effect.map((guard) => ({
+      preferences: guard.machinePreferences,
+      allowHere:
+        guard.helpersHere === "always" && machineWeight(guard.machinePreferences, null) > 0,
+    })),
+  );
+
+  type SharedCheckoutBlock = "dirty" | "uninspectable";
+
+  const sharedCheckoutBlockMessage = (block: SharedCheckoutBlock) =>
+    block === "uninspectable"
+      ? 'Automatic placement cannot inspect this thread\'s checkout, and a linked machine would run only its HEAD. Use isolation "worktree" or name target.environmentId.'
+      : 'This thread\'s checkout has uncommitted work, and a linked machine would run only its HEAD. Commit it, use isolation "worktree", or name target.environmentId.';
+
+  /**
+   * Why an automatic shared-checkout task may not start on another machine: that machine
+   * runs at most committed HEAD, so uncommitted work here must not be silently dropped,
+   * and a checkout that cannot be inspected cannot prove it has none. Undefined clears it.
+   * A thread in the project-root checkout (`worktreePath: null`) inspects that root.
+   */
+  const sharedCheckoutBlock = Effect.fn("OrchestratorMcpService.sharedCheckoutBlock")(function* (
+    parent: Pick<OrchestrationV2ThreadProjection, "thread">,
+  ): Effect.fn.Return<SharedCheckoutBlock | undefined, never> {
+    const cwd = yield* parentWorkspaceCwd(parent);
+    const status =
+      cwd === undefined
+        ? undefined
+        : yield* gitDriver
+            .statusDetailsLocal(cwd, {
+              includeDivergence: false,
+              includeBranchChanges: false,
+            })
+            .pipe(Effect.orElseSucceed(() => undefined));
+    if (status?.isRepo !== true) return "uninspectable";
+    return status.hasWorkingTreeChanges === false ? undefined : "dirty";
+  });
+
+  /** Returns the remote task, a local queue note, or undefined for ordinary local dispatch. */
+  const placeElsewhere = Effect.fn("OrchestratorMcpService.placeElsewhere")(function* (
+    callerScope: McpInvocationScope,
+    scope: McpThreadInvocationScope,
+    parent: Pick<OrchestrationV2ThreadProjection, "thread">,
+    input: OrchestratorMcpDelegateTaskInput,
+    resolved: Result.Result<{ readonly modelSelection: ModelSelection }, OrchestratorMcpFailure>,
+  ) {
+    // A task that names this machine runs here or waits here; only an unnamed one moves.
+    if (input.target?.environmentId !== undefined) return undefined;
+    if (
+      Result.isFailure(resolved) &&
+      resolved.failure.code !== "provider_unavailable" &&
+      resolved.failure.code !== "model_unavailable"
+    ) {
+      return undefined;
+    }
+    const { preferences, allowHere } = yield* placementGuard;
+    if (Result.isSuccess(resolved) && allowHere && !preferences?.enabled) {
+      // With machine preferences off, spare capacity here is always used first: an
+      // unnamed task that shares this checkout never moves to a linked machine.
+      return undefined;
+    }
+    if (input.isolation === "worktree") {
+      if (allowHere) return undefined;
+      return yield* failure(
+        "provider_unavailable",
+        "This machine takes helpers only when a task names it. Name its environment to create a worktree here.",
+      );
+    }
+    const selection = Result.isSuccess(resolved)
+      ? resolved.success.modelSelection
+      : {
+          instanceId: input.target?.providerInstanceId ?? parent.thread.modelSelection.instanceId,
+          model: input.target?.model ?? parent.thread.modelSelection.model,
+        };
+    const driverKind =
+      input.target?.driverKind ??
+      (yield* loadProviders).find((provider) => provider.instanceId === selection.instanceId)
+        ?.driver;
+    if (driverKind === undefined) return undefined;
+    const linked = yield* remoteDelegation.linkedMachines(scope);
+    if (linked.length === 0 && Result.isFailure(resolved)) return undefined;
+    const here = yield* hereMachine(callerScope);
+    const placed = placeHelper({
+      named: undefined,
+      choices: [{ driverKind, model: selection.model }],
+      preferences,
+      machines: [here, ...linked],
+    });
+    if (placed.type === "refuse") {
+      return yield* failure(
+        Result.isFailure(resolved) ? resolved.failure.code : "provider_unavailable",
+        Result.isFailure(resolved) ? `${resolved.failure.message} ${placed.reason}` : placed.reason,
+      );
+    }
+    const environmentId = placed.machine.environmentId;
+    if (environmentId === null) return placed.queued ? placementNote(placed) : undefined;
+    const block = yield* sharedCheckoutBlock(parent);
+    if (block !== undefined) {
+      if (allowHere) return undefined;
+      return yield* failure("provider_unavailable", sharedCheckoutBlockMessage(block));
+    }
+    return yield* startOnLinkedMachine(scope, input, placed, environmentId, placementNote(placed));
+  });
+
+  const hereMachine = (callerScope: McpInvocationScope) =>
+    service.capabilities(callerScope, {}).pipe(
+      Effect.map((capabilities) => placementMachine(null, "this machine", capabilities)),
+      Effect.orElseSucceed(() => unreachableMachine(null, "this machine", "unreadable")),
+    );
+
+  const startOnLinkedMachine = Effect.fn("OrchestratorMcpService.startOnLinkedMachine")(function* (
+    scope: McpThreadInvocationScope,
+    input: OrchestratorMcpDelegateTaskInput,
+    placed: Extract<Placement, { readonly type: "start" }>,
+    environmentId: EnvironmentId,
+    placement: string,
+  ) {
+    const { taskId } = yield* remoteDelegation.delegate(scope, {
+      ...input,
+      ...(input.title === undefined ? {} : { title: firstLineTitle(input.title) ?? input.title }),
+      target: {
+        ...input.target,
+        environmentId,
+        driverKind: ProviderDriverKind.make(placed.choice.driverKind),
+        providerInstanceId: ProviderInstanceId.make(placed.providerInstanceId),
+        model: placed.choice.model,
+      },
+    });
+    const result =
+      input.mode === "wait"
+        ? yield* awaitTask(scope, taskId, taskId, input.timeoutMs)
+        : yield* readTask(scope, taskId, false, true);
+    return { ...result, placement };
+  });
+
+  type ReviewerPick =
+    | undefined
+    | {
+        readonly type: "started";
+        readonly result: OrchestratorMcpDelegateTaskResult;
+      }
+    | {
+        readonly type: "here";
+        readonly note: string;
+        readonly target: OrchestratorMcpTarget;
+      };
+
+  /**
+   * A review with no model named runs on a model of another family than the author's, placed
+   * like any helper. Undefined means it was not asked for; `here` means start it on this machine.
+   * An automatically placed reviewer (unnamed, or a machine chosen for `placement: "auto"`)
+   * keeps the shared-checkout guard; an explicitly named machine does not.
+   */
+  const pickReviewer = Effect.fn("OrchestratorMcpService.pickReviewer")(function* (
+    callerScope: McpInvocationScope,
+    scope: McpThreadInvocationScope,
+    parent: Pick<OrchestrationV2ThreadProjection, "thread">,
+    input: OrchestratorMcpDelegateTaskInput,
+    namedLinked?: EnvironmentId,
+    explicitNamed?: boolean,
+  ): Effect.fn.Return<ReviewerPick, OrchestratorMcpFailure> {
+    if (
+      input.role !== "review" ||
+      input.target?.driverKind !== undefined ||
+      input.target?.providerInstanceId !== undefined ||
+      input.target?.model !== undefined
+    ) {
+      return undefined;
+    }
+    const author = parent.thread.modelSelection.model;
+    if (modelFamily(author) === null) {
+      return yield* failure(
+        "target_required",
+        `Tess cannot tell which model family ${author} belongs to, so it cannot pick a reviewer from another one. Name target.model.`,
+      );
+    }
+    let machines: ReadonlyArray<PlacementMachine>;
+    let named: EnvironmentId | null | undefined;
+    let here: PlacementMachine | undefined;
+    if (namedLinked !== undefined) {
+      const there = (yield* remoteDelegation.linkedMachines(scope)).filter(
+        (machine) => machine.environmentId === namedLinked,
+      );
+      machines =
+        there.length > 0 ? there : [unreachableMachine(namedLinked, namedLinked, "did not answer")];
+      named = namedLinked;
+    } else {
+      const linked =
+        input.isolation === "worktree" || input.target?.environmentId !== undefined
+          ? []
+          : yield* remoteDelegation.linkedMachines(scope);
+      here = yield* hereMachine(callerScope);
+      machines = [here, ...linked];
+      named = input.target?.environmentId === undefined ? undefined : null;
+    }
+    const authorDriver = (yield* loadProviders).find(
+      (provider) => provider.instanceId === parent.thread.modelSelection.instanceId,
+    )?.driver;
+    if (authorDriver === undefined) {
+      return yield* failure(
+        "target_required",
+        "Tess cannot identify the author's provider. Name a reviewer.",
+      );
+    }
+    const choices = reviewerChoices(author, authorDriver, machines);
+    if (choices.length === 0) {
+      return yield* failure(
+        "provider_unavailable",
+        `No machine offers a reviewer from another model family than the author's ${author}. Name target.model to pick one.`,
+      );
+    }
+    const { preferences, allowHere } = yield* placementGuard;
+    const placed = placeHelper({
+      named,
+      choices,
+      machines,
+      preferences,
+    });
+    if (placed.type === "refuse") {
+      return yield* failure(
+        "provider_unavailable",
+        `No reviewer from another model family than ${author} can start. ${placed.reason}`,
+      );
+    }
+    const reviewerNote = (placement: Extract<Placement, { readonly type: "start" }>) =>
+      `Reviewer ${placement.choice.model}, another model family than ${author}. ${placementNote(placement)}`;
+    const hereTarget = (
+      placement: Extract<Placement, { readonly type: "start" }>,
+    ): ReviewerPick => ({
+      type: "here",
+      note: reviewerNote(placement),
+      target: {
+        ...input.target,
+        providerInstanceId: ProviderInstanceId.make(placement.providerInstanceId),
+        model: placement.choice.model,
+      },
+    });
+    const environmentId = placed.machine.environmentId;
+    if (environmentId === null) return hereTarget(placed);
+    // Automatic placement keeps the shared-checkout guard placeElsewhere applies: preferences
+    // off stays local, and a dirty or uninspectable checkout never moves remotely. A machine
+    // the caller named, or a requested worktree, is the caller's own choice and keeps it.
+    const automatic = explicitNamed !== true && input.isolation !== "worktree";
+    if (automatic) {
+      const block = yield* sharedCheckoutBlock(parent);
+      const preferencesOff = allowHere && !preferences?.enabled;
+      if (block !== undefined || preferencesOff) {
+        const localMachine = here ?? (yield* hereMachine(callerScope));
+        const localPlaced = placeHelper({
+          named: undefined,
+          choices: reviewerChoices(author, authorDriver, [localMachine]),
+          machines: [localMachine],
+          preferences,
+        });
+        if (localPlaced.type === "start") return hereTarget(localPlaced);
+        if (block !== undefined) {
+          return yield* failure("provider_unavailable", sharedCheckoutBlockMessage(block));
+        }
+        // Preferences off blocks only when a local reviewer exists, as the resolved-success
+        // gate in placeElsewhere does; a clean remote reviewer may still proceed.
+      }
+    }
+    return {
+      type: "started" as const,
+      result: yield* startOnLinkedMachine(
+        scope,
+        input,
+        placed,
+        environmentId,
+        reviewerNote(placed),
+      ),
+    };
+  });
 
   const resolveTargetRechecking = (
     input: Parameters<typeof resolveTarget>[0] & { readonly cwd: string | undefined },
@@ -1936,13 +2254,16 @@ const make = Effect.gen(function* () {
     readonly providers: ReadonlyArray<ServerProvider>;
     /** Receipt replays bypass current settings because they start no work. Dispatch must reuse the checked command ID. */
     readonly skipProjectEnablementFilter?: boolean;
-    /** A retry replays its accepted command; refusing it here would lose that replay. */
-    readonly skipAgentModeRefusal?: boolean;
+    /** A retry replays its accepted command; refusing its mode or quota here would lose that replay. */
+    readonly replaysAcceptedCommand?: boolean;
   }): Effect.fn.Return<ResolvedTarget, OrchestratorMcpFailure> {
     const requestedInstanceId = input.target?.providerInstanceId;
     const requestedDriver = input.target?.driverKind;
     const orchestrationCapableInstanceIds = yield* loadOrchestrationCapableInstanceIds();
     let instanceId = requestedInstanceId;
+    // Driver-only targets name no instance, so another instance of the same driver may be
+    // tried when the inherited one cannot start this model. A named instance never switches.
+    let driverCandidates: Array<ServerProvider> | undefined;
 
     if (instanceId === undefined && requestedDriver !== undefined) {
       const candidates = input.providers.filter(
@@ -1975,7 +2296,8 @@ const make = Effect.gen(function* () {
           }));
         if (enabledForProject) {
           instanceId = candidate.instanceId;
-          break;
+          if (input.replaysAcceptedCommand === true) break;
+          (driverCandidates ??= []).push(candidate);
         }
       }
       if (instanceId === undefined) {
@@ -1989,109 +2311,141 @@ const make = Effect.gen(function* () {
     }
     instanceId ??= input.parent.thread.modelSelection.instanceId;
 
-    const provider = input.providers.find((candidate) => candidate.instanceId === instanceId);
-    if (provider === undefined) {
-      return yield* failure(
-        "provider_unavailable",
-        `Provider instance ${instanceId} is not registered.`,
-      );
-    }
-    if (requestedDriver !== undefined && provider.driver !== requestedDriver) {
-      return yield* failure(
-        "invalid_request",
-        `Provider instance ${instanceId} uses driver ${provider.driver}, not ${requestedDriver}.`,
-      );
-    }
-    const constraints = providerConstraints(
-      provider,
-      orchestrationCapableInstanceIds.has(provider.instanceId),
-    );
-    if (constraints.length > 0) {
-      return yield* failure(
-        "provider_unavailable",
-        `Provider ${instanceId} cannot run a child task: ${constraints.join(" ")}`,
-      );
-    }
-
-    const inheritedSelection = input.parent.thread.modelSelection;
-    const requestedModel = input.target?.model;
-    const antigravityTarget =
-      requestedModel === undefined ? undefined : antigravitySuffixedModel(provider, requestedModel);
-    const model =
-      antigravityTarget?.model ??
-      requestedModel ??
-      (instanceId === inheritedSelection.instanceId
-        ? inheritedSelection.model
-        : input.skipProjectEnablementFilter === true
-          ? // A retry only replays its accepted command, so it resolves as before preferences.
-            provider.models[0]?.slug
-          : yield* instanceDefaultModel(provider));
-    if (model === undefined) {
-      return yield* failure(
-        "model_unavailable",
-        `Provider ${instanceId} has no model available for inheritance.`,
-      );
-    }
-    const optionCatalogModel =
-      requestedModel === undefined
-        ? undefined
-        : modelCatalogSwitchedByOptions(provider, model, input.target?.options);
-    if (requestedModel !== undefined && optionCatalogModel === undefined) {
-      yield* requireAdvertisedModel(provider, model);
-    }
-    const advertised = advertisedModel(provider, model);
-    const descriptors = (advertised ?? optionCatalogModel)?.capabilities?.optionDescriptors;
-    const validatedOptions = validateModelOptions(
-      provider,
-      model,
-      input.target?.options,
-      optionCatalogModel,
-    );
-    // A retry only replays its accepted command; options it can no longer validate must not refuse it.
-    const requestedOptions = yield* input.skipAgentModeRefusal === true
-      ? validatedOptions.pipe(Effect.orElseSucceed(() => undefined))
-      : validatedOptions;
-    if (input.skipAgentModeRefusal !== true) {
-      yield* refuseAgentModePick({
-        callerRuntimeMode: input.parent.thread.runtimeMode,
-        picked: requestedOptions,
-        descriptors: descriptors ?? [],
-        held:
-          instanceId === input.parent.thread.modelSelection.instanceId
-            ? input.parent.thread.modelSelection.options
-            : undefined,
-      });
-    }
-
-    const inheritsOptions =
-      instanceId === inheritedSelection.instanceId &&
-      (advertised?.slug ?? model) ===
-        (advertisedModel(provider, inheritedSelection.model)?.slug ?? inheritedSelection.model);
-    let options = inheritsOptions
-      ? knownOptions(
-          withLegacyUltracodeEffort(descriptors, inheritedSelection.options),
-          descriptors,
-        )
-      : undefined;
-    if (requestedOptions !== undefined || antigravityTarget !== undefined) {
-      const selections = new Map(
-        (requestedOptions?.length === 0 ? [] : (options ?? [])).map((selection) => [
-          selection.id,
-          selection,
-        ]),
-      );
-      if (antigravityTarget !== undefined && requestedOptions?.length !== 0) {
-        selections.set(antigravityTarget.thinking.id, antigravityTarget.thinking);
+    const resolveForInstance = Effect.fn("OrchestratorMcpService.resolveForInstance")(function* (
+      instanceId: ServerProvider["instanceId"],
+    ): Effect.fn.Return<ResolvedTarget, OrchestratorMcpFailure> {
+      const provider = input.providers.find((candidate) => candidate.instanceId === instanceId);
+      if (provider === undefined) {
+        return yield* failure(
+          "provider_unavailable",
+          `Provider instance ${instanceId} is not registered.`,
+        );
       }
-      for (const selection of requestedOptions ?? []) {
-        selections.set(selection.id, selection);
+      if (requestedDriver !== undefined && provider.driver !== requestedDriver) {
+        return yield* failure(
+          "invalid_request",
+          `Provider instance ${instanceId} uses driver ${provider.driver}, not ${requestedDriver}.`,
+        );
       }
-      options = [...selections.values()];
+      const constraints = providerConstraints(
+        provider,
+        orchestrationCapableInstanceIds.has(provider.instanceId),
+      );
+      if (constraints.length > 0) {
+        return yield* failure(
+          "provider_unavailable",
+          `Provider ${instanceId} cannot run a child task: ${constraints.join(" ")}`,
+        );
+      }
+
+      const inheritedSelection = input.parent.thread.modelSelection;
+      const requestedModel = input.target?.model;
+      const antigravityTarget =
+        requestedModel === undefined
+          ? undefined
+          : antigravitySuffixedModel(provider, requestedModel);
+      const model =
+        antigravityTarget?.model ??
+        requestedModel ??
+        (instanceId === inheritedSelection.instanceId
+          ? inheritedSelection.model
+          : input.skipProjectEnablementFilter === true
+            ? // A retry only replays its accepted command, so it resolves as before preferences.
+              provider.models[0]?.slug
+            : yield* instanceDefaultModel(provider));
+      if (model === undefined) {
+        return yield* failure(
+          "model_unavailable",
+          `Provider ${instanceId} has no model available for inheritance.`,
+        );
+      }
+      const now = yield* Clock.currentTimeMillis;
+      const refusal =
+        input.replaysAcceptedCommand === true
+          ? undefined
+          : helperStartRefusal(provider, model, now, providerBlocks.find(instanceId, model, now));
+      if (refusal !== undefined) return yield* failure("provider_unavailable", refusal);
+      const optionCatalogModel =
+        requestedModel === undefined
+          ? undefined
+          : modelCatalogSwitchedByOptions(provider, model, input.target?.options);
+      if (requestedModel !== undefined && optionCatalogModel === undefined) {
+        yield* requireAdvertisedModel(provider, model);
+      }
+      const advertised = advertisedModel(provider, model);
+      const descriptors = (advertised ?? optionCatalogModel)?.capabilities?.optionDescriptors;
+      const validatedOptions = validateModelOptions(
+        provider,
+        model,
+        input.target?.options,
+        optionCatalogModel,
+      );
+      // A retry only replays its accepted command; options it can no longer validate must not refuse it.
+      const requestedOptions = yield* input.replaysAcceptedCommand === true
+        ? validatedOptions.pipe(Effect.orElseSucceed(() => undefined))
+        : validatedOptions;
+      if (input.replaysAcceptedCommand !== true) {
+        yield* refuseAgentModePick({
+          callerRuntimeMode: input.parent.thread.runtimeMode,
+          picked: requestedOptions,
+          descriptors: descriptors ?? [],
+          held:
+            instanceId === input.parent.thread.modelSelection.instanceId
+              ? input.parent.thread.modelSelection.options
+              : undefined,
+        });
+      }
+
+      const inheritsOptions =
+        instanceId === inheritedSelection.instanceId &&
+        (advertised?.slug ?? model) ===
+          (advertisedModel(provider, inheritedSelection.model)?.slug ?? inheritedSelection.model);
+      let options = inheritsOptions
+        ? knownOptions(
+            withLegacyUltracodeEffort(descriptors, inheritedSelection.options),
+            descriptors,
+          )
+        : undefined;
+      if (requestedOptions !== undefined || antigravityTarget !== undefined) {
+        const selections = new Map(
+          (requestedOptions?.length === 0 ? [] : (options ?? [])).map((selection) => [
+            selection.id,
+            selection,
+          ]),
+        );
+        if (antigravityTarget !== undefined && requestedOptions?.length !== 0) {
+          selections.set(antigravityTarget.thinking.id, antigravityTarget.thinking);
+        }
+        for (const selection of requestedOptions ?? []) {
+          selections.set(selection.id, selection);
+        }
+        options = [...selections.values()];
+      }
+      return {
+        modelSelection: { instanceId, model, ...(options === undefined ? {} : { options }) },
+        supportedRuntimeModes: provider.supportedRuntimeModes,
+      };
+    });
+
+    if (driverCandidates === undefined) return yield* resolveForInstance(instanceId);
+
+    let lastFailure: OrchestratorMcpFailure | undefined;
+    for (const candidate of driverCandidates) {
+      const result = yield* resolveForInstance(candidate.instanceId).pipe(Effect.result);
+      if (Result.isSuccess(result)) return result.success;
+      if (
+        result.failure.code !== "provider_unavailable" &&
+        result.failure.code !== "model_unavailable"
+      ) {
+        return yield* result.failure;
+      }
+      lastFailure = result.failure;
     }
-    return {
-      modelSelection: { instanceId, model, ...(options === undefined ? {} : { options }) },
-      supportedRuntimeModes: provider.supportedRuntimeModes,
-    };
+    if (lastFailure !== undefined) return yield* lastFailure;
+    return yield* failure(
+      "provider_unavailable",
+      `No instance of driver ${requestedDriver} can start this helper.`,
+    );
   });
 
   const requestKey = (clientRequestId: string | undefined): Effect.Effect<string> =>
@@ -2338,6 +2692,7 @@ const make = Effect.gen(function* () {
       ...(task.childThreadId === null
         ? {}
         : yield* machineBusyFor(task.childThreadId, childRun?.id ?? null, status)),
+      ...taskSpend(childControls.providerTurns),
     } satisfies OrchestratorMcpDelegateTaskResult;
     const response: OrchestratorMcpDelegateTaskResult =
       endsTaskWait(result) || task.completionDelivery?.state === "disposed"
@@ -2725,7 +3080,7 @@ const make = Effect.gen(function* () {
     return task;
   });
 
-  return OrchestratorMcpService.of({
+  const service: OrchestratorMcpService["Service"] = OrchestratorMcpService.of({
     scheduleTask: Effect.fn("OrchestratorMcpService.scheduleTask")(function* (scope, input) {
       const { parent, limits } = yield* loadCaller(scope, ["runs"]);
       const projectId = yield* resolveProjectTarget(parent, input.projectId);
@@ -3161,6 +3516,19 @@ const make = Effect.gen(function* () {
       const inherited = parent?.thread.modelSelection;
       const searchTerms =
         input.search?.normalize("NFD").toLowerCase().split(/\s+/).filter(Boolean) ?? [];
+      const now = yield* Clock.currentTimeMillis;
+      const outOfQuota = (provider: ServerProvider, model: string) => {
+        const learned = providerBlocks.find(provider.instanceId, model, now);
+        if (learned?.kind === "quota") {
+          return {
+            outOfQuotaUntil: learned.resetKnown
+              ? DateTime.formatIso(DateTime.makeUnsafe(learned.until))
+              : null,
+          };
+        }
+        const window = exhaustedUsageWindow(provider, now, model);
+        return window === undefined ? {} : { outOfQuotaUntil: window.resetsAt ?? null };
+      };
       return {
         parentThreadId: parent?.thread.id ?? null,
         inheritedProviderInstanceId: inherited?.instanceId ?? null,
@@ -3177,10 +3545,16 @@ const make = Effect.gen(function* () {
         interactionMode: limits.interactionMode,
         providers: providers.map((provider) => {
           // Snapshots list instances any project enables; delegate_task checks the caller's project.
-          const constraints = providerConstraints(
-            enabledForCaller(provider) ? provider : { ...provider, enabled: false },
-            orchestrationCapableInstanceIds.has(provider.instanceId),
-          );
+          const signIn = providerBlocks.find(provider.instanceId, "", now);
+          const constraints = [
+            ...providerConstraints(
+              enabledForCaller(provider) ? provider : { ...provider, enabled: false },
+              orchestrationCapableInstanceIds.has(provider.instanceId),
+            ),
+            ...(signIn?.kind === "signIn"
+              ? [`Its last turn here could not sign in: ${signIn.message}`]
+              : []),
+          ];
           const isFavorite = (model: ServerProviderModel) =>
             (settings.favorites ?? []).some(
               (favorite) =>
@@ -3209,6 +3583,7 @@ const make = Effect.gen(function* () {
                   : { label: model.name }),
                 ...(options.length === 0 ? {} : { options: options.map(capabilityModelOption) }),
                 ...(isFavorite(model) ? { favorite: true as const } : {}),
+                ...outOfQuota(provider, model.slug),
               };
             }),
             ...(omitted === 0 ? {} : { omittedModels: omitted }),
@@ -3221,6 +3596,12 @@ const make = Effect.gen(function* () {
             constraints: [...constraints],
           };
         }),
+        machine: {
+          helpersHere: settings.loadGuard.helpersHere,
+          runningHelpers: yield* loadGuard.runningHelpers,
+          maxHelpers: settings.loadGuard.maxHelpers === 0 ? null : settings.loadGuard.maxHelpers,
+          load: (yield* loadGuard.state).level,
+        },
         features: {
           appOwnedSubagents: true,
           asyncPolling: true,
@@ -3239,18 +3620,69 @@ const make = Effect.gen(function* () {
         input.target === undefined
           ? undefined
           : PeerForwarding.remoteTarget(callerScope, input.target.environmentId);
-      if (input.target !== undefined && environmentId !== undefined) {
+      if (input.target?.placement === "cloud") {
         yield* requireCapability(callerScope);
         const scope = yield* requireThreadScope(callerScope, "delegate_task");
-        // The task's child runs as an ordinary thread there; this thread keeps the task.
-        const { taskId } = yield* remoteDelegation.delegate(scope, {
+        const { taskId } = yield* remoteDelegation.delegateCloud(scope, {
           ...input,
           ...(title === undefined ? {} : { title }),
-          target: { ...input.target, environmentId },
         });
         return yield* input.mode === "wait"
           ? awaitTask(scope, taskId, taskId, input.timeoutMs)
           : readTask(scope, taskId, false, true);
+      }
+      let automaticReviewerHere: Extract<ReviewerPick, { readonly type: "here" }> | undefined;
+      if (
+        input.target !== undefined &&
+        (environmentId !== undefined || input.target.placement === "auto")
+      ) {
+        yield* requireCapability(callerScope);
+        const scope = yield* requireThreadScope(callerScope, "delegate_task");
+        // Automatic placement picks the least-loaded linked machine; an
+        // explicit environmentId is taken as named.
+        const placed =
+          environmentId === undefined
+            ? yield* remoteDelegation.place(
+                scope,
+                input,
+                (yield* placementSettings).machinePreferences,
+              )
+            : undefined;
+        const chosenEnvironmentId = environmentId ?? placed!.environmentId;
+        let stayLocal = false;
+        if (input.role === "review") {
+          const { parent } = yield* loadThreadCaller(callerScope, "delegate_task");
+          const reviewer = yield* pickReviewer(
+            callerScope,
+            scope,
+            parent,
+            input,
+            chosenEnvironmentId,
+            environmentId !== undefined,
+          );
+          if (reviewer?.type === "started") return reviewer.result;
+          if (reviewer?.type === "here" && environmentId === undefined) {
+            // Placement chose this machine automatically, but the shared-checkout guard
+            // keeps the reviewer here; fall through to ordinary local dispatch below.
+            automaticReviewerHere = reviewer;
+            stayLocal = true;
+          }
+        }
+        if (!stayLocal) {
+          // The task's child runs as an ordinary thread there; this thread keeps the task.
+          const { taskId } = yield* remoteDelegation.delegate(scope, {
+            ...input,
+            ...(title === undefined ? {} : { title }),
+            target: {
+              ...input.target,
+              ...placed,
+              environmentId: chosenEnvironmentId,
+            },
+          });
+          return yield* input.mode === "wait"
+            ? awaitTask(scope, taskId, taskId, input.timeoutMs)
+            : readTask(scope, taskId, false, true);
+        }
       }
       const { scope, parent } = yield* loadThreadCaller(callerScope, "delegate_task");
       if (
@@ -3283,14 +3715,38 @@ const make = Effect.gen(function* () {
         operation: "delegate-task",
       });
       const isRetryOfAcceptedDelegation = yield* threadManagement.hasReceipt(commandId);
-      const target = yield* resolveTargetRechecking({
+      // A retry of a task Tess placed on a linked machine returns that task, not a second one.
+      const remoteCommandId =
+        input.clientRequestId === undefined
+          ? undefined
+          : RemoteDelegation.remoteDelegateCommandId(scope.requestNamespace, input.clientRequestId);
+      if (remoteCommandId !== undefined && (yield* threadManagement.hasReceipt(remoteCommandId))) {
+        const taskId = IdAllocator.derive.delegatedTaskNode({ commandId: remoteCommandId });
+        return yield* input.mode === "wait"
+          ? awaitTask(scope, taskId, taskId, input.timeoutMs)
+          : readTask(scope, taskId, false, true);
+      }
+      const reviewer = isRetryOfAcceptedDelegation
+        ? undefined
+        : (automaticReviewerHere ?? (yield* pickReviewer(callerScope, scope, parent, input)));
+      if (reviewer?.type === "started") return reviewer.result;
+      const resolved = yield* resolveTargetRechecking({
         parent,
-        target: input.target,
+        target: reviewer?.target ?? input.target,
         providers,
         cwd: yield* parentWorkspaceCwd(parent),
         skipProjectEnablementFilter: isRetryOfAcceptedDelegation,
-        skipAgentModeRefusal: isRetryOfAcceptedDelegation,
-      });
+        replaysAcceptedCommand: isRetryOfAcceptedDelegation,
+      }).pipe(Effect.result);
+      // A retry keeps the machine it was accepted on; a worktree only exists here.
+      let placement = reviewer?.note;
+      if (!isRetryOfAcceptedDelegation && reviewer === undefined) {
+        const elsewhere = yield* placeElsewhere(callerScope, scope, parent, input, resolved);
+        if (typeof elsewhere === "string") placement = elsewhere;
+        else if (elsewhere !== undefined) return elsewhere;
+      }
+      if (Result.isFailure(resolved)) return yield* resolved.failure;
+      const target = resolved.success;
       const runtimeMode = yield* resolveRuntimeMode(
         parent.thread.runtimeMode,
         input.runtimeMode,
@@ -3328,9 +3784,14 @@ const make = Effect.gen(function* () {
         };
       } else if (input.isolation === "worktree" && !isRetryOfAcceptedDelegation) {
         const project = yield* requireProject(parent.thread.projectId);
+        const root = yield* RemoteDelegation.delegationCwd(project.workspaceRoot);
+        const cwd =
+          parent.thread.worktreePath === null
+            ? root
+            : yield* RemoteDelegation.delegationCwd(parent.thread.worktreePath);
         const base = yield* gitDriver
           .resolveCommit({
-            cwd: parent.thread.worktreePath ?? project.workspaceRoot,
+            cwd,
             revision: "HEAD",
           })
           .pipe(
@@ -3343,12 +3804,12 @@ const make = Effect.gen(function* () {
         // Scratch) would hand it a commit it cannot find.
         if (parent.thread.worktreePath !== null) {
           yield* gitDriver
-            .resolveCommit({ cwd: project.workspaceRoot, revision: base.commitSha })
+            .resolveCommit({ cwd: root, revision: base.commitSha })
             .pipe(
               Effect.mapError(() =>
                 failure(
                   "invalid_request",
-                  `Isolation "worktree" creates the child checkout in project "${project.title}" (${project.workspaceRoot}), which does not contain the parent checkout's commit. Use isolation "shared" to work in the parent's checkout.`,
+                  `Isolation "worktree" creates the child checkout in project "${project.title}" (${root}), which does not contain the parent checkout's commit. Use isolation "shared" to work in the parent's checkout.`,
                 ),
               ),
             );
@@ -3358,12 +3819,10 @@ const make = Effect.gen(function* () {
         const branch = parent.thread.branch;
         const branchAtBase =
           branch !== null &&
-          (yield* gitDriver
-            .resolveCommit({ cwd: project.workspaceRoot, revision: `refs/heads/${branch}` })
-            .pipe(
-              Effect.map((resolved) => resolved.commitSha === base.commitSha),
-              Effect.orElseSucceed(() => false),
-            ));
+          (yield* gitDriver.resolveCommit({ cwd: root, revision: `refs/heads/${branch}` }).pipe(
+            Effect.map((resolved) => resolved.commitSha === base.commitSha),
+            Effect.orElseSucceed(() => false),
+          ));
         workspaceStrategy = {
           type: "worktree",
           baseRef: branchAtBase ? branch : base.commitSha,
@@ -3373,7 +3832,7 @@ const make = Effect.gen(function* () {
       const parentNodeId = parentRun.rootNodeId;
       // The command commits the child's preparing run, which only this call
       // prepares, so a caller that goes away must not stop it in between.
-      return yield* Effect.uninterruptibleMask((restore) =>
+      const started = yield* Effect.uninterruptibleMask((restore) =>
         Effect.gen(function* () {
           // ThreadManagementService.dispatch is the chokepoint for this command
           // type's own enablement check, using the same command id and its
@@ -3441,6 +3900,7 @@ const make = Effect.gen(function* () {
             : restore(readTask(scope, taskId, false, true));
         }),
       );
+      return placement === undefined ? started : { ...started, placement };
     }),
     taskStatus: Effect.fn("OrchestratorMcpService.taskStatus")(function* (callerScope, taskId) {
       const scope = yield* requireThreadScope(callerScope, "task_status");
@@ -3717,7 +4177,7 @@ const make = Effect.gen(function* () {
                 providers,
                 cwd,
                 skipProjectEnablementFilter: isRetryOfAcceptedCreation,
-                skipAgentModeRefusal: isRetryOfAcceptedCreation,
+                replaysAcceptedCommand: isRetryOfAcceptedCreation,
               });
               const runtimeMode = yield* resolveRuntimeMode(
                 parent.thread.runtimeMode,
@@ -4402,6 +4862,7 @@ const make = Effect.gen(function* () {
         );
     }),
   });
+  return service;
 });
 
 export const layer: Layer.Layer<

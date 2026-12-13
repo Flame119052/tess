@@ -3352,6 +3352,7 @@
     ]
   ],
   "f5655e9e3559a718": "Arbeitet",
+  "5fd3e9d8430ef53c": "In der Warteschlange",
   "8f87dd57633cf866": "Genehmigung nötig",
   "775c4a4f12684201": "Braucht deine Eingabe",
   "0a85b907cb9dc873": "Fertig",
@@ -5779,13 +5780,14 @@
   "441f9d61a434f31a": "Limits appear after this agent reports usage during a turn.",
   "a09e365251e9cc30": "Die Anmeldung dieses Agenten konnte nicht überprüft werden.",
   "e67a0002ce22b987": "No subscription usage source is available.",
+  "278e1710eb5a094a": "Füge deinen OpenDesign Go-API-Schlüssel unter Einstellungen → Anbieter hinzu.",
   "0c6e1cc420310b66": [
     ["source"],
     ": Keine Codex-, Claude- oder Grok-Konten. Übersprungen: ",
     ["providers"],
     "."
   ],
-  "ae26cde57e70ff51": [["source"], ": Keine Konten gemeldet."],
+  "31b64d7c9c779760": "Keine Konten gemeldet.",
   "b8b564f4038a8c82": [["days"], " T. ", ["hours"], " Std."],
   "f721d8b0131c9d36": [["label"], " · noch ", ["count"], " · läuft ab in ", ["expires"]],
   "14ee7ef93475b6cf": [["label"], " · noch ", ["count"]],
@@ -6962,6 +6964,7 @@
   "03860d65c4052ab5": "Es wird geprüft, welche Rechner bereits verknüpft sind…",
   "78258a630e2c20fe": ["Verknüpft von ", ["environment"]],
   "795a90347cecb382": "Abgelaufen. Verknüpfe es erneut mit einem neuen Kopplungscode.",
+  "a4640fe53c8fb5c5": "Langsame Antwort. Er wacht möglicherweise noch auf; versuchen Sie es gleich erneut.",
   "5b60debdda719afc": "Antwortet gerade nicht.",
   "03620c7b7897054d": [
     [
@@ -10767,6 +10770,7 @@
   "4346b13b879dddc4": "T3 Code reagiert langsam. Es startet, sobald die Last sinkt.",
   "58b0fc94f12291c9": "Der Speicherplatz wird knapp. Es startet, sobald wieder Platz frei ist.",
   "73c37ee5171d2989": ["Disk: ", ["reading"], " free. It starts when space frees up."],
+  "7780d276b7778d92": "Dieser Computer führt so viele Helfer aus, wie Sie zulassen. Ein Helfer startet, wenn einer fertig ist.",
   "977cfc4547402d7d": "In der Warteschlange: Dieser Rechner ist ausgelastet",
   "2eeb2777b4b59949": "Trotzdem jetzt starten",
   "07738a0c196148f6": ["Start now anyway. ", ["cause"]],
@@ -11693,6 +11697,7 @@
   "6e1d559a3856612e": "Eingabe",
   "9c1bd163f5d267d7": "Anfrage",
   "a7c7e020c4e22e3b": "Wird eingerichtet",
+  "9132026329ae25da": "In der Warteschlange",
   "a64bf8a49e0b84ca": "Arbeitet",
   "9842880493c5d4b3": "Wartet",
   "f2c2d92538d121a6": "Fehlgeschlagen",

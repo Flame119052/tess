@@ -22,6 +22,7 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import * as EventLoopMonitor from "../observability/EventLoopMonitor.ts";
 import * as HostResources from "../resourceTelemetry/HostResources.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import { RunningHelpers } from "./RunningHelpers.ts";
 import {
   admits,
   busiedLoadRatio,
@@ -50,9 +51,9 @@ export interface LoadGuardRequest {
   readonly threadId: ThreadId;
   readonly runId: RunId;
   readonly effectId?: string;
-  /** Work that must not wait, such as a continuation or a delegated result for a waiting parent. Read only when the run would wait. */
+  /** Work that must not wait, such as a continuation or a delegated result for a waiting parent. */
   readonly exempt?: Effect.Effect<boolean>;
-  /** Where this run came from, read only when the run would wait; a user's own turn is never held. */
+  /** The helper limit and the load policy both use the run's origin. */
   readonly origin?: Effect.Effect<LoadGuardRunOrigin>;
   /**
    * Worktree preparation before the turn starts: it waits its turn but does not spend the
@@ -76,6 +77,8 @@ export interface LoadGuardService {
   readonly releaseEffects: (effectIds: ReadonlyArray<string>) => Effect.Effect<void>;
   /** Lets one waiting run start despite the load; false when it is not waiting. */
   readonly startNow: (runId: RunId) => Effect.Effect<boolean>;
+  /** Helpers under way on this machine, which its helper limit counts. */
+  readonly runningHelpers: Effect.Effect<number>;
 }
 
 /** Without the live layer nothing waits, which is what tests and the CLI want. */
@@ -89,6 +92,7 @@ export class LoadGuard extends Context.Reference<LoadGuardService>("t3/loadGuard
     release: () => Effect.void,
     releaseEffects: () => Effect.void,
     startNow: () => Effect.succeed(false),
+    runningHelpers: Effect.succeed(0),
   }),
 }) {}
 
@@ -104,6 +108,7 @@ export function parseSwapUsedBytes(output: string): number | null {
 const make = Effect.gen(function* () {
   const hostResources = yield* HostResources.HostResources;
   const settingsService = yield* ServerSettings.ServerSettingsService;
+  const runningHelpers = yield* RunningHelpers;
   const eventLoop = yield* EventLoopMonitor.EventLoopMonitor;
   const platform = yield* HostProcess.Platform;
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
@@ -127,6 +132,9 @@ const make = Effect.gen(function* () {
     diskFreeBytes: null,
   });
   const waiters = new Map<RunId, Waiter & { readonly threadId: ThreadId }>();
+  const heldThreads = (...also: ReadonlyArray<ThreadId>) => [
+    ...new Set([...also, ...[...waiters.values()].map((waiter) => waiter.threadId)]),
+  ];
   const places = new Map<
     RunId,
     { readonly since: number; readonly order: number; readonly seenAt: number }
@@ -275,6 +283,14 @@ const make = Effect.gen(function* () {
       yield* release(input.runId);
       return "admit" as const;
     }
+    const origin = input.origin === undefined ? undefined : yield* input.origin;
+    // A direct turn must not reserve a helper's queue position or reset its start spacing.
+    if (current.scope === "agentStarted" && origin === "user") {
+      if (places.has(input.runId) || waiters.has(input.runId) || forced.has(input.runId)) {
+        yield* release(input.runId);
+      }
+      return "admit" as const;
+    }
     const now = yield* Clock.currentTimeMillis;
     pruneWaiters(now);
     const finish = (verdict: "admit" | "hold") => publish().pipe(Effect.as(verdict));
@@ -302,10 +318,18 @@ const make = Effect.gen(function* () {
       return yield* admitNow();
     }
     const grade = gradeLoad(yield* Ref.get(signals), current);
+    // A helper over this machine's limit waits for one to finish; it never queues others behind it.
+    const helperLimited =
+      input.preparation !== true &&
+      current.maxHelpers > 0 &&
+      origin === "agent" &&
+      !(input.exempt !== undefined && (yield* input.exempt)) &&
+      (yield* runningHelpers.count(heldThreads(input.threadId))) >= current.maxHelpers;
     const lead = grade.causes[0];
     const own = waiters.get(input.runId) ?? places.get(input.runId);
     const others = [...places.entries()].filter(([runId]) => {
       if (runId === input.runId) return false;
+      if (waiters.get(runId)?.reason === "helperLimit") return false;
       if (waiters.has(runId)) return true;
       const observed = stalePlaceObserved.get(runId) ?? now;
       stalePlaceObserved.set(runId, observed);
@@ -315,40 +339,39 @@ const make = Effect.gen(function* () {
       ([, waiter]) => own !== undefined && waiter.order > own.order,
     );
     const decide = () =>
+      !helperLimited &&
       admits({
         now,
         level: grade.level,
         settings: current,
         lastAdmittedAt,
         isOldestWaiter,
-        anyoneWaiting: others.length > 0 || own !== undefined,
+        // A run that waited only for a helper slot starts when one frees, not after the spacing.
+        anyoneWaiting:
+          others.length > 0 ||
+          (own !== undefined && waiters.get(input.runId)?.reason !== "helperLimit"),
         waitingSince: own?.since ?? null,
       });
     if (!decide()) {
       if (input.exempt !== undefined && (yield* input.exempt)) return yield* admitNow();
-      // Work the user started himself is never held back; only work another agent started is.
-      if (
-        current.scope === "agentStarted" &&
-        input.origin !== undefined &&
-        (yield* input.origin) === "user"
-      ) {
-        return yield* admitNow();
-      }
       const place = own ?? { since: now, order: (arrivals += 1) };
       places.set(input.runId, { since: place.since, order: place.order, seenAt: now });
       stalePlaceObserved.delete(input.runId);
       if (input.effectId) effectRuns.set(input.effectId, input.runId);
-      const previous = waiters.get(input.runId);
+      const held = waiters.get(input.runId);
+      const previous = held?.reason === "helperLimit" ? undefined : held;
       waiters.set(input.runId, {
         threadId: input.threadId,
         since: place.since,
         order: place.order,
-        reason: previous?.reason ?? lead?.reason ?? "memory",
-        ...(previous?.measure !== undefined
-          ? { measure: previous.measure }
-          : lead?.measure === undefined
-            ? {}
-            : { measure: lead.measure }),
+        reason: helperLimited ? "helperLimit" : (previous?.reason ?? lead?.reason ?? "memory"),
+        ...(helperLimited
+          ? {}
+          : previous?.measure !== undefined
+            ? { measure: previous.measure }
+            : lead?.measure === undefined
+              ? {}
+              : { measure: lead.measure }),
         lastAskedAt: now,
       });
       return yield* finish("hold");
@@ -418,6 +441,7 @@ const make = Effect.gen(function* () {
     request,
     awaitAdmission,
     holdReason,
+    runningHelpers: Effect.suspend(() => runningHelpers.count(heldThreads())),
     release,
     releaseEffects,
     startNow,
