@@ -19,6 +19,75 @@ install_self() { :; }
 schedule_instabox_plants_after_update() { :; }
 cmd_release() { :; }
 
+(
+  render_plist "$tmp/clock.plist" --daily-sync
+  render_plist "$tmp/check.plist"
+  /usr/bin/python3 - "$tmp" <<'PY'
+import plistlib, sys
+from pathlib import Path
+root = Path(sys.argv[1])
+clock = plistlib.loads((root / "clock.plist").read_bytes())
+plain = plistlib.loads((root / "check.plist").read_bytes())
+assert clock["ProgramArguments"] == plain["ProgramArguments"] + ["--daily-sync"]
+assert plain["StartInterval"] == 300 and "StartInterval" not in clock
+assert clock["StartCalendarInterval"] == [{"Minute": m} for m in range(2, 60, 5)]
+PY
+  export fixture_now="2026-12-13 0946"
+  export history_json='{"total_count":0,"workflow_runs":[]}'
+  export clock_test="$tmp"
+  : >"$tmp/requests"
+  date() { [[ "$TZ" == Asia/Kolkata ]] || return 1; print -r -- "$fixture_now"; }
+  cat > "$tmp/gh" <<'FAKE_GH'
+#!/bin/zsh
+[[ "$GH_PROMPT_DISABLED" == 1 && "$GH_HOST" == github.com ]] || exit 1
+print -r -- "$1" >>"$clock_test/requests"
+if [[ "$1" == api ]]; then
+  [[ "$2" == "repos/Flame119052/tess/actions/workflows/upstream-sync.yml/runs?branch=main&per_page=100&created=%3E%3D${fixture_now% *}T04:17:00Z" ]] || exit 1
+  jq -r "$4" <<< "$history_json"
+else
+  print -r -- "$*" >>"$clock_test/dispatches"
+  exit 1  # GitHub accepted the dispatch but the response was lost.
+fi
+FAKE_GH
+  chmod +x "$tmp/gh"
+  export PATH="$tmp:$PATH"
+  maybe_schedule_instabox_plants() { :; }
+  check_for_update() { print update >>"$tmp/checks"; }
+  dellssd_at_risk() { return 1; }
+  cmd_check --daily-sync
+  fixture_now="2026-12-13 0947"
+  cmd_check
+  [[ ! -s "$tmp/requests" ]] || die "an early or ordinary update check requested a sync"
+  cmd_check --daily-sync
+  [[ "$(<"$tmp/dispatches")" == "workflow run upstream-sync.yml -R Flame119052/tess --ref main -f dry_run=false -f daily=true" ]] ||
+    die "the clock did not request today's protected publishing run"
+  fixture_now="2026-12-13 0952"
+  history_json='{"total_count":1,"workflow_runs":[{"event":"workflow_dispatch","display_title":"Daily Upstream Sync (iMac)","id":45}]}'
+  cmd_check --daily-sync
+  cmd_check --daily-sync
+  [[ "$(wc -l <"$tmp/requests")" -eq 3 ]] || die "the confirmed attempt was not remembered"
+  fixture_now="2026-12-14 1242"
+  history_json='{"total_count":2,"workflow_runs":[]}'
+  cmd_check --daily-sync
+  history_json='{"total_count":1,"workflow_runs":[{"event":"schedule","id":47,"conclusion":"failure"}]}'
+  cmd_check --daily-sync
+  [[ "$(wc -l <"$tmp/dispatches")" -eq 1 ]] || die "a lost reply or failed scheduled sync was replayed"
+  fixture_now="2026-12-15 1442"
+  history_json='{"total_count":1,"workflow_runs":[{"event":"workflow_dispatch","display_title":"Preview upstream sync","id":48}]}'
+  cmd_check --daily-sync
+  [[ "$(wc -l <"$tmp/dispatches")" -eq 2 ]] || die "a dry run suppressed wake-up recovery"
+  fixture_now="2026-12-16 0947"
+  : >"$STATE/hold"
+  cmd_check --daily-sync
+  rm -f "$STATE/hold"
+  fixture_now="2026-12-17 0947"
+  dellssd_at_risk() { return 0; }
+  cmd_check --daily-sync
+  [[ "$(wc -l <"$tmp/dispatches")" -eq 4 ]] || die "a pause in local staging prevented a remote sync"
+  [[ "$(wc -l <"$tmp/checks")" -eq 8 ]] || die "the clock interfered with staging checks"
+)
+print 'PASS the 09:47 sync recovers after sleep, handles lost replies and leaves staging independent'
+
 fixtures="$tmp/fixtures"
 mkdir -p "$fixtures"
 

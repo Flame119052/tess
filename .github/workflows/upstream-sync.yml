@@ -1,4 +1,8 @@
 name: Daily Upstream Sync
+run-name: >-
+  ${{ inputs.dry_run && 'Preview upstream sync' ||
+      inputs.daily && 'Daily Upstream Sync (iMac)' ||
+      github.event_name == 'schedule' && 'Daily Upstream Sync' || 'Manual upstream sync' }}
 
 on:
   schedule:
@@ -9,11 +13,16 @@ on:
         description: "Run the merge and checks without updating main or opening an issue"
         type: boolean
         default: true
+      daily:
+        description: "Share the 09:47 India slot with the scheduled sync"
+        type: boolean
+        default: false
 
 permissions: {}
 
 concurrency:
   group: upstream-sync
+  queue: max
   cancel-in-progress: false
 
 jobs:
@@ -39,7 +48,7 @@ jobs:
 
       - name: Check for an earlier sync today
         id: window
-        if: github.event_name == 'schedule'
+        if: github.event_name == 'schedule' || (inputs.daily && !inputs.dry_run)
         env:
           GH_TOKEN: ${{ github.token }}
         run: node scripts/fork/upstream-sync/schedule.mjs
