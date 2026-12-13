@@ -6390,6 +6390,7 @@
   "441f9d61a434f31a": "Limits appear after this agent reports usage during a turn.",
   "a09e365251e9cc30": "Nie udało się zweryfikować logowania do tego agenta.",
   "e67a0002ce22b987": "No subscription usage source is available.",
+  "278e1710eb5a094a": "Dodaj klucz API OpenDesign Go w sekcji Ustawienia → Dostawcy.",
   "0c6e1cc420310b66": [
     ["source"],
     ": brak kont Codex, Claude lub Grok. Pominięto ",
@@ -7772,6 +7773,7 @@
   "03860d65c4052ab5": "Sprawdzanie, jakie maszyny są już połączone…",
   "78258a630e2c20fe": ["Połączono z ", ["environment"]],
   "795a90347cecb382": "Wygasło. Połącz ją ponownie nowym kodem parowania.",
+  "a4640fe53c8fb5c5": "Wolno odpowiada. Może się jeszcze budzi; spróbuj ponownie za chwilę.",
   "5b60debdda719afc": "Nie odpowiada w tej chwili.",
   "03620c7b7897054d": [
     [
@@ -14022,6 +14024,5 @@
   "729aee320c60dae6": "Ukryj wszystko",
   "85e05be6a9ae3c23": "Zen",
   "9ef3a733ac26bb62": "Wywołania narzędzi na czacie",
-  "8d545d54c0a9e950": "Ukrywa polecenia, edycje i wyszukiwania uruchamiane przez agentów. Ukryj udane zachowuje niepowodzenia. Zen pokazuje tylko końcowe odpowiedzi. Zatwierdzenia, pytania i błędy są zawsze widoczne.",
-  "a4640fe53c8fb5c5": "Wolno odpowiada. Może się jeszcze budzi; spróbuj ponownie za chwilę."
+  "8d545d54c0a9e950": "Ukrywa polecenia, edycje i wyszukiwania uruchamiane przez agentów. Ukryj udane zachowuje niepowodzenia. Zen pokazuje tylko końcowe odpowiedzi. Zatwierdzenia, pytania i błędy są zawsze widoczne."
 }

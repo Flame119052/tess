@@ -5752,6 +5752,7 @@
   "441f9d61a434f31a": "Limits appear after this agent reports usage during a turn.",
   "a09e365251e9cc30": "Impossible de vérifier la connexion de cet agent.",
   "e67a0002ce22b987": "No subscription usage source is available.",
+  "278e1710eb5a094a": "Ajoutez votre clé API OpenDesign Go dans Paramètres → Fournisseurs.",
   "0c6e1cc420310b66": [
     ["source"],
     " : aucun compte Codex, Claude ou Grok. Ignorés : ",
@@ -6946,6 +6947,7 @@
   "03860d65c4052ab5": "Vérification des machines déjà associées…",
   "78258a630e2c20fe": ["Associé depuis ", ["environment"]],
   "795a90347cecb382": "Expirée. Associez-la à nouveau avec un nouveau code d’appairage.",
+  "a4640fe53c8fb5c5": "Lente à répondre. Elle est peut-être encore en train de démarrer ; réessayez dans un instant.",
   "5b60debdda719afc": "Ne répond pas pour le moment.",
   "03620c7b7897054d": [
     [
@@ -12967,6 +12969,5 @@
   "729aee320c60dae6": "Tout masquer",
   "85e05be6a9ae3c23": "Zen",
   "9ef3a733ac26bb62": "Appels d’outils dans la discussion",
-  "8d545d54c0a9e950": "Masque les commandes, modifications et recherches lancées par les agents. Masquer les réussis garde les échecs. Zen n’affiche que les réponses finales. Les approbations, questions et erreurs s’affichent toujours.",
-  "a4640fe53c8fb5c5": "Lente à répondre. Elle est peut-être encore en train de démarrer ; réessayez dans un instant."
+  "8d545d54c0a9e950": "Masque les commandes, modifications et recherches lancées par les agents. Masquer les réussis garde les échecs. Zen n’affiche que les réponses finales. Les approbations, questions et erreurs s’affichent toujours."
 }

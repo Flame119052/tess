@@ -5710,6 +5710,7 @@
   "441f9d61a434f31a": "Limits appear after this agent reports usage during a turn.",
   "a09e365251e9cc30": "Det gick inte att verifiera den här agentens inloggning.",
   "e67a0002ce22b987": "No subscription usage source is available.",
+  "278e1710eb5a094a": "Lägg till din API-nyckel för OpenDesign Go under Inställningar → Leverantörer.",
   "0c6e1cc420310b66": [
     ["source"],
     ": inga Codex-, Claude- eller Grok-konton. Hoppade över ",
@@ -6881,6 +6882,7 @@
   "03860d65c4052ab5": "Kontrollerar vilka datorer som redan är länkade…",
   "78258a630e2c20fe": ["Länkad från ", ["environment"]],
   "795a90347cecb382": "Har gått ut. Länka den igen med en ny parkopplingskod.",
+  "a4640fe53c8fb5c5": "Långsam att svara. Den kanske fortfarande håller på att starta; försök igen om en stund.",
   "5b60debdda719afc": "Svarar inte just nu.",
   "03620c7b7897054d": [
     [
@@ -12825,6 +12827,5 @@
   "729aee320c60dae6": "Dölj alla",
   "85e05be6a9ae3c23": "Zen",
   "9ef3a733ac26bb62": "Verktygsanrop i chatten",
-  "8d545d54c0a9e950": "Dölj kommandon, redigeringar och sökningar som agenter kör. Dölj lyckade behåller misslyckanden. Zen visar bara slutliga svar. Godkännanden, frågor och fel visas alltid.",
-  "a4640fe53c8fb5c5": "Långsam att svara. Den kanske fortfarande håller på att starta; försök igen om en stund."
+  "8d545d54c0a9e950": "Dölj kommandon, redigeringar och sökningar som agenter kör. Dölj lyckade behåller misslyckanden. Zen visar bara slutliga svar. Godkännanden, frågor och fel visas alltid."
 }

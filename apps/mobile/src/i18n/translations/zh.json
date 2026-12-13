@@ -2871,7 +2871,7 @@
     ]
   ],
   "f5655e9e3559a718": "工作中",
-  "5fd3e9d8430ef53c": "Queued",
+  "5fd3e9d8430ef53c": "排队中",
   "8f87dd57633cf866": "待批准",
   "775c4a4f12684201": "需要你的输入",
   "0a85b907cb9dc873": "完成",
@@ -5211,13 +5211,14 @@
   "441f9d61a434f31a": "Limits appear after this agent reports usage during a turn.",
   "a09e365251e9cc30": "无法验证此代理的登录状态。",
   "e67a0002ce22b987": "No subscription usage source is available.",
+  "278e1710eb5a094a": "请在“设置 → 智能体提供方”中添加 OpenDesign Go API 密钥。",
   "0c6e1cc420310b66": [
     ["source"],
     "：没有 Codex、Claude 或 Grok 账户。已跳过：",
     ["providers"],
     "。"
   ],
-  "31b64d7c9c779760": "未报告任何帐户。",
+  "31b64d7c9c779760": "未报告任何账户。",
   "b8b564f4038a8c82": [["days"], " 天 ", ["hours"], " 小时"],
   "f721d8b0131c9d36": [["label"], " · 剩余 ", ["count"], " 个 · ", ["expires"], " 后过期"],
   "14ee7ef93475b6cf": [["label"], " · 剩余 ", ["count"], " 次"],
@@ -6237,6 +6238,7 @@
   "03860d65c4052ab5": "正在检查哪些机器已关联…",
   "78258a630e2c20fe": ["关联自 ", ["environment"]],
   "795a90347cecb382": "已过期。请使用新的配对码重新关联。",
+  "a4640fe53c8fb5c5": "响应缓慢。它可能仍在唤醒；请稍后再试。",
   "5b60debdda719afc": "暂时没有响应。",
   "03620c7b7897054d": [
     [
@@ -9853,7 +9855,7 @@
   "4346b13b879dddc4": "T3 Code 响应缓慢。负载下降后会自动开始。",
   "58b0fc94f12291c9": "磁盘空间不足。释放空间后会自动开始。",
   "73c37ee5171d2989": ["Disk: ", ["reading"], " free. It starts when space frees up."],
-  "7780d276b7778d92": "This machine runs as many helpers as you allow. It starts when one finishes.",
+  "7780d276b7778d92": "这台机器会运行你允许数量的助手。一个完成后会启动下一个。",
   "977cfc4547402d7d": "排队中：这台电脑很忙",
   "2eeb2777b4b59949": "仍然立即开始",
   "07738a0c196148f6": ["Start now anyway. ", ["cause"]],
@@ -10723,7 +10725,7 @@
   "6e1d559a3856612e": "待输入",
   "9c1bd163f5d267d7": "待响应",
   "a7c7e020c4e22e3b": "正在设置",
-  "9132026329ae25da": "Queued",
+  "9132026329ae25da": "排队中",
   "a64bf8a49e0b84ca": "工作中",
   "9842880493c5d4b3": "等待中",
   "f2c2d92538d121a6": "失败",
@@ -11926,6 +11928,5 @@
   "729aee320c60dae6": "全部隐藏",
   "85e05be6a9ae3c23": "专注模式",
   "9ef3a733ac26bb62": "聊天中的工具调用",
-  "8d545d54c0a9e950": "隐藏智能体执行的命令、编辑和搜索。“隐藏成功的调用”仍保留失败项；“专注模式”仅显示最终回答。审批、提问和错误始终显示。",
-  "a4640fe53c8fb5c5": "Slow to answer. It may still be waking up; try again in a moment."
+  "8d545d54c0a9e950": "隐藏智能体执行的命令、编辑和搜索。“隐藏成功的调用”仍保留失败项；“专注模式”仅显示最终回答。审批、提问和错误始终显示。"
 }

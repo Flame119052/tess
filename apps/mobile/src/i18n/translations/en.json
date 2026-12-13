@@ -5647,6 +5647,7 @@
   "441f9d61a434f31a": "Limits appear after this agent reports usage during a turn.",
   "a09e365251e9cc30": "Could not verify this agent's sign-in.",
   "e67a0002ce22b987": "No subscription usage source is available.",
+  "278e1710eb5a094a": "Add your OpenDesign Go API key in Settings → Providers.",
   "0c6e1cc420310b66": [
     ["source"],
     ": No Codex, Claude, or Grok accounts. Skipped ",
@@ -6800,6 +6801,7 @@
   "03860d65c4052ab5": "Checking which machines are already linked…",
   "78258a630e2c20fe": ["Linked from ", ["environment"]],
   "795a90347cecb382": "Expired. Link it again with a new pairing code.",
+  "a4640fe53c8fb5c5": "Slow to answer. It may still be waking up; try again in a moment.",
   "5b60debdda719afc": "Not answering right now.",
   "03620c7b7897054d": [
     [
@@ -12766,6 +12768,5 @@
   "729aee320c60dae6": "Hide all",
   "85e05be6a9ae3c23": "Zen",
   "9ef3a733ac26bb62": "Tool calls in chat",
-  "8d545d54c0a9e950": "Hide the commands, edits, and searches agents run. Hide successful keeps failures. Zen shows only final answers. Approvals, questions, and errors always show.",
-  "a4640fe53c8fb5c5": "Slow to answer. It may still be waking up; try again in a moment."
+  "8d545d54c0a9e950": "Hide the commands, edits, and searches agents run. Hide successful keeps failures. Zen shows only final answers. Approvals, questions, and errors always show."
 }

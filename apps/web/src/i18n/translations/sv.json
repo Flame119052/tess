@@ -5429,11 +5429,13 @@
   "dcfb78b72269e855": ["Fortsatte i ", ["duration"]],
   "01d648b9b0fedad7": "Fortsatte",
   "5ede12d8455e7071": "Tidigare arbete",
+  "ee4d104c54e60bd3": "Agenter",
   "01a5a4203bb508e0": ["Kör ", ["program"]],
   "d0afd5296ea5b685": ["Misslyckades: ", ["program"]],
   "fa8fc2599c4baea4": ["Avböjde ", ["program"]],
   "9381c8db61c7b0d4": ["Stoppade ", ["program"]],
   "2916e741be39d31d": ["Körde ", ["program"]],
+  "eaf3beb8101eccd9": "Inget valt",
   "49b406b255637447": "Förhandsvisning är begränsad till filer under 50 MB.",
   "ad271893f311ae30": "Det här arkivet innehåller fler än 2 048 poster.",
   "81cddad25a0e45f4": "En sökväg i arkivet är för lång för att förhandsvisas.",
@@ -5708,6 +5710,7 @@
   "441f9d61a434f31a": "Limits appear after this agent reports usage during a turn.",
   "a09e365251e9cc30": "Det gick inte att verifiera den här agentens inloggning.",
   "e67a0002ce22b987": "No subscription usage source is available.",
+  "278e1710eb5a094a": "Lägg till din API-nyckel för OpenDesign Go under Inställningar → Leverantörer.",
   "0c6e1cc420310b66": [
     ["source"],
     ": inga Codex-, Claude- eller Grok-konton. Hoppade över ",
@@ -11037,6 +11040,16 @@
   "3a02a2fef4bc8115": "Aktivitet",
   "2e3883e61e916493": "bild",
   "ba2e438fdf4bed98": "Verktygsanrop",
+  "63765670d612e2c0": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " aktiv agent"],
+        "other": [["count"], " aktiva agenter"]
+      }
+    ]
+  ],
   "f4863adc6ba72b82": "Konfigurationsskript",
   "573cc24c455d486e": [
     "Konfigurationen i bakgrunden körs fortfarande: ",
@@ -12748,7 +12761,6 @@
   "c3d8d2c3bec5635f": "Konfigurera",
   "5efc72c86adec3f5": "Den här anslutningen kan inte styra terminaler.",
   "441292fac46ad155": "Den här anslutningen kan inte hantera agenter.",
-  "ee4d104c54e60bd3": "Agenter",
   "179565d65b7426ab": "Lägg till fler agenter",
   "df94c015517e1027": "Konfigurera en agent",
   "1f8486f9b5a75976": "Det gick inte att spara användningsåtkomsten",
@@ -16649,7 +16661,13 @@
   "d86fe310832a6827": ["Synka inte inloggningar till ", ["label"]],
   "5a342fa0fc09b7b2": ["Länkändringar för ", ["label"]],
   "3bb4686a5bea27bb": "Kan inte spara på den här appens server här",
-  "8c912ca34212a192": ["Kunde inte läsa länkar från ", ["label"], ", så ingenting ändras där"],
+  "41087d52ddf0619e": ["Läser länkar från ", ["label"], ". Ändringar i länkarna får vänta."],
+  "13fde7acb6ed83c3": ["Uppdaterar länkar från ", ["label"], ". Ändringar i länkarna får vänta."],
+  "8aa9c1f907daf533": [
+    "Det gick inte att läsa länkarna från ",
+    ["label"],
+    ". Ändringar i de länkarna hoppas över."
+  ],
   "dac97bc8ff187df4": ["Uppdaterade ", ["label"]],
   "ba7fb461ce759c47": ["Kunde inte uppdatera ", ["label"]],
   "c7a145c1bfd6cc61": "Spara primärdatorer",
@@ -16693,12 +16711,13 @@
   "8246a1c78db8784d": "Primärdatorer är de du arbetar från. Endast de startar agentlänkar och skickar leverantörsinloggningar, och endast via länkar där du aktiverar det. Varje annan dator är en arbetsdator som bara tar emot länkar. Valet ändrar ingen befintlig länk, inloggning eller åtkomst förrän du sparar.",
   "deb1c9e2299b5551": "Lägg först till en miljö. Datorer som den här appen sparar eller länkar till listas här.",
   "68a3c2da144bc26c": "Skicka även leverantörsinloggningar till de här datorerna",
-  "1792add87399e547": "Separera samtycket från valet av primärdatorer. Endast en primärdator skickar, och endast via en länk med full åtkomst och endast till en dator som du inte markerar med Synka inte. Arbetsdatorer skickar aldrig. I primärläge förblir en dator som inloggningar inte redan skickas till avstängd tills du stänger av dess Synka inte.",
+  "89b8267679311dfb": "När du väljer en primärdator delas inga inloggningsuppgifter automatiskt. Bara primärdatorer kan skicka dem via länkar med full åtkomst. Stäng av ”Synka inte” för varje dator du vill ta med.",
   "732f4cf6771c14fa": "inloggningar på nu",
   "7e16bd6e2e0793f3": "av nu",
   "9bbfd6082e5277cc": "Synka inte",
   "f5336bad8b65ee6a": "Vad sparandet kommer att ändra",
   "344f5b01f1971c1f": "När du sparar uppdateras varje namngiven dators egna inställningar med samma lista över primärdatorer. Det skapar inga nya länkar och ger ingen ny åtkomst.",
+  "17a983af9c202cca": "När du tar bort den sista primärdatorn kan alla datorer skapa länkar igen.",
   "0ff28e8848efa4cf": "Ingenting kommer att ändras.",
   "be7bccced27fd4e2": "Vissa datorer uppdaterades inte. Åtgärda problemet och spara igen för att försöka igen.",
   "5157aa113fd206b5": "Rensa primärdatorer",
@@ -18067,13 +18086,26 @@
   "f3208165e06efd92": "Flytta ned",
   "b6ad307ba765d6f4": "Redigera namn och alternativ",
   "082c6baa31baf1c7": "Ta bort anpassad modell",
+  "42ac48c51a4858ff": "Sök leverantörer",
+  "2b2a670d42a82cb0": "Avstängt",
+  "5d91deb6e6c5cb88": "Ready",
+  "52458fddde851df6": ["Redo på ", ["ready"], " av ", ["total"], " datorer"],
+  "b7d2b3e87fd73e81": [["remaining"], " % kvar"],
+  "5bbf2eac46cb9e21": "Inte synkad",
+  "5b8d2243b04e2763": "Synkronisera inloggning",
+  "5956e1dbe22d1cb1": "Inga leverantörer matchar din sökning.",
+  "2da10feda785e931": "Inte inloggad",
+  "969c6dfdfacd5f51": "Behöver åtgärdas",
+  "85697da1df22eb98": [["machine"], ": ", ["problem"], " · ", ["count"], " till"],
+  "1c55b477b4cf399a": [["machine"], ": ", ["problem"]],
+  "70637b2572ccdabd": "Begränsade behörigheter",
   "6dd647ab5f06aad0": "Startargument",
   "1133859d617c8eea": "Sökväg för CLAUDE_CONFIG_DIR",
   "edc61db5a86061b3": "Komprimera automatiskt efter",
   "7fd508716da071e1": "Komprimera inaktiva trådar",
   "54d2358efdae8e57": "Modell-id",
-  "9be73a9db98483ce": "Skapa en nyckel i OpenDesign Cloud. Tess lagrar den separat på den här datorn.",
-  "9f6e89d05220881c": "Klistra in ett modell-ID från OpenDesign Cloud om Tess inte kan läsa in katalogen.",
+  "5a4a841499fa661f": "Använd API-nyckeln från din arbetsyta i OpenDesign Go. Tess sparar den separat på den här datorn.",
+  "ad89e0938ea1c6e3": "Klistra in ett modell-id från OpenDesign Go om Tess inte kan läsa in katalogen.",
   "5c23fb5b38762b09": "GCP-projekt",
   "fddda8ab066bb6b8": "GCP-plats",
   "ec1c7c1a84bb3b28": "ACP-källa",
@@ -18134,9 +18166,6 @@
   "deb8ed2903a131cd": "Lägg till argument",
   "3b21cf1c0ea2f677": "Ange ett giltigt värde. Det sparades inte.",
   "9d724d24906767b7": "Dess sparade inställningar, inklusive en eventuell anpassad sökväg till binärfilen, tas bort.",
-  "b43d4173a5e01eb9": "Primär enhet",
-  "d1e5de2eda5d830b": "Lokal enhet",
-  "e7b9b5e4a3ea91e6": "Fjärrenhet",
   "1f6bf8c7cb64883d": "Läser in leverantörsinställningar",
   "1751d18a38fa7550": "Kunde inte ansluta till den här enheten",
   "f5e6fabea1e206a2": "Leverantörsinställningarna är inte tillgängliga",
@@ -18164,7 +18193,6 @@
   "a8c47158ab868bc5": "Den stängs också av.",
   "83df3974f69b8f9e": "Kunde inte återställa leverantörsinstansen",
   "0886ab613479add3": "Uppdaterar leverantörer",
-  "70637b2572ccdabd": "Begränsade behörigheter",
   "edfb4e1dda239c75": [
     "Den här sessionen kan visa leverantörerna för ",
     ["environment"],
@@ -18561,14 +18589,21 @@
   "e3f32bcf2e8f7f4e": "Logiska byte per åtgärd",
   "d569919e62b36eb2": "Inbyggda räknare visar vilken process som läser eller skriver. De här räknarna på applikationsnivå identifierar kända T3-åtgärder så att processtoppar kan kopplas till specifika lagrings- och loggningsvägar.",
   "268b4fd0dd3f2125": "Den här sandboxen kan inte skapas här eftersom den här webbläsaren inte kan generera ett säkert begärans-ID. Öppna Tess via HTTPS eller localhost och försök igen.",
+  "e3c808821e71e186": ["Skapade och anslöt sandboxen ", ["name"]],
+  "16754985ae4cb8ee": "Den här datorn kan nu skicka arbete till sandboxen.",
   "e1835516456cec7f": ["Skapade sandboxen ", ["name"]],
-  "e161b7152864492f": ["Skapad via ", ["provider"], ". Den är inte ansluten till Tess."],
+  "92c56fbc64e02260": "Inställningen slutfördes inte. Använd Anslut på dess rad för att slutföra utan att skapa en ny sandbox.",
+  "513919b3255ad99e": "Du kan ansluta sandboxen senare med Anslut till Tess.",
   "4563aee5f2ccc71c": "Kunde inte bekräfta att sandboxen skapades",
   "e0714cf5ceac0a0c": "Vi kunde inte bekräfta att den skapades. Försök igen: samma begäran återanvänds, så ingen dubblett skapas om det första försöket lyckades.",
   "9b93487f59e33bf5": ["Tog bort sandboxen ", ["name"]],
   "27a9f94aa03e7d1d": ["Sandboxen togs bort från ditt ", ["provider"], " konto."],
   "ae875e22f1d3f062": "Kunde inte bekräfta att sandboxen togs bort",
   "16c8b3aa436aff28": "Vi kunde inte bekräfta att den togs bort. Om den fortfarande listas, försök igen.",
+  "d6021e1720bd32aa": ["Ansluten sandbox ", ["name"]],
+  "5145e5e40cd72aa7": "Inställningen slutfördes inte. Uppdatera listan och försök Anslut igen. Ingen ny sandbox skapas.",
+  "33e2284c513933cb": "Sandboxanslutningen avvecklad",
+  "e8bda4a60dd0aa62": "Dina trådar och din historik finns kvar. Bara den hanterade posten för sandboxen här är borta.",
   "5b132854834064d3": "Sandboxar",
   "9c691d87cb2c8b46": "Molnsandboxar",
   "1f5c65362aa7f960": "Ingen primär miljö är tillgänglig på den här enheten.",
@@ -18580,7 +18615,7 @@
   "dcf2cc19288227d6": "Ingen primär miljö",
   "386c2b4abcfea62d": "Sandboxar hanteras i den här datorns primära miljö, som inte är tillgänglig just nu.",
   "c5521296f423d4c2": ["Konto hos ", ["provider"], " på den här datorn"],
-  "e724a2ac3132ebe4": "Sandboxar i den primära miljön. Att skapa en ansluter den inte till Tess.",
+  "e62fb6eedf958262": "Sandboxar i den primära miljön. Anslut en som körs till Tess när du vill ha den tillgänglig här.",
   "1444c1110ac1412d": "Den här listan upprepar en sandbox",
   "96644d5347e58c75": "Borttagning är avstängd tills en ny lista visar varje sandbox en gång.",
   "a1ab6178d9e02a79": "Kunde inte läsa in sandboxar",
@@ -18596,22 +18631,35 @@
     " · ",
     ["boxId"]
   ],
+  "89c29a35f0f9c44f": "Anslut till Tess",
   "795f6b613f378165": "Ta bort",
+  "55ad47be63919acd": ["Saknad sandbox ", ["boxId"]],
+  "2f6c59ccc0b0b5fc": [
+    "Den här sandboxen finns inte längre på ditt ",
+    ["provider"],
+    "-konto. Att avveckla anslutningen här behåller dina trådar och din historik."
+  ],
+  "7a3baefdf6a9a40a": "Avveckla anslutning",
   "6a50ebc1213b56c8": "Sandboxnamn",
   "8c7782e604ded9f8": "Jag förstår att skapandet av den här sandboxen kan medföra kostnader",
+  "8e51c4f3ceda2e20": "Ställ in Tess på den här sandboxen",
   "9754a05005797367": "Skapa sandbox",
+  "d0e48d792b9700e7": ["Anslut ", ["name"], " till Tess?"],
+  "f58377dd286424de": "Anslut till Tess?",
+  "f9c3d0c9c79c2e6b": "Anslut sandbox",
   "3d82e47755a19e14": ["Ta bort ", ["name"], "?"],
   "05d5b8e186165368": "Ta bort sandbox?",
-  "ff6142236d6b01da": [
-    "Det här tar bort ",
+  "aea03a67afd8e741": [
+    "Detta tar bort ",
     ["name"],
     " permanent från ditt ",
     ["provider"],
-    " konto. Alla dess filer och data förloras. Ingen Tess-anslutning tas bort."
+    "-konto. Alla dess filer och data går förlorade. Den hanterade anslutningen här avvecklas; dina trådar och din historik finns kvar."
   ],
   "3d65e5f9852a76ef": ["Skriv ", ["name"], " för att bekräfta"],
   "7756ac188feba3c1": "Skriv sandboxens namn för att bekräfta",
   "af1abb8d2a4ec326": "Ta bort permanent",
+  "2cc370c03c6e037a": "Avvecklar…",
   "921e608e5fef7ef6": "Fel",
   "605ed96ad765e74e": "Visa sandboxar",
   "23a98d3f9b9adcd8": "Dölj sandboxar",
@@ -18619,20 +18667,28 @@
   "c1e955de96831cf0": "Listan kunde inte litas på för borttagning.",
   "8fcd9cf23d2c00aa": "Listning misslyckades.",
   "456067b8efc83eb5": "Okänt tillstånd. Uppdatera för att kontrollera igen; borttagning är inte tillgänglig.",
-  "b560e471d8534d46": [
+  "e7e3596b7ae6e9b8": "Ansluten här.",
+  "ad319e30c782d5bf": "Inte ansluten. Sandboxen har försvunnit; rensningen väntar.",
+  "14c098e4d5e2cb17": "Inte ansluten ännu. Anslut till Tess för att slutföra inställningen.",
+  "44b3d9c8f581dde3": "Inte ansluten här ännu.",
+  "9c32e47e3a3e0f12": [
     "Skapa en molnsandbox via ",
     {
       "i": 1,
       "v": "v"
     },
-    " på den här datorn. Den kan medföra kostnader och är inte ansluten till Tess."
+    " på den här datorn. Det kan medföra kostnader. Det är valfritt att ställa in Tess."
   ],
   "882c36f1972999bc": "Sandboxnamn",
   "057dda76737185f4": "Använd 1 till 64 tecken, börja med en bokstav eller siffra och använd sedan bokstäver, siffror, mellanslag, punkter, bindestreck eller understreck.",
   "12e594dba901825b": "Jag förstår att skapandet av den här sandboxen kan medföra kostnader.",
+  "f2f6913a1be49873": "Ställ in Tess på den här sandboxen.",
+  "00301b86dec7a61a": "Tess installeras och startas på sandboxen på en offentlig HTTPS-adress som skyddas av Tess-inloggning. Den här datorn kan skicka arbete till sandboxen. Leverantörsinloggningar stannar här.",
   "509cfed476ae41ab": "Din anslutning har inte behörighet att skapa sandboxar här.",
   "c7dac84ac28e6935": "Ta bort den här sandboxen?",
   "1e6c774705ab6378": "Skriv sandboxens namn för att bekräfta",
+  "af9f00402557d9ed": "Avveckla den här sandboxanslutningen?",
+  "8838c47329bbad04": "Den här sandboxen finns inte längre på ditt instabox-konto. Att avveckla anslutningen här tar bara bort den här datorns hanterade post för den. Dina trådar, ditt arbete och din historik finns kvar.",
   "7df42b68a7c35187": ["Återansluter: ", ["error"]],
   "03c0131f9b8891fe": ["Anslutningen misslyckades: ", ["error"]],
   "217b8df0fc8e3f8c": "Urklipps-API:t är inte tillgängligt vid kopiering av MCP-URL:en.",
@@ -19108,6 +19164,7 @@
   "086390aaf8ac8864": "Visa färdigheter i snedstrecksmenyn",
   "a8b9148b7c375981": "Inmatningsfält med formaterad text",
   "707775b217e0ff0b": "Kortkommando för att skicka",
+  "291741e84bb0c0fd": "Ändra storlek på bifogade bilder",
   "606a5e428d8689d7": "Beteende för uppföljningar",
   "a31a6194d7041928": "Öppna subagenter och sidochattar i",
   "9ef3a733ac26bb62": "Verktygsanrop i chatten",
@@ -19161,6 +19218,8 @@
   "38eb041dfa98da64": "Återställ inmatningsfält med formaterad text till standard",
   "eeaf7e17a6924e98": "Välj när Enter skickar en prompt eller infogar en ny rad",
   "9258c0e31a62c306": "Återställ kortkommando för att skicka till standard",
+  "0385e3e3daecde0e": "Skala bifogade bilder till högst 2000px på den längsta sidan. Stäng av för att behålla originalmåtten upp till 10 MB; vissa leverantörer avvisar för stora bilder i långa trådar. Sparas på den här enheten.",
+  "1665f300c7036112": "Återställ storleksändring av bifogade bilder till standard",
   "67684646fd3d0740": "Ta även med färdigheter i kommandomenyn /. Färdigheter visas alltid när du skriver $.",
   "5330d83faeb09d76": "Återställ färdigheter i snedstrecksmenyn till standard",
   "35e215c75ee4d42c": "Uppföljningar",
@@ -20492,7 +20551,6 @@
   "9bd8966ac78f178b": "Home repo",
   "9464e4c7d8ed1989": [["count"], " improvements waiting for your approval on their own branches."],
   "f7f64e6cbfb80472": "Created the first time Tess proposes an improvement or takes on a one-off task.",
-  "5d91deb6e6c5cb88": "Ready",
   "16c0f2898b197d78": "Not created yet",
   "b3b53daa06f58cb0": "Accepted improvements",
   "0d57b651d5ba45a7": "No commits yet.",
@@ -21526,7 +21584,6 @@
   "f07b905ec4f8c3cb": "CLI:t hittades inte i PATH.",
   "08edaeb8f59af541": ["Inte autentiserad · ", ["method"]],
   "95ed222ecd6d69b3": "Installerad · Inloggning inte kontrollerad",
-  "969c6dfdfacd5f51": "Behöver åtgärdas",
   "847d799e8022d258": "Leverantören är installerad, men servern kunde inte verifiera den helt.",
   "93195db6f63012c0": "Inte tillgänglig",
   "0beaafddbbdc15ea": "Leverantören klarade inte sina startkontroller.",
@@ -21717,6 +21774,7 @@
   "4a474a930795b92a": "kommandomeny dollar $ snedstreck /",
   "6f260bda07e34519": "inmatningsfält formaterad text tiptap fet kursiv markdown formaterad wysiwyg",
   "6aa85bf2d9d5f5e1": "enter retur command ctrl flera rader prompt ny rad inmatningsfält",
+  "299583213d216715": "skala förminska 2000px original full upplösning foto skärmdump uppladdning redigerare",
   "f4746c09bca05263": "kö styr om pågående omgång skicka standardbeteende inmatningsfält",
   "638e14382e89a758": "subagent sidochatt länkad tråd klick högerpanel sidopanel huvudvy kommando ctrl mittenklick",
   "dc537c6650e2c7b3": "installerade cli versioner nyare tillgänglig codex claude cursor grok fx kiro opencode",
@@ -22594,13 +22652,23 @@
   ],
   "1ce8ed8a85af072d": [["used"], " % använt · ", ["timeLeft"], " % av fönstret kvar"],
   "6977df3fb154ad9c": [["remaining"], " % kvar · ", ["timeLeft"], " % av fönstret kvar"],
-  "b7d2b3e87fd73e81": [["remaining"], " % kvar"],
   "8916271b7399914a": ["Återställs ", ["resetsAt"], " · ", ["resetsIn"]],
   "655e5ff47f47156c": ["Återställs ", ["resetsAt"]],
   "c517732cc9303a51": "Använder…",
   "59e6cdf357f52c19": "Linjen visar var jämn förbrukning skulle ligga.",
   "82f94ffdb2c10992": "Använda en återställningskredit?",
   "2ddc8e12899a5f25": "Använd kredit",
+  "8a793773f92e8014": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Inte inställt på ", ["count"], " maskin"],
+        "other": ["Inte inställt på ", ["count"], " maskiner"]
+      }
+    ]
+  ],
+  "9de56438b790ea40": "Leverantörsinställningar",
   "41f3328940bf1211": ["Konto ", ["initials"]],
   "21fbd82ecb2862c7": "Abonnemang",
   "542b6cc324265cb6": "Via",
@@ -22627,18 +22695,6 @@
       {
         "one": [["count"], " körning i kö"],
         "other": [["count"], " körningar i kö"]
-      }
-    ]
-  ],
-  "9de56438b790ea40": "Leverantörsinställningar",
-  "5b8d2243b04e2763": "Synkronisera inloggning",
-  "8a793773f92e8014": [
-    [
-      "count",
-      "plural",
-      {
-        "one": ["Inte inställt på ", ["count"], " maskin"],
-        "other": ["Inte inställt på ", ["count"], " maskiner"]
       }
     ]
   ],
@@ -22855,6 +22911,9 @@
   "31d67745f32ff01e": "7 dagar",
   "034099202926ab1d": "30 dagar",
   "c641e18bae73f231": "90 dagar",
+  "c963a292d394010c": "Kontrollera att datorn är online och att du kan hantera dess leverantörer.",
+  "6efdd2846731d2bb": "Kontrollera primärdatorer och delning av inloggningsuppgifter under Inställningar → Anslutningar.",
+  "efa279ddd605285d": "Ingen dator bekräftade mottagandet. Kontrollera kontot under Inställningar → Leverantörer.",
   "a2793abefef0a765": "Det gick inte att byta Tess modell",
   "022eed26a0cbc1be": "Tess modell",
   "00305f5d8de99b40": "Listening…",
@@ -23510,20 +23569,5 @@
   "8a7fde7c3ead39fc": "Granskningsguiden är klar",
   "6d7f7e9d1c304fbf": "Granskningsguiden misslyckades",
   "3c0251c48f1b09b1": "Öppna guiden",
-  "f105ebba00bd4f07": "Kunde inte starta en granskningsguide",
-  "63765670d612e2c0": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " aktiv agent"],
-        "other": [["count"], " aktiva agenter"]
-      }
-    ]
-  ],
-  "291741e84bb0c0fd": "Ändra storlek på bifogade bilder",
-  "0385e3e3daecde0e": "Skala bifogade bilder till högst 2000px på den längsta sidan. Stäng av för att behålla originalmåtten upp till 10 MB; vissa leverantörer avvisar för stora bilder i långa trådar. Sparas på den här enheten.",
-  "1665f300c7036112": "Återställ storleksändring av bifogade bilder till standard",
-  "299583213d216715": "skala förminska 2000px original full upplösning foto skärmdump uppladdning redigerare",
-  "eaf3beb8101eccd9": "Inget valt"
+  "f105ebba00bd4f07": "Kunde inte starta en granskningsguide"
 }

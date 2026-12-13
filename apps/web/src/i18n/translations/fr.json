@@ -5471,11 +5471,13 @@
   "dcfb78b72269e855": ["A continué pendant ", ["duration"]],
   "01d648b9b0fedad7": "A continué",
   "5ede12d8455e7071": "Travail antérieur",
+  "ee4d104c54e60bd3": "Agents",
   "01a5a4203bb508e0": ["Exécution de ", ["program"]],
   "d0afd5296ea5b685": ["Échec de ", ["program"]],
   "fa8fc2599c4baea4": [["program"], " refusé"],
   "9381c8db61c7b0d4": [["program"], " arrêté"],
   "2916e741be39d31d": [["program"], " exécuté"],
+  "eaf3beb8101eccd9": "Aucune sélection",
   "49b406b255637447": "Aperçu limité aux fichiers de moins de 50 Mo.",
   "ad271893f311ae30": "Cette archive contient plus de 2 048 entrées.",
   "81cddad25a0e45f4": "Un chemin de l’archive est trop long pour l’aperçu.",
@@ -5750,6 +5752,7 @@
   "441f9d61a434f31a": "Limits appear after this agent reports usage during a turn.",
   "a09e365251e9cc30": "Impossible de vérifier la connexion de cet agent.",
   "e67a0002ce22b987": "No subscription usage source is available.",
+  "278e1710eb5a094a": "Ajoutez votre clé API OpenDesign Go dans Paramètres → Fournisseurs.",
   "0c6e1cc420310b66": [
     ["source"],
     " : aucun compte Codex, Claude ou Grok. Ignorés : ",
@@ -11116,6 +11119,16 @@
   "3a02a2fef4bc8115": "Activité",
   "2e3883e61e916493": "image",
   "ba2e438fdf4bed98": "Appels d’outils",
+  "63765670d612e2c0": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " agent actif"],
+        "other": [["count"], " agents actifs"]
+      }
+    ]
+  ],
   "f4863adc6ba72b82": "Script de configuration",
   "573cc24c455d486e": [
     "La configuration en arrière-plan est toujours en cours : ",
@@ -12845,7 +12858,6 @@
   "c3d8d2c3bec5635f": "Configurer",
   "5efc72c86adec3f5": "Cette connexion ne peut pas contrôler les terminaux.",
   "441292fac46ad155": "Cette connexion ne peut pas gérer les agents.",
-  "ee4d104c54e60bd3": "Agents",
   "179565d65b7426ab": "Ajouter d’autres agents",
   "df94c015517e1027": "Configurer un agent",
   "1f8486f9b5a75976": "Impossible d'enregistrer l'accès à l'utilisation",
@@ -16569,9 +16581,9 @@
   "2972f2817ea47c52": "Connexion…",
   "ccff83568af63351": "Se connecter",
   "9bc7ef59155a7ae4": "Ajouter…",
-  "49fbf8ba7db41503": ["App : ", ["status"]],
+  "49fbf8ba7db41503": ["Application : ", ["status"]],
   "a261c7d0ec9fba84": ["Agents : ", ["links"]],
-  "c3e77b8d24f24f41": "App",
+  "c3e77b8d24f24f41": "Application",
   "c5b68c212e076670": "Agents",
   "b45a8f2424c1c7c1": ["Cet appareil n’a pas pu joindre ", ["label"], " à ses adresses liées."],
   "b57049738a9f227c": [
@@ -16794,10 +16806,20 @@
   "d86fe310832a6827": ["Ne pas synchroniser les connexions vers ", ["label"]],
   "5a342fa0fc09b7b2": ["Modifications de liens pour ", ["label"]],
   "3bb4686a5bea27bb": "Impossible d’enregistrer sur le serveur de cette app ici",
-  "8c912ca34212a192": [
-    "Impossible de lire les liens depuis ",
+  "41087d52ddf0619e": [
+    "Lecture des liens de ",
     ["label"],
-    ", donc rien ne changera là-bas"
+    ". Les modifications resteront en attente."
+  ],
+  "13fde7acb6ed83c3": [
+    "Actualisation des liens de ",
+    ["label"],
+    ". Les modifications resteront en attente."
+  ],
+  "8aa9c1f907daf533": [
+    "Impossible de lire les liens de ",
+    ["label"],
+    ". Les modifications de ces liens seront ignorées."
   ],
   "dac97bc8ff187df4": ["Mise à jour de ", ["label"]],
   "ba7fb461ce759c47": ["Impossible de mettre à jour ", ["label"]],
@@ -16846,12 +16868,13 @@
   "8246a1c78db8784d": "Les machines principales sont celles depuis lesquelles vous travaillez. Seules elles initient les liens d’agents et envoient les connexions aux fournisseurs, et uniquement via des liens où vous activez cette option. Toute autre machine est une machine de travail qui ne fait que recevoir des liens. Le choix ne modifie aucun lien, aucune connexion ni aucun accès existant avant l’enregistrement.",
   "deb1c9e2299b5551": "Ajoutez d’abord un environnement. Les machines que cette app enregistre ou auxquelles elle se lie sont listées ici.",
   "68a3c2da144bc26c": "Envoyer aussi les connexions aux fournisseurs vers ces machines",
-  "1792add87399e547": "Le consentement est distinct du choix des machines principales. Seule une machine principale envoie, uniquement via un lien à accès complet, et uniquement vers une machine que vous ne marquez pas Ne pas synchroniser. Les machines de travail n’envoient jamais. En mode principal, une machine vers laquelle les connexions ne sont pas déjà envoyées reste désactivée jusqu’à ce que vous retiriez son Ne pas synchroniser.",
+  "89b8267679311dfb": "Choisir une machine principale ne partage pas les identifiants. Seules les machines principales peuvent les envoyer via des liens avec accès complet. Désactivez « Ne pas synchroniser » pour chaque machine à inclure.",
   "732f4cf6771c14fa": "connexions actives maintenant",
   "7e16bd6e2e0793f3": "désactivées maintenant",
   "9bbfd6082e5277cc": "Ne pas synchroniser",
   "f5336bad8b65ee6a": "Ce que l’enregistrement va modifier",
   "344f5b01f1971c1f": "L’enregistrement met à jour les réglages propres de chaque machine nommée avec cette même liste principale. Il ne crée aucun nouveau lien et n’accorde aucun nouvel accès.",
+  "17a983af9c202cca": "Si vous retirez la dernière machine principale, toutes les machines pourront à nouveau créer des liens.",
   "0ff28e8848efa4cf": "Rien ne changera.",
   "be7bccced27fd4e2": "Certaines machines n’ont pas été mises à jour. Corrigez le problème et enregistrez à nouveau pour réessayer.",
   "5157aa113fd206b5": "Effacer les machines principales",
@@ -18241,13 +18264,26 @@
   "f3208165e06efd92": "Descendre",
   "b6ad307ba765d6f4": "Modifier le nom et les options",
   "082c6baa31baf1c7": "Supprimer le modèle personnalisé",
+  "42ac48c51a4858ff": "Rechercher des fournisseurs",
+  "2b2a670d42a82cb0": "Désactivé",
+  "5d91deb6e6c5cb88": "Ready",
+  "52458fddde851df6": ["Prêt : ", ["ready"], " sur ", ["total"], " machines"],
+  "b7d2b3e87fd73e81": [["remaining"], " % restant"],
+  "5bbf2eac46cb9e21": "Non synchronisé",
+  "5b8d2243b04e2763": "Synchroniser la connexion",
+  "5956e1dbe22d1cb1": "Aucun fournisseur ne correspond à votre recherche.",
+  "2da10feda785e931": "Non connecté",
+  "969c6dfdfacd5f51": "Requiert votre attention",
+  "85697da1df22eb98": [["machine"], ": ", ["problem"], " · ", ["count"], " de plus"],
+  "1c55b477b4cf399a": [["machine"], ": ", ["problem"]],
+  "70637b2572ccdabd": "Autorisations limitées",
   "6dd647ab5f06aad0": "Arguments de lancement",
   "1133859d617c8eea": "Chemin CLAUDE_CONFIG_DIR",
   "edc61db5a86061b3": "Compactage automatique après",
   "7fd508716da071e1": "Compacter les fils inactifs",
   "54d2358efdae8e57": "ID du modèle",
-  "9be73a9db98483ce": "Créez une clé dans OpenDesign Cloud. Tess la stocke séparément sur cette machine.",
-  "9f6e89d05220881c": "Collez un identifiant de modèle OpenDesign Cloud si Tess ne parvient pas à charger le catalogue.",
+  "5a4a841499fa661f": "Utilisez la clé API de votre espace de travail OpenDesign Go. Tess la conserve séparément sur cette machine.",
+  "ad89e0938ea1c6e3": "Collez un identifiant de modèle OpenDesign Go si Tess ne peut pas charger le catalogue.",
   "5c23fb5b38762b09": "Projet GCP",
   "fddda8ab066bb6b8": "Région GCP",
   "ec1c7c1a84bb3b28": "Source ACP",
@@ -18308,9 +18344,6 @@
   "deb8ed2903a131cd": "Ajouter un argument",
   "3b21cf1c0ea2f677": "Saisissez une valeur valide. Elle n’a pas été enregistrée.",
   "9d724d24906767b7": "Ses paramètres enregistrés, y compris un éventuel chemin de binaire personnalisé, seront supprimés.",
-  "b43d4173a5e01eb9": "Appareil principal",
-  "d1e5de2eda5d830b": "Appareil local",
-  "e7b9b5e4a3ea91e6": "Appareil distant",
   "1f6bf8c7cb64883d": "Chargement des paramètres du fournisseur",
   "1751d18a38fa7550": "Impossible de se connecter à cet appareil",
   "f5e6fabea1e206a2": "Les paramètres du fournisseur ne sont pas disponibles",
@@ -18342,7 +18375,6 @@
   "a8c47158ab868bc5": "Il sera aussi désactivé.",
   "83df3974f69b8f9e": "Impossible de réinitialiser l’instance du fournisseur",
   "0886ab613479add3": "Actualisation des fournisseurs",
-  "70637b2572ccdabd": "Autorisations limitées",
   "edfb4e1dda239c75": [
     "Cette session peut afficher les fournisseurs de ",
     ["environment"],
@@ -18751,14 +18783,21 @@
   "e3f32bcf2e8f7f4e": "Octets logiques par opération",
   "d569919e62b36eb2": "Les compteurs natifs indiquent quel processus lit ou écrit. Ces compteurs applicatifs identifient des opérations Tess connues, pour relier les pics des processus à des chemins de persistance et de journalisation précis.",
   "268b4fd0dd3f2125": "Ce sandbox ne peut pas être créé ici car ce navigateur ne peut pas générer un id de requête sécurisé. Ouvrez Tess via HTTPS ou localhost et réessayez.",
+  "e3c808821e71e186": ["Sandbox créé et connecté : ", ["name"]],
+  "16754985ae4cb8ee": "Cet ordinateur peut désormais envoyer du travail au sandbox.",
   "e1835516456cec7f": ["Sandbox créé : ", ["name"]],
-  "e161b7152864492f": ["Créé via ", ["provider"], ". Il n’est pas connecté à Tess."],
+  "92c56fbc64e02260": "La configuration ne s’est pas terminée. Utilisez Connecter sur sa ligne pour terminer sans créer un autre sandbox.",
+  "513919b3255ad99e": "Vous pouvez connecter ce sandbox plus tard avec Connecter à Tess.",
   "4563aee5f2ccc71c": "Impossible de confirmer que le sandbox a été créé",
   "e0714cf5ceac0a0c": "Nous n’avons pas pu confirmer sa création. Réessayez : la même requête est réutilisée, donc aucun doublon n’est créé si la première tentative a abouti.",
   "9b93487f59e33bf5": ["Sandbox supprimé : ", ["name"]],
   "27a9f94aa03e7d1d": ["Le sandbox a été supprimé de votre compte ", ["provider"], "."],
   "ae875e22f1d3f062": "Impossible de confirmer que le sandbox a été supprimé",
   "16c8b3aa436aff28": "Nous n’avons pas pu confirmer sa suppression. S’il figure toujours dans la liste, réessayez.",
+  "d6021e1720bd32aa": ["Sandbox connecté : ", ["name"]],
+  "5145e5e40cd72aa7": "La configuration ne s’est pas terminée. Actualisez la liste, puis réessayez Connecter. Aucun nouveau sandbox n’est créé.",
+  "33e2284c513933cb": "Connexion au sandbox retirée",
+  "e8bda4a60dd0aa62": "Vos fils et votre historique restent. Ici, seul l’enregistrement géré de ce sandbox disparaît.",
   "5b132854834064d3": "Sandboxes",
   "9c691d87cb2c8b46": "Sandboxes cloud",
   "1f5c65362aa7f960": "Aucun environnement principal n’est disponible sur cet appareil.",
@@ -18770,7 +18809,7 @@
   "dcf2cc19288227d6": "Aucun environnement principal",
   "386c2b4abcfea62d": "Les sandboxes sont gérés sur l’environnement principal de cette machine, qui n’est pas disponible pour le moment.",
   "c5521296f423d4c2": ["Votre compte ", ["provider"], " sur cette machine"],
-  "e724a2ac3132ebe4": "Sandboxes sur l’environnement principal. En créer un ne le connecte pas à Tess.",
+  "e62fb6eedf958262": "Sandboxes dans l’environnement principal. Connectez-en un en cours d’exécution à Tess lorsque vous voulez qu’il soit disponible ici.",
   "1444c1110ac1412d": "Cette liste répète un sandbox",
   "96644d5347e58c75": "La suppression est désactivée tant qu’une liste récente ne montre pas chaque sandbox une seule fois.",
   "a1ab6178d9e02a79": "Impossible de charger les sandboxes",
@@ -18786,22 +18825,35 @@
     " · ",
     ["boxId"]
   ],
+  "89c29a35f0f9c44f": "Connecter à Tess",
   "795f6b613f378165": "Supprimer",
+  "55ad47be63919acd": ["Sandbox manquant ", ["boxId"]],
+  "2f6c59ccc0b0b5fc": [
+    "Ce sandbox n’est plus sur votre compte ",
+    ["provider"],
+    ". Retirer sa connexion ici conserve vos fils et votre historique."
+  ],
+  "7a3baefdf6a9a40a": "Retirer la connexion",
   "6a50ebc1213b56c8": "Nom du sandbox",
   "8c7782e604ded9f8": "Je comprends que la création de ce sandbox peut entraîner des coûts",
+  "8e51c4f3ceda2e20": "Configurer Tess sur ce sandbox",
   "9754a05005797367": "Créer le sandbox",
+  "d0e48d792b9700e7": ["Connecter ", ["name"], " à Tess ?"],
+  "f58377dd286424de": "Connecter à Tess ?",
+  "f9c3d0c9c79c2e6b": "Connecter le sandbox",
   "3d82e47755a19e14": ["Supprimer ", ["name"], " ?"],
   "05d5b8e186165368": "Supprimer le sandbox ?",
-  "ff6142236d6b01da": [
+  "aea03a67afd8e741": [
     "Cela supprime définitivement ",
     ["name"],
     " de votre compte ",
     ["provider"],
-    ". Tous ses fichiers et données seront perdus. Aucune connexion Tess n’est supprimée."
+    ". Tous ses fichiers et données seront perdus. Sa connexion gérée ici est retirée ; vos fils et votre historique restent."
   ],
   "3d65e5f9852a76ef": ["Tapez ", ["name"], " pour confirmer"],
   "7756ac188feba3c1": "Tapez le nom du sandbox pour confirmer",
   "af1abb8d2a4ec326": "Supprimer définitivement",
+  "2cc370c03c6e037a": "Retrait…",
   "921e608e5fef7ef6": "Erreur",
   "605ed96ad765e74e": "Afficher les sandboxes",
   "23a98d3f9b9adcd8": "Masquer les sandboxes",
@@ -18809,20 +18861,28 @@
   "c1e955de96831cf0": "La liste n’a pas pu être fiable pour la suppression.",
   "8fcd9cf23d2c00aa": "Échec du listage.",
   "456067b8efc83eb5": "État inconnu. Actualisez pour vérifier à nouveau ; la suppression est indisponible.",
-  "b560e471d8534d46": [
+  "e7e3596b7ae6e9b8": "Connecté ici.",
+  "ad319e30c782d5bf": "Non connecté. Ce sandbox a disparu ; le nettoyage est en attente.",
+  "14c098e4d5e2cb17": "Pas encore connecté. Connectez à Tess pour terminer la configuration.",
+  "44b3d9c8f581dde3": "Pas encore connecté ici.",
+  "9c32e47e3a3e0f12": [
     "Créez un sandbox cloud via ",
     {
       "i": 1,
       "v": "v"
     },
-    " sur cette machine. Il peut entraîner des coûts et n’est pas connecté à Tess."
+    " sur cet ordinateur. Cela peut entraîner des coûts. La configuration de Tess est facultative."
   ],
   "882c36f1972999bc": "Nom du sandbox",
   "057dda76737185f4": "Utilisez de 1 à 64 caractères, en commençant par une lettre ou un chiffre, puis des lettres, des chiffres, des espaces, des points, des tirets ou des traits de soulignement.",
   "12e594dba901825b": "Je comprends que la création de ce sandbox peut entraîner des coûts.",
+  "f2f6913a1be49873": "Configurer Tess sur ce sandbox.",
+  "00301b86dec7a61a": "Tess s’installera et démarrera sur le sandbox à une adresse HTTPS publique protégée par la connexion Tess. Cet ordinateur peut envoyer du travail au sandbox. Les connexions aux fournisseurs restent ici.",
   "509cfed476ae41ab": "Votre connexion n’a pas l’autorisation de créer des sandboxes ici.",
   "c7dac84ac28e6935": "Supprimer ce sandbox ?",
   "1e6c774705ab6378": "Tapez le nom du sandbox pour confirmer",
+  "af9f00402557d9ed": "Retirer la connexion de ce sandbox ?",
+  "8838c47329bbad04": "Ce sandbox n’est plus sur votre compte instabox. Retirer sa connexion ici supprime uniquement l’enregistrement géré de cet ordinateur pour celui-ci. Vos fils, votre travail et votre historique restent.",
   "7df42b68a7c35187": ["Reconnexion : ", ["error"]],
   "03c0131f9b8891fe": ["Échec de la connexion : ", ["error"]],
   "217b8df0fc8e3f8c": "L’API Presse-papiers n’est pas disponible pour copier l’URL MCP.",
@@ -19301,6 +19361,7 @@
   "086390aaf8ac8864": "Afficher les skills dans le menu slash",
   "a8b9148b7c375981": "Zone de saisie en texte enrichi",
   "707775b217e0ff0b": "Raccourci d’envoi",
+  "291741e84bb0c0fd": "Redimensionner les images jointes",
   "606a5e428d8689d7": "Comportement des relances",
   "a31a6194d7041928": "Ouvrir les sous-agents et discussions annexes dans",
   "9ef3a733ac26bb62": "Appels d’outils dans la discussion",
@@ -19354,6 +19415,8 @@
   "38eb041dfa98da64": "Réinitialiser la zone de saisie en texte enrichi à la valeur par défaut",
   "eeaf7e17a6924e98": "Choisissez quand Enter envoie un prompt ou insère une nouvelle ligne",
   "9258c0e31a62c306": "Réinitialiser le raccourci d’envoi à la valeur par défaut",
+  "0385e3e3daecde0e": "Redimensionne les images jointes à 2000px maximum sur le côté le plus long. Désactivez pour conserver les dimensions d’origine jusqu’à 10 Mo ; certains fournisseurs refusent les images trop grandes dans les longs fils. Enregistré sur cet appareil.",
+  "1665f300c7036112": "Réinitialiser le redimensionnement des images jointes par défaut",
   "67684646fd3d0740": "Inclut aussi les skills dans le menu de commandes /. Les skills apparaissent toujours quand vous tapez $.",
   "5330d83faeb09d76": "Réinitialiser les skills dans le menu slash à la valeur par défaut",
   "35e215c75ee4d42c": "Relances",
@@ -20682,7 +20745,6 @@
   "9bd8966ac78f178b": "Home repo",
   "9464e4c7d8ed1989": [["count"], " improvements waiting for your approval on their own branches."],
   "f7f64e6cbfb80472": "Created the first time Tess proposes an improvement or takes on a one-off task.",
-  "5d91deb6e6c5cb88": "Ready",
   "16c0f2898b197d78": "Not created yet",
   "b3b53daa06f58cb0": "Accepted improvements",
   "0d57b651d5ba45a7": "No commits yet.",
@@ -21728,7 +21790,6 @@
   "f07b905ec4f8c3cb": "CLI non détectée dans le PATH.",
   "08edaeb8f59af541": ["Non authentifié · ", ["method"]],
   "95ed222ecd6d69b3": "Installé · Connexion non vérifiée",
-  "969c6dfdfacd5f51": "Requiert votre attention",
   "847d799e8022d258": "Le fournisseur est installé, mais le serveur n’a pas pu le vérifier entièrement.",
   "93195db6f63012c0": "Indisponible",
   "0beaafddbbdc15ea": "Le fournisseur a échoué à ses vérifications de démarrage.",
@@ -21923,6 +21984,7 @@
   "4a474a930795b92a": "commande menu dollar $ slash /",
   "6f260bda07e34519": "zone de saisie texte enrichi tiptap gras italique markdown stylé wysiwyg",
   "6aa85bf2d9d5f5e1": "entrée retour commande ctrl multiligne prompt nouvelle ligne zone de saisie",
+  "299583213d216715": "redimensionner réduire 2000px original pleine résolution photo capture envoi éditeur",
   "f4746c09bca05263": "file d’attente réorienter tour en cours envoyer comportement par défaut zone de saisie",
   "638e14382e89a758": "sous-agent discussion annexe fil associé clic panneau droit panneau latéral vue principale commande ctrl clic du milieu",
   "dc537c6650e2c7b3": "installé cli versions plus récentes disponibles codex claude cursor grok fx kiro opencode",
@@ -22804,13 +22866,23 @@
   ],
   "1ce8ed8a85af072d": [["used"], " % utilisé · ", ["timeLeft"], " % de la fenêtre restant"],
   "6977df3fb154ad9c": [["remaining"], " % restant · ", ["timeLeft"], " % de la fenêtre restant"],
-  "b7d2b3e87fd73e81": [["remaining"], " % restant"],
   "8916271b7399914a": ["Réinitialisation ", ["resetsAt"], " · ", ["resetsIn"]],
   "655e5ff47f47156c": ["Réinitialisation ", ["resetsAt"]],
   "c517732cc9303a51": "Utilisation…",
   "59e6cdf357f52c19": "La ligne indique où en serait une consommation régulière.",
   "82f94ffdb2c10992": "Utiliser un crédit de réinitialisation ?",
   "2ddc8e12899a5f25": "Utiliser le crédit",
+  "8a793773f92e8014": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Non configuré sur ", ["count"], " machine"],
+        "other": ["Non configuré sur ", ["count"], " machines"]
+      }
+    ]
+  ],
+  "9de56438b790ea40": "Paramètres du fournisseur",
   "41f3328940bf1211": ["Compte ", ["initials"]],
   "21fbd82ecb2862c7": "Forfait",
   "542b6cc324265cb6": "Via",
@@ -22837,18 +22909,6 @@
       {
         "one": [["count"], " exécution en attente"],
         "other": [["count"], " exécutions en attente"]
-      }
-    ]
-  ],
-  "9de56438b790ea40": "Paramètres du fournisseur",
-  "5b8d2243b04e2763": "Synchroniser la connexion",
-  "8a793773f92e8014": [
-    [
-      "count",
-      "plural",
-      {
-        "one": ["Non configuré sur ", ["count"], " machine"],
-        "other": ["Non configuré sur ", ["count"], " machines"]
       }
     ]
   ],
@@ -23094,6 +23154,9 @@
   "31d67745f32ff01e": "7 jours",
   "034099202926ab1d": "30 jours",
   "c641e18bae73f231": "90 jours",
+  "c963a292d394010c": "Vérifiez que la machine est en ligne et que vous pouvez gérer ses fournisseurs.",
+  "6efdd2846731d2bb": "Vérifiez les machines principales et le partage des identifiants dans Paramètres → Connexions.",
+  "efa279ddd605285d": "Aucune machine n’a confirmé la réception. Vérifiez ce compte dans Paramètres → Fournisseurs.",
   "a2793abefef0a765": "Impossible de changer le modèle de Tess",
   "022eed26a0cbc1be": "Modèle de Tess",
   "00305f5d8de99b40": "Listening…",
@@ -23752,20 +23815,5 @@
   "8a7fde7c3ead39fc": "Guide de revue prêt",
   "6d7f7e9d1c304fbf": "Échec du guide de revue",
   "3c0251c48f1b09b1": "Ouvrir le guide",
-  "f105ebba00bd4f07": "Impossible de démarrer un guide de revue",
-  "63765670d612e2c0": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " agent actif"],
-        "other": [["count"], " agents actifs"]
-      }
-    ]
-  ],
-  "291741e84bb0c0fd": "Redimensionner les images jointes",
-  "0385e3e3daecde0e": "Redimensionne les images jointes à 2000px maximum sur le côté le plus long. Désactivez pour conserver les dimensions d’origine jusqu’à 10 Mo ; certains fournisseurs refusent les images trop grandes dans les longs fils. Enregistré sur cet appareil.",
-  "1665f300c7036112": "Réinitialiser le redimensionnement des images jointes par défaut",
-  "299583213d216715": "redimensionner réduire 2000px original pleine résolution photo capture envoi éditeur",
-  "eaf3beb8101eccd9": "Aucune sélection"
+  "f105ebba00bd4f07": "Impossible de démarrer un guide de revue"
 }

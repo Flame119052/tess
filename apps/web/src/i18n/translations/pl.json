@@ -6153,11 +6153,13 @@
   "dcfb78b72269e855": ["Kontynuował przez ", ["duration"]],
   "01d648b9b0fedad7": "Kontynuował",
   "5ede12d8455e7071": "Wcześniejsza praca",
+  "ee4d104c54e60bd3": "Agenci",
   "01a5a4203bb508e0": ["Uruchamianie ", ["program"]],
   "d0afd5296ea5b685": ["Niepowodzenie ", ["program"]],
   "fa8fc2599c4baea4": ["Odrzucono ", ["program"]],
   "9381c8db61c7b0d4": ["Zatrzymano ", ["program"]],
   "2916e741be39d31d": ["Uruchomiono ", ["program"]],
+  "eaf3beb8101eccd9": "Nic nie wybrano",
   "49b406b255637447": "Podgląd ograniczony do plików poniżej 50 MB.",
   "ad271893f311ae30": "To archiwum zawiera więcej niż 2048 wpisów.",
   "81cddad25a0e45f4": "Ścieżka w archiwum jest za długa do podglądu.",
@@ -6441,6 +6443,7 @@
   "441f9d61a434f31a": "Limits appear after this agent reports usage during a turn.",
   "a09e365251e9cc30": "Nie udało się zweryfikować logowania do tego agenta.",
   "e67a0002ce22b987": "No subscription usage source is available.",
+  "278e1710eb5a094a": "Dodaj klucz API OpenDesign Go w sekcji Ustawienia → Dostawcy.",
   "0c6e1cc420310b66": [
     ["source"],
     ": brak kont Codex, Claude lub Grok. Pominięto ",
@@ -12046,6 +12049,18 @@
   "3a02a2fef4bc8115": "Aktywność",
   "2e3883e61e916493": "obraz",
   "ba2e438fdf4bed98": "Wywołania narzędzi",
+  "63765670d612e2c0": [
+    [
+      "count",
+      "plural",
+      {
+        "few": [["count"], " aktywne agenty"],
+        "many": [["count"], " aktywnych agentów"],
+        "one": [["count"], " aktywny agent"],
+        "other": [["count"], " aktywnych agentów"]
+      }
+    ]
+  ],
   "f4863adc6ba72b82": "Skrypt konfiguracji",
   "573cc24c455d486e": [
     "Konfiguracja w tle nadal działa: ",
@@ -13867,7 +13882,6 @@
   "c3d8d2c3bec5635f": "Skonfiguruj",
   "5efc72c86adec3f5": "To połączenie nie może sterować terminalami.",
   "441292fac46ad155": "To połączenie nie może zarządzać agentami.",
-  "ee4d104c54e60bd3": "Agenci",
   "179565d65b7426ab": "Dodaj więcej agentów",
   "df94c015517e1027": "Skonfiguruj agenta",
   "1f8486f9b5a75976": "Nie udało się zapisać dostępu do użycia",
@@ -18115,10 +18129,20 @@
   "d86fe310832a6827": ["Nie synchronizuj logowań do ", ["label"]],
   "5a342fa0fc09b7b2": ["Zmiany łączy dla ", ["label"]],
   "3bb4686a5bea27bb": "Nie można zapisać na serwerze tej aplikacji tutaj",
-  "8c912ca34212a192": [
-    "Nie udało się odczytać łączy z ",
+  "41087d52ddf0619e": [
+    "Odczytywanie połączeń z maszyny ",
     ["label"],
-    ", więc nic tam się nie zmieni"
+    ". Zmiany połączeń poczekają."
+  ],
+  "13fde7acb6ed83c3": [
+    "Odświeżanie połączeń z maszyny ",
+    ["label"],
+    ". Zmiany połączeń poczekają."
+  ],
+  "8aa9c1f907daf533": [
+    "Nie można odczytać połączeń z maszyny ",
+    ["label"],
+    ". Zmiany tych połączeń zostaną pominięte."
   ],
   "dac97bc8ff187df4": ["Zaktualizowano ", ["label"]],
   "ba7fb461ce759c47": ["Nie udało się zaktualizować ", ["label"]],
@@ -18163,12 +18187,13 @@
   "8246a1c78db8784d": "Maszyny główne to te, z których pracujesz. Tylko one rozpoczynają łącza agentów i wysyłają logowania dostawców, i tylko przez łącza, w których to włączysz. Każda inna maszyna jest maszyną roboczą, która tylko odbiera łącza. Wybór nie zmienia żadnego istniejącego łącza, logowania ani dostępu, dopóki nie zapiszesz.",
   "deb1c9e2299b5551": "Najpierw dodaj środowisko. Maszyny, które ta aplikacja zapisuje lub z którymi się łączy, są wymienione tutaj.",
   "68a3c2da144bc26c": "Wysyłaj też logowania dostawców do tych maszyn",
-  "1792add87399e547": "Oddziel zgodę od wyboru maszyn głównych. Tylko maszyna główna wysyła, i to tylko przez łącze o pełnym dostępie i tylko do maszyny, którą nie oznaczysz jako Nie synchronizuj. Maszyny robocze nigdy nie wysyłają. W trybie głównym maszyna, do której logowania nie są już wysyłane, pozostaje wyłączona, dopóki nie wyłączysz dla niej opcji Nie synchronizuj.",
+  "89b8267679311dfb": "Wybór maszyny głównej nie włącza udostępniania danych logowania. Tylko maszyny główne mogą je wysyłać przez połączenia z pełnym dostępem. Wyłącz opcję „Nie synchronizuj” na każdej maszynie, którą chcesz uwzględnić.",
   "732f4cf6771c14fa": "logowania włączone teraz",
   "7e16bd6e2e0793f3": "wyłączone teraz",
   "9bbfd6082e5277cc": "Nie synchronizuj",
   "f5336bad8b65ee6a": "Co zmieni zapisanie",
   "344f5b01f1971c1f": "Zapisanie aktualizuje własne ustawienia każdej wymienionej maszyny tą samą listą maszyn głównych. Nie tworzy nowych łączy ani nie przyznaje nowego dostępu.",
+  "17a983af9c202cca": "Po usunięciu ostatniej maszyny głównej każda maszyna znów będzie mogła inicjować połączenia.",
   "0ff28e8848efa4cf": "Nic się nie zmieni.",
   "be7bccced27fd4e2": "Niektórych maszyn nie zaktualizowano. Napraw problem i zapisz ponownie, aby spróbować jeszcze raz.",
   "5157aa113fd206b5": "Wyczyść maszyny główne",
@@ -19593,13 +19618,26 @@
   "f3208165e06efd92": "Przenieś w dół",
   "b6ad307ba765d6f4": "Edytuj nazwę i opcje",
   "082c6baa31baf1c7": "Usuń model niestandardowy",
+  "42ac48c51a4858ff": "Szukaj dostawców",
+  "2b2a670d42a82cb0": "Wyłączone",
+  "5d91deb6e6c5cb88": "Ready",
+  "52458fddde851df6": ["Gotowe na ", ["ready"], " z ", ["total"], " komputerów"],
+  "b7d2b3e87fd73e81": ["Zostało ", ["remaining"], "%"],
+  "5bbf2eac46cb9e21": "Nie zsynchronizowano",
+  "5b8d2243b04e2763": "Synchronizuj logowanie",
+  "5956e1dbe22d1cb1": "Żaden dostawca nie pasuje do wyszukiwania.",
+  "2da10feda785e931": "Nie zalogowano",
+  "969c6dfdfacd5f51": "Wymaga uwagi",
+  "85697da1df22eb98": [["machine"], ": ", ["problem"], " · ", ["count"], " więcej"],
+  "1c55b477b4cf399a": [["machine"], ": ", ["problem"]],
+  "70637b2572ccdabd": "Ograniczone uprawnienia",
   "6dd647ab5f06aad0": "Argumenty uruchamiania",
   "1133859d617c8eea": "Ścieżka CLAUDE_CONFIG_DIR",
   "edc61db5a86061b3": "Automatyczne kompaktowanie po",
   "7fd508716da071e1": "Kompaktuj bezczynne wątki",
   "54d2358efdae8e57": "Identyfikator modelu",
-  "9be73a9db98483ce": "Utwórz klucz w OpenDesign Cloud. Tess przechowuje go oddzielnie na tym komputerze.",
-  "9f6e89d05220881c": "Wklej identyfikator modelu z OpenDesign Cloud, jeśli Tess nie może wczytać katalogu.",
+  "5a4a841499fa661f": "Użyj klucza API ze swojego obszaru roboczego OpenDesign Go. Tess zapisuje go oddzielnie na tej maszynie.",
+  "ad89e0938ea1c6e3": "Jeśli Tess nie może wczytać katalogu, wklej identyfikator modelu z OpenDesign Go.",
   "5c23fb5b38762b09": "Projekt GCP",
   "fddda8ab066bb6b8": "Lokalizacja GCP",
   "ec1c7c1a84bb3b28": "Źródło ACP",
@@ -19660,9 +19698,6 @@
   "deb8ed2903a131cd": "Dodaj argument",
   "3b21cf1c0ea2f677": "Wpisz poprawną wartość. Nie została zapisana.",
   "9d724d24906767b7": "Jego zapisane ustawienia, w tym niestandardowa ścieżka pliku binarnego, zostaną usunięte.",
-  "b43d4173a5e01eb9": "Urządzenie główne",
-  "d1e5de2eda5d830b": "Urządzenie lokalne",
-  "e7b9b5e4a3ea91e6": "Urządzenie zdalne",
   "1f6bf8c7cb64883d": "Ładowanie ustawień dostawcy",
   "1751d18a38fa7550": "Nie udało się połączyć z tym urządzeniem",
   "f5e6fabea1e206a2": "Ustawienia dostawcy są niedostępne",
@@ -19690,7 +19725,6 @@
   "a8c47158ab868bc5": "Zostanie on również wyłączony.",
   "83df3974f69b8f9e": "Nie udało się przywrócić instancji dostawcy",
   "0886ab613479add3": "Odświeżanie dostawców",
-  "70637b2572ccdabd": "Ograniczone uprawnienia",
   "edfb4e1dda239c75": [
     "Ta sesja może wyświetlać dostawców ",
     ["environment"],
@@ -20103,14 +20137,21 @@
   "e3f32bcf2e8f7f4e": "Bajty logiczne według operacji",
   "d569919e62b36eb2": "Native counters identify which process is reading or writing. These application-level counters identify known Tess operations so process spikes can be correlated with specific persistence and logging paths.",
   "268b4fd0dd3f2125": "Tej piaskownicy nie można utworzyć tutaj, ponieważ ta przeglądarka nie może wygenerować bezpiecznego identyfikatora żądania. Otwórz Tess przez HTTPS lub localhost i spróbuj ponownie.",
+  "e3c808821e71e186": ["Utworzono i połączono piaskownicę ", ["name"]],
+  "16754985ae4cb8ee": "Ten komputer może teraz wysyłać pracę do piaskownicy.",
   "e1835516456cec7f": ["Utworzono piaskownicę ", ["name"]],
-  "e161b7152864492f": ["Utworzono przez ", ["provider"], ". Nie jest połączona z Tess."],
+  "92c56fbc64e02260": "Konfiguracja nie została ukończona. Użyj Połącz w jej wierszu, aby dokończyć bez tworzenia kolejnej piaskownicy.",
+  "513919b3255ad99e": "Możesz połączyć tę piaskownicę później przez Połącz z Tess.",
   "4563aee5f2ccc71c": "Nie udało się potwierdzić utworzenia piaskownicy",
   "e0714cf5ceac0a0c": "Nie udało się potwierdzić utworzenia. Spróbuj ponownie: to samo żądanie jest ponownie używane, więc nie zostanie utworzony duplikat, jeśli pierwsza próba się powiodła.",
   "9b93487f59e33bf5": ["Usunięto piaskownicę ", ["name"]],
   "27a9f94aa03e7d1d": ["Piaskownica została usunięta z konta ", ["provider"], "."],
   "ae875e22f1d3f062": "Nie udało się potwierdzić usunięcia piaskownicy",
   "16c8b3aa436aff28": "Nie udało się potwierdzić usunięcia. Jeśli nadal jest wymieniona, spróbuj ponownie.",
+  "d6021e1720bd32aa": ["Połączono piaskownicę ", ["name"]],
+  "5145e5e40cd72aa7": "Konfiguracja nie została ukończona. Odśwież listę i spróbuj Połącz ponownie. Nie zostanie utworzona nowa piaskownica.",
+  "33e2284c513933cb": "Wycofano połączenie z piaskownicą",
+  "e8bda4a60dd0aa62": "Twoje wątki i historia pozostają. Tutaj znika tylko zarządzany wpis tej piaskownicy.",
   "5b132854834064d3": "Piaskownice",
   "9c691d87cb2c8b46": "Piaskownice w chmurze",
   "1f5c65362aa7f960": "Na tym urządzeniu nie ma dostępnego głównego środowiska.",
@@ -20122,7 +20163,7 @@
   "dcf2cc19288227d6": "Brak głównego środowiska",
   "386c2b4abcfea62d": "Piaskownice są zarządzane w głównym środowisku tego komputera, które obecnie nie jest dostępne.",
   "c5521296f423d4c2": ["Konto ", ["provider"], " na tym komputerze"],
-  "e724a2ac3132ebe4": "Piaskownice w głównym środowisku. Utworzenie jednej nie łączy jej z Tess.",
+  "e62fb6eedf958262": "Piaskownice w środowisku głównym. Połącz działającą z Tess, gdy chcesz, aby była tu dostępna.",
   "1444c1110ac1412d": "Ta lista powtarza piaskownicę",
   "96644d5347e58c75": "Usuwanie jest wyłączone, dopóki nowa lista nie pokaże każdej piaskownicy raz.",
   "a1ab6178d9e02a79": "Nie udało się załadować piaskownic",
@@ -20138,22 +20179,35 @@
     " · ",
     ["boxId"]
   ],
+  "89c29a35f0f9c44f": "Połącz z Tess",
   "795f6b613f378165": "Remove",
+  "55ad47be63919acd": ["Brakująca piaskownica ", ["boxId"]],
+  "2f6c59ccc0b0b5fc": [
+    "Ta piaskownica nie znajduje się już na Twoim koncie ",
+    ["provider"],
+    ". Wycofanie jej połączenia tutaj zachowa Twoje wątki i historię."
+  ],
+  "7a3baefdf6a9a40a": "Wycofaj połączenie",
   "6a50ebc1213b56c8": "Nazwa piaskownicy",
   "8c7782e604ded9f8": "Rozumiem, że utworzenie tej piaskownicy może wiązać się z kosztami",
+  "8e51c4f3ceda2e20": "Skonfiguruj Tess w tej piaskownicy",
   "9754a05005797367": "Utwórz piaskownicę",
+  "d0e48d792b9700e7": ["Połączyć ", ["name"], " z Tess?"],
+  "f58377dd286424de": "Połączyć z Tess?",
+  "f9c3d0c9c79c2e6b": "Połącz piaskownicę",
   "3d82e47755a19e14": ["Usunąć ", ["name"], "?"],
   "05d5b8e186165368": "Usunąć piaskownicę?",
-  "ff6142236d6b01da": [
+  "aea03a67afd8e741": [
     "Spowoduje to trwałe usunięcie ",
     ["name"],
-    " z konta ",
+    " z Twojego konta ",
     ["provider"],
-    ". Wszystkie jej pliki i dane zostaną utracone. Żadne połączenie Tess nie zostanie usunięte."
+    ". Wszystkie jej pliki i dane zostaną utracone. Zarządzane połączenie tutaj zostanie wycofane; Twoje wątki i historia pozostaną."
   ],
   "3d65e5f9852a76ef": ["Wpisz ", ["name"], ", aby potwierdzić"],
   "7756ac188feba3c1": "Wpisz nazwę piaskownicy, aby potwierdzić",
   "af1abb8d2a4ec326": "Usuń trwale",
+  "2cc370c03c6e037a": "Wycofywanie…",
   "921e608e5fef7ef6": "Błąd",
   "605ed96ad765e74e": "Pokaż piaskownice",
   "23a98d3f9b9adcd8": "Ukryj piaskownice",
@@ -20161,20 +20215,28 @@
   "c1e955de96831cf0": "Nie można zaufać tej liście przy usuwaniu.",
   "8fcd9cf23d2c00aa": "Wymienianie nie powiodło się.",
   "456067b8efc83eb5": "Nieznany stan. Odśwież, aby sprawdzić ponownie; usuwanie jest niedostępne.",
-  "b560e471d8534d46": [
+  "e7e3596b7ae6e9b8": "Połączono tutaj.",
+  "ad319e30c782d5bf": "Nie połączono. Ta piaskownica zniknęła; oczyszczanie jest w toku.",
+  "14c098e4d5e2cb17": "Nie połączono jeszcze. Połącz z Tess, aby dokończyć konfigurację.",
+  "44b3d9c8f581dde3": "Jeszcze tu nie połączono.",
+  "9c32e47e3a3e0f12": [
     "Utwórz piaskownicę w chmurze przez ",
     {
       "i": 1,
       "v": "v"
     },
-    " na tym komputerze. Może to wiązać się z kosztami i nie jest połączona z Tess."
+    " na tym komputerze. Może to wiązać się z kosztami. Konfiguracja Tess jest opcjonalna."
   ],
   "882c36f1972999bc": "Nazwa piaskownicy",
   "057dda76737185f4": "Użyj od 1 do 64 znaków, zaczynając od litery lub cyfry, a następnie liter, cyfr, spacji, kropek, myślników lub podkreśleń.",
   "12e594dba901825b": "Rozumiem, że utworzenie tej piaskownicy może wiązać się z kosztami.",
+  "f2f6913a1be49873": "Skonfiguruj Tess w tej piaskownicy.",
+  "00301b86dec7a61a": "Tess zostanie zainstalowana i uruchomiona w piaskownicy pod publicznym adresem HTTPS chronionym logowaniem Tess. Ten komputer może wysyłać pracę do piaskownicy. Logowania dostawców pozostają tutaj.",
   "509cfed476ae41ab": "Twoje połączenie nie ma uprawnień do tworzenia piaskownic tutaj.",
   "c7dac84ac28e6935": "Usunąć tę piaskownicę?",
   "1e6c774705ab6378": "Wpisz nazwę piaskownicy, aby potwierdzić",
+  "af9f00402557d9ed": "Wycofać połączenie z tą piaskownicą?",
+  "8838c47329bbad04": "Ta piaskownica nie znajduje się już na Twoim koncie instabox. Wycofanie jej połączenia tutaj usuwa tylko zarządzany wpis tego komputera dla niej. Twoje wątki, praca i historia pozostają.",
   "7df42b68a7c35187": ["Ponowne łączenie: ", ["error"]],
   "03c0131f9b8891fe": ["Połączenie nie powiodło się: ", ["error"]],
   "217b8df0fc8e3f8c": "Schowek jest niedostępny podczas kopiowania adresu URL MCP.",
@@ -20661,6 +20723,7 @@
   "086390aaf8ac8864": "Pokazuj umiejętności w menu slash",
   "a8b9148b7c375981": "Composer tekstu sformatowanego",
   "707775b217e0ff0b": "Skrót wysyłania",
+  "291741e84bb0c0fd": "Zmieniaj rozmiar załączonych obrazów",
   "606a5e428d8689d7": "Zachowanie kontynuacji",
   "a31a6194d7041928": "Otwieraj subagentów i rozmowy boczne w",
   "9ef3a733ac26bb62": "Wywołania narzędzi w czacie",
@@ -20714,6 +20777,8 @@
   "38eb041dfa98da64": "Zresetuj composer tekstu sformatowanego do domyślnego",
   "eeaf7e17a6924e98": "Wybierz, kiedy Enter wysyła prompt lub wstawia nowy wiersz",
   "9258c0e31a62c306": "Zresetuj skrót wysyłania do domyślnego",
+  "0385e3e3daecde0e": "Skaluj załączone obrazy do maksymalnie 2000px na dłuższym boku. Wyłącz, aby zachować oryginalne wymiary do 10 MB; niektórzy dostawcy odrzucają zbyt duże obrazy w długich wątkach. Zapisane na tym urządzeniu.",
+  "1665f300c7036112": "Przywróć domyślne skalowanie załączonych obrazów",
   "67684646fd3d0740": "Uwzględnij też umiejętności w menu poleceń /. Umiejętności pojawiają się zawsze, gdy wpisujesz $.",
   "5330d83faeb09d76": "Zresetuj umiejętności w menu slash do domyślnych",
   "35e215c75ee4d42c": "Kontynuacje",
@@ -22072,7 +22137,6 @@
   "9bd8966ac78f178b": "Home repo",
   "9464e4c7d8ed1989": [["count"], " improvements waiting for your approval on their own branches."],
   "f7f64e6cbfb80472": "Created the first time Tess proposes an improvement or takes on a one-off task.",
-  "5d91deb6e6c5cb88": "Ready",
   "16c0f2898b197d78": "Not created yet",
   "b3b53daa06f58cb0": "Accepted improvements",
   "0d57b651d5ba45a7": "No commits yet.",
@@ -23138,7 +23202,6 @@
   "f07b905ec4f8c3cb": "Nie wykryto CLI w PATH.",
   "08edaeb8f59af541": ["Brak uwierzytelnienia · ", ["method"]],
   "95ed222ecd6d69b3": "Zainstalowano · logowanie niesprawdzone",
-  "969c6dfdfacd5f51": "Wymaga uwagi",
   "847d799e8022d258": "Dostawca jest zainstalowany, ale serwer nie mógł go w pełni zweryfikować.",
   "93195db6f63012c0": "Niedostępne",
   "0beaafddbbdc15ea": "Dostawca nie przeszedł sprawdzeń startowych.",
@@ -23329,6 +23392,7 @@
   "4a474a930795b92a": "menu komend dolar $ ukośnik /",
   "6f260bda07e34519": "composer rich text tiptap pogrubienie kursywa markdown stylizowany wysiwyg",
   "6aa85bf2d9d5f5e1": "enter return komenda ctrl wielolinijkowy prompt nowa linia composer",
+  "299583213d216715": "skalowanie zmniejszanie 2000px oryginał pełna rozdzielczość zdjęcie zrzut ekranu przesyłanie edytor",
   "f4746c09bca05263": "kolejka steruj uruchomione tura wyślij domyślne zachowanie composer",
   "638e14382e89a758": "podagent czat boczny powiązany wątek kliknięcie prawy panel panel boczny widok główny komenda ctrl środkowe kliknięcie",
   "dc537c6650e2c7b3": "zainstalowane wersje cli nowsza dostępna codex claude cursor grok fx kiro opencode",
@@ -24350,13 +24414,23 @@
   ],
   "1ce8ed8a85af072d": ["Wykorzystano ", ["used"], "% · okna zostało ", ["timeLeft"], "%"],
   "6977df3fb154ad9c": ["Zostało ", ["remaining"], "% · okna zostało ", ["timeLeft"], "%"],
-  "b7d2b3e87fd73e81": ["Zostało ", ["remaining"], "%"],
   "8916271b7399914a": ["Resetuje się ", ["resetsAt"], " · ", ["resetsIn"]],
   "655e5ff47f47156c": ["Resetuje się ", ["resetsAt"]],
   "c517732cc9303a51": "Używanie…",
   "59e6cdf357f52c19": "Linia pokazuje, gdzie byłoby zużycie w równym tempie.",
   "82f94ffdb2c10992": "Wykorzystać kredyt resetu?",
   "2ddc8e12899a5f25": "Wykorzystaj kredyt",
+  "8a793773f92e8014": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Nie skonfigurowano na ", ["count"], " maszynie"],
+        "other": ["Nie skonfigurowano na ", ["count"], " maszynach"]
+      }
+    ]
+  ],
+  "9de56438b790ea40": "Ustawienia dostawcy",
   "41f3328940bf1211": ["Konto ", ["initials"]],
   "21fbd82ecb2862c7": "Plan",
   "542b6cc324265cb6": "Przez",
@@ -24385,18 +24459,6 @@
         "other": [["count"], " uruchomień w kolejce"],
         "few": [["count"], " uruchomienia w kolejce"],
         "many": [["count"], " uruchomień w kolejce"]
-      }
-    ]
-  ],
-  "9de56438b790ea40": "Ustawienia dostawcy",
-  "5b8d2243b04e2763": "Synchronizuj logowanie",
-  "8a793773f92e8014": [
-    [
-      "count",
-      "plural",
-      {
-        "one": ["Nie skonfigurowano na ", ["count"], " maszynie"],
-        "other": ["Nie skonfigurowano na ", ["count"], " maszynach"]
       }
     ]
   ],
@@ -24637,6 +24699,9 @@
   "31d67745f32ff01e": "7 dni",
   "034099202926ab1d": "30 dni",
   "c641e18bae73f231": "90 dni",
+  "c963a292d394010c": "Sprawdź, czy maszyna jest online i czy możesz zarządzać jej dostawcami.",
+  "6efdd2846731d2bb": "Sprawdź maszyny główne i udostępnianie danych logowania w sekcji Ustawienia → Połączenia.",
+  "efa279ddd605285d": "Żadna maszyna nie potwierdziła odbioru. Sprawdź to konto w sekcji Ustawienia → Dostawcy.",
   "a2793abefef0a765": "Could not change Tess's model",
   "022eed26a0cbc1be": "Tess model",
   "00305f5d8de99b40": "Listening…",
@@ -25306,22 +25371,5 @@
   "8a7fde7c3ead39fc": "Przewodnik przeglądu gotowy",
   "6d7f7e9d1c304fbf": "Przewodnik przeglądu nie powiódł się",
   "3c0251c48f1b09b1": "Otwórz przewodnik",
-  "f105ebba00bd4f07": "Nie udało się rozpocząć przewodnika przeglądu",
-  "63765670d612e2c0": [
-    [
-      "count",
-      "plural",
-      {
-        "few": [["count"], " aktywne agenty"],
-        "many": [["count"], " aktywnych agentów"],
-        "one": [["count"], " aktywny agent"],
-        "other": [["count"], " aktywnych agentów"]
-      }
-    ]
-  ],
-  "291741e84bb0c0fd": "Zmieniaj rozmiar załączonych obrazów",
-  "0385e3e3daecde0e": "Skaluj załączone obrazy do maksymalnie 2000px na dłuższym boku. Wyłącz, aby zachować oryginalne wymiary do 10 MB; niektórzy dostawcy odrzucają zbyt duże obrazy w długich wątkach. Zapisane na tym urządzeniu.",
-  "1665f300c7036112": "Przywróć domyślne skalowanie załączonych obrazów",
-  "299583213d216715": "skalowanie zmniejszanie 2000px oryginał pełna rozdzielczość zdjęcie zrzut ekranu przesyłanie edytor",
-  "eaf3beb8101eccd9": "Nic nie wybrano"
+  "f105ebba00bd4f07": "Nie udało się rozpocząć przewodnika przeglądu"
 }

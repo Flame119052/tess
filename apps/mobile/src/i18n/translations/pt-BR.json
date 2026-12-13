@@ -5741,6 +5741,7 @@
   "441f9d61a434f31a": "Limits appear after this agent reports usage during a turn.",
   "a09e365251e9cc30": "Não foi possível confirmar o login deste agente.",
   "e67a0002ce22b987": "No subscription usage source is available.",
+  "278e1710eb5a094a": "Adicione sua chave de API do OpenDesign Go em Configurações → Provedores.",
   "0c6e1cc420310b66": [
     ["source"],
     ": nenhuma conta do Codex, Claude ou Grok. Ignorados: ",
@@ -6916,6 +6917,7 @@
   "03860d65c4052ab5": "Verificando quais máquinas já estão vinculadas…",
   "78258a630e2c20fe": ["Vinculado a partir de ", ["environment"]],
   "795a90347cecb382": "Expirado. Vincule novamente com um novo código de pareamento.",
+  "a4640fe53c8fb5c5": "Lenta para responder. Ela ainda pode estar iniciando; tente de novo em um instante.",
   "5b60debdda719afc": "Sem resposta no momento.",
   "03620c7b7897054d": [
     [
@@ -12936,6 +12938,5 @@
   "729aee320c60dae6": "Ocultar todas",
   "85e05be6a9ae3c23": "Zen",
   "9ef3a733ac26bb62": "Chamadas de ferramentas no chat",
-  "8d545d54c0a9e950": "Oculta os comandos, edições e pesquisas que os agentes executam. \"Ocultar bem-sucedidas\" mantém as falhas. Zen mostra só as respostas finais. Aprovações, perguntas e erros sempre aparecem.",
-  "a4640fe53c8fb5c5": "Lenta para responder. Ela ainda pode estar iniciando; tente de novo em um instante."
+  "8d545d54c0a9e950": "Oculta os comandos, edições e pesquisas que os agentes executam. \"Ocultar bem-sucedidas\" mantém as falhas. Zen mostra só as respostas finais. Aprovações, perguntas e erros sempre aparecem."
 }

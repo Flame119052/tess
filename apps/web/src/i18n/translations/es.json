@@ -5462,11 +5462,13 @@
   "dcfb78b72269e855": ["Continuó durante ", ["duration"]],
   "01d648b9b0fedad7": "Continuó",
   "5ede12d8455e7071": "Trabajo anterior",
+  "ee4d104c54e60bd3": "Agentes",
   "01a5a4203bb508e0": ["Ejecutando ", ["program"]],
   "d0afd5296ea5b685": ["Falló ", ["program"]],
   "fa8fc2599c4baea4": ["Se rechazó ", ["program"]],
   "9381c8db61c7b0d4": ["Se detuvo ", ["program"]],
   "2916e741be39d31d": ["Se ejecutó ", ["program"]],
+  "eaf3beb8101eccd9": "Ninguna opción seleccionada",
   "49b406b255637447": "Vista previa limitada a archivos de menos de 50 MB.",
   "ad271893f311ae30": "Este archivo comprimido contiene más de 2048 entradas.",
   "81cddad25a0e45f4": "Una ruta del archivo comprimido es demasiado larga para previsualizarla.",
@@ -5743,6 +5745,7 @@
   "441f9d61a434f31a": "Limits appear after this agent reports usage during a turn.",
   "a09e365251e9cc30": "No se pudo verificar el inicio de sesión de este agente.",
   "e67a0002ce22b987": "No subscription usage source is available.",
+  "278e1710eb5a094a": "Añade tu clave de API de OpenDesign Go en Ajustes → Proveedores.",
   "0c6e1cc420310b66": [
     ["source"],
     ": no hay cuentas de Codex, Claude ni Grok. Se omitieron: ",
@@ -11065,6 +11068,16 @@
   "3a02a2fef4bc8115": "Actividad",
   "2e3883e61e916493": "imagen",
   "ba2e438fdf4bed98": "Llamadas a herramientas",
+  "63765670d612e2c0": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " agente activo"],
+        "other": [["count"], " agentes activos"]
+      }
+    ]
+  ],
   "f4863adc6ba72b82": "Script de configuración",
   "573cc24c455d486e": [
     "La configuración en segundo plano aún se está ejecutando: ",
@@ -12791,7 +12804,6 @@
   "c3d8d2c3bec5635f": "Configurar",
   "5efc72c86adec3f5": "Esta conexión no puede controlar terminales.",
   "441292fac46ad155": "Esta conexión no puede gestionar agentes.",
-  "ee4d104c54e60bd3": "Agentes",
   "179565d65b7426ab": "Añadir más agentes",
   "df94c015517e1027": "Configurar un agente",
   "1f8486f9b5a75976": "No se pudo guardar el acceso al uso",
@@ -16507,9 +16519,9 @@
   "2972f2817ea47c52": "Conectando…",
   "ccff83568af63351": "Conectar",
   "9bc7ef59155a7ae4": "Agregar…",
-  "49fbf8ba7db41503": ["App: ", ["status"]],
+  "49fbf8ba7db41503": ["Aplicación: ", ["status"]],
   "a261c7d0ec9fba84": ["Agentes: ", ["links"]],
-  "c3e77b8d24f24f41": "App",
+  "c3e77b8d24f24f41": "Aplicación",
   "c5b68c212e076670": "Agentes",
   "b45a8f2424c1c7c1": [
     "Este dispositivo no pudo llegar a ",
@@ -16736,10 +16748,16 @@
   "d86fe310832a6827": ["No sincronizar inicios de sesión con ", ["label"]],
   "5a342fa0fc09b7b2": ["Cambios de vínculos de ", ["label"]],
   "3bb4686a5bea27bb": "No se puede guardar en el servidor de esta app aquí",
-  "8c912ca34212a192": [
-    "No se pudieron leer los vínculos desde ",
+  "41087d52ddf0619e": ["Leyendo los enlaces de ", ["label"], ". Los cambios quedarán pendientes."],
+  "13fde7acb6ed83c3": [
+    "Actualizando los enlaces de ",
     ["label"],
-    ", así que nada cambiará ahí"
+    ". Los cambios quedarán pendientes."
+  ],
+  "8aa9c1f907daf533": [
+    "No se pudieron leer los enlaces de ",
+    ["label"],
+    ". Se omitirán los cambios en esos enlaces."
   ],
   "dac97bc8ff187df4": ["Se actualizó ", ["label"]],
   "ba7fb461ce759c47": ["No se pudo actualizar ", ["label"]],
@@ -16784,12 +16802,13 @@
   "8246a1c78db8784d": "Los equipos principales son aquellos desde los que trabajas. Solo ellos inician vínculos de agentes y envían inicios de sesión de proveedores, y solo por vínculos en los que tú activas esa opción. Toda otra máquina es un equipo de trabajo que solo recibe vínculos. Elegir no cambia ningún vínculo, inicio de sesión ni acceso existente hasta que guardes.",
   "deb1c9e2299b5551": "Primero agrega un entorno. Aquí se enumeran las máquinas que esta app guarda o con las que se vincula.",
   "68a3c2da144bc26c": "Enviar también inicios de sesión de proveedores a estas máquinas",
-  "1792add87399e547": "El consentimiento va separado de elegir equipos principales. Solo un equipo principal envía, solo por un vínculo de acceso completo y solo a una máquina que no marque como No sincronizar. Los equipos de trabajo nunca envían. En el modo principal, una máquina a la que los inicios de sesión aún no se envían permanece desactivada hasta que quites su marca de No sincronizar.",
+  "89b8267679311dfb": "Elegir un equipo principal no comparte los inicios de sesión. Solo los equipos principales pueden enviarlos por enlaces con acceso completo. Desactiva «No sincronizar» en cada equipo que quieras incluir.",
   "732f4cf6771c14fa": "inicios de sesión activados ahora",
   "7e16bd6e2e0793f3": "desactivados ahora",
   "9bbfd6082e5277cc": "No sincronizar",
   "f5336bad8b65ee6a": "Qué cambiará al guardar",
   "344f5b01f1971c1f": "Al guardar se actualizan los ajustes propios de cada máquina nombrada con esta misma lista principal. No crea vínculos nuevos ni concede acceso nuevo.",
+  "17a983af9c202cca": "Al quitar el último equipo principal, todos los equipos podrán volver a iniciar enlaces.",
   "0ff28e8848efa4cf": "Nada cambiará.",
   "be7bccced27fd4e2": "Algunas máquinas no se actualizaron. Corrige el problema y guarda de nuevo para reintentar.",
   "5157aa113fd206b5": "Borrar equipos principales",
@@ -18181,13 +18200,26 @@
   "f3208165e06efd92": "Bajar",
   "b6ad307ba765d6f4": "Editar nombre y opciones",
   "082c6baa31baf1c7": "Quitar modelo personalizado",
+  "42ac48c51a4858ff": "Buscar proveedores",
+  "2b2a670d42a82cb0": "Desactivado",
+  "5d91deb6e6c5cb88": "Ready",
+  "52458fddde851df6": ["Listo en ", ["ready"], " de ", ["total"], " equipos"],
+  "b7d2b3e87fd73e81": ["Queda un ", ["remaining"], "%"],
+  "5bbf2eac46cb9e21": "Sin sincronizar",
+  "5b8d2243b04e2763": "Sincronizar inicio de sesión",
+  "5956e1dbe22d1cb1": "Ningún proveedor coincide con tu búsqueda.",
+  "2da10feda785e931": "Sin iniciar sesión",
+  "969c6dfdfacd5f51": "Requiere atención",
+  "85697da1df22eb98": [["machine"], ": ", ["problem"], " · ", ["count"], " más"],
+  "1c55b477b4cf399a": [["machine"], ": ", ["problem"]],
+  "70637b2572ccdabd": "Permisos limitados",
   "6dd647ab5f06aad0": "Argumentos de inicio",
   "1133859d617c8eea": "Ruta de CLAUDE_CONFIG_DIR",
   "edc61db5a86061b3": "Compactar automáticamente tras",
   "7fd508716da071e1": "Compactar hilos inactivos",
   "54d2358efdae8e57": "ID de modelo",
-  "9be73a9db98483ce": "Crea una clave en OpenDesign Cloud. Tess la guarda por separado en este equipo.",
-  "9f6e89d05220881c": "Pega un ID de modelo de OpenDesign Cloud si Tess no puede cargar el catálogo.",
+  "5a4a841499fa661f": "Usa la clave de API de tu espacio de trabajo de OpenDesign Go. Tess la guarda por separado en este equipo.",
+  "ad89e0938ea1c6e3": "Pega un ID de modelo de OpenDesign Go si Tess no puede cargar el catálogo.",
   "5c23fb5b38762b09": "Proyecto de GCP",
   "fddda8ab066bb6b8": "Ubicación de GCP",
   "ec1c7c1a84bb3b28": "Fuente ACP",
@@ -18248,9 +18280,6 @@
   "deb8ed2903a131cd": "Añadir argumento",
   "3b21cf1c0ea2f677": "Introduce un valor válido. No se guardó.",
   "9d724d24906767b7": "Se quitarán sus ajustes guardados, incluida cualquier ruta de binario personalizada.",
-  "b43d4173a5e01eb9": "Dispositivo principal",
-  "d1e5de2eda5d830b": "Dispositivo local",
-  "e7b9b5e4a3ea91e6": "Dispositivo remoto",
   "1f6bf8c7cb64883d": "Cargando ajustes del proveedor",
   "1751d18a38fa7550": "No se pudo conectar a este dispositivo",
   "f5e6fabea1e206a2": "Los ajustes del proveedor no están disponibles",
@@ -18282,7 +18311,6 @@
   "a8c47158ab868bc5": "También se desactivará.",
   "83df3974f69b8f9e": "No se pudo restablecer la instancia del proveedor",
   "0886ab613479add3": "Actualizando proveedores",
-  "70637b2572ccdabd": "Permisos limitados",
   "edfb4e1dda239c75": [
     "Esta sesión puede ver los proveedores de ",
     ["environment"],
@@ -18691,14 +18719,21 @@
   "e3f32bcf2e8f7f4e": "Bytes lógicos por operación",
   "d569919e62b36eb2": "Los contadores nativos identifican qué proceso lee o escribe. Estos contadores de nivel de aplicación identifican operaciones conocidas de Tess para poder relacionar los picos de procesos con rutas concretas de persistencia y registro.",
   "268b4fd0dd3f2125": "Este sandbox no puede crearse aquí porque este navegador no puede generar un id de solicitud seguro. Abre Tess por HTTPS o localhost e inténtalo de nuevo.",
+  "e3c808821e71e186": ["Sandbox creado y conectado: ", ["name"]],
+  "16754985ae4cb8ee": "Este equipo ahora puede enviar trabajo al sandbox.",
   "e1835516456cec7f": ["Se creó el sandbox ", ["name"]],
-  "e161b7152864492f": ["Creado mediante ", ["provider"], ". No está conectado con Tess."],
+  "92c56fbc64e02260": "La configuración no terminó. Usa Conectar en su fila para terminar sin crear otro sandbox.",
+  "513919b3255ad99e": "Puedes conectar este sandbox más tarde con Conectar a Tess.",
   "4563aee5f2ccc71c": "No se pudo confirmar que el sandbox se creó",
   "e0714cf5ceac0a0c": "No pudimos confirmar que se creó. Inténtalo de nuevo: se reutiliza la misma solicitud, así que no se crea un duplicado si el primer intento sí pasó.",
   "9b93487f59e33bf5": ["Se eliminó el sandbox ", ["name"]],
   "27a9f94aa03e7d1d": ["El sandbox se eliminó de tu cuenta de ", ["provider"], "."],
   "ae875e22f1d3f062": "No se pudo confirmar que el sandbox se eliminó",
   "16c8b3aa436aff28": "No pudimos confirmar que se eliminó. Si sigue en la lista, inténtalo de nuevo.",
+  "d6021e1720bd32aa": ["Sandbox conectado: ", ["name"]],
+  "5145e5e40cd72aa7": "La configuración no terminó. Actualiza la lista y vuelve a intentar Conectar. No se crea un nuevo sandbox.",
+  "33e2284c513933cb": "Se retiró la conexión del sandbox",
+  "e8bda4a60dd0aa62": "Tus hilos e historial se conservan. Aquí solo desaparece el registro gestionado de este sandbox.",
   "5b132854834064d3": "Sandboxes",
   "9c691d87cb2c8b46": "Sandboxes en la nube",
   "1f5c65362aa7f960": "No hay un entorno principal disponible en este dispositivo.",
@@ -18710,7 +18745,7 @@
   "dcf2cc19288227d6": "Sin entorno principal",
   "386c2b4abcfea62d": "Los sandboxes se gestionan en el entorno principal de esta máquina, que no está disponible ahora.",
   "c5521296f423d4c2": ["Tu cuenta de ", ["provider"], " en esta máquina"],
-  "e724a2ac3132ebe4": "Sandboxes en el entorno principal. Crear uno no lo conecta con Tess.",
+  "e62fb6eedf958262": "Sandboxes en el entorno principal. Conecta uno en ejecución a Tess cuando quieras que esté disponible aquí.",
   "1444c1110ac1412d": "Esta lista repite un sandbox",
   "96644d5347e58c75": "La eliminación está desactivada hasta que una lista nueva muestre cada sandbox una sola vez.",
   "a1ab6178d9e02a79": "No se pudieron cargar los sandboxes",
@@ -18726,22 +18761,35 @@
     " · ",
     ["boxId"]
   ],
+  "89c29a35f0f9c44f": "Conectar a Tess",
   "795f6b613f378165": "Quitar",
+  "55ad47be63919acd": ["Sandbox faltante ", ["boxId"]],
+  "2f6c59ccc0b0b5fc": [
+    "Este sandbox ya no está en tu cuenta de ",
+    ["provider"],
+    ". Retirar su conexión aquí conserva tus hilos e historial."
+  ],
+  "7a3baefdf6a9a40a": "Retirar conexión",
   "6a50ebc1213b56c8": "Nombre del sandbox",
   "8c7782e604ded9f8": "Entiendo que crear este sandbox puede generar costos",
+  "8e51c4f3ceda2e20": "Configurar Tess en este sandbox",
   "9754a05005797367": "Crear sandbox",
+  "d0e48d792b9700e7": ["¿Conectar ", ["name"], " a Tess?"],
+  "f58377dd286424de": "¿Conectar a Tess?",
+  "f9c3d0c9c79c2e6b": "Conectar sandbox",
   "3d82e47755a19e14": ["¿Eliminar ", ["name"], "?"],
   "05d5b8e186165368": "¿Eliminar sandbox?",
-  "ff6142236d6b01da": [
+  "aea03a67afd8e741": [
     "Esto elimina permanentemente ",
     ["name"],
     " de tu cuenta de ",
     ["provider"],
-    ". Se perderán todos sus archivos y datos. No se elimina ninguna conexión de Tess."
+    ". Todos sus archivos y datos se perderán. Su conexión gestionada aquí se retira; tus hilos e historial se conservan."
   ],
   "3d65e5f9852a76ef": ["Escribe ", ["name"], " para confirmar"],
   "7756ac188feba3c1": "Escribe el nombre del sandbox para confirmar",
   "af1abb8d2a4ec326": "Eliminar permanentemente",
+  "2cc370c03c6e037a": "Retirando…",
   "921e608e5fef7ef6": "Error",
   "605ed96ad765e74e": "Mostrar sandboxes",
   "23a98d3f9b9adcd8": "Ocultar sandboxes",
@@ -18749,20 +18797,28 @@
   "c1e955de96831cf0": "No se pudo confiar en la lista para eliminar.",
   "8fcd9cf23d2c00aa": "Error al enumerar.",
   "456067b8efc83eb5": "Estado desconocido. Actualiza para comprobar de nuevo; la eliminación no está disponible.",
-  "b560e471d8534d46": [
-    "Crea un sandbox en la nube mediante ",
+  "e7e3596b7ae6e9b8": "Conectado aquí.",
+  "ad319e30c782d5bf": "Sin conectar. Este sandbox ha desaparecido; la limpieza está pendiente.",
+  "14c098e4d5e2cb17": "Aún sin conectar. Conecta a Tess para terminar la configuración.",
+  "44b3d9c8f581dde3": "Aún no conectado aquí.",
+  "9c32e47e3a3e0f12": [
+    "Crea un sandbox en la nube a través de ",
     {
       "i": 1,
       "v": "v"
     },
-    " en esta máquina. Puede generar costos y no está conectado con Tess."
+    " en este equipo. Puede generar costos. La configuración de Tess es opcional."
   ],
   "882c36f1972999bc": "Nombre del sandbox",
   "057dda76737185f4": "Usa de 1 a 64 caracteres, empezando por una letra o un número, luego letras, números, espacios, puntos, guiones o guiones bajos.",
   "12e594dba901825b": "Entiendo que crear este sandbox puede generar costos.",
+  "f2f6913a1be49873": "Configurar Tess en este sandbox.",
+  "00301b86dec7a61a": "Tess se instalará y se iniciará en el sandbox en una dirección HTTPS pública protegida por el inicio de sesión de Tess. Este equipo puede enviar trabajo al sandbox. Los inicios de sesión de proveedores permanecen aquí.",
   "509cfed476ae41ab": "Tu conexión no tiene permiso para crear sandboxes aquí.",
   "c7dac84ac28e6935": "¿Eliminar este sandbox?",
   "1e6c774705ab6378": "Escribe el nombre del sandbox para confirmar",
+  "af9f00402557d9ed": "¿Retirar la conexión de este sandbox?",
+  "8838c47329bbad04": "Este sandbox ya no está en tu cuenta de instabox. Retirar su conexión aquí solo elimina el registro gestionado de este equipo para él. Tus hilos, trabajo e historial se conservan.",
   "7df42b68a7c35187": ["Reconectando: ", ["error"]],
   "03c0131f9b8891fe": ["Falló la conexión: ", ["error"]],
   "217b8df0fc8e3f8c": "La API del portapapeles no está disponible al copiar la URL de MCP.",
@@ -19235,6 +19291,7 @@
   "086390aaf8ac8864": "Mostrar skills en el menú de barra",
   "a8b9148b7c375981": "Cuadro de mensaje con texto enriquecido",
   "707775b217e0ff0b": "Atajo de envío",
+  "291741e84bb0c0fd": "Redimensionar imágenes adjuntas",
   "606a5e428d8689d7": "Comportamiento de los seguimientos",
   "a31a6194d7041928": "Abrir subagentes y chats laterales en",
   "9ef3a733ac26bb62": "Llamadas a herramientas en el chat",
@@ -19288,6 +19345,8 @@
   "38eb041dfa98da64": "Restablecer el cuadro de mensaje con texto enriquecido al valor predeterminado",
   "eeaf7e17a6924e98": "Elige cuándo Enter envía un prompt o inserta una línea nueva",
   "9258c0e31a62c306": "Restablecer el atajo de envío al valor predeterminado",
+  "0385e3e3daecde0e": "Escala las imágenes adjuntas a un máximo de 2000px en el lado más largo. Desactívalo para conservar las dimensiones originales hasta 10 MB; algunos proveedores rechazan imágenes muy grandes en hilos largos. Se guarda en este dispositivo.",
+  "1665f300c7036112": "Restablecer el redimensionamiento de imágenes adjuntas al valor predeterminado",
   "67684646fd3d0740": "Incluye también las skills en el menú de comandos /. Las skills siempre aparecen al escribir $.",
   "5330d83faeb09d76": "Restablecer las skills del menú de barra al valor predeterminado",
   "35e215c75ee4d42c": "Seguimientos",
@@ -20616,7 +20675,6 @@
   "9bd8966ac78f178b": "Home repo",
   "9464e4c7d8ed1989": [["count"], " improvements waiting for your approval on their own branches."],
   "f7f64e6cbfb80472": "Created the first time Tess proposes an improvement or takes on a one-off task.",
-  "5d91deb6e6c5cb88": "Ready",
   "16c0f2898b197d78": "Not created yet",
   "b3b53daa06f58cb0": "Accepted improvements",
   "0d57b651d5ba45a7": "No commits yet.",
@@ -21639,7 +21697,6 @@
   "f07b905ec4f8c3cb": "No se detectó la CLI en el PATH.",
   "08edaeb8f59af541": ["No autenticado · ", ["method"]],
   "95ed222ecd6d69b3": "Instalado · Inicio de sesión sin comprobar",
-  "969c6dfdfacd5f51": "Requiere atención",
   "847d799e8022d258": "El proveedor está instalado, pero el servidor no pudo verificarlo por completo.",
   "93195db6f63012c0": "No disponible",
   "0beaafddbbdc15ea": "El proveedor no superó sus comprobaciones de inicio.",
@@ -21830,6 +21887,7 @@
   "4a474a930795b92a": "menú de comandos dólar $ barra /",
   "6f260bda07e34519": "cuadro mensaje compositor texto enriquecido tiptap negrita cursiva markdown con estilo wysiwyg",
   "6aa85bf2d9d5f5e1": "enter intro comando ctrl multilínea prompt nueva línea cuadro mensaje compositor",
+  "299583213d216715": "redimensionar escalar reducir 2000px original resolución completa foto captura subir editor",
   "f4746c09bca05263": "cola redirigir turno en ejecución enviar comportamiento predeterminado cuadro mensaje compositor",
   "638e14382e89a758": "subagente chat lateral hilo vinculado clic panel derecho panel lateral vista principal comando ctrl clic central",
   "dc537c6650e2c7b3": "instalado cli versiones más recientes disponibles codex claude cursor grok fx kiro opencode",
@@ -22726,13 +22784,23 @@
     ["timeLeft"],
     "% de la ventana"
   ],
-  "b7d2b3e87fd73e81": ["Queda un ", ["remaining"], "%"],
   "8916271b7399914a": ["Se restablece ", ["resetsAt"], " · ", ["resetsIn"]],
   "655e5ff47f47156c": ["Se restablece ", ["resetsAt"]],
   "c517732cc9303a51": "Usando…",
   "59e6cdf357f52c19": "La línea marca dónde estaría un gasto uniforme.",
   "82f94ffdb2c10992": "¿Usar un crédito de restablecimiento?",
   "2ddc8e12899a5f25": "Usar crédito",
+  "8a793773f92e8014": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["No configurado en ", ["count"], " máquina"],
+        "other": ["No configurado en ", ["count"], " máquinas"]
+      }
+    ]
+  ],
+  "9de56438b790ea40": "Ajustes del proveedor",
   "41f3328940bf1211": ["Cuenta ", ["initials"]],
   "21fbd82ecb2862c7": "Plan",
   "542b6cc324265cb6": "Vía",
@@ -22759,18 +22827,6 @@
       {
         "one": [["count"], " ejecución en cola"],
         "other": [["count"], " ejecuciones en cola"]
-      }
-    ]
-  ],
-  "9de56438b790ea40": "Ajustes del proveedor",
-  "5b8d2243b04e2763": "Sincronizar inicio de sesión",
-  "8a793773f92e8014": [
-    [
-      "count",
-      "plural",
-      {
-        "one": ["No configurado en ", ["count"], " máquina"],
-        "other": ["No configurado en ", ["count"], " máquinas"]
       }
     ]
   ],
@@ -23016,6 +23072,9 @@
   "31d67745f32ff01e": "7 días",
   "034099202926ab1d": "30 días",
   "c641e18bae73f231": "90 días",
+  "c963a292d394010c": "Comprueba que el equipo esté en línea y que puedas gestionar sus proveedores.",
+  "6efdd2846731d2bb": "Revisa los equipos principales y el uso compartido de inicios de sesión en Ajustes → Conexiones.",
+  "efa279ddd605285d": "Ningún equipo confirmó la entrega. Revisa esta cuenta en Ajustes → Proveedores.",
   "a2793abefef0a765": "No se pudo cambiar el modelo de Tess",
   "022eed26a0cbc1be": "Modelo de Tess",
   "00305f5d8de99b40": "Listening…",
@@ -23678,20 +23737,5 @@
   "8a7fde7c3ead39fc": "Guía de revisión lista",
   "6d7f7e9d1c304fbf": "Falló la guía de revisión",
   "3c0251c48f1b09b1": "Abrir guía",
-  "f105ebba00bd4f07": "No se pudo iniciar una guía de revisión",
-  "63765670d612e2c0": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " agente activo"],
-        "other": [["count"], " agentes activos"]
-      }
-    ]
-  ],
-  "291741e84bb0c0fd": "Redimensionar imágenes adjuntas",
-  "0385e3e3daecde0e": "Escala las imágenes adjuntas a un máximo de 2000px en el lado más largo. Desactívalo para conservar las dimensiones originales hasta 10 MB; algunos proveedores rechazan imágenes muy grandes en hilos largos. Se guarda en este dispositivo.",
-  "1665f300c7036112": "Restablecer el redimensionamiento de imágenes adjuntas al valor predeterminado",
-  "299583213d216715": "redimensionar escalar reducir 2000px original resolución completa foto captura subir editor",
-  "eaf3beb8101eccd9": "Ninguna opción seleccionada"
+  "f105ebba00bd4f07": "No se pudo iniciar una guía de revisión"
 }
