@@ -52,7 +52,7 @@ import {
   DialogTitle,
 } from "../ui/dialog";
 import { Input } from "../ui/input";
-import { stackedThreadToast, toastManager } from "../ui/toast";
+import { toastManager } from "../ui/toast";
 import { SettingsRow, SettingsSection } from "./settingsLayout";
 
 const SANDBOX_PROVIDER = "instabox";
@@ -70,6 +70,23 @@ const failureText = (result: Parameters<typeof squashAtomCommandFailure>[0]): st
   const error = squashAtomCommandFailure(result);
   return error instanceof Error ? error.message : String(error);
 };
+
+interface SandboxActionError {
+  readonly message: string;
+  readonly detail?: string;
+}
+
+function SandboxActionAlert({ error }: { readonly error: SandboxActionError | null }) {
+  if (error === null) return null;
+  return (
+    <div role="alert" className="space-y-1">
+      <p className="text-xs text-destructive">{error.message}</p>
+      {error.detail ? (
+        <p className="text-xs wrap-anywhere text-muted-foreground">{error.detail}</p>
+      ) : null}
+    </div>
+  );
+}
 
 function sandboxStateLabel(state: SandboxBox["state"], gt: ReturnType<typeof useGT>): string {
   switch (state) {
@@ -132,14 +149,13 @@ export function SandboxesSettingsView({
   const [acknowledged, setAcknowledged] = useState(false);
   const [connectAfterCreate, setConnectAfterCreate] = useState(false);
   const [intent, setIntent] = useState<ProvisionRequestIntent | null>(null);
-  const [createError, setCreateError] = useState<string | null>(null);
+  const [createError, setCreateError] = useState<SandboxActionError | null>(null);
   const [creating, setCreating] = useState(false);
   const creatingRef = useRef(false);
 
   const [removingBox, setRemovingBox] = useState<SandboxBox | null>(null);
   const [confirmation, setConfirmation] = useState("");
-  const [removeError, setRemoveError] = useState<string | null>(null);
-  const [removeFailure, setRemoveFailure] = useState<string | null>(null);
+  const [removeError, setRemoveError] = useState<SandboxActionError | null>(null);
   const [removing, setRemoving] = useState(false);
   const removingRef = useRef(false);
 
@@ -167,7 +183,8 @@ export function SandboxesSettingsView({
   const removeInput = removingBox === null ? null : sandboxRemoveInput(removingBox, confirmation);
 
   const openCreate = () => {
-    setCreateError(null);
+    if (intent === null) setCreateError(null);
+    setAcknowledged(false);
     setConnectAfterCreate(false);
     setCreateOpen(true);
   };
@@ -184,9 +201,9 @@ export function SandboxesSettingsView({
     const requestId = resolveProvisionRequestId(intent, valid, newRequestId);
     if (requestId === null) {
       // No secure id, no creation: the provider is never called.
-      setCreateError(
-        gt`This sandbox can't be created here because this browser can't generate a secure request id. Open Tess over HTTPS or localhost and try again.`,
-      );
+      setCreateError({
+        message: gt`This sandbox can't be created here because this browser can't generate a secure request id. Open Tess over HTTPS or localhost and try again.`,
+      });
       return;
     }
     if (intent?.name !== valid || intent.requestId !== requestId) {
@@ -227,23 +244,16 @@ export function SandboxesSettingsView({
       setConnectAfterCreate(false);
       setCreateOpen(false);
     } else if (!isAtomCommandInterrupted(result)) {
-      toastManager.add(
-        stackedThreadToast({
-          type: "error",
-          title: gt`Could not confirm the sandbox was created`,
-          description: failureText(result),
-        }),
-      );
-      setCreateError(
-        gt`We couldn't confirm it was created. Try again: the same request is reused, so no duplicate is created if the first attempt went through.`,
-      );
+      setCreateError({
+        message: gt`We couldn't confirm it was created. Retry with ${{ name: valid }} to reuse this request. A different name may create a second paid sandbox.`,
+        detail: failureText(result),
+      });
     }
   };
 
   const openRemove = (box: SandboxBox) => {
     setConfirmation("");
     setRemoveError(null);
-    setRemoveFailure(null);
     setRemovingBox(box);
   };
 
@@ -263,7 +273,6 @@ export function SandboxesSettingsView({
     removingRef.current = true;
     setRemoving(true);
     setRemoveError(null);
-    setRemoveFailure(null);
     const result = await remove({ environmentId, input: removeInput });
     removingRef.current = false;
     setRemoving(false);
@@ -276,15 +285,10 @@ export function SandboxesSettingsView({
       setRemovingBox(null);
       setConfirmation("");
     } else if (!isAtomCommandInterrupted(result)) {
-      toastManager.add(
-        stackedThreadToast({
-          type: "error",
-          title: gt`Could not confirm the sandbox was removed`,
-          description: failureText(result),
-        }),
-      );
-      setRemoveError(gt`We couldn't confirm it was removed. If it's still listed, try again.`);
-      setRemoveFailure(failureText(result));
+      setRemoveError({
+        message: gt`We couldn't confirm it was removed. If it's still listed, try again.`,
+        detail: failureText(result),
+      });
     }
   };
 
@@ -591,7 +595,11 @@ export function SandboxesSettingsView({
                 </span>
                 <Input
                   value={name}
-                  onChange={(event) => setName(event.target.value)}
+                  onChange={(event) => {
+                    const next = event.target.value;
+                    if (intent && next.trim() !== name.trim()) setAcknowledged(false);
+                    setName(next);
+                  }}
                   placeholder={gt`Sandbox name`}
                   aria-label={gt`Sandbox name`}
                   disabled={creating}
@@ -647,11 +655,7 @@ export function SandboxesSettingsView({
                   <T>Your connection doesn't have permission to create sandboxes here.</T>
                 </p>
               ) : null}
-              {createError !== null ? (
-                <div role="alert" className="space-y-1">
-                  <p className="text-xs text-destructive">{createError}</p>
-                </div>
-              ) : null}
+              <SandboxActionAlert error={createError} />
             </div>
           </DialogPanel>
           <DialogFooter variant="bare">
@@ -753,14 +757,7 @@ export function SandboxesSettingsView({
                   spellCheck={false}
                 />
               </label>
-              {removeError !== null ? (
-                <div role="alert" className="space-y-1">
-                  <p className="text-xs text-destructive">{removeError}</p>
-                  {removeFailure !== null ? (
-                    <p className="text-xs text-muted-foreground">{removeFailure}</p>
-                  ) : null}
-                </div>
-              ) : null}
+              <SandboxActionAlert error={removeError} />
             </div>
           </DialogPanel>
           <DialogFooter variant="bare">

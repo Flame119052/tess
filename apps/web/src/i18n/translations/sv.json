@@ -18594,11 +18594,13 @@
   "e1835516456cec7f": ["Skapade sandboxen ", ["name"]],
   "92c56fbc64e02260": "Inställningen slutfördes inte. Använd Anslut på dess rad för att slutföra utan att skapa en ny sandbox.",
   "513919b3255ad99e": "Du kan ansluta sandboxen senare med Anslut till Tess.",
-  "4563aee5f2ccc71c": "Kunde inte bekräfta att sandboxen skapades",
-  "e0714cf5ceac0a0c": "Vi kunde inte bekräfta att den skapades. Försök igen: samma begäran återanvänds, så ingen dubblett skapas om det första försöket lyckades.",
+  "1bf77da1a2b134e4": [
+    "Det gick inte att bekräfta att sandlådan skapades. Försök igen med namnet ”",
+    ["name"],
+    "” för att använda samma begäran. Ett annat namn kan skapa en andra sandlåda som kostar extra."
+  ],
   "9b93487f59e33bf5": ["Tog bort sandboxen ", ["name"]],
   "27a9f94aa03e7d1d": ["Sandboxen togs bort från ditt ", ["provider"], " konto."],
-  "ae875e22f1d3f062": "Kunde inte bekräfta att sandboxen togs bort",
   "16c8b3aa436aff28": "Vi kunde inte bekräfta att den togs bort. Om den fortfarande listas, försök igen.",
   "d6021e1720bd32aa": ["Ansluten sandbox ", ["name"]],
   "5145e5e40cd72aa7": "Inställningen slutfördes inte. Uppdatera listan och försök Anslut igen. Ingen ny sandbox skapas.",

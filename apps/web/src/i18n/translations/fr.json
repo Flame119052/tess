@@ -18788,11 +18788,13 @@
   "e1835516456cec7f": ["Sandbox créé : ", ["name"]],
   "92c56fbc64e02260": "La configuration ne s’est pas terminée. Utilisez Connecter sur sa ligne pour terminer sans créer un autre sandbox.",
   "513919b3255ad99e": "Vous pouvez connecter ce sandbox plus tard avec Connecter à Tess.",
-  "4563aee5f2ccc71c": "Impossible de confirmer que le sandbox a été créé",
-  "e0714cf5ceac0a0c": "Nous n’avons pas pu confirmer sa création. Réessayez : la même requête est réutilisée, donc aucun doublon n’est créé si la première tentative a abouti.",
+  "1bf77da1a2b134e4": [
+    "Impossible de confirmer la création. Réessayez avec « ",
+    ["name"],
+    " » pour réutiliser cette demande. Un autre nom pourrait créer un deuxième bac à sable payant."
+  ],
   "9b93487f59e33bf5": ["Sandbox supprimé : ", ["name"]],
   "27a9f94aa03e7d1d": ["Le sandbox a été supprimé de votre compte ", ["provider"], "."],
-  "ae875e22f1d3f062": "Impossible de confirmer que le sandbox a été supprimé",
   "16c8b3aa436aff28": "Nous n’avons pas pu confirmer sa suppression. S’il figure toujours dans la liste, réessayez.",
   "d6021e1720bd32aa": ["Sandbox connecté : ", ["name"]],
   "5145e5e40cd72aa7": "La configuration ne s’est pas terminée. Actualisez la liste, puis réessayez Connecter. Aucun nouveau sandbox n’est créé.",

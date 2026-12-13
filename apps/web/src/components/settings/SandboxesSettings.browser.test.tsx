@@ -224,6 +224,10 @@ describe("SandboxesSettings", () => {
     await userEvent.click(page.getByRole("button", { name: "Create sandbox", exact: true }));
 
     await expect.element(page.getByText(/couldn't confirm it was created/)).toBeVisible();
+    expect(page.getByRole("dialog").getByRole("alert").element().textContent).toContain(
+      "Provisioning a sandbox failed.",
+    );
+    expect(page.getByText("Provisioning a sandbox failed.").elements()).toHaveLength(1);
     await userEvent.click(page.getByRole("button", { name: "Create sandbox", exact: true }));
 
     await vi.waitFor(() => expect(boundary.provision).toHaveBeenCalledTimes(2));
@@ -233,6 +237,42 @@ describe("SandboxesSettings", () => {
     await userEvent.click(page.getByRole("button", { name: "Create a sandbox" }));
     await expect.element(page.getByPlaceholder("Sandbox name")).toBeVisible();
     expect((page.getByPlaceholder("Sandbox name").element() as HTMLInputElement).value).toBe("");
+  });
+
+  it("keeps an uncertain purchase visible and asks about cost again for another name", async () => {
+    const boundary = setup();
+    boundary.provision.mockResolvedValueOnce(
+      AsyncResult.failure(Cause.fail(new Error("Provisioning a sandbox failed."))),
+    );
+    await using _screen = await render(<SandboxesHarness boundary={boundary} />);
+    await userEvent.click(page.getByRole("button", { name: "Show sandboxes" }));
+    await userEvent.click(page.getByRole("button", { name: "Create a sandbox" }));
+    const name = page.getByPlaceholder("Sandbox name");
+    const cost = page.getByRole("checkbox", {
+      name: "I understand creating this sandbox may incur cost",
+    });
+    const create = page.getByRole("button", { name: "Create sandbox", exact: true });
+    await userEvent.fill(name, "first-box");
+    await userEvent.click(cost);
+    await userEvent.click(create);
+    await expect.element(page.getByText(/couldn't confirm it was created/)).toBeVisible();
+    await userEvent.fill(name, "another-box");
+    const alert = page.getByRole("dialog").getByRole("alert");
+    expect(alert.elements()).toHaveLength(1);
+    expect(alert.element().textContent).toContain("first-box");
+    await expect.element(create).toBeDisabled();
+    await userEvent.click(page.getByRole("button", { name: "Cancel", exact: true }));
+    await userEvent.click(page.getByRole("button", { name: "Create a sandbox" }));
+    await expect.element(alert).toBeVisible();
+    expect(alert.element().textContent).toContain("first-box");
+    await expect.element(create).toBeDisabled();
+    await userEvent.click(cost);
+    await userEvent.click(create);
+    await vi.waitFor(() => expect(boundary.provision).toHaveBeenCalledTimes(2));
+    const original = boundary.provision.mock.calls[0]![0].input;
+    const next = boundary.provision.mock.calls[1]![0].input;
+    expect(next.name).toBe("another-box");
+    expect(next.requestId).not.toBe(original.requestId);
   });
 
   it("removes only on the exact typed name, shows an unconfirmed removal as a failure, and retries by identity", async () => {
@@ -254,6 +294,10 @@ describe("SandboxesSettings", () => {
     await userEvent.click(page.getByRole("button", { name: "Remove permanently" }));
 
     await expect.element(page.getByText(/couldn't confirm it was removed/)).toBeVisible();
+    expect(page.getByRole("dialog").getByRole("alert").element().textContent).toContain(
+      "Removing a sandbox failed.",
+    );
+    expect(page.getByText("Removing a sandbox failed.").elements()).toHaveLength(1);
     expect(boundary.remove).toHaveBeenCalledOnce();
     expect(boundary.remove.mock.calls[0]![0].input).toEqual({
       accountId: "123",

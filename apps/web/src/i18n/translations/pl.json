@@ -20142,11 +20142,13 @@
   "e1835516456cec7f": ["Utworzono piaskownicę ", ["name"]],
   "92c56fbc64e02260": "Konfiguracja nie została ukończona. Użyj Połącz w jej wierszu, aby dokończyć bez tworzenia kolejnej piaskownicy.",
   "513919b3255ad99e": "Możesz połączyć tę piaskownicę później przez Połącz z Tess.",
-  "4563aee5f2ccc71c": "Nie udało się potwierdzić utworzenia piaskownicy",
-  "e0714cf5ceac0a0c": "Nie udało się potwierdzić utworzenia. Spróbuj ponownie: to samo żądanie jest ponownie używane, więc nie zostanie utworzony duplikat, jeśli pierwsza próba się powiodła.",
+  "1bf77da1a2b134e4": [
+    "Nie udało się potwierdzić utworzenia piaskownicy. Spróbuj ponownie z nazwą „",
+    ["name"],
+    "”, aby ponowić to samo żądanie. Inna nazwa może spowodować utworzenie drugiej płatnej piaskownicy."
+  ],
   "9b93487f59e33bf5": ["Usunięto piaskownicę ", ["name"]],
   "27a9f94aa03e7d1d": ["Piaskownica została usunięta z konta ", ["provider"], "."],
-  "ae875e22f1d3f062": "Nie udało się potwierdzić usunięcia piaskownicy",
   "16c8b3aa436aff28": "Nie udało się potwierdzić usunięcia. Jeśli nadal jest wymieniona, spróbuj ponownie.",
   "d6021e1720bd32aa": ["Połączono piaskownicę ", ["name"]],
   "5145e5e40cd72aa7": "Konfiguracja nie została ukończona. Odśwież listę i spróbuj Połącz ponownie. Nie zostanie utworzona nowa piaskownica.",

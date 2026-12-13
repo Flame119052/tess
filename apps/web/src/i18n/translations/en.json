@@ -18474,11 +18474,13 @@
   "e1835516456cec7f": ["Created sandbox ", ["name"]],
   "92c56fbc64e02260": "Setup didn’t finish. Use Connect on its row to finish without creating another sandbox.",
   "513919b3255ad99e": "You can connect this sandbox later with Connect to Tess.",
-  "4563aee5f2ccc71c": "Could not confirm the sandbox was created",
-  "e0714cf5ceac0a0c": "We couldn't confirm it was created. Try again: the same request is reused, so no duplicate is created if the first attempt went through.",
+  "1bf77da1a2b134e4": [
+    "We couldn't confirm it was created. Retry with ",
+    ["name"],
+    " to reuse this request. A different name may create a second paid sandbox."
+  ],
   "9b93487f59e33bf5": ["Removed sandbox ", ["name"]],
   "27a9f94aa03e7d1d": ["The sandbox was removed from your ", ["provider"], " account."],
-  "ae875e22f1d3f062": "Could not confirm the sandbox was removed",
   "16c8b3aa436aff28": "We couldn't confirm it was removed. If it's still listed, try again.",
   "d6021e1720bd32aa": ["Connected sandbox ", ["name"]],
   "5145e5e40cd72aa7": "Setup didn't finish. Refresh the list, then try Connect again. No new sandbox is created.",

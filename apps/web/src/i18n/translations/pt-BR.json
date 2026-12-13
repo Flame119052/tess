@@ -18721,11 +18721,13 @@
   "e1835516456cec7f": ["Sandbox criado ", ["name"]],
   "92c56fbc64e02260": "A configuração não foi concluída. Use Conectar na linha dele para concluir sem criar outro sandbox.",
   "513919b3255ad99e": "Você pode conectar este sandbox depois com Conectar ao Tess.",
-  "4563aee5f2ccc71c": "Não foi possível confirmar que o sandbox foi criado",
-  "e0714cf5ceac0a0c": "Não conseguimos confirmar que ele foi criado. Tente de novo: a mesma solicitação é reutilizada, então nenhum duplicado é criado se a primeira tentativa tiver passado.",
+  "1bf77da1a2b134e4": [
+    "Não foi possível confirmar a criação. Tente novamente com “",
+    ["name"],
+    "” para reutilizar a solicitação. Outro nome pode criar uma segunda sandbox paga."
+  ],
   "9b93487f59e33bf5": ["Sandbox removido ", ["name"]],
   "27a9f94aa03e7d1d": ["O sandbox foi removido da sua conta ", ["provider"], "."],
-  "ae875e22f1d3f062": "Não foi possível confirmar que o sandbox foi removido",
   "16c8b3aa436aff28": "Não conseguimos confirmar que ele foi removido. Se ele ainda estiver listado, tente de novo.",
   "d6021e1720bd32aa": ["Sandbox conectado: ", ["name"]],
   "5145e5e40cd72aa7": "A configuração não foi concluída. Atualize a lista e tente Conectar novamente. Nenhum sandbox novo é criado.",

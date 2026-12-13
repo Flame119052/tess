@@ -18724,11 +18724,13 @@
   "e1835516456cec7f": ["Se creó el sandbox ", ["name"]],
   "92c56fbc64e02260": "La configuración no terminó. Usa Conectar en su fila para terminar sin crear otro sandbox.",
   "513919b3255ad99e": "Puedes conectar este sandbox más tarde con Conectar a Tess.",
-  "4563aee5f2ccc71c": "No se pudo confirmar que el sandbox se creó",
-  "e0714cf5ceac0a0c": "No pudimos confirmar que se creó. Inténtalo de nuevo: se reutiliza la misma solicitud, así que no se crea un duplicado si el primer intento sí pasó.",
+  "1bf77da1a2b134e4": [
+    "No pudimos confirmar la creación. Vuelve a intentarlo con «",
+    ["name"],
+    "» para reutilizar la solicitud. Con otro nombre podrías crear un segundo entorno de pago."
+  ],
   "9b93487f59e33bf5": ["Se eliminó el sandbox ", ["name"]],
   "27a9f94aa03e7d1d": ["El sandbox se eliminó de tu cuenta de ", ["provider"], "."],
-  "ae875e22f1d3f062": "No se pudo confirmar que el sandbox se eliminó",
   "16c8b3aa436aff28": "No pudimos confirmar que se eliminó. Si sigue en la lista, inténtalo de nuevo.",
   "d6021e1720bd32aa": ["Sandbox conectado: ", ["name"]],
   "5145e5e40cd72aa7": "La configuración no terminó. Actualiza la lista y vuelve a intentar Conectar. No se crea un nuevo sandbox.",

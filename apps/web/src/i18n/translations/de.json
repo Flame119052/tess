@@ -18746,11 +18746,13 @@
   "e1835516456cec7f": ["Sandbox erstellt: ", ["name"]],
   "92c56fbc64e02260": "Einrichtung nicht abgeschlossen. Wählen Sie Verbinden in ihrer Zeile, um sie ohne weitere Sandbox abzuschließen.",
   "513919b3255ad99e": "Sie können diese Sandbox später über „Mit Tess verbinden“ verbinden.",
-  "4563aee5f2ccc71c": "Die Erstellung der Sandbox konnte nicht bestätigt werden",
-  "e0714cf5ceac0a0c": "Wir konnten nicht bestätigen, dass sie erstellt wurde. Versuchen Sie es erneut: Dieselbe Anfrage wird wiederverwendet, sodass kein Duplikat erstellt wird, wenn der erste Versuch erfolgreich war.",
+  "1bf77da1a2b134e4": [
+    "Wir konnten die Erstellung nicht bestätigen. Versuche es erneut mit „",
+    ["name"],
+    "“, um dieselbe Anfrage zu verwenden. Ein anderer Name kann eine zweite kostenpflichtige Sandbox erstellen."
+  ],
   "9b93487f59e33bf5": ["Sandbox entfernt: ", ["name"]],
   "27a9f94aa03e7d1d": ["Die Sandbox wurde von Ihrem ", ["provider"], " Konto entfernt."],
-  "ae875e22f1d3f062": "Das Entfernen der Sandbox konnte nicht bestätigt werden",
   "16c8b3aa436aff28": "Wir konnten nicht bestätigen, dass sie entfernt wurde. Wenn sie noch aufgeführt ist, versuchen Sie es erneut.",
   "d6021e1720bd32aa": ["Sandbox verbunden: ", ["name"]],
   "5145e5e40cd72aa7": "Einrichtung nicht abgeschlossen. Aktualisieren Sie die Liste und versuchen Sie Verbinden erneut. Es wird keine neue Sandbox erstellt.",
