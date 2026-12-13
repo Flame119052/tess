@@ -47,7 +47,7 @@ const setup = Effect.gen(function* () {
   const trustedDigest = Hex.encode(
     yield* digestSvc.digest(Digest.sha256, new TextEncoder().encode(trustedWorkflowText)),
   );
-  const ran = Layer.mock(VcsProcess.VcsProcess)({
+  const ran = Layer.succeed(VcsProcess.VcsProcess, {
     run: (input) =>
       Effect.gen(function* () {
         const args = [...input.args];

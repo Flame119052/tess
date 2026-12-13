@@ -101,9 +101,11 @@ const make = Effect.gen(function* () {
     );
     return yield* Effect.gen(function* () {
       const currentSettings = yield* settings.getSettings.pipe(
+        Effect.tapError((error) =>
+          Effect.logDebug("Import settings unavailable", { tag: error._tag }),
+        ),
         Effect.mapError(
           () =>
-            // oxlint-disable-next-line t3code/require-error-cause -- MCP wire failure with no cause field; the settings read error is not shown to the agent
             new OrchestratorMcpFailure({
               // Known pre-import failure: let the source thread fail cleanly instead of retrying forever.
               code: "invalid_request",
@@ -202,6 +204,9 @@ const make = Effect.gen(function* () {
     );
     return yield* Effect.gen(function* () {
       const currentSettings = yield* settings.getSettings.pipe(
+        Effect.tapError((error) =>
+          Effect.logDebug("Compute fork settings unavailable", { tag: error._tag }),
+        ),
         Effect.mapError(
           () =>
             new OrchestratorMcpFailure({

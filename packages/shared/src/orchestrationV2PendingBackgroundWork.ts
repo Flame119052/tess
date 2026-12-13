@@ -1,9 +1,12 @@
 import type {
+  NodeId,
   OrchestrationV2PendingBackgroundTask,
   OrchestrationV2ProviderThread,
   OrchestrationV2Run,
+  OrchestrationV2Subagent,
   OrchestrationV2ThreadShell,
   OrchestrationV2TurnItem,
+  RunId,
   ThreadId,
   ThreadPullRequestLink,
 } from "@t3tools/contracts";
@@ -85,6 +88,70 @@ export function deriveBlockedOnThreadWait(input: {
     hasWait = true;
   }
   return hasWait;
+}
+
+export type BlockedOnChildWaitSubagent = Pick<
+  OrchestrationV2Subagent,
+  "id" | "threadId" | "origin" | "runId" | "childThreadId" | "status" | "completionWake"
+>;
+
+// Only the child blocking this parent may take its helper slot. A concurrent
+// shell on the parent does not cancel the wait.
+export function deriveParentBlockedOnChildWait(input: {
+  readonly parentThreadId: ThreadId;
+  readonly activeRun: Pick<OrchestrationV2Run, "id" | "status"> | null;
+  readonly turnItems: ReadonlyArray<OrchestrationV2TurnItem>;
+  readonly subagents: ReadonlyArray<BlockedOnChildWaitSubagent>;
+  readonly childThreadId: ThreadId;
+  readonly childRunId: RunId;
+  readonly delegatedTaskId: NodeId | undefined;
+}): boolean {
+  if (input.activeRun?.status !== "running") return false;
+  const activeRunId = input.activeRun.id;
+  const childTasks = input.subagents.filter(
+    (subagent) =>
+      subagent.origin === "app_owned" &&
+      subagent.threadId === input.parentThreadId &&
+      subagent.childThreadId === input.childThreadId &&
+      isOrchestrationV2WorkActive(subagent.status),
+  );
+  if (childTasks.length === 0) return false;
+  const childTask = childTasks.find(
+    (subagent) =>
+      subagent.runId === activeRunId &&
+      (input.delegatedTaskId === undefined || subagent.id === input.delegatedTaskId),
+  );
+  for (const item of input.turnItems) {
+    if (
+      item.type !== "dynamic_tool" ||
+      item.runId !== activeRunId ||
+      (item.status !== "running" && item.status !== "waiting")
+    ) {
+      continue;
+    }
+    const tool = resolveT3McpToolId(item.toolName);
+    if (tool === "t3_thread_wait" && Predicate.isObject(item.input)) {
+      const waitedThreadId = Reflect.get(item.input, "threadId");
+      if (typeof waitedThreadId !== "string" || waitedThreadId !== input.childThreadId) {
+        continue;
+      }
+      const waitedRunId = Reflect.get(item.input, "runId");
+      if (waitedRunId !== undefined && waitedRunId !== input.childRunId) continue;
+      return true;
+    }
+    if (
+      tool === "delegate_task" &&
+      input.delegatedTaskId !== undefined &&
+      childTask !== undefined &&
+      childTask.id === input.delegatedTaskId &&
+      childTask.completionWake === "settled_only" &&
+      Predicate.isObject(item.input) &&
+      Reflect.get(item.input, "mode") === "wait"
+    ) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /** A provider instance's background subagent outlives its run and still calls tools. */

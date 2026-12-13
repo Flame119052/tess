@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - the upload endpoint in this test writes raw request bytes.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- the upload endpoint in this test writes raw request bytes.
 import * as NodeFSP from "node:fs/promises";
 
 import { NodeHttpServer } from "@effect/platform-node";
@@ -23,13 +23,13 @@ import * as HttpServerResponse from "effect/http/HttpServerResponse";
 
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
-import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolver.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as ComputeService from "./ComputeService.ts";
 import * as HandoffGit from "./handoff/HandoffGit.ts";
 import * as PeerForwarding from "./PeerForwarding.ts";
 import * as PeerLinks from "./PeerLinks.ts";
+import { descriptorOf, noLinks } from "./PeerLinks.testkit.ts";
 
 // A finished fork on this machine: its result is packed into the durable
 // outbox, delivery to an unreachable host leaves it (and the worktree) in
@@ -127,7 +127,11 @@ it.effect("an unreachable host keeps the result pending; ack cleans up", () =>
       const watcherLanded = yield* Deferred.make<void>();
       const recoveryLanded = yield* Deferred.make<void>();
 
-      const layerForwarding = Layer.mock(PeerForwarding.PeerForwarding)({
+      const layerForwarding = Layer.succeed(PeerForwarding.PeerForwarding, {
+        readThread: () => Effect.die("unexpected read"),
+        interruptThread: () => Effect.die("unexpected interrupt"),
+        waitForThread: () => Effect.die("unexpected wait"),
+        links: () => Effect.die("unexpected links"),
         call: (scope, tool, environmentId, params) =>
           Effect.suspend(() => {
             const args = params as Record<string, unknown>;
@@ -172,7 +176,8 @@ it.effect("an unreachable host keeps the result pending; ack cleans up", () =>
             return Effect.die(`unexpected tool ${tool.name}`) as never;
           }),
       });
-      const layerLinks = Layer.mock(PeerLinks.PeerLinks)({
+      const layerLinks = Layer.succeed(PeerLinks.PeerLinks, {
+        ...noLinks,
         resolve: () =>
           Ref.get(reachablePort).pipe(
             Effect.flatMap((port) =>
@@ -193,7 +198,7 @@ it.effect("an unreachable host keeps the result pending; ack cleans up", () =>
           ) as never,
         get: () => Effect.succeedSome({ label: "Host", access: "full-access" }) as never,
       });
-      const layerThreads = Layer.mock(ThreadManagement.ThreadManagementService)({
+      const worker = ComputeService.layerWithThreads({
         getThreadRecords: (threadId) =>
           Effect.succeed({
             thread: { id: threadId, providerInstanceId: ProviderInstanceId.make("codex") },
@@ -211,21 +216,19 @@ it.effect("an unreachable host keeps the result pending; ack cleans up", () =>
         configLayer,
         NodeServices.layer,
         NodeCrypto.layer,
-        Layer.mock(ServerEnvironment.ServerEnvironment)({
+        Layer.succeed(ServerEnvironment.ServerEnvironment, {
+          getDescriptor: Effect.succeed(descriptorOf("environment-box", "Box")),
           getEnvironmentId: Effect.succeed(EnvironmentId.make("environment-box")),
         }),
-        Layer.mock(RepositoryIdentityResolver.RepositoryIdentityResolver)({
+        Layer.succeed(RepositoryIdentityResolver.RepositoryIdentityResolver, {
           resolve: () => Effect.succeed({ canonicalKey: "github.com/acme/app" }) as never,
         }),
-        layerThreads,
         layerForwarding,
         layerLinks,
         FetchHttpClient.layer,
       ).pipe(Layer.provideMerge(VcsProcess.layer));
       const withGit = Layer.mergeAll(base, HandoffGit.layer.pipe(Layer.provide(base)));
-      const ctx = yield* Layer.build(
-        Layer.mergeAll(withGit, ComputeService.layer.pipe(Layer.provide(withGit))),
-      );
+      const ctx = yield* Layer.build(Layer.mergeAll(withGit, worker.pipe(Layer.provide(withGit))));
       yield* Ref.set(ctxRef, ctx);
       const compute = Context.get(ctx, ComputeService.ComputeService);
       const record: ComputeService.ComputeForkRecord = {

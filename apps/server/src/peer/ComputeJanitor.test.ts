@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - the stale-bundle fixture backdates a file's mtime.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- the stale-bundle fixture backdates a file's mtime.
 import * as NodeFSP from "node:fs/promises";
 
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
@@ -12,15 +12,13 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Result from "effect/Result";
+import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as ServerConfig from "../config.ts";
-import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as ComputeService from "./ComputeService.ts";
 import * as HandoffGit from "./handoff/HandoffGit.ts";
-import * as PeerForwarding from "./PeerForwarding.ts";
-import * as PeerLinks from "./PeerLinks.ts";
 
 // The janitor removes only marked compute leftovers past the age bound with
 // no live job: a live fork and a user's own worktree survive it.
@@ -166,7 +164,8 @@ it.effect("janitor removes old orphans and leaves live and foreign worktrees alo
       const configLayer = ServerConfig.layerTest(process.cwd(), {
         prefix: "t3-compute-janitor-",
       }).pipe(Layer.provide(NodeServices.layer));
-      const layerThreads = Layer.mock(ThreadManagement.ThreadManagementService)({
+      const worker = ComputeService.layerWithThreads({
+        streamDomainEvents: Stream.empty,
         getThreadRecords: (threadId) =>
           threadId === unknownThreadId
             ? (Effect.fail("thread service unavailable") as never)
@@ -177,18 +176,11 @@ it.effect("janitor removes old orphans and leaves live and foreign worktrees alo
                 messages: [],
               }) as never),
       });
-      const base = Layer.mergeAll(
-        configLayer,
-        NodeServices.layer,
-        NodeCrypto.layer,
-        layerThreads,
-        Layer.mock(PeerForwarding.PeerForwarding)({}),
-        Layer.mock(PeerLinks.PeerLinks)({}),
-      ).pipe(Layer.provideMerge(VcsProcess.layer));
-      const withGit = Layer.mergeAll(base, HandoffGit.layer.pipe(Layer.provide(base)));
-      const ctx = yield* Layer.build(
-        Layer.mergeAll(withGit, ComputeService.layer.pipe(Layer.provide(withGit))),
+      const base = Layer.mergeAll(configLayer, NodeServices.layer, NodeCrypto.layer).pipe(
+        Layer.provideMerge(VcsProcess.layer),
       );
+      const withGit = Layer.mergeAll(base, HandoffGit.layer.pipe(Layer.provide(base)));
+      const ctx = yield* Layer.build(Layer.mergeAll(withGit, worker.pipe(Layer.provide(withGit))));
       const compute = Context.get(ctx, ComputeService.ComputeService);
       const record = (
         computeId: string,
@@ -347,14 +339,9 @@ it.effect("janitor refuses branch and bundle sweeps when records cannot be read"
       const configLayer = ServerConfig.layerTest(process.cwd(), {
         prefix: "t3-compute-janitor-corrupt-",
       }).pipe(Layer.provide(NodeServices.layer));
-      const base = Layer.mergeAll(
-        configLayer,
-        NodeServices.layer,
-        NodeCrypto.layer,
-        Layer.mock(ThreadManagement.ThreadManagementService)({}),
-        Layer.mock(PeerForwarding.PeerForwarding)({}),
-        Layer.mock(PeerLinks.PeerLinks)({}),
-      ).pipe(Layer.provideMerge(VcsProcess.layer));
+      const base = Layer.mergeAll(configLayer, NodeServices.layer, NodeCrypto.layer).pipe(
+        Layer.provideMerge(VcsProcess.layer),
+      );
       const withGit = Layer.mergeAll(base, HandoffGit.layer.pipe(Layer.provide(base)));
       const ctx = yield* Layer.build(
         Layer.mergeAll(withGit, ComputeService.layer.pipe(Layer.provide(withGit))),

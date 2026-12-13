@@ -46,11 +46,7 @@ const opus = [{ driverKind: "claudeAgent", model: "claude-opus" }];
 
 describe("placeHelper", () => {
   it("honors Manual only until named, and weighs idle machines without overriding pressure or slots", () => {
-    const pick = (
-      weight: number,
-      remote: Partial<PlacementMachine> = {},
-      named: typeof dell | undefined = undefined,
-    ) =>
+    const pick = (weight: number, remote: Partial<PlacementMachine> = {}, named?: typeof dell) =>
       placeHelper({
         named,
         choices: opus,

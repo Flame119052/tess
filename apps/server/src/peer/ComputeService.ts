@@ -193,7 +193,12 @@ export class ComputeService extends Context.Service<
   }
 >()("t3/peer/ComputeService") {}
 
-const make = Effect.gen(function* () {
+type ComputeThreads = Pick<
+  ThreadManagement.ThreadManagementServiceShape,
+  "getThreadRecords" | "streamDomainEvents"
+>;
+
+const make = Effect.fn("ComputeService.make")(function* (reader?: ComputeThreads) {
   const config = yield* ServerConfig.ServerConfig;
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -336,7 +341,10 @@ const make = Effect.gen(function* () {
     return landedResult;
   });
 
-  const threadsSvc = yield* Effect.serviceOption(ThreadManagement.ThreadManagementService);
+  const threadsSvc =
+    reader === undefined
+      ? yield* Effect.serviceOption(ThreadManagement.ThreadManagementService)
+      : Option.some(reader);
   const forwardingSvc = yield* Effect.serviceOption(PeerForwarding.PeerForwarding);
   const linksSvc = yield* Effect.serviceOption(PeerLinks.PeerLinks);
   const httpSvc = yield* Effect.serviceOption(HttpClient.HttpClient);
@@ -1329,4 +1337,6 @@ const make = Effect.gen(function* () {
   });
 });
 
-export const layer = Layer.effect(ComputeService, make);
+export const layer = Layer.effect(ComputeService, make());
+export const layerWithThreads = (reader: ComputeThreads) =>
+  Layer.effect(ComputeService, make(reader));

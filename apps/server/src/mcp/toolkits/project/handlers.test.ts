@@ -1515,6 +1515,7 @@ it.effect("pending compute results are listed and discardable, with their worktr
         "-am",
         "worker v3",
       ]);
+      yield* fileSystem.writeFileString(path.join(worktreePath, ".tess-compute-worktree"), "d1\n");
       const record: ComputeService.ComputeForkRecord = {
         computeId: "d1",
         threadId: "thread:box-worker",

@@ -4,6 +4,7 @@ import {
   CheckpointId,
   CheckpointScopeId,
   CommandId,
+  MessageId,
   NodeId,
   ProjectId,
   ProviderInstanceId,
@@ -30,6 +31,8 @@ import * as Schema from "effect/Schema";
 import * as SqlError from "effect/sql/SqlError";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
+
+import type { BlockedOnChildWaitSubagent } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 
 import * as CheckpointRollbackService from "./CheckpointRollbackService.ts";
 import * as CheckpointService from "./CheckpointService.ts";
@@ -117,6 +120,7 @@ function layerExecutorFor(input: {
   readonly respond?: RuntimeRequestService.RuntimeRequestServiceV2["Service"]["respond"];
   readonly loadGuardRequest?: LoadGuard.LoadGuardService["request"];
   readonly loadGuardReleaseEffects?: LoadGuard.LoadGuardService["releaseEffects"];
+  readonly projectionStore?: Partial<ProjectionStore.ProjectionStoreV2["Service"]>;
 }) {
   const record = (event: string) => Ref.update(input.events, (events) => [...events, event]);
   const layerDependencies = Layer.mergeAll(
@@ -205,6 +209,7 @@ function layerExecutorFor(input: {
         Layer.mock(ProjectionStore.ProjectionStoreV2)({
           getRun: () => Effect.undefined,
           getMessagesById: () => Effect.succeed(new Map()),
+          ...input.projectionStore,
         }),
         Layer.mock(ProjectionMaintenance.ProjectionMaintenanceV2)({}),
         ServerSettings.layerTest(
@@ -728,6 +733,229 @@ it.effect("holds a turn start while the machine is busy and starts nothing", () 
     assert.isTrue(Option.exists(failure, isDeferred));
     assert.deepEqual(yield* Ref.get(asked), [runId]);
     assert.deepEqual(yield* Ref.get(events), []);
+  }),
+);
+
+const exemptionParentThreadId = ThreadId.make("thread:effect-worker-parent");
+const exemptionParentRunId = RunId.make("run:effect-worker-parent");
+const exemptionEarlierParentRunId = RunId.make("run:effect-worker-parent-earlier");
+const exemptionOtherThreadId = ThreadId.make("thread:effect-worker-other");
+const exemptionTaskId = NodeId.make("task:effect-worker-child");
+const exemptionOtherTaskId = NodeId.make("task:effect-worker-other");
+
+const exemptionSubagent = (
+  overrides: Partial<BlockedOnChildWaitSubagent> = {},
+): BlockedOnChildWaitSubagent => ({
+  id: exemptionTaskId,
+  threadId: exemptionParentThreadId,
+  origin: "app_owned",
+  runId: exemptionParentRunId,
+  childThreadId: threadId,
+  status: "pending",
+  completionWake: "settled_only",
+  ...overrides,
+});
+
+const delegateWaitItem = {
+  runId: exemptionParentRunId,
+  type: "dynamic_tool",
+  status: "running",
+  toolName: "delegate_task",
+  input: { mode: "wait" },
+};
+
+it.effect.each([
+  {
+    name: "a nested helper its parent blocks on in a delegate_task wait is exempt",
+    expected: "agent:true",
+    subagents: [exemptionSubagent()],
+    turnItems: [delegateWaitItem],
+    createdBy: "agent",
+    childDelegatedTaskId: exemptionTaskId,
+  },
+  {
+    name: "a nested helper its parent waits on with t3_thread_wait is exempt despite a running shell",
+    expected: "agent:true",
+    subagents: [exemptionSubagent({ completionWake: "always" })],
+    turnItems: [
+      {
+        runId: exemptionParentRunId,
+        type: "command_execution",
+        status: "running",
+        toolName: null,
+        input: "vp run dev",
+      },
+      {
+        runId: exemptionParentRunId,
+        type: "dynamic_tool",
+        status: "running",
+        toolName: "t3_thread_wait",
+        input: { threadId, runId },
+      },
+    ],
+    createdBy: "agent",
+    childDelegatedTaskId: exemptionTaskId,
+  },
+  {
+    name: "a later parent run waiting with t3_thread_wait exempts a child delegated earlier",
+    expected: "agent:true",
+    subagents: [
+      exemptionSubagent({ runId: exemptionEarlierParentRunId, completionWake: "always" }),
+    ],
+    turnItems: [
+      {
+        runId: exemptionParentRunId,
+        type: "dynamic_tool",
+        status: "waiting",
+        toolName: "t3_thread_wait",
+        input: { threadId },
+      },
+    ],
+    createdBy: "agent",
+    childDelegatedTaskId: undefined,
+  },
+  {
+    name: "an async sibling is queued while the parent blocks on another child",
+    expected: "agent:false",
+    subagents: [
+      exemptionSubagent({ completionWake: "always" }),
+      exemptionSubagent({
+        id: exemptionOtherTaskId,
+        childThreadId: exemptionOtherThreadId,
+      }),
+    ],
+    turnItems: [delegateWaitItem],
+    createdBy: "agent",
+    childDelegatedTaskId: exemptionTaskId,
+  },
+  {
+    name: "a nested helper is queued once the parent's wait has expired",
+    expected: "agent:false",
+    subagents: [exemptionSubagent()],
+    turnItems: [{ ...delegateWaitItem, status: "completed" }],
+    createdBy: "agent",
+    childDelegatedTaskId: exemptionTaskId,
+  },
+  {
+    name: "a running shell alone is no proof the parent is waiting on this helper",
+    expected: "agent:false",
+    subagents: [exemptionSubagent()],
+    turnItems: [
+      {
+        runId: exemptionParentRunId,
+        type: "command_execution",
+        status: "running",
+        toolName: null,
+        input: "vp run dev",
+      },
+    ],
+    createdBy: "agent",
+    childDelegatedTaskId: exemptionTaskId,
+  },
+  {
+    name: "a t3_thread_wait on an unrelated thread does not exempt this helper",
+    expected: "agent:false",
+    subagents: [exemptionSubagent({ completionWake: "always" })],
+    turnItems: [
+      {
+        runId: exemptionParentRunId,
+        type: "dynamic_tool",
+        status: "running",
+        toolName: "t3_thread_wait",
+        input: { threadId: exemptionOtherThreadId, runId },
+      },
+    ],
+    createdBy: "agent",
+    childDelegatedTaskId: exemptionTaskId,
+  },
+  {
+    name: "a delegate wait with no recorded blocking wake for this task does not exempt",
+    expected: "agent:false",
+    subagents: [
+      {
+        id: exemptionTaskId,
+        threadId: exemptionParentThreadId,
+        origin: "app_owned",
+        runId: exemptionParentRunId,
+        childThreadId: threadId,
+        status: "pending",
+      } as BlockedOnChildWaitSubagent,
+    ],
+    turnItems: [delegateWaitItem],
+    createdBy: "agent",
+    childDelegatedTaskId: exemptionTaskId,
+  },
+  {
+    name: "an agent turn is queued when the thread is not the parent's delegated task",
+    expected: "agent:false",
+    subagents: [exemptionSubagent({ childThreadId: null })],
+    turnItems: [delegateWaitItem],
+    createdBy: "agent",
+    childDelegatedTaskId: exemptionTaskId,
+  },
+  {
+    name: "a user turn keeps user origin and no wait exemption",
+    expected: "user:false",
+    subagents: [exemptionSubagent()],
+    turnItems: [delegateWaitItem],
+    createdBy: "user",
+    childDelegatedTaskId: exemptionTaskId,
+  },
+])("$name", (scenario) =>
+  Effect.gen(function* () {
+    const now = yield* DateTime.now;
+    const parentThreadId = exemptionParentThreadId;
+    const parentRunId = exemptionParentRunId;
+    const messageId = MessageId.make("message:effect-worker-child");
+    const events = yield* Ref.make<ReadonlyArray<string>>([]);
+    const verdicts = yield* Ref.make<ReadonlyArray<string>>([]);
+    const layer = layerExecutorFor({
+      events,
+      loadGuardRequest: (input) =>
+        Effect.gen(function* () {
+          const exempt = input.exempt === undefined ? false : yield* input.exempt;
+          const origin = input.origin === undefined ? "user" : yield* input.origin;
+          yield* Ref.update(verdicts, (entries) => [...entries, `${origin}:${exempt}`]);
+          return "hold" as const;
+        }),
+      projectionStore: {
+        getRun: () =>
+          Effect.succeed({
+            id: runId,
+            userMessageId: messageId,
+            status: "queued",
+            delegatedTaskId: scenario.childDelegatedTaskId,
+          } as never),
+        getMessagesById: () =>
+          Effect.succeed(
+            new Map([
+              [
+                messageId,
+                { id: messageId, createdBy: scenario.createdBy, creationSource: "server" } as never,
+              ],
+            ]),
+          ),
+        findThread: () => Effect.succeed({ lineage: { parentThreadId } } as never),
+        getThreadRecords: () =>
+          Effect.succeed({
+            runs: [{ id: parentRunId, status: "running" }],
+            subagents: scenario.subagents,
+            turnItems: scenario.turnItems,
+          } as never),
+      },
+    });
+    const exit = yield* Effect.gen(function* () {
+      const executor = yield* EffectWorker.OrchestrationEffectExecutorV2;
+      return yield* Effect.exit(
+        executor.execute({
+          ...restartEffect(now, { type: "detach" }),
+          request: { type: "provider-turn.start", runId },
+        }),
+      );
+    }).pipe(Effect.provide(layer));
+    const failure = Exit.isFailure(exit) ? Cause.findErrorOption(exit.cause) : Option.none();
+    assert.isTrue(Option.exists(failure, isDeferred));
+    assert.deepEqual(yield* Ref.get(verdicts), [scenario.expected]);
   }),
 );
 

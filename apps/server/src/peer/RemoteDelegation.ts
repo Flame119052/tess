@@ -12,6 +12,7 @@ import {
   type OrchestratorMcpThreadSendResult,
   type OrchestratorMcpThreadTimelineItem,
   type OrchestrationV2RemoteTaskChild,
+  type ComputeFork,
   type ComputeLandedResult,
   type OrchestrationV2Subagent,
   type ProjectId,
@@ -49,6 +50,10 @@ import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ProjectService from "../project/ProjectService.ts";
+import {
+  resolveStoredPathSync,
+  volumeRelocationBlockMessage,
+} from "../workspace/volumeRelocation.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolver.ts";
 import {
@@ -171,6 +176,103 @@ export const cloudRefMatchesInputs = (
   (ref.commit === undefined || ref.commit === commit) &&
   (ref.profile === undefined || ref.profile === profile);
 
+const inheritedFirst = <T extends { readonly providerInstanceId: ProviderInstanceId }>(
+  providers: ReadonlyArray<T>,
+  inheritedInstanceId: ProviderInstanceId,
+): ReadonlyArray<T> => {
+  const inherited = providers.find(
+    (provider) => provider.providerInstanceId === inheritedInstanceId,
+  );
+  return inherited === undefined
+    ? providers
+    : [inherited, ...providers.filter((provider) => provider !== inherited)];
+};
+
+/**
+ * The model placement may honestly use on one provider. An explicit or
+ * inherited model must be usable there; otherwise another instance uses
+ * its favorite or first usable advertised model. Undefined means no
+ * honest choice.
+ */
+export const placementModelForProvider = (
+  provider: {
+    readonly providerInstanceId: ProviderInstanceId;
+    readonly models: ReadonlyArray<{
+      readonly id: string;
+      readonly outOfQuotaUntil?: string | null | undefined;
+      readonly favorite?: boolean | undefined;
+    }>;
+    readonly omittedModels?: number | undefined;
+  },
+  wanted: {
+    readonly model: string | undefined;
+    readonly inheritedInstanceId: ProviderInstanceId;
+    readonly inheritedModel: string;
+  },
+): string | undefined => {
+  const usableNamed = (name: string): boolean => {
+    const model = provider.models.find((candidate) => candidate.id === name);
+    return model === undefined
+      ? (provider.omittedModels ?? 0) > 0
+      : model.outOfQuotaUntil === undefined;
+  };
+  if (wanted.model !== undefined) return usableNamed(wanted.model) ? wanted.model : undefined;
+  if (provider.providerInstanceId === wanted.inheritedInstanceId) {
+    return usableNamed(wanted.inheritedModel) ? wanted.inheritedModel : undefined;
+  }
+  const usable = provider.models.filter((model) => model.outOfQuotaUntil === undefined);
+  return usable.find((model) => model.favorite)?.id ?? usable[0]?.id;
+};
+
+/** The bundle `packCommit` wrote, as the fork upload consumes it. */
+export interface PackedComputeCommit {
+  readonly bundlePath: string;
+  readonly bundleBytes: number;
+  readonly branch: string | null;
+  readonly tip: string;
+  readonly baseRemoteUrl: string | null;
+}
+
+/**
+ * Packs and uploads the fork inside one temp-directory bracket. The
+ * directory is released exactly once on success, the not-a-repository
+ * fallback, upload failure, or interruption.
+ */
+export const packAndUploadComputeFork = Effect.fn("RemoteDelegation.packAndUploadComputeFork")(
+  function* (input: {
+    readonly fs: FileSystem.FileSystem;
+    readonly pack: (
+      tmpDir: string,
+    ) => Effect.Effect<PackedComputeCommit | null, OrchestratorMcpFailure>;
+    readonly upload: (packed: PackedComputeCommit) => Effect.Effect<string, OrchestratorMcpFailure>;
+  }) {
+    const fs = input.fs;
+    const tmpDir = yield* fs.makeTempDirectory({ prefix: "t3-compute-fork-" }).pipe(
+      Effect.tapError((cause) =>
+        Effect.logWarning("Unable to create the compute fork temp directory", { cause }),
+      ),
+      Effect.mapError(
+        () =>
+          new OrchestratorMcpFailure({
+            code: "orchestration_error",
+            message: "No temp space to fork the task into the linked environment.",
+          }),
+      ),
+    );
+    return yield* Effect.acquireUseRelease(
+      Effect.succeed(tmpDir),
+      (dir) =>
+        Effect.gen(function* () {
+          const packed = yield* input.pack(dir);
+          if (packed === null) return undefined;
+          const attachmentId = yield* input.upload(packed);
+          return { ...packed, attachmentId };
+        }),
+      (dir) => fs.remove(dir, { recursive: true, force: true }).pipe(Effect.ignore),
+    );
+  },
+);
+
 /** The command that records a task started on a linked machine; a retry with its key finds it. */
 export const remoteDelegateCommandId = (requestNamespace: string, key: string) =>
   CommandId.make(
@@ -198,7 +300,12 @@ export class RemoteDelegation extends Context.Service<
       input: OrchestratorMcpDelegateTaskInput,
       preferences?: PlacementPreferences,
     ) => Effect.Effect<
-      { readonly environmentId: EnvironmentId; readonly providerInstanceId?: ProviderInstanceId },
+      {
+        readonly environmentId: EnvironmentId;
+        readonly providerInstanceId?: ProviderInstanceId;
+        /** The model placement resolved for that provider, when it resolved one. */
+        readonly model?: string;
+      },
       OrchestratorMcpFailure
     >;
     /** Cloud builds use the default branch workflow and check out the requested commit. */
@@ -251,6 +358,20 @@ export class RemoteDelegation extends Context.Service<
     readonly linkedMachines: (scope: ThreadScope) => Effect.Effect<ReadonlyArray<PlacementMachine>>;
   }
 >()("t3/peer/RemoteDelegation") {}
+
+export const delegationCwd = Effect.fn("RemoteDelegation.delegationCwd")(function* (
+  stored: string,
+  resolve: typeof resolveStoredPathSync = resolveStoredPathSync,
+) {
+  const location = resolve(stored);
+  if (location.status === "blocked") {
+    return yield* new OrchestratorMcpFailure({
+      code: "invalid_request",
+      message: volumeRelocationBlockMessage(location),
+    });
+  }
+  return location.path;
+});
 
 /** The other side refused because the thread there runs above this caller's modes. */
 const isModeRefusal = (error: OrchestratorMcpFailure) =>
@@ -326,7 +447,8 @@ const make = Effect.gen(function* () {
     const key =
       here === undefined
         ? undefined
-        : (yield* repositoryIdentities.resolve(here.workspaceRoot))?.canonicalKey;
+        : (yield* repositoryIdentities.resolve(yield* delegationCwd(here.workspaceRoot)))
+            ?.canonicalKey;
     if (key === undefined) {
       return yield* new OrchestratorMcpFailure({
         code: "target_required",
@@ -356,48 +478,101 @@ const make = Effect.gen(function* () {
     });
   });
 
-  /** The instance there of the driver the caller named, preferring the one this thread runs on, as a task here does. */
-  const resolveRemoteInstance = Effect.fn("RemoteDelegation.resolveRemoteInstance")(function* (
+  /**
+   * Resolves a named environment's instance and model. A pinned instance
+   * or model is honored exactly; a driver-only choice tries capable
+   * instances inherited-first. Defaults carry the parent's model only on
+   * its own instance.
+   */
+  const resolveRemoteSelection = Effect.fn("RemoteDelegation.resolveRemoteSelection")(function* (
     scope: ThreadScope,
     environmentId: EnvironmentId,
     requested: {
-      readonly driverKind: ProviderDriverKind;
+      readonly driverKind: ProviderDriverKind | undefined;
       readonly providerInstanceId: ProviderInstanceId | undefined;
+      readonly model: string | undefined;
       readonly inheritedInstanceId: ProviderInstanceId;
+      readonly inheritedModel: string;
     },
   ) {
     const { providers } = yield* forwarding.call(scope, RemoteCapabilitiesTool, environmentId, {});
+    let provider: (typeof providers)[number] | undefined;
+    let instanceId: ProviderInstanceId;
     if (requested.providerInstanceId !== undefined) {
-      const named = providers.find(
-        (provider) => provider.providerInstanceId === requested.providerInstanceId,
+      provider = providers.find(
+        (candidate) => candidate.providerInstanceId === requested.providerInstanceId,
       );
-      if (named !== undefined && named.driverKind !== requested.driverKind) {
+      if (
+        provider !== undefined &&
+        requested.driverKind !== undefined &&
+        provider.driverKind !== requested.driverKind
+      ) {
         return yield* new OrchestratorMcpFailure({
           code: "invalid_request",
-          message: `Provider instance ${named.providerInstanceId} there uses driver ${named.driverKind}, not ${requested.driverKind}.`,
+          message: `Provider instance ${provider.providerInstanceId} there uses driver ${provider.driverKind}, not ${requested.driverKind}.`,
         });
       }
-      return requested.providerInstanceId;
-    }
-    const candidates = providers.filter(
-      (provider) => provider.driverKind === requested.driverKind && provider.canRunChildTask,
-    );
-    const chosen =
-      candidates.find(
-        (provider) => provider.providerInstanceId === requested.inheritedInstanceId,
-      ) ?? candidates[0];
-    if (chosen === undefined) {
+      instanceId = requested.providerInstanceId;
+    } else {
+      const candidates = providers.filter(
+        (candidate) => candidate.driverKind === requested.driverKind && candidate.canRunChildTask,
+      );
+      if (candidates.length === 0) {
+        return yield* new OrchestratorMcpFailure({
+          code: "provider_unavailable",
+          message: `No instance of driver ${requested.driverKind} there can run a child task. orchestrator_capabilities with this environmentId lists its providers.`,
+        });
+      }
+      for (const candidate of inheritedFirst(candidates, requested.inheritedInstanceId)) {
+        const candidateModel = placementModelForProvider(candidate, {
+          model: requested.model,
+          inheritedInstanceId: requested.inheritedInstanceId,
+          inheritedModel: requested.inheritedModel,
+        });
+        if (candidateModel !== undefined) {
+          return { instanceId: candidate.providerInstanceId, model: candidateModel };
+        }
+      }
+      if (requested.model !== undefined) {
+        return yield* new OrchestratorMcpFailure({
+          code: "model_unavailable",
+          message: `Model ${requested.model} is not usable on any instance of driver ${requested.driverKind} there. orchestrator_capabilities with this environmentId lists its providers and models.`,
+        });
+      }
       return yield* new OrchestratorMcpFailure({
-        code: "provider_unavailable",
-        message: `No instance of driver ${requested.driverKind} there can run a child task. orchestrator_capabilities with this environmentId lists its providers.`,
+        code: "target_required",
+        message: "Pass target.model from orchestrator_capabilities with this environmentId.",
       });
     }
-    return chosen.providerInstanceId;
+    // An unadvertised pinned instance still inherits when it is the
+    // parent's own, as a plain inherit does; anything else unadvertised
+    // has no honest default.
+    const model =
+      requested.model ??
+      (provider !== undefined
+        ? placementModelForProvider(provider, {
+            model: undefined,
+            inheritedInstanceId: requested.inheritedInstanceId,
+            inheritedModel: requested.inheritedModel,
+          })
+        : instanceId === requested.inheritedInstanceId
+          ? requested.inheritedModel
+          : undefined);
+    if (model === undefined) {
+      return yield* new OrchestratorMcpFailure({
+        code: "target_required",
+        message: "Pass target.model from orchestrator_capabilities with this environmentId.",
+      });
+    }
+    return { instanceId, model };
   });
 
   const place: RemoteDelegation["Service"]["place"] = Effect.fn("RemoteDelegation.place")(
     function* (scope, input, preferences) {
       const parent = yield* threads.getThreadRecords(scope.thread.threadId, []).pipe(
+        Effect.tapError((cause) =>
+          Effect.logWarning("Unable to read the delegating thread for placement", { cause }),
+        ),
         Effect.mapError(
           () =>
             new OrchestratorMcpFailure({
@@ -416,8 +591,19 @@ const make = Effect.gen(function* () {
       const requestedInstance =
         target.providerInstanceId ??
         (target.driverKind === undefined && !autoReview ? inherited.instanceId : undefined);
-      const requestedModel = target.model ?? (autoReview ? undefined : inherited.model);
+      // An explicitly named provider/driver may resolve its own advertised
+      // default model in placement (see placementModelForProvider); with
+      // neither named, placement stays on the parent's instance and model.
+      const explicitProvider =
+        target.providerInstanceId !== undefined || target.driverKind !== undefined;
+      const wantedModel = {
+        model: target.model,
+        inheritedInstanceId: inherited.instanceId,
+        inheritedModel: inherited.model,
+      };
       const selectedInstances = new Map<EnvironmentId, ProviderInstanceId>();
+      const selectedModels = new Map<EnvironmentId, string>();
+      let sawProviderWithoutUsableModel = false;
       const listed = yield* links.list.pipe(
         Effect.mapError(
           (error) =>
@@ -452,22 +638,27 @@ const make = Effect.gen(function* () {
           .pipe(Effect.timeout(LINKED_MACHINE_ANSWER_TIMEOUT), Effect.option);
         const reported = Option.getOrUndefined(capabilities);
         const policy = reported?.machine;
-        const available = reported?.providers.find((provider) => {
+        const reportedProviders = inheritedFirst(reported?.providers ?? [], inherited.instanceId);
+        const available = reportedProviders.find((provider) => {
           if (!provider.canRunChildTask) return false;
           if (requestedInstance !== undefined && provider.providerInstanceId !== requestedInstance)
             return false;
           if (target.driverKind !== undefined && provider.driverKind !== target.driverKind)
             return false;
           if (autoReview) return provider.canRunCrossProviderChildTask;
-          if (target.model === undefined && provider.providerInstanceId !== inherited.instanceId)
+          // The parent's model is only ever offered on the parent's own
+          // instance; any other instance resolves its own advertised
+          // default here, or is not usable for this request at all.
+          if (placementModelForProvider(provider, wantedModel) === undefined) {
+            if (explicitProvider) sawProviderWithoutUsableModel = true;
             return false;
-          const model = provider.models.find((candidate) => candidate.id === requestedModel);
-          return model === undefined
-            ? (provider.omittedModels ?? 0) > 0
-            : model.outOfQuotaUntil === undefined;
+          }
+          return true;
         });
         if (available !== undefined && !autoReview) {
           selectedInstances.set(environmentId, available.providerInstanceId);
+          const model = placementModelForProvider(available, wantedModel);
+          if (model !== undefined) selectedModels.set(environmentId, model);
         }
         const hasProvider = available !== undefined && policy?.helpersHere === "always";
         const atCapacity = policy?.maxHelpers != null && policy.runningHelpers >= policy.maxHelpers;
@@ -499,6 +690,22 @@ const make = Effect.gen(function* () {
         });
       }
       const picked = pickComputeEnvironment(candidates);
+      if (
+        picked === null &&
+        explicitProvider &&
+        target.model === undefined &&
+        !autoReview &&
+        sawProviderWithoutUsableModel
+      ) {
+        // The requested provider exists on a linked machine but advertises
+        // no usable default model: ask for a model, as an explicit
+        // delegate to a different provider does, instead of guessing one.
+        return yield* new OrchestratorMcpFailure({
+          code: "target_required",
+          message:
+            "Pass target.model from orchestrator_capabilities: the requested provider advertises no usable default model on a linked machine.",
+        });
+      }
       if (picked === null) {
         return yield* new OrchestratorMcpFailure({
           code: "invalid_request",
@@ -513,9 +720,11 @@ const make = Effect.gen(function* () {
         });
       }
       const instance = selectedInstances.get(picked.environmentId);
+      const model = selectedModels.get(picked.environmentId);
       return {
         environmentId: picked.environmentId,
         ...(instance === undefined ? {} : { providerInstanceId: instance }),
+        ...(model === undefined ? {} : { model }),
       };
     },
   );
@@ -585,6 +794,9 @@ const make = Effect.gen(function* () {
     const digest = digestSvc.value;
     const cloud = cloudSvc.value;
     const parent = yield* threads.getThreadRecords(scope.thread.threadId, ["runs"]).pipe(
+      Effect.tapError((cause) =>
+        Effect.logWarning("Unable to read the delegating thread for a cloud run", { cause }),
+      ),
       Effect.mapError(
         () =>
           new OrchestratorMcpFailure({
@@ -613,8 +825,15 @@ const make = Effect.gen(function* () {
     if (localProject === undefined) {
       return yield* fail("This thread's project was not found for a cloud run.");
     }
-    const cwd = parent.thread.worktreePath ?? localProject.workspaceRoot;
+    const repoDir = yield* delegationCwd(localProject.workspaceRoot);
+    const cwd =
+      parent.thread.worktreePath === null
+        ? repoDir
+        : yield* delegationCwd(parent.thread.worktreePath);
     const base = yield* gitDriverSvc.value.resolveCommit({ cwd, revision: "HEAD" }).pipe(
+      Effect.tapError((cause) =>
+        Effect.logWarning("Unable to resolve HEAD for a cloud run", { cause }),
+      ),
       Effect.mapError(
         () =>
           new OrchestratorMcpFailure({
@@ -665,13 +884,7 @@ const make = Effect.gen(function* () {
         });
       }
       if (existing.result === null && ref !== null) {
-        yield* startCloudWaiter(
-          scope.thread.threadId,
-          existing.id,
-          ref,
-          localProject.workspaceRoot,
-          "",
-        );
+        yield* startCloudWaiter(scope.thread.threadId, existing.id, ref, repoDir, "");
       }
       return { taskId: existing.id };
     }
@@ -679,7 +892,7 @@ const make = Effect.gen(function* () {
     // the workflow at that commit must match the trusted default branch's
     // copy — that copy's digest is the pin the run verifies against.
     const prepared = yield* cloud
-      .prepare({ repoDir: localProject.workspaceRoot, commit: base.commitSha })
+      .prepare({ repoDir, commit: base.commitSha })
       .pipe(
         Effect.mapError(
           (error) =>
@@ -688,7 +901,7 @@ const make = Effect.gen(function* () {
       );
     const dispatched = yield* cloud
       .dispatch({
-        repoDir: localProject.workspaceRoot,
+        repoDir,
         commit: base.commitSha,
         profile,
         workflowSha256: prepared.workflowSha256,
@@ -723,9 +936,7 @@ const make = Effect.gen(function* () {
       .pipe(
         // A run nobody recorded is an orphan: cancel it, never leave it
         // burning runner time with no waiter.
-        Effect.tapError(() =>
-          cloud.cancel(dispatched.runId, localProject.workspaceRoot).pipe(Effect.ignore),
-        ),
+        Effect.tapError(() => cloud.cancel(dispatched.runId, repoDir).pipe(Effect.ignore)),
         Effect.mapError(
           () =>
             new OrchestratorMcpFailure({
@@ -753,7 +964,7 @@ const make = Effect.gen(function* () {
             Effect.orElseSucceed(() => undefined),
           );
     if (taskId === undefined) {
-      yield* cloud.cancel(dispatched.runId, localProject.workspaceRoot).pipe(Effect.ignore);
+      yield* cloud.cancel(dispatched.runId, repoDir).pipe(Effect.ignore);
       return yield* fail("The cloud task was not recorded.");
     }
     yield* startCloudWaiter(
@@ -765,7 +976,7 @@ const make = Effect.gen(function* () {
         profile,
         requestId,
       },
-      localProject.workspaceRoot,
+      repoDir,
       dispatched.url,
     );
     return { taskId };
@@ -800,6 +1011,9 @@ const make = Effect.gen(function* () {
       yield* Deferred.await(running).pipe(
         Effect.asVoid,
         Effect.timeout("5 minutes"),
+        Effect.tapError((cause) =>
+          Effect.logWarning("The identical cloud request did not settle in time", { cause }),
+        ),
         Effect.mapError(
           () =>
             new OrchestratorMcpFailure({
@@ -836,9 +1050,11 @@ const make = Effect.gen(function* () {
   const delegate: RemoteDelegation["Service"]["delegate"] = Effect.fn("RemoteDelegation.delegate")(
     function* (scope, input) {
       const parent = yield* threads.getThreadRecords(scope.thread.threadId, ["runs"]).pipe(
+        Effect.tapError((cause) =>
+          Effect.logWarning("Unable to read the delegating thread", { cause }),
+        ),
         Effect.mapError(
           () =>
-            // oxlint-disable-next-line t3code/require-error-cause -- MCP wire failure with no cause field; any failed read is reported as thread not found
             new OrchestratorMcpFailure({
               code: "thread_not_found",
               message: "The calling thread was not found.",
@@ -860,25 +1076,25 @@ const make = Effect.gen(function* () {
       }
       const parentNodeId = parentRun.rootNodeId;
       const { target } = input;
-      // The provider and model inherit as they do for a task here. Another
-      // provider there has no model to inherit, so the caller names one.
+      // A pinned instance and model are honored exactly. Driver-only
+      // selections resolve advertised instances, with the parent's model
+      // only on its own instance.
       const inherited = parent.thread.modelSelection;
-      const instanceId =
-        target.driverKind === undefined
-          ? (target.providerInstanceId ?? inherited.instanceId)
-          : yield* resolveRemoteInstance(scope, target.environmentId, {
+      const { instanceId, model } =
+        target.driverKind === undefined &&
+        (target.model !== undefined ||
+          (target.providerInstanceId ?? inherited.instanceId) === inherited.instanceId)
+          ? {
+              instanceId: target.providerInstanceId ?? inherited.instanceId,
+              model: target.model ?? inherited.model,
+            }
+          : yield* resolveRemoteSelection(scope, target.environmentId, {
               driverKind: target.driverKind,
               providerInstanceId: target.providerInstanceId,
+              model: target.model,
               inheritedInstanceId: inherited.instanceId,
+              inheritedModel: inherited.model,
             });
-      const model =
-        target.model ?? (instanceId === inherited.instanceId ? inherited.model : undefined);
-      if (model === undefined) {
-        return yield* new OrchestratorMcpFailure({
-          code: "target_required",
-          message: "Pass target.model from orchestrator_capabilities with this environmentId.",
-        });
-      }
       const inheritedOptions =
         instanceId === inherited.instanceId && model === inherited.model
           ? inherited.options
@@ -927,10 +1143,8 @@ const make = Effect.gen(function* () {
       const title = input.title ?? parent.thread.title;
       // Fork out: bundle the exact base commit there; no commit (or unwired
       // compute pieces) keeps the shared checkout, as before.
-      const computeFork = yield* Effect.gen(function* () {
-        if (Option.isNone(handoffGit) || Option.isNone(computeHttp) || Option.isNone(computeFs)) {
-          return undefined;
-        }
+      let computeFork: ComputeFork | undefined;
+      if (Option.isSome(handoffGit) && Option.isSome(computeHttp) && Option.isSome(computeFs)) {
         const git = handoffGit.value;
         const httpClient = computeHttp.value;
         const fs = computeFs.value;
@@ -938,109 +1152,114 @@ const make = Effect.gen(function* () {
           Effect.map(Option.getOrUndefined),
           Effect.orElseSucceed(() => undefined),
         );
-        const cwd = parent.thread.worktreePath ?? localProject?.workspaceRoot;
-        if (cwd === null || cwd === undefined) return undefined;
-        const computeId = key.replace(/[^A-Za-z0-9._-]/g, "-").slice(0, 64);
-        const tmpDir = yield* fs.makeTempDirectory({ prefix: "t3-compute-fork-" }).pipe(
-          Effect.mapError(
-            () =>
-              new OrchestratorMcpFailure({
-                code: "orchestration_error",
-                message: "No temp space to fork the task into the linked environment.",
-              }),
-          ),
-        );
-        const cleanupTmp = fs.remove(tmpDir, { recursive: true, force: true }).pipe(Effect.ignore);
-        const packed = yield* git.packCommit({ cwd, name: computeId, outDir: tmpDir }).pipe(
-          Effect.catchTags({ HandoffNotARepositoryError: () => Effect.succeed(null) }),
-          Effect.mapError(
-            (error) =>
-              new OrchestratorMcpFailure({
-                code: "orchestration_error",
-                message: `Could not fork the task into ${target.environmentId}: ${error.message}`,
-              }),
-          ),
-          Effect.ensuring(cleanupTmp),
-        );
-        if (packed === null) {
-          yield* cleanupTmp;
-          return undefined;
-        }
-        const uploaded = yield* Effect.gen(function* () {
-          const prepared = yield* forwarding.call(
-            scope,
-            AttachmentToolkit.tools.t3_attachment_prepare_upload,
-            target.environmentId,
-            {
-              upload: {
-                type: "file",
-                name: `${computeId}.bundle`,
-                mimeType: "application/x-git-bundle",
-                sizeBytes: packed.bundleBytes,
-              },
-            },
-          );
-          const resolved = yield* links.resolve(target.environmentId).pipe(
-            Effect.mapError(
-              (error) =>
-                new OrchestratorMcpFailure({
-                  code: "orchestration_error",
-                  message: error.message,
-                }),
-            ),
-          );
-          const bytes = yield* fs.readFile(packed.bundlePath).pipe(
-            Effect.mapError(
-              () =>
-                new OrchestratorMcpFailure({
-                  code: "orchestration_error",
-                  message: "The fork bundle could not be read.",
-                }),
-            ),
-          );
-          const response = yield* httpClient
-            .execute(
-              HttpClientRequest.post(`${resolved.url}${prepared.relativeUrl}`).pipe(
-                HttpClientRequest.setBody(HttpBody.uint8Array(bytes, "application/x-git-bundle")),
+        const storedCwd = parent.thread.worktreePath ?? localProject?.workspaceRoot;
+        if (storedCwd !== undefined) {
+          const cwd = yield* delegationCwd(storedCwd);
+          const computeId = key.replace(/[^A-Za-z0-9._-]/g, "-").slice(0, 64);
+          // One bracket owns the temp bundle through packing and upload;
+          // cleanup runs once, after the bytes have been read and sent.
+          const packedUpload = yield* packAndUploadComputeFork({
+            fs,
+            pack: (tmpDir) =>
+              git.packCommit({ cwd, name: computeId, outDir: tmpDir }).pipe(
+                Effect.catchTags({ HandoffNotARepositoryError: () => Effect.succeed(null) }),
+                Effect.mapError(
+                  (error) =>
+                    new OrchestratorMcpFailure({
+                      code: "orchestration_error",
+                      message: `Could not fork the task into ${target.environmentId}: ${error.message}`,
+                    }),
+                ),
               ),
-            )
-            .pipe(
-              Effect.mapError(
-                () =>
-                  new OrchestratorMcpFailure({
-                    code: "orchestration_error",
-                    message: "The linked environment stopped answering mid-fork.",
-                  }),
-              ),
-            );
-          if (response.status !== 204) {
-            const detail = (yield* response.text.pipe(Effect.orElseSucceed(() => ""))).trim();
-            return yield* new OrchestratorMcpFailure({
-              code: "orchestration_error",
-              message: `The linked environment refused the fork bundle (HTTP ${response.status})${
-                detail === "" ? "." : `: ${detail.slice(0, 300)}`
-              }`,
-            });
+            upload: Effect.fn("RemoteDelegation.uploadComputeFork")(function* (
+              packed: PackedComputeCommit,
+            ) {
+              const prepared = yield* forwarding.call(
+                scope,
+                AttachmentToolkit.tools.t3_attachment_prepare_upload,
+                target.environmentId,
+                {
+                  upload: {
+                    type: "file",
+                    name: `${computeId}.bundle`,
+                    mimeType: "application/x-git-bundle",
+                    sizeBytes: packed.bundleBytes,
+                  },
+                },
+              );
+              const resolved = yield* links.resolve(target.environmentId).pipe(
+                Effect.mapError(
+                  (error) =>
+                    new OrchestratorMcpFailure({
+                      code: "orchestration_error",
+                      message: error.message,
+                    }),
+                ),
+              );
+              const bytes = yield* fs.readFile(packed.bundlePath).pipe(
+                Effect.tapError((cause) =>
+                  Effect.logWarning("Unable to read the fork bundle", { cause }),
+                ),
+                Effect.mapError(
+                  () =>
+                    new OrchestratorMcpFailure({
+                      code: "orchestration_error",
+                      message: "The fork bundle could not be read.",
+                    }),
+                ),
+              );
+              const response = yield* httpClient
+                .execute(
+                  HttpClientRequest.post(`${resolved.url}${prepared.relativeUrl}`).pipe(
+                    HttpClientRequest.setBody(
+                      HttpBody.uint8Array(bytes, "application/x-git-bundle"),
+                    ),
+                  ),
+                )
+                .pipe(
+                  Effect.tapError((cause) =>
+                    Effect.logWarning("The fork bundle upload transport failed", { cause }),
+                  ),
+                  Effect.mapError(
+                    () =>
+                      new OrchestratorMcpFailure({
+                        code: "orchestration_error",
+                        message: "The linked environment stopped answering mid-fork.",
+                      }),
+                  ),
+                );
+              if (response.status !== 204) {
+                const detail = (yield* response.text.pipe(Effect.orElseSucceed(() => ""))).trim();
+                return yield* new OrchestratorMcpFailure({
+                  code: "orchestration_error",
+                  message: `The linked environment refused the fork bundle (HTTP ${response.status})${
+                    detail === "" ? "." : `: ${detail.slice(0, 300)}`
+                  }`,
+                });
+              }
+              return prepared.attachmentId;
+            }),
+          });
+          if (packedUpload !== undefined) {
+            const slug =
+              (yield* links.get(target.environmentId).pipe(
+                Effect.map((link) => Option.getOrUndefined(link)?.label),
+                Effect.orElseSucceed(() => undefined),
+              ))
+                ?.toLowerCase()
+                .replace(/[^a-z0-9]+/g, "-")
+                .replace(/^-+|-+$/g, "") || "remote";
+            computeFork = {
+              computeId,
+              attachmentId: packedUpload.attachmentId,
+              baseCommit: packedUpload.tip,
+              baseBranch: packedUpload.branch,
+              resultBranch: `remote/${slug}/${computeId.slice(0, 12)}`,
+              baseRemoteUrl: packedUpload.baseRemoteUrl,
+            };
           }
-          return prepared.attachmentId;
-        }).pipe(Effect.ensuring(cleanupTmp));
-        const slug =
-          (yield* links.get(target.environmentId).pipe(
-            Effect.map((link) => Option.getOrUndefined(link)?.label),
-            Effect.orElseSucceed(() => undefined),
-          ))
-            ?.toLowerCase()
-            .replace(/[^a-z0-9]+/g, "-")
-            .replace(/^-+|-+$/g, "") || "remote";
-        return {
-          computeId,
-          attachmentId: uploaded,
-          baseCommit: packed.tip,
-          baseBranch: packed.branch,
-          resultBranch: `remote/${slug}/${computeId.slice(0, 12)}`,
-          baseRemoteUrl: packed.baseRemoteUrl,
-        };
-      });
+        }
+      }
       if (computeFork !== undefined && Option.isSome(computeSvc)) {
         yield* computeSvc.value
           .registerDelegation({
@@ -1635,7 +1854,10 @@ const make = Effect.gen(function* () {
         Effect.map(Option.getOrUndefined),
         Effect.orElseSucceed(() => undefined),
       );
-      const repoDir = project?.workspaceRoot ?? "";
+      const repoDir =
+        project === undefined
+          ? ""
+          : yield* delegationCwd(project.workspaceRoot).pipe(Effect.orElseSucceed(() => ""));
       if (task.result !== null) {
         if (
           remote.stoppedThere === false ||
@@ -1929,15 +2151,23 @@ const make = Effect.gen(function* () {
                 .getById(parentThread.thread.projectId)
                 .pipe(Effect.orElseSucceed(() => Option.none())),
             );
-      const cancelledOnCloud = yield* cloudSvc.value
-        .cancel(runId, project?.workspaceRoot ?? "")
-        .pipe(Effect.option);
+      const cloud = cloudSvc.value;
+      const cancelledOnCloud =
+        project === undefined
+          ? Option.none()
+          : yield* delegationCwd(project.workspaceRoot).pipe(
+              Effect.flatMap((repoDir) => cloud.cancel(runId, repoDir)),
+              Effect.option,
+            );
       if (Option.isNone(cancelledOnCloud)) {
         note = ` The cloud cancel for run ${runId} could not be sent; the run may still finish there.`;
       }
     }
     const cancelled = reason === undefined ? "Cancelled." : `Cancelled: ${reason}`;
     yield* complete(task.threadId, task.id, "cancelled", `${cancelled}${note}`, "stopped").pipe(
+      Effect.tapError((cause) =>
+        Effect.logWarning("Unable to record the delegated task cancellation", { cause }),
+      ),
       Effect.mapError(
         () =>
           new OrchestratorMcpFailure({

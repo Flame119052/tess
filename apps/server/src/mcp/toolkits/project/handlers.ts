@@ -439,48 +439,47 @@ const launchesThread = McpToolAccess.startsThreads(
       // A compute fork from a linked environment: apply its base-commit bundle
       // into this thread's own worktree before anything else reads the
       // strategy, and run there instead of the project's shared checkout.
-      const computeApplied =
-        replaying || input.computeFork === undefined || project === undefined
-          ? undefined
-          : yield* Effect.gen(function* () {
-              if (scope.client?.linked !== true) {
-                return yield* new OrchestratorMcpFailure({
-                  code: "capability_denied",
-                  message: "Only a linked environment delegating a task here can fork one in.",
-                });
-              }
-              if (input.delegatedFrom === undefined) {
-                return yield* new OrchestratorMcpFailure({
-                  code: "invalid_request",
-                  message: "A compute fork needs delegatedFrom naming the delegating thread.",
-                });
-              }
-              const imports = yield* Effect.serviceOption(HandoffImport.HandoffImport).pipe(
-                Effect.flatMap(
-                  Option.match({
-                    onNone: () =>
-                      Effect.fail(
-                        new OrchestratorMcpFailure({
-                          code: "orchestration_error",
-                          message: "Compute forks are not available on this machine.",
-                        }),
-                      ),
-                    onSome: Effect.succeed,
+      const applyComputeFork = Effect.fn("Project.applyComputeFork")(function* () {
+        if (replaying || input.computeFork === undefined || project === undefined) return undefined;
+        if (scope.client?.linked !== true) {
+          return yield* new OrchestratorMcpFailure({
+            code: "capability_denied",
+            message: "Only a linked environment delegating a task here can fork one in.",
+          });
+        }
+        if (input.delegatedFrom === undefined) {
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message: "A compute fork needs delegatedFrom naming the delegating thread.",
+          });
+        }
+        const imports = yield* Effect.serviceOption(HandoffImport.HandoffImport).pipe(
+          Effect.flatMap(
+            Option.match({
+              onNone: () =>
+                Effect.fail(
+                  new OrchestratorMcpFailure({
+                    code: "orchestration_error",
+                    message: "Compute forks are not available on this machine.",
                   }),
                 ),
-              );
-              return yield* imports.applyComputeBundle({
-                projectId,
-                repoRoot: project.workspaceRoot,
-                computeId: input.computeFork!.computeId,
-                bundle: {
-                  attachmentId: input.computeFork!.attachmentId,
-                  baseCommit: input.computeFork!.baseCommit,
-                  baseRemoteUrl: input.computeFork!.baseRemoteUrl,
-                },
-                uploadOwner: McpInvocationContext.pendingUploadOwner(scope),
-              });
-            });
+              onSome: Effect.succeed,
+            }),
+          ),
+        );
+        return yield* imports.applyComputeBundle({
+          projectId,
+          repoRoot: project.workspaceRoot,
+          computeId: input.computeFork.computeId,
+          bundle: {
+            attachmentId: input.computeFork.attachmentId,
+            baseCommit: input.computeFork.baseCommit,
+            baseRemoteUrl: input.computeFork.baseRemoteUrl,
+          },
+          uploadOwner: McpInvocationContext.pendingUploadOwner(scope),
+        });
+      });
+      const computeApplied = yield* applyComputeFork();
       const workspaceStrategy =
         computeApplied !== undefined
           ? { type: "existing_worktree" as const, worktreePath: computeApplied.worktreePath }
@@ -738,11 +737,7 @@ const launchesThread = McpToolAccess.startsThreads(
       );
       if (computeApplied !== undefined && input.computeFork !== undefined) {
         const compute = yield* Effect.serviceOption(ComputeService.ComputeService);
-        if (
-          Option.isSome(compute) &&
-          input.delegatedFrom !== undefined &&
-          project !== undefined
-        ) {
+        if (Option.isSome(compute) && input.delegatedFrom !== undefined && project !== undefined) {
           yield* compute.value
             .registerFork({
               computeId: input.computeFork.computeId,
