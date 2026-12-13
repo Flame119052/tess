@@ -1,7 +1,7 @@
 ## Tess updates
 
-- **Automatic routing** Auto balance checks the selected account in the destination project before sending. Moving a draft keeps the model and options you saw in the composer. If the account signs out, reaches a limit or stops responding, the draft stays open.
-- **Agent tasks** Tess recognizes model aliases and checks their limits. It can refresh a previously unavailable account or ask an older worker for its model list.
+- **Automatic routing** Auto balance checks your model and account on the chosen machine before sending. If the check fails, your draft stays open with your model and options intact.
+- **Agent tasks** Tess recognizes model aliases, checks their limits and can retry an account that was previously unavailable.
 
 ## When Auto balance keeps a draft open
 
