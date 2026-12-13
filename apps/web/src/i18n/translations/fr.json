@@ -6484,6 +6484,7 @@
   "518bcedca1107e81": "Épingler le projet",
   "48ac658eee08010e": "Paramètres du projet",
   "7bb1f03cc97c271a": "Échec de l’ajout du projet",
+  "49bebc42afdc9546": "Le nom de ce dossier se termine par un caractère d’espacement, que les chemins de projet ne peuvent pas conserver. Renommez le dossier, puis sélectionnez-le de nouveau.",
   "26e917e1e9996511": "Les chemins de style Windows ne sont pris en charge que sous Windows.",
   "2f2d2f8df1924538": "Les chemins relatifs nécessitent un projet actif.",
   "d147f1131d17866e": "Échec du désarchivage du projet",
@@ -10082,14 +10083,14 @@
       "v": "v"
     }
   ],
-  "247271111f0b1553": ["Se connecter à ", ["server"]],
   "d96729d8d95a2b56": ["Désactiver ", ["server"], " pour les agents dans Tess"],
   "44217ed844aab32e": ["Ne plus demander de se connecter à ", ["server"]],
+  "247271111f0b1553": ["Se connecter à ", ["server"]],
   "83be7aade7ff6360": "Connecté",
   "f43fa890850a3e27": "Désactivé",
-  "ec21b232e0eacd4a": "Se connecter",
   "34866ffe6c166212": "Désactiver",
   "7833bb766b06f6d4": "Ne plus demander",
+  "ec21b232e0eacd4a": "Se connecter",
   "03266c0790a8be16": ["Connecté à ", ["server"]],
   "60786ca8902ba6c3": [["server"], " needs a sign-in in Tess"],
   "40444c5493b45927": "L'agent a besoin de cette connexion pour utiliser le serveur. Vous la terminerez dans votre navigateur.",
@@ -13660,17 +13661,7 @@
   "29fb3b6df867952f": "Commentaire",
   "e7588632064e0364": "Copié",
   "3b15f9504d621ef8": "Impossible de soumettre la revue",
-  "30f9faf608c0b074": [
-    [
-      "term",
-      "select",
-      {
-        "cr": "Demande de modification approuvée",
-        "mr": "Merge request approuvée",
-        "other": "Pull request approuvée"
-      }
-    ]
-  ],
+  "c92c71007261fb79": "Revue soumise",
   "ea920c951eb5d3d8": "Résoudre les conflits",
   "d5c847f276c0b2f0": [
     ["label"],
@@ -13680,7 +13671,7 @@
   "5bfd2fec5d870931": "Approbation...",
   "b581e95321046024": "Confirmer l’approbation ?",
   "4126e9ffcc03ecca": "Autoriser l’exécution des workflows",
-  "444097f14feb63c5": "Approuvée",
+  "f398801cdffd7c63": "Vous avez approuvé",
   "1549a5d96bbb3b25": "Approuver",
   "249c643b02ef3ea5": [
     "Extraire cette",
@@ -14306,7 +14297,6 @@
   "2bc15e77eb0c700f": "Obsolète",
   "9dde74668b73ad29": "Répondre",
   "0bfeccb3889fefd7": "Commenter",
-  "c92c71007261fb79": "Revue soumise",
   "0521b5748d7f17ca": "Demander des modifications",
   "796008d45d7ae861": "L’hôte a refusé la revue. Votre brouillon est toujours là pour réessayer.",
   "58b486c702e22919": "Résumez votre revue (facultatif)",
@@ -15074,6 +15064,7 @@
   "573791b020560b33": "Tous les checks sont passés",
   "0e5132973ebc16b0": "Certains checks ont échoué",
   "9aac6b5a4c32e535": "Certains checks ne sont pas encore terminés",
+  "444097f14feb63c5": "Approuvée",
   "1c995f89461b6918": "Approbation de modifications antérieures",
   "359dba03e38fe003": "Modifications demandées sur des changements antérieurs",
   "bc9204b56ac17f2f": "Revue rejetée sur des changements antérieurs",
@@ -15149,6 +15140,7 @@
   ],
   "3067f0998a85baff": ["Ouvrir le profil de ", ["login"]],
   "e8f34134e0717d84": "Ouvrir le profil",
+  "7a05b13179a956f4": "Sans accès en écriture, votre approbation est visible mais ne compte pas pour les revues requises.",
   "536afa69113b3cdc": "PR qui demandent ma revue",
   "3c0e3770fb13d6a9": "Les données de la pile sont peut-être obsolètes. Nous n’avons pas pu les actualiser.",
   "3b020e1cfbe7b7de": "Actualisation de la pile… Affichage des données enregistrées.",
@@ -17162,9 +17154,9 @@
     ]
   ],
   "fef2638aa5e797f4": "Afficher l’erreur complète",
+  "6a328224de0502b9": "par défaut",
   "66900542779613c5": ["« ", ["font"], " » n’est pas à chasse fixe"],
   "dda62607690bac8e": "Le code et le terminal nécessitent une police à chasse fixe, la police actuelle a donc été conservée.",
-  "6a328224de0502b9": "par défaut",
   "3a6db4ed8fb7bb53": "Rechercher des polices…",
   "ea08337bcadd35b4": "Aucune police trouvée.",
   "3ec3a197a45d7ce1": "Test identity verification",
@@ -19734,6 +19726,16 @@
   "776b57ff6b80a04d": "Rechercher dans les paramètres",
   "9576ed9e37ba8a78": "Effacer la recherche dans les paramètres",
   "df39fd80b3b9e7e7": "Résultats de la recherche dans les paramètres",
+  "88159ef0732ea254": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " serveur MCP requiert votre attention"],
+        "other": [["count"], " serveurs MCP requièrent votre attention"]
+      }
+    ]
+  ],
   "be82bbfef472ab44": "Aucun paramètre trouvé",
   "6dc60d2bf74253b3": "Afficher tous les éléments de navigation",
   "4ffc7bec32e0b867": ["Éléments de navigation : ", ["enabled"], " sur ", ["total"], " activés"],
@@ -21478,14 +21480,16 @@
   "4a1a459e284d0d3e": "Limiter les titres à quelques mots. Commencer par le sujet principal.",
   "66029954dc3532cb": "Serveurs MCP",
   "c5f83d20a9dc96d6": "Les serveurs MCP s'appliquent à tout l'environnement. Sélectionnez Tous les projets pour les modifier.",
-  "f0636125267e255b": ["Impossible de se déconnecter de ", ["server"]],
-  "7f29049c25857579": ["Déconnecté de ", ["server"]],
+  "7acaee18e3a7470e": ["Connexion requise pour ", ["provider"]],
+  "30a9a76e5bc07697": ["Échec du démarrage dans ", ["provider"]],
   "50c4ca8304c74866": ["Impossible de retirer ", ["server"]],
   "e63d54d19bfab6c5": [["server"], " retiré"],
+  "d242594e8ea33eb4": ["Retirer ", ["server"], " de Tess"],
+  "68175de4e6df4d1d": ["Retirer ", ["server"], " ?"],
+  "f0636125267e255b": ["Impossible de se déconnecter de ", ["server"]],
+  "7f29049c25857579": ["Déconnecté de ", ["server"]],
   "3945df5ce3096fc9": ["Se déconnecter de ", ["server"]],
   "ca1bdac0c5379462": ["Revérifier ", ["server"]],
-  "4f9386d0bebc066a": ["Plus d’options pour ", ["server"]],
-  "68175de4e6df4d1d": ["Retirer ", ["server"], " ?"],
   "65826ff754f81ad3": ["Réactiver ", ["server"], " pour les agents dans Tess"],
   "ed16b7112186fcee": "Trouvés dans vos agents",
   "ac0e43322ffe0fa7": "Afficher les serveurs de",
@@ -21520,10 +21524,11 @@
   "1513719fec2eab1c": "Connecté",
   "09699211838572a5": "Connexion requise",
   "4cfc9c05b5b568d7": "Autres serveurs",
+  "c1c96fb13b1dc2cb": "Les agents de Tess ne chargeront plus ce serveur. La configuration d’origine est conservée. Vous pouvez le réactiver dans « Trouvés dans vos agents ».",
+  "7471476797da3c1d": "Tess vous déconnecte sauf si une autre configuration utilise cette connexion.",
+  "3d104350801236a3": "Agents stop getting it from Tess.",
   "ce3e67b64d87bb9c": "Déconnexion…",
   "9ec433045537acfc": "Vérifier à nouveau",
-  "2593cd666a94ac75": "Agents stop getting it from Tess, and Tess signs out of it.",
-  "3d104350801236a3": "Agents stop getting it from Tess.",
   "6e033e6754f40bdd": "Activer",
   "95c55ff6515bbc05": "Servers from your agents' own configs. Adding one copies it to Tess without changing their files.",
   "7d15dc75ec276b91": "Lecture des configurations de vos agents…",

@@ -17,10 +17,15 @@ import {
 } from "@t3tools/shared/databaseMigrationLog";
 import * as DatabaseMigrationProgress from "./DatabaseMigrationProgress.ts";
 
-import { migrationManifest, runMigrations } from "./Migrations.ts";
+import {
+  BUILD_MIGRATION_HEAD,
+  checkMigrations,
+  migrationManifest,
+  runMigrations,
+} from "./Migrations.ts";
 
 const v2Migrations = migrationManifest.filter(([id]) => id >= 55);
-const newerMigrationId = Math.max(...migrationManifest.map(([id]) => id)) + 1;
+const newerMigrationId = BUILD_MIGRATION_HEAD + 1;
 
 const history = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
@@ -69,13 +74,16 @@ const assertLoginSyncPreviewUpgrades = (recordsConsent: boolean) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     yield* seedLoginSyncPreview(recordsConsent);
+    const before = yield* history;
+    assert.equal((yield* checkMigrations()).latest, 135);
+    assert.deepStrictEqual(yield* history, before);
+    assert.isTrue(Exit.isFailure(yield* Effect.exit(runMigrations({ toMigrationInclusive: 137 }))));
+    assert.deepStrictEqual(yield* history, before);
 
-    assert.deepStrictEqual(yield* runMigrations(), [
-      [136, "RefreshLinkLabelSearchText"],
-      [137, "ScheduledTaskGateScript"],
-      [138, "PeerLinkLoginSync"],
-      [139, "RequireLoginSyncConsent"],
-    ]);
+    assert.deepStrictEqual(
+      yield* runMigrations(),
+      migrationManifest.filter(([id]) => id > 135),
+    );
     assert.deepStrictEqual(yield* history, migrationManifest);
     const taskColumns = yield* sql<{ readonly name: string }>`
       PRAGMA table_info(scheduled_tasks)
@@ -190,16 +198,19 @@ describe("runMigrations", () => {
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 
-  it.effect("still starts after a newer build recorded a later V2 migration", () =>
+  it.effect("rejects unknown migrations but permits a lower partial target", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
       yield* runMigrations();
+      assert.deepStrictEqual(yield* runMigrations({ toMigrationInclusive: 55 }), []);
       yield* sql`
         INSERT INTO effect_sql_migrations (migration_id, name)
         VALUES (${newerMigrationId}, 'NewerV2Migration')
       `;
 
-      assert.deepStrictEqual(yield* runMigrations(), []);
+      const failure = yield* Effect.flip(runMigrations());
+      assert.equal(failure._tag, "MigrationError");
+      assert.include(failure.message, `${newerMigrationId}_NewerV2Migration`);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 
@@ -268,6 +279,27 @@ describe("runMigrations", () => {
     assertLoginSyncPreviewUpgrades(true).pipe(
       Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" })),
     ),
+  );
+
+  it.effect("preserves an explicit choice made after the login sync consent upgrade", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* runMigrations({ toMigrationInclusive: 139 });
+      yield* sql`
+        INSERT INTO peer_environment_links (
+          environment_id, secret_name, label, urls_json, access, linked_at, expires_at, provider_login_sync
+        ) VALUES ('test-machine', 'test', 'Test', '[]', 'full', '2026-01-01', '2027-01-01', 1)
+      `;
+      assert.deepStrictEqual(
+        yield* runMigrations(),
+        migrationManifest.filter(([id]) => id > 139),
+      );
+      const [peer] = yield* sql<{ readonly provider_login_sync: number }>`
+        SELECT provider_login_sync FROM peer_environment_links WHERE environment_id = 'test-machine'
+      `;
+      assert.equal(peer?.provider_login_sync, 1);
+      assert.deepStrictEqual(yield* runMigrations(), []);
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 
   it.effect("refuses a 136 collision that is not the known login-sync preview", () =>

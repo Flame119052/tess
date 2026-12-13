@@ -50,7 +50,7 @@ Tess can also run its own Codex runtime on a ChatGPT account connection. Open **
 - Image generation requires a compatible Codex version, model, and account. To enable it for new sessions when disabled in Codex, set `-c features.image_generation=true` in **Launch arguments**.
 - Codex can ask a question while working. An answer can steer a running turn or start a fresh one. Dismiss the panel to leave it unanswered.
 - Answer access requests from external apps in chat. Tools can offer one-time, session, or permanent access.
-- Choose **Sign in** on the notice, approve in the browser, and paste the final redirect in **Finish sign-in**. Provider management permission is required.
+- Open **Settings → Tools**, choose **Sign in** next to the server, approve in the browser, and paste the final redirect in **Finish sign-in**. Provider management permission is required.
 - Compatible models show **Cyber Access** with **Standard** or **Daybreak**. The initial value follows `daybreak = true` in `config.toml`.
 - A limit stop names the exhausted window and reset time. On workspace plans it may show a credit or spend limit issue.
 - Codex's own `/feedback <description>` sends its conversation and logs to OpenAI from an existing Codex thread.

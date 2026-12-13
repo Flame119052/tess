@@ -50,4 +50,4 @@ Under **Settings → Providers**, choose **Update now** on one card or **Update 
 - For a connection version mismatch, update the client or server named in the notice.
 - Retry a failed update once. Check that the intended host updated and that only one server uses its data directory.
 - If you replaced the Mac app manually, open the new bundle from **Applications** and update the Dock shortcut if it still points to the old one.
-- If desktop fails to start, use **Update** in the recovery window, reinstall the last working build, or select **Copy details** for a report.
+- If desktop reports an incompatible database, use the build that last wrote to it or install a compatible update. Select **Update** if available or **Copy details** for a report.

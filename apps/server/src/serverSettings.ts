@@ -13,7 +13,7 @@ import {
   defaultInstanceIdForDriver,
   isProviderDriverKind,
   isRetiredAcpRegistryAgent,
-  isUnconfiguredDefaultInstanceEnabled,
+  resolveProjectProviderInstanceEnabled,
   nativeDriverForAcpRegistryAgent,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -62,6 +62,7 @@ import { type DeepPartial, deepMerge } from "@t3tools/shared/Struct";
 import { fromJsonStringPretty, fromLenientJson } from "@t3tools/shared/schemaJson";
 import {
   applyServerSettingsPatch,
+  setProjectMcpServer,
   deriveLegacyProjectOverrides,
   fallbackTextGenerationModelSelection,
   isModelSelectionProviderEnabled,
@@ -234,9 +235,9 @@ function migrateProviderUsageAccess(
     for (const driver of Object.keys(PROVIDER_DISPLAY_NAMES)) {
       const instanceId = ProviderInstanceId.make(driver);
       if (
-        isUnconfiguredDefaultInstanceEnabled(instanceId) &&
         !Object.hasOwn(providerInstances, instanceId) &&
-        !settings.removedProviderInstanceIds.includes(instanceId)
+        !settings.removedProviderInstanceIds.includes(instanceId) &&
+        resolveProjectProviderInstanceEnabled(settings, null, instanceId)
       ) {
         providerInstances[instanceId] = { driver: ProviderDriverKind.make(driver) };
       }
@@ -413,27 +414,6 @@ export function applyProviderInstanceMutation(
     removedProviderInstanceIds: removed
       ? settings.removedProviderInstanceIds.filter((id) => id !== instanceId)
       : settings.removedProviderInstanceIds,
-  };
-}
-
-/** `settings` with one server in a project's overrides set, or removed with `null`; the rest is kept. */
-function setProjectMcpServer(
-  settings: ServerSettings,
-  projectId: ProjectId,
-  name: McpServerName,
-  server: McpServerProjectOverride | null,
-): ServerSettings {
-  const entry = settings.projectSettingsOverrides[projectId];
-  const { [name]: _replaced, ...others } = entry?.mcpServers ?? {};
-  return {
-    ...settings,
-    projectSettingsOverrides: {
-      ...settings.projectSettingsOverrides,
-      [projectId]: {
-        ...entry,
-        mcpServers: server === null ? others : { ...others, [name]: server },
-      },
-    },
   };
 }
 
