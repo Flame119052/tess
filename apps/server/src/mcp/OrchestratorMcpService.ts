@@ -583,19 +583,41 @@ export const confirmDevinHelperModel = Effect.fn("OrchestratorMcpService.confirm
       models: [model],
       ...(cwd === undefined ? {} : { cwd }),
     });
-    const live = withWorkspaceModels(checked, cwd).find(
+    const unscoped = checked.find(
       (item) => item.instanceId === provider.instanceId && item.driver === "devin",
     );
-    if (
-      live === undefined ||
-      (advertisedModel(live, model) === undefined &&
-        !(model === "default" && live.models.some((candidate) => candidate.isDefault)))
-    ) {
+    const live = withWorkspaceModels(unscoped === undefined ? [] : [unscoped], cwd)[0];
+    if (live === undefined) {
       return yield* failure(
         "model_unavailable",
         `Devin could not confirm model ${model} for this session.`,
       );
     }
+    const constraints = providerConstraints(live, true);
+    if (constraints.length > 0) {
+      return yield* failure("provider_unavailable", constraints.join(" "));
+    }
+    const runtimeDefault =
+      unscoped?.workspaceSnapshots?.find((snapshot) => snapshot.cwd === cwd)?.runtimeDefaultModel ??
+      live.runtimeDefaultModel;
+    const confirmed =
+      model === "default"
+        ? (live.models.find((candidate) => candidate.slug === runtimeDefault) ??
+          live.models.find((candidate) => candidate.isDefault) ??
+          advertisedModel(live, model))
+        : advertisedModel(live, model);
+    if (confirmed === undefined) {
+      return yield* failure(
+        "model_unavailable",
+        `Devin could not confirm model ${model} for this session.`,
+      );
+    }
+    const blocks = yield* ProviderBlocks;
+    const now = yield* Clock.currentTimeMillis;
+    const refusal =
+      helperStartRefusal(live, model === "default" ? confirmed.slug : model, now, blocks) ??
+      (model === "default" ? helperStartRefusal(live, model, now, blocks) : undefined);
+    if (refusal !== undefined) return yield* failure("provider_unavailable", refusal);
   },
 );
 

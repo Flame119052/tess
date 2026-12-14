@@ -1438,6 +1438,73 @@ describe("OrchestratorMcpService provider resolution", () => {
     },
     { name: "offered custom alias", advertised: true, custom: true, requested: "alias" },
     { name: "session default", advertised: true, custom: false, requested: "default" },
+    {
+      name: "runtime default",
+      advertised: true,
+      custom: false,
+      requested: "default",
+      runtimeDefault: true,
+    },
+    {
+      name: "fresh signed-out account",
+      advertised: false,
+      custom: false,
+      requested: "manual",
+      noAuth: true,
+    },
+    {
+      name: "fresh missing CLI",
+      advertised: false,
+      custom: false,
+      requested: "manual",
+      missingCli: true,
+    },
+    {
+      name: "fresh provider error",
+      advertised: false,
+      custom: false,
+      requested: "manual",
+      error: true,
+    },
+    {
+      name: "fresh exhausted account",
+      advertised: false,
+      custom: false,
+      requested: "manual",
+      quota: true,
+    },
+    {
+      name: "fresh exhausted alias",
+      advertised: false,
+      custom: false,
+      requested: "alias",
+      quota: true,
+    },
+    {
+      name: "fresh exhausted default",
+      advertised: false,
+      custom: false,
+      requested: "default",
+      quota: true,
+    },
+    {
+      name: "fresh exhausted runtime default",
+      advertised: false,
+      custom: false,
+      requested: "default",
+      quota: true,
+      runtimeDefault: true,
+    },
+    {
+      name: "fresh exhausted runtime default with default entry",
+      advertised: false,
+      custom: false,
+      requested: "default",
+      quota: true,
+      runtimeDefault: true,
+      defaultEntry: true,
+    },
+    { name: "fresh healthy account", advertised: true, custom: false, requested: "manual" },
     { name: "newly offered", advertised: true, custom: false, requested: "alias", absent: true },
     {
       name: "unrelated provider",
@@ -1458,7 +1525,9 @@ describe("OrchestratorMcpService provider resolution", () => {
         ...base.models[0]!,
         isCustom: scenario.custom,
         aliases: ["alias"],
-        ...(scenario.requested === "default" ? { isDefault: true } : {}),
+        ...(scenario.requested === "default" && !("runtimeDefault" in scenario)
+          ? { isDefault: true }
+          : {}),
       };
       const cached = {
         ...base,
@@ -1471,7 +1540,42 @@ describe("OrchestratorMcpService provider resolution", () => {
       };
       const live = {
         ...cached,
-        models: scenario.advertised ? [{ ...offered, isCustom: false }] : [],
+        models:
+          scenario.advertised ||
+          "noAuth" in scenario ||
+          "missingCli" in scenario ||
+          "error" in scenario ||
+          "quota" in scenario
+            ? [
+                { ...offered, isCustom: false },
+                ...("defaultEntry" in scenario
+                  ? [{ ...offered, slug: "default", isCustom: false }]
+                  : []),
+              ]
+            : [],
+        ...("noAuth" in scenario
+          ? { auth: { status: "unauthenticated" as const }, status: "error" as const }
+          : {}),
+        ...("missingCli" in scenario ? { installed: false, status: "error" as const } : {}),
+        ...("error" in scenario ? { status: "error" as const } : {}),
+        ...("runtimeDefault" in scenario ? { runtimeDefaultModel: "manual" } : {}),
+        ...("quota" in scenario
+          ? {
+              usageLimits: {
+                checkedAt: "2026-01-01T00:00:00.000Z",
+                windows: [
+                  {
+                    id: "session",
+                    kind: "session" as const,
+                    label: "Session",
+                    usedPercent: 100,
+                    resetsAt: "2999-01-01T00:00:00.000Z",
+                    modelIds: ["manual"],
+                  },
+                ],
+              },
+            }
+          : {}),
       };
       const commands: Array<unknown> = [];
       const checks: Array<unknown> = [];

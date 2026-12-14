@@ -569,14 +569,69 @@ it.effect("a linked Devin helper requires its model in the destination session",
       { offered: true, delegated: true },
       { offered: true, delegated: true, cachedMissing: true },
       { offered: true, delegated: true, workspace: true },
+      { offered: true, delegated: true, noAuth: true, blocked: true },
+      { offered: true, delegated: true, missingCli: true, blocked: true },
+      { offered: true, delegated: true, error: true, blocked: true },
+      { offered: true, delegated: true, quota: true, blocked: true },
+      { offered: true, delegated: true, quota: true, blocked: true, model: "default" },
+      { offered: true, delegated: true, model: "default", runtimeDefault: true, workspace: true },
+      {
+        offered: true,
+        delegated: true,
+        model: "default",
+        runtimeDefault: true,
+        workspace: true,
+        quota: true,
+        blocked: true,
+      },
       { offered: false, delegated: false },
+      { offered: true, delegated: false, noAuth: true },
     ]) {
       const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
-      const liveModels = scenario.offered ? [{ ...cached.models[0]!, isCustom: false }] : [];
+      const model = "model" in scenario ? scenario.model : "alias";
+      const liveModels = scenario.offered
+        ? [
+            {
+              ...cached.models[0]!,
+              isCustom: false,
+              ...(model === "default" && !("runtimeDefault" in scenario)
+                ? { isDefault: true }
+                : {}),
+            },
+          ]
+        : [];
+      const fresh = {
+        ...cached,
+        ...("noAuth" in scenario
+          ? { auth: { status: "unauthenticated" as const }, status: "error" as const }
+          : {}),
+        ...("missingCli" in scenario ? { installed: false, status: "error" as const } : {}),
+        ...("error" in scenario ? { status: "error" as const } : {}),
+        ...("quota" in scenario
+          ? {
+              usageLimits: {
+                checkedAt: cached.checkedAt,
+                windows: [
+                  {
+                    id: "session",
+                    kind: "session" as const,
+                    label: "Session",
+                    usedPercent: 100,
+                    resetsAt: "2999-01-01T00:00:00.000Z",
+                    modelIds: ["manual"],
+                  },
+                ],
+              },
+            }
+          : {}),
+        ...("runtimeDefault" in scenario && !("workspace" in scenario)
+          ? { runtimeDefaultModel: "manual" }
+          : {}),
+      };
       const live =
         "workspace" in scenario
           ? {
-              ...cached,
+              ...fresh,
               models: [],
               workspaceSnapshots: [
                 {
@@ -585,10 +640,11 @@ it.effect("a linked Devin helper requires its model in the destination session",
                   models: liveModels,
                   slashCommands: [],
                   skills: [],
+                  ...("runtimeDefault" in scenario ? { runtimeDefaultModel: "manual" } : {}),
                 },
               ],
             }
-          : { ...cached, models: liveModels };
+          : { ...fresh, models: liveModels };
       const { projectId, dependencies } = clientLaunchHarness({
         runtimeModeCeiling: "full-access",
         launched,
@@ -596,7 +652,15 @@ it.effect("a linked Devin helper requires its model in the destination session",
         providers: [
           "cachedMissing" in scenario
             ? { ...cached, models: [{ ...cached.models[0]!, slug: "other", aliases: [] }] }
-            : cached,
+            : model === "default"
+              ? {
+                  ...cached,
+                  models: [
+                    ...cached.models,
+                    { slug: "default", name: "Default", isCustom: false, capabilities: null },
+                  ],
+                }
+              : cached,
         ],
         routingProviders: [live],
       });
@@ -612,7 +676,7 @@ it.effect("a linked Devin helper requires its model in the destination session",
           title: "Helper",
           projectId,
           message: "Review.",
-          modelSelection: { instanceId, model: "alias" },
+          modelSelection: { instanceId, model },
           ...(scenario.delegated
             ? {
                 delegatedFrom: {
@@ -624,12 +688,14 @@ it.effect("a linked Devin helper requires its model in the destination session",
             : {}),
         })
         .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(dependencies))).at(-1)?.result;
-      if (scenario.delegated && !scenario.offered) {
-        expect(result).toMatchObject({ code: "model_unavailable" });
+      if (scenario.delegated && (!scenario.offered || "blocked" in scenario)) {
+        expect(result).toMatchObject({
+          code: "blocked" in scenario ? "provider_unavailable" : "model_unavailable",
+        });
         expect(launched).toHaveLength(0);
       } else {
         expect(launched).toHaveLength(1);
-        expect(launched[0]?.modelSelection.model).toBe("alias");
+        expect(launched[0]?.modelSelection.model).toBe(model);
       }
     }
   }),
