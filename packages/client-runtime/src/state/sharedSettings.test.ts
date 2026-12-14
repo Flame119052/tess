@@ -9,6 +9,7 @@ import * as Schema from "effect/Schema";
 
 import {
   filterSharedServerPatch,
+  filterSharedServerReplay,
   planSharedSettingsReplay,
   splitSharedServerPatch,
   supportsSharedSettingsSync,
@@ -28,6 +29,23 @@ it("accepts legacy revisions and only bounded, causally concurrent rivals", () =
   expect(valid(record({ ...current, rivals: [{ ...rival, clock: { a: 1, b: 1 } }] }))).toBe(false);
   expect(valid(record({ ...current, rivals: [{ ...rival, clock: { b: 2 } }] }))).toBe(false);
   expect(valid({ worktreesDirectory: legacy })).toBe(false);
+});
+
+it("does not replay a schema-decoded stale edit after a newer reset", () => {
+  const decode = Schema.decodeUnknownSync(SharedSettingsRevisions);
+  const snapshot = (sequence: number, value: number) => ({
+    patch: { sidebarAutoSettleAfterDays: value },
+    revisions: decode({
+      sidebarAutoSettleAfterDays: {
+        origin: "host",
+        timestamp: sequence,
+        home: true,
+        clock: { host: sequence },
+        editClock: { host: sequence },
+      },
+    }),
+  });
+  expect(planSharedSettingsReplay(snapshot(1, 14), snapshot(2, 7))).toEqual({});
 });
 
 it("replays an offline edit on reconnect without echoing it or copying local paths", () => {
@@ -97,6 +115,36 @@ it("prefers causal edits, then home priority and newest concurrent edit", () => 
 });
 
 describe("filterSharedServerPatch", () => {
+  it("does not replay model rivals that are unavailable on the receiving machine", () => {
+    const a = ProviderInstanceId.make("model_a");
+    const b = ProviderInstanceId.make("model_b");
+    const instance = { driver: ProviderDriverKind.make("codex"), enabled: true };
+    const source = {
+      ...DEFAULT_SERVER_SETTINGS,
+      providerInstances: { [a]: instance, [b]: instance },
+    };
+    const target = { ...DEFAULT_SERVER_SETTINGS, providerInstances: { [a]: instance } };
+    const patch = { textGenerationModelSelection: { instanceId: a, model: "a", options: [] } };
+    const revisions = {
+      textGenerationModelSelection: {
+        origin: "a",
+        timestamp: 1,
+        home: true,
+        clock: { a: 1, b: 1 },
+        editClock: { a: 1 },
+        rivals: [
+          {
+            origin: "b",
+            timestamp: 2,
+            home: false,
+            clock: { b: 1 },
+            value: { instanceId: b, model: "b", options: [] },
+          },
+        ],
+      },
+    };
+    expect(filterSharedServerReplay(patch, revisions, target, source)).toEqual({});
+  });
   it.each(["missing", "disabled", "different-driver", "enabled"] as const)(
     "shares a custom model only when its target provider is enabled (%s)",
     (availability) => {

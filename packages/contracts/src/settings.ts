@@ -2065,6 +2065,7 @@ export const ServerSettings = Schema.Struct({
       }),
     ),
   ),
+  sharedSettingsTextGenerationSelection: Schema.optionalKey(ModelSelection),
   threadTitleInstructions: TrimmedString.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
   branchNamingMode: BranchNamingMode.pipe(
     Schema.withDecodingDefault(Effect.succeed("static" as const)),

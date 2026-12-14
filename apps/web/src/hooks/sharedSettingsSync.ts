@@ -1,5 +1,5 @@
 import {
-  filterSharedServerPatch,
+  filterSharedServerReplay,
   planSharedSettingsReplay,
 } from "@t3tools/client-runtime/state/shared-settings";
 import {
@@ -61,6 +61,61 @@ type SyncRequest = {
   };
 };
 
+type SaveRequest = Parameters<typeof serverEnvironment.updateSettings.run>[1];
+
+export async function saveSharedSettingsWrites<
+  R extends
+    | { readonly _tag: "Failure" }
+    | { readonly _tag: "Success"; readonly value: ServerSettings },
+>(
+  origin: SaveRequest,
+  legacy: ReadonlyArray<SaveRequest>,
+  targets: ReadonlyArray<{
+    readonly environmentId: EnvironmentId;
+    readonly settings: ServerSettings;
+  }>,
+  persist: (request: SaveRequest) => Promise<R>,
+): Promise<Array<{ readonly request: SaveRequest; readonly result: R }>> {
+  const result = await persist(origin);
+  const outcomes = [{ request: origin, result }];
+  if (result._tag === "Failure") return outcomes;
+  const settings = result.value;
+  const revisions = settings.sharedSettingsRevisions;
+  const value = {
+    ...Object.fromEntries(
+      Object.keys(origin.input.patch).map((key) => [key, settings[key as keyof ServerSettings]]),
+    ),
+    ...(Object.hasOwn(origin.input.patch, "textGenerationModelSelection")
+      ? {
+          textGenerationModelSelection:
+            settings.sharedSettingsTextGenerationSelection ?? settings.textGenerationModelSelection,
+        }
+      : {}),
+  } as ServerSettingsPatch;
+  const replay = targets.flatMap(({ environmentId, settings: target }) => {
+    const patch = filterSharedServerReplay(value, revisions, target, settings);
+    const available = Object.fromEntries(
+      Object.entries(patch).filter(([key]) => revisions[key] !== undefined),
+    );
+    if (Object.keys(available).length === 0) return [];
+    return [
+      {
+        environmentId,
+        input: {
+          patch: available as ServerSettingsPatch,
+          sharedSettingsReplay: Object.fromEntries(
+            Object.keys(available).map((key) => [key, revisions[key]!]),
+          ),
+        },
+      },
+    ];
+  });
+  const rest = await Promise.all(
+    [...legacy, ...replay].map(async (request) => ({ request, result: await persist(request) })),
+  );
+  return [...outcomes, ...rest];
+}
+
 export function startSharedSettingsSync(overrides?: {
   readonly read: () => ReadonlyArray<SyncMachine>;
   readonly subscribe: (sync: () => void) => () => void;
@@ -107,23 +162,32 @@ export function startSharedSettingsSync(overrides?: {
     const routes = new Set<string>();
     for (const source of machines) {
       if (!source.writable) continue;
-      const values = Object.fromEntries(
-        SHARED_SERVER_SETTING_KEYS.map((key) => [key, source.settings[key]]),
-      ) as ServerSettingsPatch;
+      const values = {
+        ...Object.fromEntries(SHARED_SERVER_SETTING_KEYS.map((key) => [key, source.settings[key]])),
+        textGenerationModelSelection:
+          source.settings.sharedSettingsTextGenerationSelection ??
+          source.settings.textGenerationModelSelection,
+      } as ServerSettingsPatch;
       for (const target of machines) {
         if (source.environmentId === target.environmentId || !target.writable) continue;
         const route = JSON.stringify([source.environmentId, target.environmentId]);
         routes.add(route);
-        const patch = filterSharedServerPatch(
+        const patch = filterSharedServerReplay(
           planSharedSettingsReplay(
             { patch: values, revisions: source.settings.sharedSettingsRevisions },
             {
-              patch: Object.fromEntries(
-                SHARED_SERVER_SETTING_KEYS.map((key) => [key, target.settings[key]]),
-              ) as ServerSettingsPatch,
+              patch: {
+                ...Object.fromEntries(
+                  SHARED_SERVER_SETTING_KEYS.map((key) => [key, target.settings[key]]),
+                ),
+                textGenerationModelSelection:
+                  target.settings.sharedSettingsTextGenerationSelection ??
+                  target.settings.textGenerationModelSelection,
+              } as ServerSettingsPatch,
               revisions: target.settings.sharedSettingsRevisions,
             },
           ),
+          source.settings.sharedSettingsRevisions,
           target.settings,
           source.settings,
         );

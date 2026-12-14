@@ -3,6 +3,7 @@ import {
   resolveProviderInstanceEnabled,
   resolveProviderInstanceSyncToLinkedMachines,
   SHARED_SERVER_SETTING_KEYS,
+  ModelSelection,
   mergeSharedSettingRevision,
   type SharedSettingRevision,
   type EnvironmentId,
@@ -15,10 +16,13 @@ import {
 } from "@t3tools/contracts";
 import { isModelSelectionProviderEnabled } from "@t3tools/shared/serverSettings";
 import * as Struct from "effect/Struct";
+import * as Schema from "effect/Schema";
 
 import type { EnvironmentConnectionPhase } from "../connection/presentation.ts";
+import { sameData } from "./sameData.ts";
 
 const SHARED_KEY_SET = new Set<string>(SHARED_SERVER_SETTING_KEYS);
+const isModelSelection = Schema.is(ModelSelection);
 
 export type { SharedSettingRevision } from "@t3tools/contracts";
 
@@ -49,7 +53,7 @@ export function planSharedSettingsReplay(
         previous,
         previousValue,
       );
-      if (merged === null || JSON.stringify(merged) === JSON.stringify(baseline)) continue;
+      if (merged === null || sameData(merged, baseline)) continue;
     }
     patch[key] = source.patch[key];
   }
@@ -99,6 +103,28 @@ export function filterSharedServerPatch(
     patch = Struct.omit(patch, ["textGenerationModelSelection"]);
   }
   return settings ? patch : Struct.omit(patch, ["continueThreadsAfterServerUpdate"]);
+}
+
+export function filterSharedServerReplay(
+  patch: ServerSettingsPatch,
+  revisions: Readonly<Record<string, SharedSettingRevision>>,
+  target: ServerSettings,
+  source: ServerSettings,
+): ServerSettingsPatch {
+  const filtered = filterSharedServerPatch(patch, target, source);
+  if (!filtered.textGenerationModelSelection) return filtered;
+  const rivals = revisions.textGenerationModelSelection?.rivals ?? [];
+  if (
+    rivals.some(
+      (rival) =>
+        !isModelSelection(rival.value) ||
+        !filterSharedServerPatch({ textGenerationModelSelection: rival.value }, target, source)
+          .textGenerationModelSelection,
+    )
+  ) {
+    return Struct.omit(filtered, ["textGenerationModelSelection"]);
+  }
+  return filtered;
 }
 
 export function supportsSharedSettingsSync(environment: {

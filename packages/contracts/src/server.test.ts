@@ -825,6 +825,24 @@ describe("sparse ServerSettings wire encoding", () => {
     expect(sparseBytes).toBeLessThan(legacyBytes * 0.1);
   });
 
+  it("carries the persisted shared model selection through sparse settings replies", () => {
+    const selection = {
+      ...DEFAULT_SERVER_SETTINGS.textGenerationModelSelection,
+      model: "saved-model",
+    };
+    const updated = {
+      ...DEFAULT_SERVER_SETTINGS,
+      sharedSettingsTextGenerationSelection: selection,
+    };
+    const wire = JSON.parse(
+      JSON.stringify(encodeServerSettingsUpdateResult({ ...updated, sparseWire: true as const })),
+    );
+    expect(wire.settings.sharedSettingsTextGenerationSelection).toEqual(selection);
+    expect(decodeServerSettingsUpdateResult(wire).sharedSettingsTextGenerationSelection).toEqual(
+      selection,
+    );
+  });
+
   it("keeps prompt suggestions off for full settings from servers that predate them", () => {
     const { promptSuggestionsEnabled: _, ...oldServerWire } = encodeServerSettingsJson(
       DEFAULT_SERVER_SETTINGS,

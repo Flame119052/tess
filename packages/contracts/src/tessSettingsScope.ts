@@ -193,7 +193,11 @@ export const TESS_SETTING_SCOPE_ENTRIES: ReadonlyArray<TessSettingScopeEntry> = 
   ),
   ...serverLocal(
     "Local schema and provider migration markers belong to the settings file they migrated.",
-    ["providerDisplayNamesMigrated", "providerUsageAccessMigrated", "sharedSettingsRevisions"],
+    ["providerDisplayNamesMigrated", "providerUsageAccessMigrated"],
+  ),
+  ...serverLocal(
+    "Shared preference history and its persisted model projection are managed by the host, not ordinary portable settings.",
+    ["sharedSettingsRevisions", "sharedSettingsTextGenerationSelection"],
   ),
   ...serverLocal(
     "Product experiment gates, sharing access, linked machines, workflows, prompt suggestions, and MCP gateway access are host capabilities and access policy.",

@@ -140,6 +140,205 @@ function strictSecretReferencePaths(
 }
 
 it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings", (it) => {
+  it.effect(
+    "keeps the persisted model selection available when the local provider is disabled",
+    () =>
+      Effect.gen(function* () {
+        const service = yield* ServerSettingsModule.ServerSettingsService;
+        const instanceId = ProviderInstanceId.make("offline_model");
+        yield* service.updateProviderInstance({
+          operation: "upsert",
+          instanceId,
+          instance: { driver: ProviderDriverKind.make("codex"), enabled: false },
+        });
+        const saved = yield* service.updateSettings({
+          textGenerationModelSelection: { instanceId, model: "saved-model", options: [] },
+        });
+        assert.equal(saved.sharedSettingsTextGenerationSelection?.instanceId, instanceId);
+      }).pipe(Effect.provide(layerServerSettings())),
+  );
+
+  it.effect("restores a valid model rival when a later edit supersedes the current winner", () =>
+    Effect.gen(function* () {
+      const service = yield* ServerSettingsModule.ServerSettingsService;
+      const selection = (model: string) => ({
+        instanceId: ProviderInstanceId.make("codex"),
+        model,
+        options: [],
+      });
+      const a = { origin: "a", timestamp: 2, home: false, clock: { a: 1 } };
+      const b = { origin: "b", timestamp: 3, home: false, clock: { b: 1 } };
+      const c = { origin: "c", timestamp: 1, home: false, clock: { b: 1, c: 1 } };
+      yield* service.updateSettings(
+        { textGenerationModelSelection: selection("a") },
+        { sharedReplay: { textGenerationModelSelection: a } },
+      );
+      yield* service.updateSettings(
+        { textGenerationModelSelection: selection("b") },
+        { sharedReplay: { textGenerationModelSelection: b } },
+      );
+      const result = yield* service.updateSettings(
+        { textGenerationModelSelection: selection("c") },
+        { sharedReplay: { textGenerationModelSelection: c } },
+      );
+      assert.equal(result.textGenerationModelSelection.model, "a");
+    }).pipe(Effect.provide(layerServerSettings())),
+  );
+
+  it.effect("chooses the same model rival for every delivery order", () =>
+    Effect.gen(function* () {
+      const selection = (model: string) => ({
+        instanceId: ProviderInstanceId.make("codex"),
+        model,
+        options: [],
+      });
+      const edits = [
+        { model: "a", revision: { origin: "a", timestamp: 2, home: false, clock: { a: 1 } } },
+        { model: "b", revision: { origin: "b", timestamp: 3, home: false, clock: { b: 1 } } },
+        { model: "c", revision: { origin: "c", timestamp: 1, home: false, clock: { b: 1, c: 1 } } },
+      ];
+      for (const order of [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+      ]) {
+        const context = yield* Layer.build(Layer.fresh(ServerSettingsModule.layerTest()));
+        const service = Context.get(context, ServerSettingsModule.ServerSettingsService);
+        for (const index of order) {
+          const edit = edits[index]!;
+          yield* service.updateSettings(
+            { textGenerationModelSelection: selection(edit.model) },
+            { sharedReplay: { textGenerationModelSelection: edit.revision } },
+          );
+        }
+        assert.equal((yield* service.getSettings).textGenerationModelSelection.model, "a");
+      }
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("converges model rivals across all three-machine delivery orders", () =>
+    Effect.gen(function* () {
+      const selection = (model: string) => ({
+        instanceId: ProviderInstanceId.make("codex"),
+        model,
+        options: [],
+      });
+      const edits = [
+        {
+          value: selection("a"),
+          revision: { origin: "a", timestamp: 1, home: true, clock: { a: 1 } },
+        },
+        {
+          value: selection("b"),
+          revision: { origin: "b", timestamp: 2, home: false, clock: { a: 1, b: 1 } },
+        },
+        {
+          value: selection("c"),
+          revision: { origin: "c", timestamp: 3, home: false, clock: { c: 1 } },
+        },
+      ];
+      const pairs = [
+        [0, 1],
+        [1, 0],
+        [0, 2],
+        [2, 0],
+        [1, 2],
+        [2, 1],
+      ];
+      const permutations = (items: ReadonlyArray<number[]>): Array<Array<number[]>> =>
+        items.length === 0
+          ? [[]]
+          : items.flatMap((item, index) =>
+              permutations(items.filter((_, at) => at !== index)).map((tail) => [item, ...tail]),
+            );
+      const orders = permutations(pairs);
+      assert.equal(orders.length, 720);
+      for (const order of orders) {
+        const services = yield* Effect.forEach(edits, ({ value, revision }) =>
+          Layer.build(
+            Layer.fresh(
+              ServerSettingsModule.layerTest({
+                textGenerationModelSelection: value,
+                sharedSettingsRevisions: { textGenerationModelSelection: revision },
+              }),
+            ),
+          ).pipe(
+            Effect.map((context) =>
+              Context.get(context, ServerSettingsModule.ServerSettingsService),
+            ),
+          ),
+        );
+        const deliver = (
+          target: number,
+          source: { value: ModelSelection; revision: SharedSettingRevision },
+        ) =>
+          Effect.gen(function* () {
+            const service = services[target]!;
+            const current = yield* service.getSettings;
+            const patch = planSharedSettingsReplay(
+              {
+                patch: { textGenerationModelSelection: source.value },
+                revisions: { textGenerationModelSelection: source.revision },
+              },
+              {
+                patch: {
+                  textGenerationModelSelection:
+                    current.sharedSettingsTextGenerationSelection ??
+                    current.textGenerationModelSelection,
+                },
+                revisions: current.sharedSettingsRevisions,
+              },
+            );
+            if (Object.keys(patch).length > 0)
+              yield* service.updateSettings(patch, {
+                sharedReplay: { textGenerationModelSelection: source.revision },
+              });
+          });
+        for (const [source, target] of order) yield* deliver(target!, edits[source!]!);
+        for (let round = 0; round < 6; round++) {
+          for (const [source, target] of order) {
+            const state = yield* services[source!]!.getSettings;
+            yield* deliver(target!, {
+              value:
+                state.sharedSettingsTextGenerationSelection ?? state.textGenerationModelSelection,
+              revision: state.sharedSettingsRevisions.textGenerationModelSelection!,
+            });
+          }
+        }
+        for (const service of services)
+          assert.equal((yield* service.getSettings).textGenerationModelSelection.model, "c");
+      }
+    }).pipe(Effect.scoped),
+  );
+  it.effect("does not retain undeclared model fields in shared revisions", () =>
+    Effect.gen(function* () {
+      const service = yield* ServerSettingsModule.ServerSettingsService;
+      const selection = {
+        instanceId: ProviderInstanceId.make("codex"),
+        model: "a",
+        options: [],
+        unexpected: "private",
+      };
+      const a = { origin: "a", timestamp: 1, home: false, clock: { a: 1 } };
+      const b = {
+        origin: "b",
+        timestamp: 2,
+        home: false,
+        clock: { a: 1, b: 1 },
+        editClock: { b: 1 },
+        rivals: [{ ...a, value: selection }],
+      };
+      const merged = yield* service.updateSettings(
+        { textGenerationModelSelection: { ...selection, model: "b" } },
+        { sharedReplay: { textGenerationModelSelection: b } },
+      );
+      assert.notInclude(JSON.stringify(merged.sharedSettingsRevisions), "private");
+      assert.notInclude(JSON.stringify(merged.textGenerationModelSelection), "private");
+    }).pipe(Effect.provide(layerServerSettings())),
+  );
   it.effect("applies an offline shared edit once and retains its revision", () =>
     Effect.gen(function* () {
       const service = yield* ServerSettingsModule.ServerSettingsService;
