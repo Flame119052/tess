@@ -375,24 +375,80 @@ describe("Devin driver", () => {
       });
       const large = rawModelConfigOptions(["shared-a", "shared-b", "large-only"]);
       const small = rawModelConfigOptions(["shared-a", "shared-b"]);
-      const first = yield* publish(large, undefined, null, { lastCatalogKey: null });
+      const session = store.beginSession();
+      const first = yield* publish(large, undefined, null, {
+        lastCatalogKey: null,
+        sessionKey: session,
+      });
       assert.isString(first);
       yield* publish(rawModelConfigOptions(["shared-a"]), undefined, null, {
-        lastCatalogKey: first as string,
+        lastCatalogKey: null,
+        sessionKey: session,
       });
       assert.deepEqual((yield* store.get).selectableModelIds, [
         "shared-a",
         "shared-b",
         "large-only",
       ]);
-      yield* publish(small, undefined, null, { lastCatalogKey: null });
+      yield* publish(small, undefined, null, {
+        lastCatalogKey: null,
+        sessionKey: store.beginSession(),
+      });
       assert.deepEqual((yield* store.get).selectableModelIds, ["shared-a", "shared-b"]);
-      yield* publish(large, undefined, null, { lastCatalogKey: null });
+      yield* publish(large, undefined, null, {
+        lastCatalogKey: null,
+        sessionKey: store.beginSession(),
+      });
       assert.deepEqual((yield* store.get).selectableModelIds, [
         "shared-a",
         "shared-b",
         "large-only",
       ]);
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("rejects a delayed first report from an older activated session", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const store = yield* makeDevinModelCatalogStore({
+        cacheDir: yield* fs.makeTempDirectoryScoped(),
+        instanceId: ProviderInstanceId.make("devin-delayed-first"),
+        settings: DevinDriver.defaultConfig(),
+      });
+      const publish = makeDevinSessionConfigurationPublisher({
+        beginSession: store.beginSession,
+        onSessionConfigurationUpdate: (configuration, session) =>
+          store.learn(configuration, session),
+      });
+      const older = store.beginSession();
+      const newer = store.beginSession();
+      yield* publish(rawModelConfigOptions(["shared-a", "shared-b"]), undefined, null, {
+        sessionKey: newer,
+      });
+      yield* publish(rawModelConfigOptions(["shared-a", "shared-b", "old-only"]), undefined, null, {
+        sessionKey: older,
+      });
+      assert.deepEqual((yield* store.get).selectableModelIds, ["shared-a", "shared-b"]);
+      const oldProbe = store.beginSession();
+      const newerLive = store.beginSession();
+      yield* publish(rawModelConfigOptions(["shared-a", "shared-b"]), undefined, null, {
+        sessionKey: newerLive,
+      });
+      yield* learnDevinProbeConfigurations(
+        store,
+        [liveConfiguration(["shared-a", "old-only"])],
+        oldProbe,
+      );
+      assert.deepEqual((yield* store.get).selectableModelIds, ["shared-a", "shared-b"]);
+      yield* learnDevinProbeConfigurations(
+        store,
+        [liveConfiguration(["shared-a", "shared-b", "new-only"])],
+        store.beginSession(),
+      );
+      yield* publish(rawModelConfigOptions(["shared-a", "shared-b"]), undefined, null, {
+        sessionKey: newerLive,
+      });
+      assert.deepEqual((yield* store.get).selectableModelIds, ["shared-a", "shared-b", "new-only"]);
     }).pipe(Effect.provide(NodeServices.layer)),
   );
 
@@ -526,6 +582,8 @@ describe("Devin driver", () => {
           models: liveConfiguration(["cached"]).models,
           selectableModelIds: ["cached"],
         };
+        const passive = withDevinModelCatalog(account, cached, ["custom-missing"]);
+        assert.isTrue(passive.models.find((model) => model.slug === "custom-missing")?.isCustom);
         const snapshot = devinRoutingSnapshot(account, cached, report, [
           "available",
           "custom-missing",

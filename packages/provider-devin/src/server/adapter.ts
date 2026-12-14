@@ -74,8 +74,9 @@ export function makeDevinSessionConfigurationPublisher(
   liveHooks: DevinAdapterV2LiveHooks | undefined,
 ): NonNullable<AcpAdapterV2Flavor["onSessionConfigurationUpdate"]> {
   return (configOptions, modeState, modelState, state) => {
-    if (liveHooks?.onSessionConfigurationUpdate === undefined) return Effect.void;
-    const session = state?.lastCatalogKey ?? liveHooks.beginSession();
+    if (liveHooks?.onSessionConfigurationUpdate === undefined || state?.sessionKey === undefined)
+      return Effect.void;
+    const session = state.sessionKey;
     return liveHooks
       .onSessionConfigurationUpdate(
         normalizeDevinLiveConfiguration(configOptions, modeState, modelState),
@@ -155,6 +156,9 @@ const makeDevinAdapterV2 = Effect.fn("makeDevinAdapterV2")(function* (
     normalizeToolCall: normalizeDevinToolCall,
     extractSubagentUpdate: extractDevinSubagentUpdate,
     answerablePermissionOptions: devinAnswerablePermissionOptions,
+    ...(options.liveHooks === undefined
+      ? {}
+      : { onSessionConfigurationStart: options.liveHooks.beginSession }),
     onSessionConfigurationUpdate: makeDevinSessionConfigurationPublisher(options.liveHooks),
     makeRuntime,
     ...(options.assertComplete === undefined ? {} : { assertComplete: options.assertComplete }),

@@ -5028,6 +5028,71 @@ describe("AcpAdapterV2", () => {
       }).pipe(Effect.provide(layerTest), Effect.scoped),
   );
 
+  it.live("assigns catalog identities before a delayed first publication", () =>
+    Effect.gen(function* () {
+      const firstPublication = yield* Deferred.make<void>();
+      const secondPublication = yield* Deferred.make<void>();
+      const releaseFirst = yield* Deferred.make<void>();
+      let sessions = 0;
+      let heldFirst = false;
+      const observed: string[] = [];
+      const instanceId = ProviderInstanceId.make("acp-test-catalog-order");
+      const adapter = yield* makeAcpAdapterV2({
+        instanceId,
+        selfInvocation: yield* resolveSelfInvocation(),
+        flavor: {
+          driver: ACP_TEST_DRIVER,
+          capabilities: AcpProviderCapabilitiesV2,
+          onSessionConfigurationStart: () => String(++sessions),
+          onSessionConfigurationUpdate: (_options, _mode, _models, state) => {
+            const key = state?.sessionKey;
+            if (key === "1" && !heldFirst) {
+              heldFirst = true;
+              return Deferred.succeed(firstPublication, undefined).pipe(
+                Effect.andThen(Deferred.await(releaseFirst)),
+                Effect.andThen(Effect.sync(() => observed.push(key))),
+                Effect.asVoid,
+              );
+            }
+            return Effect.sync(() => {
+              if (key !== undefined) observed.push(key);
+            }).pipe(
+              Effect.andThen(
+                key === "2" ? Deferred.succeed(secondPublication, undefined) : Effect.void,
+              ),
+              Effect.asVoid,
+            );
+          },
+          makeRuntime: makeMockRuntime({
+            childProcessSpawner: yield* ChildProcessSpawner.ChildProcessSpawner,
+            mockAgentPath: yield* bundledMockAgentPath,
+          }),
+        },
+      });
+      const policy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        cwd: process.cwd(),
+      });
+      const open = (id: string) =>
+        adapter.openSession({
+          threadId: ThreadId.make(`thread-${id}`),
+          providerSessionId: ProviderSessionId.make(`provider-${id}`),
+          modelSelection: { instanceId, model: "default" },
+          runtimePolicy: policy,
+        });
+      const first = yield* open("first").pipe(Effect.forkChild);
+      yield* Deferred.await(firstPublication);
+      const second = yield* open("second").pipe(Effect.forkChild);
+      yield* Deferred.await(secondPublication);
+      yield* Deferred.succeed(releaseFirst, undefined);
+      yield* Fiber.join(first);
+      yield* Fiber.join(second);
+      assert.equal(sessions, 2);
+      assert.isBelow(observed.indexOf("2"), observed.indexOf("1"));
+    }).pipe(Effect.provide(layerTest), Effect.scoped),
+  );
+
   it.live("applies the thread's model after a late session/load that lands during open", () =>
     Effect.gen(function* () {
       const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
@@ -5040,6 +5105,8 @@ describe("AcpAdapterV2", () => {
       const adoptionHandled = yield* Deferred.make<void>();
       const adopted = yield* Deferred.make<void>();
       const publishedConfigurations: Array<ReadonlyArray<EffectAcpSchema.SessionConfigOption>> = [];
+      const publicationSessionKeys: Array<string | undefined> = [];
+      let startedSessions = 0;
       let publications = 0;
       let acpRuntime: AcpSessionRuntime.AcpSessionRuntime["Service"] | undefined;
       const instanceId = ProviderInstanceId.make("acp-test-late-session-load-selection");
@@ -5049,14 +5116,16 @@ describe("AcpAdapterV2", () => {
         flavor: {
           driver: ACP_TEST_DRIVER,
           capabilities: AcpProviderCapabilitiesV2,
+          onSessionConfigurationStart: () => String(++startedSessions),
           onSessionEvent: (event) =>
             event._tag === "SessionSetupAdopted"
               ? Deferred.succeed(adoptionHandled, undefined).pipe(Effect.asVoid)
               : Effect.void,
           // Holds openSession's own publication until the adapter has seen the
           // late response, so adoption overlaps session configuration.
-          onSessionConfigurationUpdate: (configOptions) =>
-            (publications++ === 0 ? Deferred.await(adoptionHandled) : Effect.void).pipe(
+          onSessionConfigurationUpdate: (configOptions, _mode, _models, options) =>
+            Effect.sync(() => publicationSessionKeys.push(options?.sessionKey)).pipe(
+              Effect.andThen(publications++ === 0 ? Deferred.await(adoptionHandled) : Effect.void),
               Effect.andThen(Effect.sync(() => publishedConfigurations.push(configOptions))),
               Effect.andThen(
                 configOptions.some((option) => option.category === "model")
@@ -5130,6 +5199,9 @@ describe("AcpAdapterV2", () => {
         publishedConfigurations.at(-1)?.some((option) => option.category === "model"),
         "the provisional catalog was published over the late session/load one",
       );
+      assert.isAtLeast(publicationSessionKeys.length, 2);
+      assert.deepEqual([...new Set(publicationSessionKeys)], ["1"]);
+      assert.equal(startedSessions, 1);
     }).pipe(Effect.provide(layerTest), Effect.scoped),
   );
 

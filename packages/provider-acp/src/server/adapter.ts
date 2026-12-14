@@ -529,11 +529,12 @@ export interface AcpAdapterV2Flavor {
   readonly onAvailableCommandsUpdate?: (
     commands: ReadonlyArray<EffectAcpSchema.AvailableCommand>,
   ) => Effect.Effect<void>;
+  readonly onSessionConfigurationStart?: () => string;
   readonly onSessionConfigurationUpdate?: (
     configOptions: ReadonlyArray<EffectAcpSchema.SessionConfigOption>,
     modeState: AcpSessionModeState | undefined,
     modelState: EffectAcpSchema.SessionModelState | null | undefined,
-    options?: { readonly lastCatalogKey?: string | null },
+    options?: { readonly lastCatalogKey?: string | null; readonly sessionKey?: string | undefined },
   ) => Effect.Effect<string | null | void>;
   readonly onUrlElicitation?: (input: {
     readonly elicitationId: string;
@@ -3060,12 +3061,22 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
         const lastPublishedCatalogKey = yield* Ref.make<{
           readonly epoch: number;
           readonly key: string | null;
-        }>({ epoch: 0, key: null });
+          readonly sessionKey: string | undefined;
+        }>({ epoch: 0, key: null, sessionKey: flavor.onSessionConfigurationStart?.() });
         const sessionConfigurationPublishPermit = yield* Semaphore.make(1);
         const resetPublishedCatalogKey = Ref.update(lastPublishedCatalogKey, (current) => ({
+          ...current,
           epoch: current.epoch + 1,
           key: null,
         }));
+        const beginSessionConfiguration = (sessionKey: string | undefined) =>
+          flavor.onSessionConfigurationStart === undefined
+            ? Effect.void
+            : Ref.update(lastPublishedCatalogKey, (current) => ({
+                epoch: current.epoch + 1,
+                key: null,
+                sessionKey,
+              }));
         // Per-update session config publication shares the enclosing session update/config span.
         const publishSessionConfiguration = Effect.fnUntraced(function* (
           targetRuntime: AcpSessionRuntime.AcpSessionRuntime["Service"],
@@ -3074,7 +3085,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           if (onSessionConfigurationUpdate === undefined) return;
           yield* sessionConfigurationPublishPermit.withPermit(
             Effect.gen(function* () {
-              const { epoch, key } = yield* Ref.get(lastPublishedCatalogKey);
+              const { epoch, key, sessionKey } = yield* Ref.get(lastPublishedCatalogKey);
               const configOptions = yield* targetRuntime.getConfigOptions;
               const modeState = yield* targetRuntime.getModeState;
               const modelState = (yield* Ref.get(activeSessionSetup))?.sessionSetupResult.models;
@@ -3082,11 +3093,11 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                 configOptions,
                 modeState,
                 modelState,
-                { lastCatalogKey: key },
+                { lastCatalogKey: key, sessionKey },
               );
               if (nextKey === null || typeof nextKey === "string") {
                 yield* Ref.update(lastPublishedCatalogKey, (current) =>
-                  current.epoch === epoch ? { epoch, key: nextKey } : current,
+                  current.epoch === epoch ? { ...current, key: nextKey } : current,
                 );
               }
             }),
@@ -10321,11 +10332,15 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
         // A new process is only needed when this one is gone or belongs to another thread:
         // replacing it ends the agent's terminals, and with them any dev server it started.
         const startFreshSession = Effect.fnUntraced(function* (threadId: ThreadId | null) {
+          const sessionKey = flavor.onSessionConfigurationStart?.();
           if (threadId !== runtimeThreadId || (yield* Ref.get(runtimeRestartRequired))) {
             return yield* startReplacementAcpRuntime(threadId, (candidate) =>
-              commitReplacementSession(threadId, candidate),
+              beginSessionConfiguration(sessionKey).pipe(
+                Effect.andThen(commitReplacementSession(threadId, candidate)),
+              ),
             );
           }
+          yield* beginSessionConfiguration(sessionKey);
           const started = yield* runtime.newSession(
             acpMcpActivation(yield* readMcpContext(threadId)),
           );
@@ -10358,6 +10373,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           itemIdentityVersion = 2;
           yield* Ref.set(runtimeRestartRequired, false);
           prepareClaimableTerminalEnvironment(yield* readMcpContext(input.threadId));
+          yield* beginSessionConfiguration(flavor.onSessionConfigurationStart?.());
           started = yield* startAcpRuntime(input.threadId);
         }
         yield* Ref.set(activeSessionId, started.sessionId);
@@ -10403,6 +10419,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           if (initialFailure !== undefined) {
             return yield* initialFailure;
           }
+          yield* beginSessionConfiguration(flavor.onSessionConfigurationStart?.());
           const mcpContext = yield* readMcpContext(threadId);
           const activationOptions = acpMcpActivation(mcpContext);
           prepareTerminalEnvironment(mcpContext, sessionId);
@@ -13907,6 +13924,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                     );
                     prepareTerminalEnvironment(mcpContext, sessionId);
                     yield* Ref.set(loadingSessionId, sessionId);
+                    yield* beginSessionConfiguration(flavor.onSessionConfigurationStart?.());
                     const activated = yield* runtime
                       .loadSession(sessionId, acpMcpActivation(mcpContext))
                       .pipe(Effect.onError(() => Ref.set(loadingSessionId, null)));
@@ -14042,6 +14060,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   );
                   const mcpContext = yield* readMcpContext(forkInput.targetThreadId);
                   prepareTerminalEnvironment(mcpContext);
+                  yield* beginSessionConfiguration(flavor.onSessionConfigurationStart?.());
                   const forked = yield* runtime.forkSession(
                     sourceSessionId,
                     acpMcpActivation(mcpContext),
