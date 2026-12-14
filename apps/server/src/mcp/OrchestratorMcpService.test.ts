@@ -1427,6 +1427,128 @@ describe("OrchestratorMcpService provider resolution", () => {
   } as unknown as OrchestrationV2ThreadProjection;
 
   it.effect.each([
+    { name: "custom only", advertised: false, custom: true, requested: "manual" },
+    { name: "stale cached", advertised: false, custom: false, requested: "manual" },
+    {
+      name: "unconfirmed session",
+      advertised: false,
+      custom: false,
+      requested: "manual",
+      missing: true,
+    },
+    { name: "offered custom alias", advertised: true, custom: true, requested: "alias" },
+    { name: "session default", advertised: true, custom: false, requested: "default" },
+    { name: "newly offered", advertised: true, custom: false, requested: "alias", absent: true },
+    {
+      name: "unrelated provider",
+      advertised: false,
+      custom: true,
+      requested: "manual",
+      other: true,
+    },
+  ] as const)("checks the live Devin session before dispatching a $name helper", (scenario) =>
+    Effect.gen(function* () {
+      const instanceId = ProviderInstanceId.make("devin-fixture");
+      const base = providerSnapshot({
+        instanceId,
+        driver: ProviderDriverKind.make("other" in scenario ? "codex" : "devin"),
+        model: "manual",
+      });
+      const offered = {
+        ...base.models[0]!,
+        isCustom: scenario.custom,
+        aliases: ["alias"],
+        ...(scenario.requested === "default" ? { isDefault: true } : {}),
+      };
+      const cached = {
+        ...base,
+        models:
+          "absent" in scenario
+            ? [{ ...offered, slug: "other", aliases: [] }]
+            : scenario.requested === "default"
+              ? [{ ...offered, slug: "default" }]
+              : [offered],
+      };
+      const live = {
+        ...cached,
+        models: scenario.advertised ? [{ ...offered, isCustom: false }] : [],
+      };
+      const commands: Array<unknown> = [];
+      const checks: Array<unknown> = [];
+      const task = {
+        id: taskId,
+        threadId: parentThreadId,
+        origin: "app_owned",
+        childThreadId,
+        providerInstanceId: instanceId,
+        model: scenario.requested,
+        status: "running",
+        result: null,
+      };
+      const dependencies = Layer.mergeAll(
+        NodeServices.layer,
+        NodeCrypto.layer,
+        Layer.mock(ThreadManagementService.ThreadManagementService)({
+          hasReceipt: () => Effect.succeed(false),
+          isProviderInstanceEnabledForProject: () => Effect.succeed(true),
+          getThreadRecords: (threadId) =>
+            Effect.succeed(
+              threadId === parentThreadId
+                ? parentProjection(commands.length ? [task] : [])
+                : childProjection,
+            ),
+          dispatch: (command) =>
+            Effect.sync(() => {
+              commands.push(command);
+              return {
+                sequence: 1,
+                storedEvents: [{ event: { type: "subagent.updated", payload: task } }],
+              } as never;
+            }),
+        }),
+        ServerSettings.layerTest(),
+        Layer.mock(ProviderRegistry.ProviderRegistry)({
+          getProviders: Effect.succeed([cached]),
+          refreshInstance: () => Effect.succeed([cached]),
+          refreshForRouting: (input) =>
+            Effect.sync(() => {
+              checks.push(input);
+              return "missing" in scenario ? [] : [live];
+            }),
+        }),
+        adapterRegistryLayer([instanceId]),
+        Layer.mock(ProjectService.ProjectService)({
+          getById: () => Effect.succeedNone,
+          workspaceScanDirectory: (cwd: string) => Effect.succeed(cwd),
+        }),
+        Layer.mock(SecretRequests.SecretRequests)({}),
+        Layer.mock(RemoteDelegation.RemoteDelegation)({ linkedMachines: () => Effect.succeed([]) }),
+        Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
+      );
+      yield* Effect.gen(function* () {
+        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        const attempt = yield* service
+          .delegateTask(scope, {
+            task: "Review.",
+            target: { providerInstanceId: instanceId, model: scenario.requested },
+            mode: "async",
+          })
+          .pipe(Effect.result);
+        const shouldLaunch = scenario.advertised || "other" in scenario;
+        assert.equal(Result.isSuccess(attempt), shouldLaunch);
+        assert.equal(commands.length, shouldLaunch ? 1 : 0);
+        if (shouldLaunch) {
+          assert.deepEqual((commands[0] as { modelSelection: unknown }).modelSelection, {
+            instanceId,
+            model: scenario.requested,
+          });
+        }
+        assert.equal(checks.length, "other" in scenario ? 0 : "absent" in scenario ? 2 : 1);
+      }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(dependencies))));
+    }),
+  );
+
+  it.effect.each([
     "parent completion",
     "nested child completion",
     "child run completion",
@@ -2173,6 +2295,21 @@ describe("OrchestratorMcpService provider resolution", () => {
         models: provider.models.map((entry) => entry.id),
         omitted: provider.omittedModels ?? 0,
       }));
+
+    it.effect("does not advertise an unconfirmed Devin custom model for placement", () =>
+      Effect.gen(function* () {
+        const instanceId = ProviderInstanceId.make("devin-fixture");
+        const provider = {
+          ...providerSnapshot({ instanceId, driver: ProviderDriverKind.make("devin") }),
+          models: [model("manual-only", { isCustom: true }), model("session-offered")],
+        };
+        const capabilities = yield* capabilitiesWith(undefined, [provider]);
+        assert.deepEqual(
+          capabilities.providers[0]?.models.map((entry) => entry.id),
+          ["session-offered"],
+        );
+      }),
+    );
 
     it.effect(
       "skips legacy models, lists the first 8 of large catalogs, and keeps pinned models",

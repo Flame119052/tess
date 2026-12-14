@@ -72,6 +72,7 @@ const clientLaunchHarness = (input: {
   readonly callerThread?: OrchestrationV2ThreadShell;
   /** What a fresh probe of a provider reports; defaults to `providers`. */
   readonly refreshedProviders?: ReadonlyArray<ServerProvider>;
+  readonly routingProviders?: ReadonlyArray<ServerProvider>;
 }) => {
   const projectId = ProjectId.make("project:client-target");
   const modelSelection = {
@@ -87,6 +88,7 @@ const clientLaunchHarness = (input: {
       getProviders: Effect.succeed(input.providers ?? []),
       refreshWorkspaceSnapshot: () => Effect.succeed(input.providers ?? []),
       refreshInstance: () => Effect.succeed(input.refreshedProviders ?? input.providers ?? []),
+      refreshForRouting: () => Effect.succeed(input.routingProviders ?? input.providers ?? []),
     }),
     ServerSettings.layerTest({
       fallbackModelSelection: input.fallbackModel ?? null,
@@ -541,6 +543,95 @@ it.effect("a launch with a model its provider does not advertise creates no thre
       modelSelection: { instanceId: "codex", model: "folder-local" },
     });
     expect(launched).toHaveLength(2);
+  }),
+);
+
+it.effect("a linked Devin helper requires its model in the destination session", () =>
+  Effect.gen(function* () {
+    const instanceId = ProviderInstanceId.make("devin-fixture");
+    const cached: ServerProvider = {
+      instanceId,
+      driver: ProviderDriverKind.make("devin"),
+      enabled: true,
+      installed: true,
+      status: "ready",
+      version: null,
+      auth: { status: "authenticated" },
+      checkedAt: "2026-01-01T00:00:00Z",
+      slashCommands: [],
+      skills: [],
+      models: [
+        { slug: "manual", name: "Manual", aliases: ["alias"], isCustom: true, capabilities: null },
+      ],
+    };
+    for (const scenario of [
+      { offered: false, delegated: true },
+      { offered: true, delegated: true },
+      { offered: true, delegated: true, cachedMissing: true },
+      { offered: true, delegated: true, workspace: true },
+      { offered: false, delegated: false },
+    ]) {
+      const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
+      const liveModels = scenario.offered ? [{ ...cached.models[0]!, isCustom: false }] : [];
+      const live =
+        "workspace" in scenario
+          ? {
+              ...cached,
+              models: [],
+              workspaceSnapshots: [
+                {
+                  cwd: "/projects/client-target",
+                  checkedAt: cached.checkedAt,
+                  models: liveModels,
+                  slashCommands: [],
+                  skills: [],
+                },
+              ],
+            }
+          : { ...cached, models: liveModels };
+      const { projectId, dependencies } = clientLaunchHarness({
+        runtimeModeCeiling: "full-access",
+        launched,
+        linked: true,
+        providers: [
+          "cachedMissing" in scenario
+            ? { ...cached, models: [{ ...cached.models[0]!, slug: "other", aliases: [] }] }
+            : cached,
+        ],
+        routingProviders: [live],
+      });
+      const toolkit = yield* ProjectToolkit.pipe(
+        Effect.provide(
+          McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer).pipe(
+            Layer.provide(dependencies),
+          ),
+        ),
+      );
+      const result = (yield* toolkit
+        .handle("t3_thread_launch", {
+          title: "Helper",
+          projectId,
+          message: "Review.",
+          modelSelection: { instanceId, model: "alias" },
+          ...(scenario.delegated
+            ? {
+                delegatedFrom: {
+                  environmentId: EnvironmentId.make("environment-host"),
+                  threadId: ThreadId.make("thread:host"),
+                  title: "Host",
+                },
+              }
+            : {}),
+        })
+        .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(dependencies))).at(-1)?.result;
+      if (scenario.delegated && !scenario.offered) {
+        expect(result).toMatchObject({ code: "model_unavailable" });
+        expect(launched).toHaveLength(0);
+      } else {
+        expect(launched).toHaveLength(1);
+        expect(launched[0]?.modelSelection.model).toBe("alias");
+      }
+    }
   }),
 );
 

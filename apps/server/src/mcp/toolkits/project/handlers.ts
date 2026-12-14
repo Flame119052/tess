@@ -547,7 +547,26 @@ const launchesThread = McpToolAccess.startsThreads(
             ? requestedSelection
             : { ...requestedSelection, options };
         });
-        const checked = validateSelection(yield* registry.getProviders);
+        const cachedProviders = yield* registry.getProviders;
+        const cachedProvider = cachedProviders.find(
+          (candidate) => candidate.instanceId === instanceId,
+        );
+        const checked = validateSelection(cachedProviders).pipe(
+          Effect.catchIf(
+            (error) =>
+              error.code === "model_unavailable" &&
+              input.delegatedFrom !== undefined &&
+              cachedProvider?.driver === "devin",
+            () =>
+              registry
+                .refreshForRouting({
+                  instanceId,
+                  models: [model],
+                  ...(cwd === undefined ? {} : { cwd }),
+                })
+                .pipe(Effect.flatMap(validateSelection)),
+          ),
+        );
         validatedModelSelection = yield* cwd === undefined
           ? checked
           : checked.pipe(
@@ -638,6 +657,20 @@ const launchesThread = McpToolAccess.startsThreads(
             "Pass modelSelection: the project has no default model. orchestrator_capabilities lists providers and models.",
         });
       const startsWork = Boolean(input.message?.trim()) || attachments.length > 0;
+      if (!replaying && startsWork && input.delegatedFrom !== undefined) {
+        const registry = yield* ProviderRegistry.ProviderRegistry;
+        const provider = (yield* registry.getProviders).find(
+          (candidate) => candidate.instanceId === modelSelection.instanceId,
+        );
+        yield* OrchestrationMcp.confirmDevinHelperModel(
+          registry,
+          provider,
+          modelSelection.model,
+          workspaceStrategy?.type === "existing_worktree"
+            ? workspaceStrategy.worktreePath
+            : project?.workspaceRoot,
+        );
+      }
       if (!replaying && startsWork) {
         const registry = yield* ProviderRegistry.ProviderRegistry;
         const blocks = yield* ProviderBlocks;

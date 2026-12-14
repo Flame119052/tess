@@ -570,6 +570,35 @@ export const requireAdvertisedModel = (provider: ServerProvider, model: string) 
   );
 };
 
+export const confirmDevinHelperModel = Effect.fn("OrchestratorMcpService.confirmDevinHelperModel")(
+  function* (
+    registry: Pick<ProviderRegistry.ProviderRegistry["Service"], "refreshForRouting">,
+    provider: ServerProvider | undefined,
+    model: string,
+    cwd?: string,
+  ) {
+    if (provider?.driver !== "devin") return;
+    const checked = yield* registry.refreshForRouting({
+      instanceId: provider.instanceId,
+      models: [model],
+      ...(cwd === undefined ? {} : { cwd }),
+    });
+    const live = withWorkspaceModels(checked, cwd).find(
+      (item) => item.instanceId === provider.instanceId && item.driver === "devin",
+    );
+    if (
+      live === undefined ||
+      (advertisedModel(live, model) === undefined &&
+        !(model === "default" && live.models.some((candidate) => candidate.isDefault)))
+    ) {
+      return yield* failure(
+        "model_unavailable",
+        `Devin could not confirm model ${model} for this session.`,
+      );
+    }
+  },
+);
+
 function providerConstraints(
   provider: ServerProvider | undefined,
   supportsOrchestrationV2: boolean,
@@ -2260,6 +2289,29 @@ const make = Effect.gen(function* () {
         }
       }
       for (const id of ids) {
+        const candidate = input.providers.find((provider) => provider.instanceId === id);
+        const requestedModel =
+          input.target?.model ??
+          (id === input.parent.thread.modelSelection.instanceId
+            ? input.parent.thread.modelSelection.model
+            : undefined);
+        if (candidate?.driver === "devin" && requestedModel !== undefined) {
+          const checked = yield* providerRegistry.refreshForRouting({
+            instanceId: id,
+            models: [requestedModel],
+            ...(input.cwd === undefined ? {} : { cwd: input.cwd }),
+          });
+          const scoped = withWorkspaceModels(checked, input.cwd).find(
+            (provider) => provider.instanceId === id && provider.driver === "devin",
+          );
+          if (scoped && advertisedModel(scoped, requestedModel)) {
+            const retry = yield* resolve([
+              ...input.providers.filter((provider) => provider.instanceId !== id),
+              ...checked,
+            ]);
+            if (Result.isSuccess(retry)) return retry.success;
+          }
+        }
         const refreshed = yield* providerRegistry.refreshInstance(id);
         const retry = yield* resolve(
           input.cwd === undefined ? refreshed : yield* scanWorkspace(id, input.cwd),
@@ -3600,6 +3652,10 @@ const make = Effect.gen(function* () {
         runtimeMode: limits.runtimeMode,
         interactionMode: limits.interactionMode,
         providers: providers.map((provider) => {
+          const listedProvider =
+            provider.driver === "devin"
+              ? { ...provider, models: provider.models.filter((model) => !model.isCustom) }
+              : provider;
           // Snapshots list instances any project enables; delegate_task checks the caller's project.
           const signIn = providerBlocks.find(provider.instanceId, "", now);
           const constraints = [
@@ -3611,7 +3667,7 @@ const make = Effect.gen(function* () {
               ? [`Its last turn here could not sign in: ${signIn.message}`]
               : []),
           ];
-          if (constraints.length === 0 && provider.models.length === 0) {
+          if (constraints.length === 0 && listedProvider.models.length === 0) {
             constraints.push(
               "No available models. Check this account in Settings → Providers and refresh.",
             );
@@ -3622,9 +3678,11 @@ const make = Effect.gen(function* () {
                 favorite.provider === provider.instanceId &&
                 resolveModelFavoriteSlug([provider], favorite) === model.slug,
             );
-          const searchedModel = input.search ? advertisedModel(provider, input.search) : undefined;
+          const searchedModel = input.search
+            ? advertisedModel(listedProvider, input.search)
+            : undefined;
           const { listed, omitted } = listCapabilityModels({
-            provider,
+            provider: listedProvider,
             searchedModel,
             preferences: settings.providerModelPreferences?.[provider.instanceId],
             searchTerms,
@@ -3808,7 +3866,7 @@ const make = Effect.gen(function* () {
         ? undefined
         : (automaticReviewerHere ?? (yield* pickReviewer(callerScope, scope, parent, input)));
       if (reviewer?.type === "started") return reviewer.result;
-      const resolved = yield* resolveTargetRechecking({
+      let resolved = yield* resolveTargetRechecking({
         parent,
         target: reviewer?.target ?? input.target,
         providers,
@@ -3816,6 +3874,16 @@ const make = Effect.gen(function* () {
         skipProjectEnablementFilter: isRetryOfAcceptedDelegation,
         replaysAcceptedCommand: isRetryOfAcceptedDelegation,
       }).pipe(Effect.result);
+      if (!isRetryOfAcceptedDelegation && Result.isSuccess(resolved)) {
+        const selection = resolved.success.modelSelection;
+        const confirmation = yield* confirmDevinHelperModel(
+          providerRegistry,
+          providers.find((provider) => provider.instanceId === selection.instanceId),
+          selection.model,
+          yield* parentWorkspaceCwd(parent),
+        ).pipe(Effect.result);
+        if (Result.isFailure(confirmation)) resolved = Result.fail(confirmation.failure);
+      }
       // A retry keeps the machine it was accepted on; a worktree only exists here.
       let placement = reviewer?.note;
       if (!isRetryOfAcceptedDelegation && reviewer === undefined) {
