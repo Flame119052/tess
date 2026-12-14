@@ -491,7 +491,7 @@ export function SandboxesSettingsView({
       toastManager.add({
         type: "success",
         title: gt`Retired the sandbox connection`,
-        description: gt`Your threads and history stay. Only this box's managed record here is gone.`,
+        description: gt`Your threads and history stay.`,
       });
       setRetiringLink(null);
     } else if (!isAtomCommandInterrupted(result)) {
@@ -934,8 +934,8 @@ export function SandboxesSettingsView({
             </DialogTitle>
             <DialogDescription>
               <T>
-                This box is no longer on your Instabox account. Retiring its connection here only
-                removes this machine's managed record for it. Your threads, work and history stay.
+                Tess removes the link if its records show that Tess created it for this sandbox.
+                Links you added yourself and your threads stay.
               </T>
             </DialogDescription>
           </DialogHeader>

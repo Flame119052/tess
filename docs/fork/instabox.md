@@ -19,13 +19,16 @@ If setup stops, use **Connect to Tess** on the existing box. Check its running s
 version and port before retrying. A different environment or version at that address
 blocks pairing. This path neither replaces a running server nor builds a fallback
 release from source. Removing the box is a separate, confirmed provider operation.
-Retiring its management record also removes the link this computer made to the box, so it
-leaves the environment map instead of lingering as an unadded machine. A link you paired
-by hand since then is kept. A record retired by an older build remembers no link identity,
-so if that machine still appears on the map, open **Settings → Environments** on the
-machine it is linked from, switch to **List**, find it under **Linked environments**, and
-choose **Forget** (or select the link on the map and choose **Forget**). Both ask before
-acting. Project files, threads and settings stay.
+
+When you remove a sandbox or retire its connection, Tess removes the link it created
+for that box. If cleanup fails, Tess retries and updates the open map when it succeeds.
+Links you paired by hand stay.
+
+Older records can lack proof of which link Tess created. If a deleted sandbox still
+appears on the map, open **Settings → Environments → List** on the machine that links
+to it. Find the sandbox under **Linked environments**, choose **Forget** and confirm.
+You can also select the link on the map and choose **Forget**. Project files, threads
+and settings stay.
 
 ## Connecting through InstaADE
 

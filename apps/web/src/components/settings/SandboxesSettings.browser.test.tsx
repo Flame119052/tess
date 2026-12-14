@@ -148,6 +148,36 @@ function SandboxesHarness({ boundary }: { readonly boundary: SandboxesBoundary }
 }
 
 describe("SandboxesSettings", () => {
+  it("explains which link retirement can remove and submits just the confirmed connection", async () => {
+    const link = activeLink({ state: "quarantined", revision: 8 });
+    const boundary = setup({ boxes: [], links: [link] });
+    const forgetManaged = vi.fn<NonNullable<SandboxesActions["forgetManaged"]>>(async () =>
+      AsyncResult.success({ link: { ...link, state: "forgotten", revision: 9 } }),
+    );
+    await using _screen = await render(
+      <SandboxesHarness
+        boundary={{
+          ...boundary,
+          data: { ...boundary.data, canForgetManaged: true },
+          actions: { ...boundary.actions, forgetManaged },
+        }}
+      />,
+    );
+    await userEvent.click(page.getByRole("button", { name: "Show sandboxes" }));
+    await userEvent.click(page.getByRole("button", { name: "Retire connection" }));
+    const dialog = page.getByRole("dialog", { name: "Retire this sandbox connection?" });
+    await expect.element(dialog.getByText(/Links you added yourself/)).toBeVisible();
+    expect(forgetManaged).not.toHaveBeenCalled();
+    await userEvent.click(dialog.getByRole("button", { name: "Retire connection" }));
+    expect(forgetManaged).toHaveBeenCalledExactlyOnceWith({
+      environmentId: "primary",
+      input: { accountId: "123", boxId: "box-1", environmentId: "primary", expectedRevision: 8 },
+    });
+    await expect
+      .element(page.getByText("Your threads and history stay.", { exact: true }))
+      .toBeVisible();
+  });
+
   it("loads nothing until opened, then lists boxes by identity and refuses removal of an unknown state", async () => {
     const boundary = setup();
     await using _screen = await render(<SandboxesHarness boundary={boundary} />);
