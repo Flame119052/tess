@@ -275,7 +275,8 @@ it.effect("lists, provisions and removes through the typed commands, gated by pe
         Layer.succeed(Clock.Clock, yield* Clock.Clock),
       ),
     );
-    const sandboxes = createSandboxEnvironmentAtoms(runtime);
+    const onRetired = vi.fn(() => Effect.void);
+    const sandboxes = createSandboxEnvironmentAtoms(runtime, { onRetired });
     const listPermission = createCommandPermissions(runtime, WS_METHODS.sandboxesList);
     const registry = AtomRegistry.make();
     yield* Effect.addFinalizer(() => Effect.sync(() => registry.dispose()));
@@ -377,5 +378,6 @@ it.effect("lists, provisions and removes through the typed commands, gated by pe
       confirmedName: "fresh",
     });
     expect(yield* readList).toEqual({ boxes: [box()] });
+    expect(onRetired).toHaveBeenCalledExactlyOnceWith(registry, env);
   }),
 );

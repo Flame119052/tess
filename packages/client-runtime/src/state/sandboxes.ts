@@ -154,6 +154,13 @@ export const sandboxForgetInput = (
 /** Sandboxes on one environment, addressed by environment id as everywhere else. */
 export function createSandboxEnvironmentAtoms<R, E>(
   runtime: Atom.AtomRuntime<EnvironmentRegistry | R, E>,
+  options?: {
+    /** A confirmed removal also changes this environment's links, which other views cache. */
+    readonly onRetired?: (
+      registry: AtomRegistry.AtomRegistry,
+      environmentId: EnvironmentId,
+    ) => Effect.Effect<void>;
+  },
 ) {
   const list = createEnvironmentRpcQueryAtomFamily(runtime, {
     label: "environment-data:sandboxes:list",
@@ -164,6 +171,12 @@ export function createSandboxEnvironmentAtoms<R, E>(
     Effect.sync(() => {
       registry.refresh(list({ environmentId, input: {} }));
     });
+  const refreshAfterRetire = (registry: AtomRegistry.AtomRegistry, environmentId: EnvironmentId) =>
+    options?.onRetired === undefined
+      ? refreshList(registry, environmentId)
+      : refreshList(registry, environmentId).pipe(
+          Effect.andThen(options.onRetired(registry, environmentId)),
+        );
   return {
     list,
     refreshList,
@@ -186,7 +199,7 @@ export function createSandboxEnvironmentAtoms<R, E>(
         key: ({ environmentId, input }) =>
           JSON.stringify([environmentId, input.accountId, input.boxId]),
       },
-      onSuccess: ({ environmentId }, registry) => refreshList(registry, environmentId),
+      onSuccess: ({ environmentId }, registry) => refreshAfterRetire(registry, environmentId),
     }),
     adopt: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:sandboxes:adopt",
@@ -208,7 +221,7 @@ export function createSandboxEnvironmentAtoms<R, E>(
         key: ({ environmentId, input }) =>
           JSON.stringify([environmentId, input.accountId, input.boxId]),
       },
-      onSuccess: ({ environmentId }, registry) => refreshList(registry, environmentId),
+      onSuccess: ({ environmentId }, registry) => refreshAfterRetire(registry, environmentId),
     }),
   };
 }

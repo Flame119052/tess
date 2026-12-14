@@ -1,4 +1,6 @@
 import {
+  EnvironmentId,
+  type PeerLink,
   SandboxOperationError,
   type SandboxBox,
   type SandboxManagedLink,
@@ -14,8 +16,10 @@ import {
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Semaphore from "effect/Semaphore";
 
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
@@ -36,6 +40,8 @@ export class SandboxManagement extends Context.Service<
     readonly connect: (input: SandboxesAdoptInput) => Result<SandboxesAdoptResult>;
     readonly remove: (input: SandboxesRemoveInput) => Result<SandboxesRemoveResult>;
     readonly forget: (input: SandboxesForgetInput) => Result<SandboxesForgetResult>;
+    /** Retries links whose box was confirmed gone; a read-only list never does this. */
+    readonly retryLinkCleanup: Effect.Effect<void>;
   }
 >()("t3/peer/SandboxManagement") {}
 
@@ -48,6 +54,12 @@ const sanitized =
     failed(operation, error.stage);
 
 const now = DateTime.now.pipe(Effect.map(DateTime.formatIso));
+
+/** The exact link the sandbox path makes: this box's own address, Auto access, no introducer. */
+const managedAutoLink = (boxId: string, link: PeerLink): boolean =>
+  link.access === "auto" &&
+  link.autoLinkedViaEnvironmentId === undefined &&
+  link.urls.some((url) => SandboxConnection.isSandboxOrigin(boxId, url));
 
 type OpenTasks = ProjectionStore.ProjectionStoreV2Shape["getOpenRemoteDelegatedTasks"];
 
@@ -95,6 +107,73 @@ export const make = Effect.fn("SandboxManagement.make")(function* (openTasks: Op
     return result;
   });
 
+  /**
+   * Removes the link a confirmed-gone box was adopted with, and only that link: same
+   * `linkedAt`, this box's address, Auto access, no introducer. A hand-paired or replaced
+   * link belongs to its owner, and a record with no remembered identity waits for its
+   * owner's repair. Never called by the read-only list.
+   */
+  const cleanupRetiredLinks = Effect.fn("SandboxManagement.cleanupRetiredLinks")(function* () {
+    const pending = yield* lifecycle
+      .pendingLinkCleanups(managerEnvironmentId)
+      .pipe(
+        Effect.catch((error) =>
+          Effect.logWarning("Sandbox link cleanup could not be read", { stage: error.stage }).pipe(
+            Effect.as([] as ReadonlyArray<SandboxLifecycle.SandboxLinkCleanup>),
+          ),
+        ),
+      );
+    const confirm = (item: SandboxLifecycle.SandboxLinkCleanup) =>
+      lifecycle.confirmLinkCleanup({
+        accountId: item.accountId,
+        boxId: item.boxId,
+        managerEnvironmentId,
+      });
+    yield* Effect.forEach(
+      pending,
+      (item) => {
+        const target = EnvironmentId.make(item.targetEnvironmentId);
+        const expected = DateTime.make(item.linkedAt);
+        const keep = (message: string) =>
+          Effect.logInfo(message, { boxId: item.boxId }).pipe(Effect.andThen(confirm(item)));
+        return Effect.gen(function* () {
+          const read = yield* peers.get(target).pipe(Effect.option);
+          // A failed read proves nothing, so the record keeps asking.
+          if (Option.isNone(read))
+            return yield* Effect.logWarning("A retired sandbox's link could not be read", {
+              boxId: item.boxId,
+            });
+          const held = read.value;
+          if (Option.isNone(held)) return yield* confirm(item);
+          if (Option.isNone(expected))
+            return yield* keep("A retired sandbox's link has no provable identity; keeping it");
+          const link = held.value;
+          if (DateTime.formatIso(link.linkedAt) !== item.linkedAt)
+            return yield* keep("A retired sandbox's link was replaced; keeping it");
+          if (!managedAutoLink(item.boxId, link))
+            return yield* keep("A retired sandbox's link was not the managed one; keeping it");
+          // The delete re-checks the link's identity, so a replacement that lands between
+          // the read and the delete is left for its owner too.
+          const { removed } = yield* peers.unlink(target, {
+            expectedLinkedAt: expected.value,
+            recordRemoval: false,
+          });
+          if (!removed)
+            return yield* keep("A retired sandbox's link changed before removal; keeping it");
+          yield* confirm(item);
+        }).pipe(
+          Effect.catch((error) =>
+            Effect.logWarning("A retired sandbox's link is still here", {
+              boxId: item.boxId,
+              tag: error._tag === "SandboxLifecycleError" ? error.stage : error.reason,
+            }),
+          ),
+        );
+      },
+      { discard: true },
+    );
+  });
+
   const list = Effect.fn("SandboxManagement.list")(function* () {
     const { boxes, accountId } = yield* inventory("list");
     const records = yield* managed("list", accountId);
@@ -134,11 +213,13 @@ export const make = Effect.fn("SandboxManagement.make")(function* (openTasks: Op
   ) {
     const records = yield* managed("adopt", box.accountId);
     const previous = records.find((item) => item.boxId === box.boxId);
-    const targetEnvironmentId = yield* connection.connect(
+    const adopted = yield* connection.connect(
       box,
       operation,
       previous?.targetEnvironmentId,
+      previous?.targetLinkedAt,
     );
+    const targetEnvironmentId = adopted.environmentId;
     if (
       records.some(
         (item) => item.boxId !== box.boxId && item.targetEnvironmentId === targetEnvironmentId,
@@ -147,7 +228,15 @@ export const make = Effect.fn("SandboxManagement.make")(function* (openTasks: Op
       return yield* failed("adopt", "already-managed");
     }
     const link = yield* lifecycle
-      .adopt({ box, managerEnvironmentId, targetEnvironmentId, now: yield* now })
+      .adopt({
+        box,
+        managerEnvironmentId,
+        targetEnvironmentId,
+        ...(adopted.linkedAt === undefined
+          ? {}
+          : { targetLinkedAt: DateTime.formatIso(adopted.linkedAt) }),
+        now: yield* now,
+      })
       .pipe(Effect.mapError(sanitized("adopt")));
     return { link };
   });
@@ -202,6 +291,7 @@ export const make = Effect.fn("SandboxManagement.make")(function* (openTasks: Op
           activeBoxIds: yield* active("remove", records),
           now: yield* now,
         });
+        yield* cleanupRetiredLinks();
       }).pipe(
         Effect.catch(() => Effect.logWarning("Sandbox removal confirmed, local cleanup pending")),
       );
@@ -228,15 +318,38 @@ export const make = Effect.fn("SandboxManagement.make")(function* (openTasks: Op
         now: yield* now,
       })
       .pipe(Effect.mapError(sanitized("forget")));
+    yield* cleanupRetiredLinks();
     return { link };
   }, exclusive);
 
-  return SandboxManagement.of({ list: exclusive(list()), provision, connect, remove, forget });
+  return SandboxManagement.of({
+    list: exclusive(list()),
+    provision,
+    connect,
+    remove,
+    forget,
+    retryLinkCleanup: cleanupRetiredLinks(),
+  });
 });
 
 export const layer = Layer.effect(
   SandboxManagement,
-  Effect.flatMap(ProjectionStore.ProjectionStoreV2, (store) =>
-    make(store.getOpenRemoteDelegatedTasks),
-  ),
+  Effect.gen(function* () {
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    const service = yield* make(store.getOpenRemoteDelegatedTasks);
+    // Retries a cleanup that could not finish, including one left by the last stop. A
+    // record without a remembered link identity is never guessed at; it waits for its
+    // owner's own repair in the map.
+    yield* service.retryLinkCleanup.pipe(
+      Effect.ignore,
+      Effect.andThen(
+        Effect.sleep(Duration.minutes(5)).pipe(
+          Effect.andThen(service.retryLinkCleanup.pipe(Effect.ignore)),
+          Effect.forever,
+        ),
+      ),
+      Effect.forkScoped,
+    );
+    return service;
+  }),
 );

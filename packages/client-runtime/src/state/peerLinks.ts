@@ -164,6 +164,8 @@ export function createPeerLinkEnvironmentAtoms<R, E>(
   return {
     list,
     names,
+    /** Rereads this environment's links and names after something changed them elsewhere. */
+    refreshLinks,
     providerSyncStatus,
     syncProvidersNow: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:provider-sync:sync-now",

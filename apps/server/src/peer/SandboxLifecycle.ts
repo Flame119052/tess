@@ -17,6 +17,8 @@ export interface SandboxManagedLink {
   readonly boxId: string;
   readonly environmentId: string;
   readonly targetEnvironmentId?: string;
+  /** The adopted link's own `linkedAt`; cleanup removes only this exact link. */
+  readonly targetLinkedAt?: string;
   readonly origin: "created" | "attached" | "manual";
   readonly state: "active" | "quarantined" | "forgotten";
   readonly revision: number;
@@ -29,7 +31,18 @@ export type ManagedRecord = {
   readonly createdAt: string;
   absenceStreak: number;
   pendingForget: boolean;
+  /** A forgotten box's link must be removed here; cleared only after it is. */
+  linkCleanupPending: boolean;
 };
+
+/** The exact link a forgotten box still holds, so cleanup never guesses by name. */
+export interface SandboxLinkCleanup {
+  readonly accountId: string;
+  readonly boxId: string;
+  readonly targetEnvironmentId: string;
+  /** Recorded at adoption; a link with another `linkedAt` is a replacement. */
+  readonly linkedAt: string;
+}
 
 export type SandboxLifecycleFailure =
   | "invalid-input"
@@ -55,6 +68,8 @@ export type AdoptInput = {
   readonly box: SandboxBox;
   readonly managerEnvironmentId: string;
   readonly targetEnvironmentId: string;
+  /** The exactly matched link's `linkedAt`, from the link this machine just verified. */
+  readonly targetLinkedAt?: string;
   readonly now: string;
 };
 
@@ -94,6 +109,7 @@ const copyRecord = (record: ManagedRecord): ManagedRecord => ({
   createdAt: record.createdAt,
   absenceStreak: record.absenceStreak,
   pendingForget: record.pendingForget,
+  linkCleanupPending: record.linkCleanupPending,
 });
 
 const exposeLink = (link: SandboxManagedLink): SandboxManagedLink => Object.freeze({ ...link });
@@ -120,6 +136,7 @@ const PersistedManagedRecord = Schema.Struct({
   boxId: Schema.String,
   environmentId: Schema.String,
   targetEnvironmentId: Schema.optionalKey(Schema.String),
+  targetLinkedAt: Schema.optionalKey(Schema.String),
   origin: Schema.Literals(["created", "attached", "manual"]),
   state: Schema.Literals(["active", "quarantined", "forgotten"]),
   revision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
@@ -132,6 +149,7 @@ const PersistedManagedRecord = Schema.Struct({
     ),
   ),
   pendingForget: Schema.Boolean,
+  linkCleanupPending: Schema.optionalKey(Schema.Boolean),
 });
 type PersistedManagedRecord = typeof PersistedManagedRecord.Type;
 
@@ -158,6 +176,9 @@ const recordToPersisted = (record: ManagedRecord): PersistedManagedRecord => ({
   ...(record.link.targetEnvironmentId === undefined
     ? {}
     : { targetEnvironmentId: record.link.targetEnvironmentId }),
+  ...(record.link.targetLinkedAt === undefined
+    ? {}
+    : { targetLinkedAt: record.link.targetLinkedAt }),
   origin: record.link.origin,
   state: record.link.state,
   revision: record.link.revision,
@@ -166,6 +187,7 @@ const recordToPersisted = (record: ManagedRecord): PersistedManagedRecord => ({
   createdAt: record.createdAt,
   absenceStreak: record.absenceStreak,
   pendingForget: record.pendingForget,
+  linkCleanupPending: record.linkCleanupPending,
 });
 
 const recordFromPersisted = (persisted: PersistedManagedRecord): ManagedRecord => ({
@@ -177,6 +199,7 @@ const recordFromPersisted = (persisted: PersistedManagedRecord): ManagedRecord =
     ...(persisted.targetEnvironmentId === undefined
       ? {}
       : { targetEnvironmentId: persisted.targetEnvironmentId }),
+    ...(persisted.targetLinkedAt === undefined ? {} : { targetLinkedAt: persisted.targetLinkedAt }),
     origin: persisted.origin,
     state: persisted.state,
     revision: persisted.revision,
@@ -186,6 +209,9 @@ const recordFromPersisted = (persisted: PersistedManagedRecord): ManagedRecord =
   createdAt: persisted.createdAt,
   absenceStreak: persisted.absenceStreak ?? 0,
   pendingForget: persisted.pendingForget,
+  // A retired record without the link's identity cannot prove the link is its own,
+  // so an older build's leftovers stay for the owner's own repair in the map.
+  linkCleanupPending: persisted.linkCleanupPending ?? false,
 });
 
 /** Pure identity and transition decisions; the service wrapper owns I/O. */
@@ -256,13 +282,15 @@ export class SandboxLifecycleStore {
   }
 
   // Several managers may share one box; a different box may not reuse its target.
+  // A forgotten target stays claimed until its retired link has actually gone.
   private targetClaimed(
     targetEnvironmentId: string,
     box: Pick<SandboxBox, "accountId" | "boxId">,
     exceptKey: string | null,
   ): boolean {
     for (const [key, record] of this.records) {
-      if (key === exceptKey || record.link.state === "forgotten") continue;
+      if (key === exceptKey) continue;
+      if (record.link.state === "forgotten" && !record.linkCleanupPending) continue;
       if (
         record.link.targetEnvironmentId === targetEnvironmentId &&
         (record.link.accountId !== box.accountId || record.link.boxId !== box.boxId)
@@ -300,7 +328,12 @@ export class SandboxLifecycleStore {
         if (prior.link.state === "forgotten") return fail("confirmation-failed");
         if (prior.link.state === "quarantined" || prior.pendingForget) {
           const next = bump(prior, { ...prior.link, state: "active", lastSeenAt: input.now });
-          this.records.set(priorKey, { ...next, absenceStreak: 0, pendingForget: false });
+          this.records.set(priorKey, {
+            ...next,
+            absenceStreak: 0,
+            pendingForget: false,
+            linkCleanupPending: false,
+          });
           return succeed(next.link, true);
         }
         return succeed(prior.link, true);
@@ -327,6 +360,7 @@ export class SandboxLifecycleStore {
       createdAt: input.now,
       absenceStreak: 0,
       pendingForget: false,
+      linkCleanupPending: false,
     });
     this.byRequestId.set(
       requestKey(input.managerEnvironmentId, box.accountId, input.requestId),
@@ -344,6 +378,7 @@ export class SandboxLifecycleStore {
       !validIdentity(input.managerEnvironmentId) ||
       !validIdentity(input.targetEnvironmentId) ||
       !validIdentity(input.now) ||
+      (input.targetLinkedAt !== undefined && !validIdentity(input.targetLinkedAt)) ||
       input.targetEnvironmentId === input.managerEnvironmentId
     ) {
       return fail(
@@ -354,27 +389,62 @@ export class SandboxLifecycleStore {
     }
     const key = linkKey(box.accountId, input.managerEnvironmentId, box.boxId);
     const existing = this.records.get(key);
+    const recalled = (link: SandboxManagedLink): SandboxManagedLink => ({
+      provider: link.provider,
+      accountId: link.accountId,
+      boxId: link.boxId,
+      environmentId: link.environmentId,
+      ...(link.targetEnvironmentId === undefined
+        ? {}
+        : { targetEnvironmentId: link.targetEnvironmentId }),
+      // Ownership is proof of the link this flow made; reuse without it clears stale proof.
+      ...(input.targetLinkedAt === undefined ? {} : { targetLinkedAt: input.targetLinkedAt }),
+      origin: link.origin,
+      state: link.state,
+      revision: link.revision,
+      ...(link.lastSeenAt === undefined ? {} : { lastSeenAt: link.lastSeenAt }),
+    });
     if (existing !== undefined) {
       if (existing.link.state === "forgotten") return fail("confirmation-failed");
       if (existing.link.targetEnvironmentId === input.targetEnvironmentId) {
+        const nextLink = recalled(existing.link);
         if (existing.link.state === "quarantined" || existing.pendingForget) {
-          const next = bump(existing, { ...existing.link, state: "active", lastSeenAt: input.now });
-          this.records.set(key, { ...next, absenceStreak: 0, pendingForget: false });
+          const next = bump(existing, {
+            ...nextLink,
+            state: "active",
+            lastSeenAt: input.now,
+          });
+          this.records.set(key, {
+            ...next,
+            absenceStreak: 0,
+            pendingForget: false,
+            linkCleanupPending: false,
+          });
           return succeed(next.link, true);
         }
-        return succeed(existing.link, true);
+        // A reconnect may renew the link, which changes its identity.
+        if (nextLink.targetLinkedAt === existing.link.targetLinkedAt)
+          return succeed(existing.link, true);
+        const next = bump(existing, nextLink);
+        this.records.set(key, next);
+        return succeed(next.link, false);
       }
       if (existing.link.targetEnvironmentId !== undefined) return fail("already-managed");
       if (this.targetClaimed(input.targetEnvironmentId, box, key)) {
         return fail("already-managed");
       }
       const next = bump(existing, {
-        ...existing.link,
+        ...recalled(existing.link),
         targetEnvironmentId: input.targetEnvironmentId,
         state: "active",
         lastSeenAt: input.now,
       });
-      this.records.set(key, { ...next, absenceStreak: 0, pendingForget: false });
+      this.records.set(key, {
+        ...next,
+        absenceStreak: 0,
+        pendingForget: false,
+        linkCleanupPending: false,
+      });
       return succeed(next.link, false);
     }
     if (this.targetClaimed(input.targetEnvironmentId, box, null)) {
@@ -386,6 +456,7 @@ export class SandboxLifecycleStore {
       boxId: box.boxId,
       environmentId: input.managerEnvironmentId,
       targetEnvironmentId: input.targetEnvironmentId,
+      ...(input.targetLinkedAt === undefined ? {} : { targetLinkedAt: input.targetLinkedAt }),
       origin: "attached",
       state: "active",
       revision: 1,
@@ -396,6 +467,7 @@ export class SandboxLifecycleStore {
       createdAt: input.now,
       absenceStreak: 0,
       pendingForget: false,
+      linkCleanupPending: false,
     });
     return succeed(link, false);
   }
@@ -420,6 +492,7 @@ export class SandboxLifecycleStore {
             ...bump(record, { ...record.link, state: "active", lastSeenAt: input.now }),
             absenceStreak: 0,
             pendingForget: false,
+            linkCleanupPending: false,
           });
         } else if (record.absenceStreak !== 0) {
           this.records.set(key, { ...record, absenceStreak: 0 });
@@ -432,6 +505,9 @@ export class SandboxLifecycleStore {
             ...bump(record, { ...record.link, state: "forgotten" }),
             absenceStreak: 0,
             pendingForget: false,
+            linkCleanupPending:
+              record.link.targetEnvironmentId !== undefined &&
+              record.link.targetLinkedAt !== undefined,
           });
         }
         continue;
@@ -501,6 +577,7 @@ export class SandboxLifecycleStore {
       createdAt: input.now,
       absenceStreak: 0,
       pendingForget: false,
+      linkCleanupPending: false,
     });
     return succeed(link, false);
   }
@@ -531,8 +608,68 @@ export class SandboxLifecycleStore {
       return fail("jobs-running");
     }
     const next = bump(record, { ...record.link, state: "forgotten" });
-    this.records.set(key, { ...next, absenceStreak: 0, pendingForget: false });
+    this.records.set(key, {
+      ...next,
+      absenceStreak: 0,
+      pendingForget: false,
+      linkCleanupPending:
+        record.link.targetEnvironmentId !== undefined && record.link.targetLinkedAt !== undefined,
+    });
     return succeed(next.link, false);
+  }
+
+  /** Forgotten boxes whose link is still here, exactly by the identity each was adopted with. */
+  pendingLinkCleanups(managerEnvironmentId: string): ReadonlyArray<SandboxLinkCleanup> {
+    const pending: Array<SandboxLinkCleanup> = [];
+    for (const record of this.records.values()) {
+      const target = record.link.targetEnvironmentId;
+      const linkedAt = record.link.targetLinkedAt;
+      if (
+        record.link.environmentId === managerEnvironmentId &&
+        record.link.state === "forgotten" &&
+        record.linkCleanupPending &&
+        target !== undefined &&
+        // Without the link's remembered identity, only the owner can prove the link is ours.
+        linkedAt !== undefined &&
+        // A newer live record on the same target owns the link now.
+        !this.targetIsLive(target, record)
+      ) {
+        pending.push(
+          Object.freeze({
+            accountId: record.link.accountId,
+            boxId: record.link.boxId,
+            targetEnvironmentId: target,
+            linkedAt,
+          }),
+        );
+      }
+    }
+    return Object.freeze(pending);
+  }
+
+  private targetIsLive(targetEnvironmentId: string, except: ManagedRecord): boolean {
+    for (const record of this.records.values()) {
+      if (record === except) continue;
+      if (
+        record.link.targetEnvironmentId === targetEnvironmentId &&
+        record.link.state !== "forgotten"
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /** The link is gone: stop retrying its removal. Only this exact record clears. */
+  confirmLinkCleanup(input: {
+    accountId: string;
+    boxId: string;
+    managerEnvironmentId: string;
+  }): void {
+    const key = linkKey(input.accountId, input.managerEnvironmentId, input.boxId);
+    const record = this.records.get(key);
+    if (record === undefined || !record.linkCleanupPending) return;
+    this.records.set(key, { ...record, linkCleanupPending: false });
   }
 }
 
@@ -615,9 +752,12 @@ const validPersistedRecord = (record: PersistedManagedRecord): boolean =>
   (record.targetEnvironmentId === undefined ||
     (validIdentity(record.targetEnvironmentId) &&
       record.targetEnvironmentId !== record.environmentId)) &&
+  (record.targetLinkedAt === undefined ||
+    (record.targetEnvironmentId !== undefined && validIdentity(record.targetLinkedAt))) &&
   (record.lastSeenAt === undefined || validIdentity(record.lastSeenAt)) &&
   (record.requestId === undefined || validIdentity(record.requestId)) &&
-  (!record.pendingForget || record.state === "quarantined");
+  (!record.pendingForget || record.state === "quarantined") &&
+  (!record.linkCleanupPending || record.state === "forgotten");
 
 const hydratePersistedStore = (state: PersistedLifecycleState): SandboxLifecycleStore | null => {
   if (state.records.length > MAX_PERSISTED_RECORDS) return null;
@@ -639,7 +779,10 @@ const hydratePersistedStore = (state: PersistedLifecycleState): SandboxLifecycle
       if (requestKeys.has(scopedRequestKey)) return null;
       requestKeys.add(scopedRequestKey);
     }
-    if (persisted.targetEnvironmentId !== undefined && persisted.state !== "forgotten") {
+    if (
+      persisted.targetEnvironmentId !== undefined &&
+      (persisted.state !== "forgotten" || persisted.linkCleanupPending === true)
+    ) {
       const targetOwner = targetClaims.get(persisted.targetEnvironmentId);
       if (
         targetOwner !== undefined &&
@@ -673,6 +816,14 @@ export class SandboxLifecycle extends Context.Service<
     readonly list: (
       managerEnvironmentId: string,
     ) => Effect.Effect<ReadonlyArray<SandboxManagedLink>, SandboxLifecycleError>;
+    readonly pendingLinkCleanups: (
+      managerEnvironmentId: string,
+    ) => Effect.Effect<ReadonlyArray<SandboxLinkCleanup>, SandboxLifecycleError>;
+    readonly confirmLinkCleanup: (input: {
+      accountId: string;
+      boxId: string;
+      managerEnvironmentId: string;
+    }) => Effect.Effect<void, SandboxLifecycleError>;
   }
 >()("t3/peer/SandboxLifecycle") {}
 
@@ -789,7 +940,34 @@ const make = Effect.gen(function* () {
     );
   });
 
-  return SandboxLifecycle.of({ recordProvisioned, adopt, reconcile, confirmForget, list });
+  const pendingLinkCleanups = Effect.fn("SandboxLifecycle.pendingLinkCleanups")(function* (
+    managerEnvironmentId: string,
+  ) {
+    return yield* writeLock.withPermits(1)(
+      Effect.gen(function* () {
+        if (initialError !== null) return yield* initialError;
+        return current.pendingLinkCleanups(managerEnvironmentId);
+      }),
+    );
+  });
+
+  const confirmLinkCleanup = Effect.fn("SandboxLifecycle.confirmLinkCleanup")(function* (input: {
+    accountId: string;
+    boxId: string;
+    managerEnvironmentId: string;
+  }) {
+    return yield* transact(input.boxId, (store) => store.confirmLinkCleanup(input));
+  });
+
+  return SandboxLifecycle.of({
+    recordProvisioned,
+    adopt,
+    reconcile,
+    confirmForget,
+    list,
+    pendingLinkCleanups,
+    confirmLinkCleanup,
+  });
 });
 
 export const layer = Layer.effect(SandboxLifecycle, make);

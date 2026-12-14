@@ -8,6 +8,7 @@ import {
 } from "@t3tools/contracts";
 import { compareSemverVersions } from "@t3tools/shared/semver";
 import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -28,7 +29,8 @@ const sandboxOrigin = (boxId: string) =>
   boxId.length <= 58 && /^(?:m_[a-z0-9]{26}|[a-z0-9]+(?:-[a-z0-9]+)*)$/.test(boxId)
     ? `https://${port}-${boxId.replace(/^m_/, "")}.instabox.tech`
     : undefined;
-const isSandboxOrigin = (boxId: string, candidate: string) => {
+/** Whether an address is the one this box's own Tess serves: the managed link's address. */
+export const isSandboxOrigin = (boxId: string, candidate: string) => {
   const url = sandboxOrigin(boxId);
   return url !== undefined && (candidate === url || candidate === url + "/");
 };
@@ -145,7 +147,16 @@ export class SandboxConnection extends Context.Service<
       box: SandboxBox,
       operation: "adopt" | "provision",
       expected?: string,
-    ) => Effect.Effect<EnvironmentId, SandboxOperationError>;
+      /** The link `linkedAt` this sandbox record proved before, kept only on exact reuse. */
+      previousLinkedAt?: string,
+    ) => Effect.Effect<
+      {
+        readonly environmentId: EnvironmentId;
+        /** Present only when this flow made the link, or reused the one it already proved. */
+        readonly linkedAt?: DateTime.Utc;
+      },
+      SandboxOperationError
+    >;
   }
 >()("t3/peer/SandboxConnection") {}
 
@@ -160,6 +171,7 @@ const make = Effect.gen(function* () {
     box: SandboxBox,
     operation: "adopt" | "provision",
     expected?: string,
+    previousLinkedAt?: string,
   ) {
     const fail = (stage: SandboxOperationError["stage"]) =>
       new SandboxOperationError({ operation, stage });
@@ -243,7 +255,11 @@ const make = Effect.gen(function* () {
       if (Option.isSome(live)) {
         if (live.value.link.environmentId !== id || !matches(live.value.url))
           return yield* mismatch();
-        return id;
+        // Someone may have paired this address by hand: reuse alone proves nothing.
+        return previousLinkedAt !== undefined &&
+          DateTime.formatIso(live.value.link.linkedAt) === previousLinkedAt
+          ? { environmentId: id, linkedAt: live.value.link.linkedAt }
+          : { environmentId: id };
       }
     }
     // A compatible, verified link can survive a Nightly upgrade. New pairings require the exact build.
@@ -291,7 +307,19 @@ const make = Effect.gen(function* () {
     }
     const live = yield* links.resolve(id).pipe(Effect.mapError(linkFailure));
     if (live.link.environmentId !== id || !matches(live.url)) return yield* mismatch();
-    return id;
+    if (!result.alreadyLinked) {
+      // This flow made the pairing; it may claim cleanup only while that very link remains.
+      if (DateTime.formatIso(live.link.linkedAt) !== DateTime.formatIso(result.link.linkedAt)) {
+        return yield* mismatch();
+      }
+      return { environmentId: id, linkedAt: result.link.linkedAt };
+    }
+    // The pairing appeared elsewhere: keep the proof only if it is the link this record
+    // already owned, never claim a stranger's link as this sandbox's own.
+    return previousLinkedAt !== undefined &&
+      DateTime.formatIso(live.link.linkedAt) === previousLinkedAt
+      ? { environmentId: id, linkedAt: live.link.linkedAt }
+      : { environmentId: id };
   });
 
   return SandboxConnection.of({ connect });

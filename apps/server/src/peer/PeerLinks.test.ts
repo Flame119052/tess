@@ -191,6 +191,41 @@ it.effect("links with a pairing code, and the peer holds its agents to the limit
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
+it.effect("unlinks only the exact link an expected instant names", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const b = yield* serveB(box);
+      const a = yield* makeA(laptop);
+      const pairing = yield* b.auth.issuePairingCredential({
+        access: "auto",
+        purpose: "peer-link",
+      });
+      const linked = yield* a.links.link({
+        url: b.url,
+        pairingCode: pairing.credential,
+        access: "auto",
+      });
+
+      // A link replaced after the caller read it is not the one it meant to remove.
+      expect(
+        yield* a.links.unlink(box.environmentId, {
+          expectedLinkedAt: DateTime.add(linked.linkedAt, { seconds: 1 }),
+          recordRemoval: false,
+        }),
+      ).toEqual({ removed: false, endedThere: false });
+      expect(yield* a.links.storedLinks).toHaveLength(1);
+
+      expect(
+        yield* a.links.unlink(box.environmentId, {
+          expectedLinkedAt: linked.linkedAt,
+          recordRemoval: false,
+        }),
+      ).toEqual({ removed: true, endedThere: true });
+      expect(yield* a.links.storedLinks).toEqual([]);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
 it.effect("records a per-machine provider login sync choice that survives relisting", () =>
   Effect.scoped(
     Effect.gen(function* () {

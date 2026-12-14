@@ -7,8 +7,10 @@ import {
   type PeerLink,
   PeerLinkError,
   type SandboxBox,
+  type SandboxManagedLink,
 } from "@t3tools/contracts";
 import { describe, it } from "@effect/vitest";
+import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -37,6 +39,11 @@ const box: SandboxBox = {
   state: "running",
 };
 const consent = { accountId: box.accountId, boxId: box.boxId, connect: true } as const;
+const forgetInput = (link: SandboxManagedLink) => ({
+  accountId: link.accountId,
+  boxId: link.boxId,
+  expectedRevision: link.revision,
+});
 const request = { name: box.name, requestId: "d14b23e9-5607-4a3f-be03-ff9ed0805d91" };
 const address = "https://3774-0123456789abcdefghijklmnop.instabox.tech";
 const publication = {
@@ -71,6 +78,17 @@ const fixture = () => {
     truncated: false,
     unreachable: false,
     failStep: "" as "" | "setup" | "pair" | "port",
+    failInventory: false,
+    failRemove: false,
+    failUnlink: false,
+    unlinks: [] as Array<string>,
+    unlinkRequests: [] as Array<{ environmentId: string; expectedLinkedAt: string | null }>,
+    unlinkFailures: 0,
+    replacement: null as PeerLink | null,
+    raceAfterRead: null as PeerLink | null,
+    alreadyLinked: false,
+    replaceOnResolve: null as PeerLink | null,
+    extraLinks: new Map<string, PeerLink>(),
     inventoryChecks: 0,
     switchAt: 0,
   };
@@ -79,33 +97,50 @@ const fixture = () => {
     label: box.name,
     urls: [address],
     access: "auto",
-    linkedAt: DateTime.makeUnsafe(0),
+    linkedAt: DateTime.makeUnsafe("2026-12-13T09:18:00Z"),
     expiresAt: DateTime.makeUnsafe(1_900_000_000_000),
     lastReachedAt: null,
     lastError: null,
   };
   const provider = Layer.succeed(SandboxProvider.SandboxProvider, {
     listBoxes: () => Effect.sync(() => state.boxes),
-    inventory: Effect.sync(() => ({
-      accountId: ++state.inventoryChecks === state.switchAt ? "other" : state.accountId,
-      boxes: state.boxes,
-    })),
+    inventory: Effect.suspend(() =>
+      state.failInventory
+        ? Effect.fail(
+            new SandboxProvider.SandboxProviderError({
+              operation: "list",
+              stage: "process-failed",
+            }),
+          )
+        : Effect.sync(() => ({
+            accountId: ++state.inventoryChecks === state.switchAt ? "other" : state.accountId,
+            boxes: state.boxes,
+          })),
+    ),
     provisionBox: () =>
       Effect.sync(() => {
         state.purchases++;
         return box;
       }),
     removeBox: (input) =>
-      Effect.sync(() => {
-        expect(input).toEqual({
-          accountId: box.accountId,
-          boxId: box.boxId,
-          confirmedName: box.name,
-        });
-        state.removals++;
-        state.boxes = [];
-        return box;
-      }),
+      state.failRemove
+        ? Effect.fail(
+            new SandboxProvider.SandboxProviderError({
+              operation: "remove",
+              stage: "process-failed",
+              boxId: input.boxId,
+            }),
+          )
+        : Effect.sync(() => {
+            expect(input).toEqual({
+              accountId: box.accountId,
+              boxId: box.boxId,
+              confirmedName: box.name,
+            });
+            state.removals++;
+            state.boxes = [];
+            return box;
+          }),
   });
   const processes = Layer.succeed(VcsProcess.VcsProcess, {
     run: (input) =>
@@ -168,8 +203,59 @@ const fixture = () => {
   const peers = Layer.succeed(PeerLinks.PeerLinks, {
     ...noLinks,
     homeEnvironments: Effect.sync(() => [state.worker ? target : manager]),
-    names: Effect.sync(() => (state.linked ? [{ environmentId: target, label: box.name }] : [])),
-    get: () => Effect.sync(() => (state.linked ? Option.some(link) : Option.none())),
+    names: Effect.sync(() => [
+      ...(state.linked ? [{ environmentId: target, label: box.name }] : []),
+      ...[...state.extraLinks.values()].map((held) => ({
+        environmentId: held.environmentId,
+        label: held.label,
+      })),
+    ]),
+    get: (environmentId) =>
+      Effect.sync(() => {
+        if (environmentId !== target)
+          return Option.fromNullishOr(state.extraLinks.get(environmentId));
+        const held = state.replacement ?? link;
+        // A pairing that lands right after this read is the race the delete re-checks.
+        if (state.raceAfterRead !== null) {
+          state.replacement = state.raceAfterRead;
+          state.raceAfterRead = null;
+        }
+        return state.linked ? Option.some(held) : Option.none();
+      }),
+    unlink: (environmentId, options) =>
+      state.failUnlink
+        ? Effect.sync(() => {
+            state.unlinkFailures++;
+          }).pipe(
+            Effect.andThen(
+              Effect.fail(new PeerLinkError({ reason: "storage", message: "PRIVATE-PEER-ERROR" })),
+            ),
+          )
+        : Effect.sync(() => {
+            state.unlinkRequests.push({
+              environmentId,
+              expectedLinkedAt:
+                options?.expectedLinkedAt === undefined
+                  ? null
+                  : DateTime.formatIso(options.expectedLinkedAt),
+            });
+            if (environmentId === target) {
+              if (!state.linked) return { removed: false, endedThere: false };
+              const held = state.replacement ?? link;
+              if (
+                options?.expectedLinkedAt !== undefined &&
+                DateTime.formatIso(held.linkedAt) !== DateTime.formatIso(options.expectedLinkedAt)
+              ) {
+                return { removed: false, endedThere: false };
+              }
+              state.unlinks.push(environmentId);
+              state.linked = false;
+              return { removed: true, endedThere: false };
+            }
+            const removed = state.extraLinks.delete(environmentId);
+            if (removed) state.unlinks.push(environmentId);
+            return { removed, endedThere: false };
+          }),
     linkUnlessLinked: (input) =>
       Effect.gen(function* () {
         if (state.unreachable) {
@@ -182,9 +268,9 @@ const fixture = () => {
           pairingCode: "fixture-pair-code",
           access: "auto",
         });
-        state.pairs++;
+        if (!state.alreadyLinked) state.pairs++;
         state.linked = true;
-        return { link, alreadyLinked: false };
+        return { link, alreadyLinked: state.alreadyLinked };
       }),
     resolve: (id) =>
       Effect.gen(function* () {
@@ -193,7 +279,7 @@ const fixture = () => {
         if (state.expires)
           return yield* new PeerLinkError({ reason: "expired", message: "expired" });
         return {
-          link,
+          link: state.replaceOnResolve ?? link,
           url: state.resolvedUrl,
           token: "fixture",
           capabilities: descriptorOf(target, box.name).capabilities,
@@ -217,24 +303,34 @@ const fixture = () => {
   const all = Layer.mergeAll(SandboxLifecycle.layer, SandboxConnection.layer).pipe(
     Layer.provideMerge(services),
   );
-  const open = Layer.build(all).pipe(
-    Effect.flatMap((context) =>
-      SandboxManagement.make(
-        Effect.sync(() =>
-          state.running
-            ? [
-                {
-                  parentThreadId: ThreadId.make("parent"),
-                  taskId: NodeId.make("task"),
-                  remoteEnvironmentId: target,
-                },
-              ]
-            : [],
-        ),
-      ).pipe(Effect.provideContext(context)),
-    ),
-  );
-  return { state, open };
+  const build = (
+    seed?: (
+      lifecycle: SandboxLifecycle.SandboxLifecycle["Service"],
+    ) => Effect.Effect<void, SandboxLifecycle.SandboxLifecycleError>,
+  ) =>
+    Layer.build(all).pipe(
+      Effect.flatMap((context) =>
+        Effect.gen(function* () {
+          if (seed !== undefined) {
+            yield* seed(Context.get(context, SandboxLifecycle.SandboxLifecycle));
+          }
+          return yield* SandboxManagement.make(
+            Effect.sync(() =>
+              state.running
+                ? [
+                    {
+                      parentThreadId: ThreadId.make("parent"),
+                      taskId: NodeId.make("task"),
+                      remoteEnvironmentId: target,
+                    },
+                  ]
+                : [],
+            ),
+          ).pipe(Effect.provideContext(context));
+        }),
+      ),
+    );
+  return { state, link, open: build(), openWith: build };
 };
 
 describe("sandbox setup and management", () => {
@@ -392,7 +488,7 @@ describe("sandbox setup and management", () => {
   );
   it.effect("refuses removal during work and retires just the confirmed record", () =>
     Effect.gen(function* () {
-      const { state, open } = fixture();
+      const { state, link, open } = fixture();
       const service = yield* open;
       expect(yield* service.provision({ ...request, connect: true })).toEqual({
         box,
@@ -402,10 +498,256 @@ describe("sandbox setup and management", () => {
       state.running = true;
       expect((yield* Effect.flip(service.remove(input))).stage).toBe("jobs-running");
       expect(state.removals).toBe(0);
+      expect(state.unlinks).toEqual([]);
       state.running = false;
       expect(yield* service.remove(input)).toEqual({ box });
       expect(state.removals).toBe(1);
       expect((yield* service.list).links).toEqual([]);
+      expect(state.unlinks).toEqual([target]);
+      // Only the link this box was adopted with is removed.
+      expect(state.unlinkRequests).toEqual([
+        { environmentId: target, expectedLinkedAt: DateTime.formatIso(link.linkedAt) },
+      ]);
+    }),
+  );
+  it.effect("removes only the deleted box's link, never another box with the same name", () =>
+    Effect.gen(function* () {
+      const { state, link, openWith } = fixture();
+      const sibling: SandboxBox = { ...box, boxId: "m_9876543210abcdefghijklmnop" };
+      const siblingTarget = EnvironmentId.make("sibling-worker");
+      const service = yield* openWith((lifecycle) =>
+        Effect.gen(function* () {
+          yield* lifecycle.recordProvisioned({
+            box: sibling,
+            managerEnvironmentId: manager,
+            requestId: "00000000-0000-4000-8000-000000000001",
+            now: "2026-12-13T09:00:00Z",
+          });
+          yield* lifecycle.adopt({
+            box: sibling,
+            managerEnvironmentId: manager,
+            targetEnvironmentId: siblingTarget,
+            now: "2026-12-13T09:01:00Z",
+          });
+        }),
+      );
+      state.extraLinks.set(siblingTarget, { ...link, environmentId: siblingTarget });
+      expect((yield* service.connect(consent)).link.targetEnvironmentId).toBe(target);
+      const input = { accountId: box.accountId, boxId: box.boxId, confirmedName: box.name };
+      expect(yield* service.remove(input)).toEqual({ box });
+      expect(state.unlinks).toEqual([target]);
+      expect(state.extraLinks.has(siblingTarget)).toBe(true);
+    }),
+  );
+  it.effect("retires the link of a box deleted outside Tess once its absence is confirmed", () =>
+    Effect.gen(function* () {
+      const { state, open } = fixture();
+      const service = yield* open;
+      yield* service.connect(consent);
+      state.boxes = [];
+      yield* service.list;
+      yield* service.list;
+      const link = (yield* service.list).links?.[0];
+      expect(link?.state).toBe("quarantined");
+      expect(
+        yield* service.forget({ ...forgetInput(link!), environmentId: manager }),
+      ).toMatchObject({
+        link: { boxId: box.boxId, state: "forgotten" },
+      });
+      expect(state.unlinks).toEqual([target]);
+      expect(state.linked).toBe(false);
+    }),
+  );
+  it.effect("keeps the link when a provider list or delete fails transiently", () =>
+    Effect.gen(function* () {
+      const { state, open } = fixture();
+      const service = yield* open;
+      yield* service.connect(consent);
+      state.failInventory = true;
+      expect((yield* Effect.flip(service.list)).stage).toBe("process-failed");
+      expect(state.unlinks).toEqual([]);
+      state.failInventory = false;
+      state.failRemove = true;
+      const input = { accountId: box.accountId, boxId: box.boxId, confirmedName: box.name };
+      expect((yield* Effect.flip(service.remove(input))).stage).toBe("process-failed");
+      expect(state.removals).toBe(0);
+      expect(state.unlinks).toEqual([]);
+      state.failRemove = false;
+      expect((yield* service.list).links?.[0]?.state).toBe("active");
+      expect(state.unlinks).toEqual([]);
+    }),
+  );
+  it.effect("retires the link after running work drains a pending removal", () =>
+    Effect.gen(function* () {
+      const { state, open } = fixture();
+      const service = yield* open;
+      yield* service.connect(consent);
+      state.boxes = [];
+      state.running = true;
+      yield* service.list;
+      yield* service.list;
+      const link = (yield* service.list).links?.[0];
+      expect(link?.state).toBe("quarantined");
+      expect(
+        (yield* Effect.flip(service.forget({ ...forgetInput(link!), environmentId: manager })))
+          .stage,
+      ).toBe("jobs-running");
+      expect(state.unlinks).toEqual([]);
+      state.running = false;
+      // Reading is how the pending removal settles, but the list itself removes no link.
+      expect((yield* service.list).links).toEqual([]);
+      expect(state.unlinks).toEqual([]);
+      yield* service.retryLinkCleanup;
+      expect(state.unlinks).toEqual([target]);
+    }),
+  );
+  it.effect("keeps a replacement paired at the same address after a failed cleanup", () =>
+    Effect.gen(function* () {
+      const { state, link, open } = fixture();
+      const service = yield* open;
+      yield* service.connect(consent);
+      state.failUnlink = true;
+      const input = { accountId: box.accountId, boxId: box.boxId, confirmedName: box.name };
+      expect(yield* service.remove(input)).toEqual({ box });
+      expect(state.unlinkFailures).toBe(1);
+      expect(state.linked).toBe(true);
+
+      // Same address and Auto access, but a new pairing: only the remembered identity tells.
+      state.replacement = {
+        ...link,
+        linkedAt: DateTime.makeUnsafe("2026-12-13T10:00:00Z"),
+      };
+      state.failUnlink = false;
+      yield* service.retryLinkCleanup;
+      expect(state.unlinks).toEqual([]);
+      expect(state.linked).toBe(true);
+      expect(state.unlinkRequests).toEqual([]);
+
+      // Its record stops asking, so no later retry can take the replacement.
+      yield* service.retryLinkCleanup;
+      expect(state.unlinks).toEqual([]);
+      expect(state.linked).toBe(true);
+    }),
+  );
+  it.effect("keeps a replacement that lands between the read and the delete", () =>
+    Effect.gen(function* () {
+      const { state, link, open } = fixture();
+      const service = yield* open;
+      yield* service.connect(consent);
+      state.failUnlink = true;
+      const input = { accountId: box.accountId, boxId: box.boxId, confirmedName: box.name };
+      expect(yield* service.remove(input)).toEqual({ box });
+      state.failUnlink = false;
+      const replacement = {
+        ...link,
+        linkedAt: DateTime.makeUnsafe("2026-12-13T10:00:00Z"),
+      };
+      state.raceAfterRead = replacement;
+      yield* service.retryLinkCleanup;
+      // The read still saw the old link; the delete refused the replacement.
+      expect(state.unlinkRequests).toEqual([
+        { environmentId: target, expectedLinkedAt: DateTime.formatIso(link.linkedAt) },
+      ]);
+      expect(state.unlinks).toEqual([]);
+      expect(state.linked).toBe(true);
+      expect(state.replacement).toBe(replacement);
+
+      // The record stops asking once it cannot match, so the replacement is never taken.
+      yield* service.retryLinkCleanup;
+      expect(state.unlinkRequests).toHaveLength(1);
+      expect(state.linked).toBe(true);
+    }),
+  );
+  it.effect("keeps a link that is not the retired box's own address", () =>
+    Effect.gen(function* () {
+      const { state, link, open } = fixture();
+      const service = yield* open;
+      yield* service.connect(consent);
+      state.failUnlink = true;
+      const input = { accountId: box.accountId, boxId: box.boxId, confirmedName: box.name };
+      expect(yield* service.remove(input)).toEqual({ box });
+      state.replacement = { ...link, urls: ["https://3774-recreated.instabox.tech"] };
+      state.failUnlink = false;
+      yield* service.retryLinkCleanup;
+      expect(state.unlinks).toEqual([]);
+      expect(state.linked).toBe(true);
+    }),
+  );
+  it.effect("never claims a link paired by hand before Connect", () =>
+    Effect.gen(function* () {
+      const { state, open } = fixture();
+      const service = yield* open;
+      // A matching Auto link already exists, made outside the sandbox flow.
+      state.linked = true;
+      expect((yield* service.connect(consent)).link.targetEnvironmentId).toBe(target);
+      expect(state.pairs).toBe(0);
+      const input = { accountId: box.accountId, boxId: box.boxId, confirmedName: box.name };
+      expect(yield* service.remove(input)).toEqual({ box });
+      // Reusing it is not proof this sandbox made it, so removal leaves it for its owner.
+      expect(state.unlinks).toEqual([]);
+      expect(state.linked).toBe(true);
+    }),
+  );
+  it.effect("keeps cleanup proof through a reconnect that reuses the same link", () =>
+    Effect.gen(function* () {
+      const { state, open } = fixture();
+      const service = yield* open;
+      yield* service.connect(consent);
+      yield* service.connect(consent);
+      expect(state.pairs).toBe(1);
+      const input = { accountId: box.accountId, boxId: box.boxId, confirmedName: box.name };
+      expect(yield* service.remove(input)).toEqual({ box });
+      expect(state.unlinks).toEqual([target]);
+      expect(state.linked).toBe(false);
+    }),
+  );
+  it.effect("never claims a link that appeared while connecting", () =>
+    Effect.gen(function* () {
+      const { state, open } = fixture();
+      const service = yield* open;
+      // The link appears between the lookup and pairing, so this flow did not make it.
+      state.alreadyLinked = true;
+      expect((yield* service.connect(consent)).link.targetEnvironmentId).toBe(target);
+      expect(state.pairs).toBe(0);
+      const input = { accountId: box.accountId, boxId: box.boxId, confirmedName: box.name };
+      expect(yield* service.remove(input)).toEqual({ box });
+      expect(state.unlinks).toEqual([]);
+      expect(state.linked).toBe(true);
+    }),
+  );
+  it.effect("refuses to claim a link replaced between pairing and reading it", () =>
+    Effect.gen(function* () {
+      const { state, link, open } = fixture();
+      const service = yield* open;
+      state.replaceOnResolve = {
+        ...link,
+        linkedAt: DateTime.makeUnsafe("2026-12-13T10:00:00Z"),
+      };
+      expect((yield* Effect.flip(service.connect(consent))).stage).toBe("environment-mismatch");
+      const input = { accountId: box.accountId, boxId: box.boxId, confirmedName: box.name };
+      expect(yield* service.remove(input)).toEqual({ box });
+      expect(state.unlinks).toEqual([]);
+      expect(state.linked).toBe(true);
+    }),
+  );
+  it.effect("keeps a denied link cleanup pending for a later retry", () =>
+    Effect.gen(function* () {
+      const { state, open } = fixture();
+      const service = yield* open;
+      yield* service.connect(consent);
+      state.failUnlink = true;
+      const input = { accountId: box.accountId, boxId: box.boxId, confirmedName: box.name };
+      expect(yield* service.remove(input)).toEqual({ box });
+      expect(state.unlinks).toEqual([]);
+      expect(state.linked).toBe(true);
+      // Reading the list never removes a link; only a confirmed removal or its retry does.
+      yield* service.list;
+      expect(state.unlinks).toEqual([]);
+      // A refusal proves nothing, so the record keeps asking and the next try removes it.
+      state.failUnlink = false;
+      yield* service.retryLinkCleanup;
+      expect(state.unlinks).toEqual([target]);
+      expect(state.linked).toBe(false);
     }),
   );
   it.effect("isolates empty inventories by account and refuses a stale retirement", () =>

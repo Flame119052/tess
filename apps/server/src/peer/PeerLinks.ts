@@ -163,14 +163,16 @@ export class PeerLinks extends Context.Service<
       environmentId: EnvironmentId,
     ) => Effect.Effect<Option.Option<PeerLink>, PeerLinkError>;
     /**
-     * Forgets the link here, then asks the peer to end the link's session.
-     * An owner unlinking records the machine as removed, so an automatic
-     * introduction never relinks it; a caller undoing its own failed link
-     * passes `recordRemoval: false`.
+     * Forgets the link here, then asks the peer to end its session. `expectedLinkedAt`
+     * deletes only the link stored at that instant, so a replacement linked meanwhile is
+     * left alone; `recordRemoval: false` undoes a failed link without blocking relinks.
      */
     readonly unlink: (
       environmentId: EnvironmentId,
-      options?: { readonly recordRemoval?: boolean },
+      options?: {
+        readonly recordRemoval?: boolean;
+        readonly expectedLinkedAt?: DateTime.Utc;
+      },
     ) => Effect.Effect<{ readonly removed: boolean; readonly endedThere: boolean }, PeerLinkError>;
     /** An address that answers as the linked peer, with its token, ready to call. */
     readonly resolve: (
@@ -1094,8 +1096,13 @@ const make = Effect.gen(function* () {
 
   const unlink: PeerLinks["Service"]["unlink"] = Effect.fn("PeerLinks.unlink")(
     function* (environmentId, options) {
+      const expectedLinkedAt =
+        options?.expectedLinkedAt === undefined
+          ? undefined
+          : DateTime.formatIso(options.expectedLinkedAt);
       const deleted = yield* sql<{ secret_name: string; urls_json: string; label: string }>`
         DELETE FROM peer_environment_links WHERE environment_id = ${environmentId}
+          ${expectedLinkedAt === undefined ? sql`` : sql`AND linked_at = ${expectedLinkedAt}`}
         RETURNING secret_name, urls_json, label
       `.pipe(Effect.catch(failStorage));
       let endedThere = false;
