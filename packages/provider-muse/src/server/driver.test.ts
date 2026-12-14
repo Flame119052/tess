@@ -7,11 +7,14 @@ import {
   ProviderSessionId,
   ThreadId,
 } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import { exhaustedUsageWindow } from "@t3tools/shared/usageLimits";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import * as Sink from "effect/Sink";
+import * as TestClock from "effect/testing/TestClock";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as HttpClient from "effect/http/HttpClient";
 import { vi } from "vite-plus/test";
@@ -245,6 +248,17 @@ it.layer(layerTest)("MuseDriver usage", (it) => {
         const refreshed = yield* instance.snapshot.refresh;
         expect(refreshed.usageLimits).toEqual(latest.usageLimits);
         expect(refreshed.auth.label).toBe("tier-2");
+        // A turn report is not the passive launcher reading. Refreshing it must keep that
+        // origin, so turning off usage access does not drop windows that never read a file.
+        grant = false;
+        const beforeTurnReportReads = checks;
+        const firstWithoutGrant = yield* instance.snapshot.refresh;
+        expect(checks).toBe(beforeTurnReportReads);
+        expect(firstWithoutGrant.usageLimits?.windows.map((w) => w.usedPercent)).toEqual([70, 50]);
+        const secondWithoutGrant = yield* instance.snapshot.refresh;
+        expect(checks).toBe(beforeTurnReportReads);
+        expect(secondWithoutGrant.usageLimits?.windows.map((w) => w.usedPercent)).toEqual([70, 50]);
+        grant = true;
         usage = allowance(1791447763610, 85);
         yield* instance.snapshot.refreshUsage!({ fresh: true });
         const refreshedByUser = yield* instance.snapshot.getSnapshot;
@@ -287,6 +301,257 @@ it.layer(layerTest)("MuseDriver usage", (it) => {
         expect(revokedAtLogout.auth).toEqual({ status: "unknown" });
         expect(revokedAtLogout.status).toBe("ready");
         expect(revokedAtLogout.message).toBeUndefined();
+      }),
+  );
+
+  it.effect(
+    "serves a post-reset reading without its ended window, then missing data and recovery",
+    () =>
+      Effect.gen(function* () {
+        // `it.effect` runs on a test clock, so pin the wall clock the driver reads.
+        const now = Date.UTC(2026, 11, 14, 12, 0, 0);
+        yield* TestClock.setTime(now);
+        const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const hosts: ReturnType<typeof nativeHost>[] = [];
+        const iso = (ms: number) => DateTime.formatIso(DateTime.makeUnsafe(ms));
+        const sessionReset = now - 5 * 60_000;
+        const weeklyReset = now + 2 * 60_000;
+        const allowance = (input: {
+          readonly asOfMs: number;
+          readonly tier: string;
+          readonly windowUsedPercent: number;
+          readonly windowResetsAtMs: number;
+          readonly weeklyUsedPercent: number;
+          readonly weeklyResetsAtMs: number;
+        }) =>
+          JSON.stringify({
+            schemaVersion: 1,
+            allowance: {
+              asOfMs: input.asOfMs,
+              source: "mint",
+              tier: input.tier,
+              window: {
+                usedPercent: input.windowUsedPercent,
+                windowDurationMins: 300,
+                resetsAtMs: input.windowResetsAtMs,
+              },
+              weekly: {
+                usedPercent: input.weeklyUsedPercent,
+                resetsAtMs: input.weeklyResetsAtMs,
+              },
+            },
+            hint: null,
+            reason: null,
+          });
+        // What Muse answers after a reset and before the first use in the new window.
+        const noUsage = JSON.stringify({
+          schemaVersion: 1,
+          allowance: null,
+          hint: "the server sent no usage data for this subscription; this can happen before your first use in a new window",
+          reason: "server_sent_no_usage",
+        });
+        // The server answered with a reading from before the short window reset.
+        let usage = allowance({
+          asOfMs: now - 10 * 60_000,
+          tier: "Probe",
+          windowUsedPercent: 100,
+          windowResetsAtMs: sessionReset,
+          weeklyUsedPercent: 40,
+          weeklyResetsAtMs: weeklyReset,
+        });
+        let checks = 0;
+        let grant = true;
+        using spawn = vi.spyOn(spawner, "spawn").mockImplementation((command) => {
+          if (command._tag !== "StandardCommand") return Effect.die("Expected a Muse command");
+          const check = command.args[0] === "usage";
+          if (check) checks++;
+          const exitCode = ChildProcessSpawner.ExitCode(0);
+          return Effect.succeed(
+            ChildProcessSpawner.makeHandle({
+              pid: ChildProcessSpawner.ProcessId(1),
+              exitCode: Effect.succeed(exitCode),
+              exitStatus: Effect.succeed({ _tag: "Exited", code: exitCode }),
+              isRunning: Effect.succeed(false),
+              kill: () => Effect.void,
+              unref: Effect.succeed(Effect.void),
+              stdin: Sink.drain,
+              stdout: Stream.encodeText(
+                Stream.make(check ? usage : "Muse Code 1.4.28 (1.4.28-R10562.1)"),
+              ),
+              stderr: Stream.empty,
+              all: Stream.empty,
+              getInputFd: () => Sink.drain,
+              getOutputFd: () => Stream.empty,
+            }),
+          );
+        });
+        const createHost: typeof sdk.createMuseSdkHost = async () => {
+          const fake = nativeHost();
+          hosts.push(fake);
+          return fake.host;
+        };
+        const original = (yield* Effect.promise(() => vi.importActual<typeof sdk>("./sdk.ts")))
+          .createMuseSdkHostEffect;
+        using _hostEffect = vi
+          .spyOn(sdk, "createMuseSdkHostEffect")
+          .mockImplementation((options) => original(options, createHost));
+        using _host = vi.spyOn(sdk, "createMuseSdkHost").mockImplementation(createHost);
+        const instance = yield* MuseDriver.create({
+          usageAccess: Effect.sync(() => grant),
+          instanceId: ProviderInstanceId.make("muse-reset-test"),
+          displayName: "Muse reset test",
+          enabled: true,
+          environment: [],
+          config: { ...MuseDriver.defaultConfig(), binaryPath: process.execPath },
+        });
+        yield* Stream.take(instance.snapshot.streamChanges, 1).pipe(Stream.runDrain);
+
+        // The first reading after the reset still names the ended session window. Usage must
+        // drop it on arrival and keep the still-active weekly window.
+        const postReset = yield* instance.snapshot.getSnapshot;
+        expect(postReset.status).toBe("ready");
+        expect(postReset.auth.status).toBe("authenticated");
+        expect(
+          postReset.usageLimits?.windows.map((window) => [window.id, window.usedPercent]),
+        ).toEqual([["weekly", 40]]);
+        expect(postReset.usageLimits?.windows[0]?.resetsAt).toBe(iso(weeklyReset));
+        expect(exhaustedUsageWindow(postReset, now)).toBeUndefined();
+
+        // While the weekly window is still running, an automatic check does not read again.
+        const beforeActive = checks;
+        const spawnCallsBefore = spawn.mock.calls.length;
+        yield* instance.snapshot.refreshUsage!();
+        expect(checks).toBe(beforeActive);
+        expect(spawn.mock.calls.length).toBe(spawnCallsBefore);
+
+        // The weekly reset passes. The automatic check reads, and Muse has no usage yet.
+        yield* TestClock.adjust("3 minutes");
+        usage = noUsage;
+        const beforeMissing = checks;
+        yield* instance.snapshot.refreshUsage!();
+        expect(checks).toBe(beforeMissing + 1);
+        const missing = yield* instance.snapshot.getSnapshot;
+        expect(missing.status).toBe("ready");
+        expect(missing.message).toBeUndefined();
+        // Missing data is neither a sign-out nor proof of a live subscription.
+        expect(missing.auth).toEqual({ status: "unknown" });
+        expect(missing.usageLimits).toBeUndefined();
+        expect(exhaustedUsageWindow(missing, now + 3 * 60_000)).toBeUndefined();
+
+        // Nothing is left to reset, so another automatic check does not read.
+        const beforeIdle = checks;
+        yield* instance.snapshot.refreshUsage!();
+        expect(checks).toBe(beforeIdle);
+
+        // A current reading arrives on the next full refresh.
+        const recoveredAt = now + 3 * 60_000;
+        const recoveredWindowReset = recoveredAt + 5 * 60 * 60_000;
+        const recoveredWeeklyReset = recoveredAt + 30 * 24 * 60 * 60_000;
+        usage = allowance({
+          asOfMs: recoveredAt,
+          tier: "Probe",
+          windowUsedPercent: 5,
+          windowResetsAtMs: recoveredWindowReset,
+          weeklyUsedPercent: 45,
+          weeklyResetsAtMs: recoveredWeeklyReset,
+        });
+        yield* instance.snapshot.refreshUsage!({ fresh: true });
+        const recovered = yield* instance.snapshot.getSnapshot;
+        expect(recovered.auth.status).toBe("authenticated");
+        expect(
+          recovered.usageLimits?.windows.map((window) => [window.id, window.usedPercent]),
+        ).toEqual([
+          ["session", 5],
+          ["weekly", 45],
+        ]);
+        expect(recovered.usageLimits?.windows[0]?.resetsAt).toBe(iso(recoveredWindowReset));
+
+        // The short window is exhausted, then resets. Two automatic callers share one read.
+        usage = allowance({
+          asOfMs: recoveredAt,
+          tier: "Probe",
+          windowUsedPercent: 100,
+          windowResetsAtMs: recoveredAt + 60_000,
+          weeklyUsedPercent: 50,
+          weeklyResetsAtMs: recoveredWeeklyReset,
+        });
+        yield* instance.snapshot.refreshUsage!({ fresh: true });
+        expect(
+          (yield* instance.snapshot.getSnapshot).usageLimits?.windows.map((window) => [
+            window.id,
+            window.usedPercent,
+          ]),
+        ).toEqual([
+          ["session", 100],
+          ["weekly", 50],
+        ]);
+        yield* TestClock.adjust("2 minutes");
+        const afterReset = recoveredAt + 2 * 60_000;
+        usage = allowance({
+          asOfMs: afterReset,
+          tier: "Probe",
+          windowUsedPercent: 2,
+          windowResetsAtMs: afterReset + 6 * 60 * 60_000,
+          weeklyUsedPercent: 48,
+          weeklyResetsAtMs: recoveredWeeklyReset,
+        });
+        const beforeConcurrent = checks;
+        yield* Effect.all([instance.snapshot.refreshUsage!(), instance.snapshot.refreshUsage!()], {
+          concurrency: "unbounded",
+        });
+        expect(checks).toBe(beforeConcurrent + 1);
+        const concurrent = yield* instance.snapshot.getSnapshot;
+        expect(concurrent.auth.status).toBe("authenticated");
+        expect(
+          concurrent.usageLimits?.windows.map((window) => [window.id, window.usedPercent]),
+        ).toEqual([
+          ["session", 2],
+          ["weekly", 48],
+        ]);
+
+        // Without the usage grant the cached reading and its authenticated state do not stay.
+        grant = false;
+        const beforeNoGrant = checks;
+        const noGrant = yield* instance.snapshot.refresh;
+        expect(checks).toBe(beforeNoGrant);
+        expect(noGrant.auth).toEqual({ status: "unknown" });
+        expect(noGrant.usageLimits).toBeUndefined();
+        grant = true;
+        const restored = yield* instance.snapshot.refresh;
+        expect(restored.auth.status).toBe("authenticated");
+        expect(
+          restored.usageLimits?.windows.map((window) => [window.id, window.usedPercent]),
+        ).toEqual([
+          ["session", 2],
+          ["weekly", 48],
+        ]);
+
+        // The launcher re-serves the same asOfMs after that window has reset. The
+        // equal-timestamp path must drop the ended window instead of restoring it.
+        usage = allowance({
+          asOfMs: afterReset,
+          tier: "Probe",
+          windowUsedPercent: 100,
+          windowResetsAtMs: afterReset + 60_000,
+          weeklyUsedPercent: 48,
+          weeklyResetsAtMs: recoveredWeeklyReset,
+        });
+        yield* instance.snapshot.refreshUsage!({ fresh: true });
+        expect(
+          (yield* instance.snapshot.getSnapshot).usageLimits?.windows.map((window) => [
+            window.id,
+            window.usedPercent,
+          ]),
+        ).toEqual([
+          ["session", 100],
+          ["weekly", 48],
+        ]);
+        yield* TestClock.adjust("2 minutes");
+        const reread = yield* instance.snapshot.refresh;
+        expect(reread.auth.status).toBe("authenticated");
+        expect(
+          reread.usageLimits?.windows.map((window) => [window.id, window.usedPercent]),
+        ).toEqual([["weekly", 48]]);
       }),
   );
 });

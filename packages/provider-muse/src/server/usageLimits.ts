@@ -1,4 +1,5 @@
 import * as DateTime from "effect/DateTime";
+import type { ServerProviderUsageWindow } from "@t3tools/contracts";
 import { clampPercent } from "@t3tools/provider-core/server/usageLimits";
 import type { ProviderUsageLimitsReport } from "@t3tools/provider-core/server/snapshot";
 
@@ -40,6 +41,37 @@ export function museUsageToLimits(
     ],
     ...(tier ? { authLabel: tier } : {}),
   };
+}
+
+const windowResetAt = (window: Pick<ServerProviderUsageWindow, "resetsAt">) =>
+  window.resetsAt === undefined ? Number.NaN : Date.parse(window.resetsAt);
+
+/**
+ * Drops windows whose reset time has passed: their percentage describes a window that ended.
+ * Undefined means none of them still describe the current allowance.
+ */
+export function museCurrentUsageWindows(
+  windows: readonly ServerProviderUsageWindow[],
+  nowMs: number,
+): readonly ServerProviderUsageWindow[] | undefined {
+  const current = windows.filter((window) => {
+    const resetsAt = windowResetAt(window);
+    return !Number.isFinite(resetsAt) || resetsAt > nowMs;
+  });
+  return current.length === 0 ? undefined : current;
+}
+
+/** Whether the last reading contains a window that has reset since it was read. */
+export function museUsageRefreshDue(
+  limits: { readonly windows: readonly Pick<ServerProviderUsageWindow, "resetsAt">[] } | undefined,
+  nowMs: number,
+): boolean {
+  return (
+    limits?.windows.some((window) => {
+      const resetsAt = windowResetAt(window);
+      return Number.isFinite(resetsAt) && resetsAt <= nowMs;
+    }) ?? false
+  );
 }
 
 /** Credential proxies may omit error.quota from 429 refusals; inspect text too. */
