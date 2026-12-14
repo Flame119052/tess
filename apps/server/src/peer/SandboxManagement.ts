@@ -21,6 +21,8 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Semaphore from "effect/Semaphore";
+import type * as Stream from "effect/Stream";
+import * as SubscriptionRef from "effect/SubscriptionRef";
 
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
@@ -42,6 +44,7 @@ export class SandboxManagement extends Context.Service<
     readonly forget: (input: SandboxesForgetInput) => Result<SandboxesForgetResult>;
     /** Retries links whose box was confirmed gone; a read-only list never does this. */
     readonly retryLinkCleanup: Effect.Effect<void>;
+    readonly linkRevisions: Stream.Stream<number>;
   }
 >()("t3/peer/SandboxManagement") {}
 
@@ -70,6 +73,7 @@ export const make = Effect.fn("SandboxManagement.make")(function* (openTasks: Op
   const peers = yield* PeerLinks.PeerLinks;
   const managerEnvironmentId = yield* (yield* ServerEnvironment.ServerEnvironment).getEnvironmentId;
   const exclusive = (yield* Semaphore.make(1)).withPermits(1);
+  const linkRevision = yield* SubscriptionRef.make(0);
 
   const managed = Effect.fn("SandboxManagement.managed")(function* (
     operation: Operation,
@@ -160,6 +164,8 @@ export const make = Effect.fn("SandboxManagement.make")(function* (openTasks: Op
           });
           if (!removed)
             return yield* keep("A retired sandbox's link changed before removal; keeping it");
+          // A retry can finish after every client has refreshed its map.
+          yield* SubscriptionRef.update(linkRevision, (revision) => revision + 1);
           yield* confirm(item);
         }).pipe(
           Effect.catch((error) =>
@@ -328,7 +334,8 @@ export const make = Effect.fn("SandboxManagement.make")(function* (openTasks: Op
     connect,
     remove,
     forget,
-    retryLinkCleanup: cleanupRetiredLinks(),
+    retryLinkCleanup: exclusive(cleanupRetiredLinks()),
+    linkRevisions: SubscriptionRef.changes(linkRevision),
   });
 });
 

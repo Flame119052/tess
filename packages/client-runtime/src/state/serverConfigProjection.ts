@@ -344,6 +344,9 @@ export function applyServerConfigProjection(
             ),
           };
         }
+        if (payload.peerLinksRevision !== undefined) {
+          next = { ...next, peerLinksRevision: payload.peerLinksRevision };
+        }
         if (payload.directEndpoints !== undefined) {
           next = {
             ...next,

@@ -1667,7 +1667,7 @@ const layerUnusedConfigRpcServices = Layer.mergeAll(
   Layer.mock(OtlpEndpointCheck.OtlpEndpointCheck)({}),
   Layer.mock(PairingGrantStore.PairingGrantStore)({}),
   Layer.mock(PeerLinks.PeerLinks)({}),
-  Layer.mock(SandboxManagement.SandboxManagement)({}),
+  Layer.mock(SandboxManagement.SandboxManagement)({ linkRevisions: Stream.empty }),
   Layer.mock(PeerLinkRequests.PeerLinkRequests)({}),
   Layer.mock(PeerThreadRelay.PeerThreadRelay)({}),
   Layer.mock(PeerClientPairing.PeerClientPairing)({}),
@@ -2350,6 +2350,7 @@ it.effect(
       const finishEditors = yield* Deferred.make<void>();
       const finishRemote = yield* Deferred.make<void>();
       const finishDirect = yield* Deferred.make<void>();
+      const revisions = yield* Queue.unbounded<number>();
       const targets = [{ kind: "mdns" as const, host: "test.local" }];
       const bound = [{ kind: "lan" as const, httpBaseUrl: "http://192.168.1.10:3773/" }];
       const endpoints = [
@@ -2359,6 +2360,9 @@ it.effect(
       const responses = yield* Queue.unbounded<ServerConfigStreamEvent>();
       const configRpcServices = Layer.mergeAll(
         layerUnusedConfigRpcServices,
+        Layer.mock(SandboxManagement.SandboxManagement)({
+          linkRevisions: Stream.fromQueue(revisions),
+        }),
         Layer.mock(ExternalLauncher.ExternalLauncher)({
           resolveAvailableEditors: () =>
             Deferred.await(finishEditors).pipe(Effect.as(["file-manager"] as const)),
@@ -2422,7 +2426,7 @@ it.effect(
               sessionId: AuthSessionId.make("config-delta-test"),
               subject: "config-delta-test",
               method: "browser-session-cookie",
-              scopes: [],
+              scopes: [AuthAccessReadScope],
             },
             yield* ServerBrowser.ServerBrowser,
             () => Effect.void,
@@ -2476,7 +2480,17 @@ it.effect(
       });
       yield* acknowledge;
 
-      const deltaBytes = JSON.stringify([remoteEvent, directEvent, editorsEvent]).length;
+      yield* Queue.offer(revisions, 0);
+      yield* Queue.offer(revisions, 1);
+      const links = yield* Queue.take(responses);
+      assert.deepEqual(links, {
+        version: 1,
+        type: "discoveryUpdated",
+        payload: { peerLinksRevision: 1 },
+      });
+      yield* acknowledge;
+
+      const deltaBytes = JSON.stringify([remoteEvent, directEvent, editorsEvent, links]).length;
       assert.isBelow(deltaBytes, snapshotBytes * 0.25);
 
       yield* server.write(0, { _tag: "Interrupt", requestId, interruptors: [] });

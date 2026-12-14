@@ -21,7 +21,17 @@ import { useEnvironmentIdentities, useEnvironments } from "./environments";
 import { environmentPresentations } from "./presentation";
 import { useEnvironmentQuery } from "./query";
 import { useEnvironmentsWithScope } from "./session";
-export const peerLinkEnvironment = createPeerLinkEnvironmentAtoms(connectionAtomRuntime);
+
+export const peerLinkEnvironment = createPeerLinkEnvironmentAtoms(
+  connectionAtomRuntime,
+  Atom.family((environmentId: EnvironmentId) =>
+    Atom.make(
+      (get) =>
+        get(environmentPresentations.presentationAtom(environmentId))?.serverConfig
+          ?.peerLinksRevision ?? 0,
+    ),
+  ),
+);
 
 /** Per-provider linked-machine sync status for `environmentId`'s settings. */
 export function useProviderCredentialSyncStatus(environmentId: EnvironmentId | null) {

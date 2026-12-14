@@ -15,6 +15,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Stream from "effect/Stream";
 import { ChildProcessSpawner } from "effect/process";
 import { expect } from "vite-plus/test";
 
@@ -743,11 +744,15 @@ describe("sandbox setup and management", () => {
       // Reading the list never removes a link; only a confirmed removal or its retry does.
       yield* service.list;
       expect(state.unlinks).toEqual([]);
-      // A refusal proves nothing, so the record keeps asking and the next try removes it.
+      const revision = () => Stream.runHead(service.linkRevisions);
+      expect(yield* revision()).toEqual(Option.some(0));
       state.failUnlink = false;
       yield* service.retryLinkCleanup;
       expect(state.unlinks).toEqual([target]);
       expect(state.linked).toBe(false);
+      expect(yield* revision()).toEqual(Option.some(1));
+      yield* service.retryLinkCleanup;
+      expect(yield* revision()).toEqual(Option.some(1));
     }),
   );
   it.effect("isolates empty inventories by account and refuses a stale retirement", () =>
