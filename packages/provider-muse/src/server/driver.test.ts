@@ -248,16 +248,23 @@ it.layer(layerTest)("MuseDriver usage", (it) => {
         const refreshed = yield* instance.snapshot.refresh;
         expect(refreshed.usageLimits).toEqual(latest.usageLimits);
         expect(refreshed.auth.label).toBe("tier-2");
+        yield* publish(1, reading(1791447762710, 100, "tier-2"));
+        usage = allowance(1791447762710, 20);
+        const tied = yield* instance.snapshot.refresh;
+        expect(tied.usageLimits?.windows.map((w) => w.usedPercent)).toEqual([100, 50]);
+        expect(tied.auth.label).toBe("tier-2");
         // A turn report is not the passive launcher reading. Refreshing it must keep that
         // origin, so turning off usage access does not drop windows that never read a file.
         grant = false;
         const beforeTurnReportReads = checks;
         const firstWithoutGrant = yield* instance.snapshot.refresh;
         expect(checks).toBe(beforeTurnReportReads);
-        expect(firstWithoutGrant.usageLimits?.windows.map((w) => w.usedPercent)).toEqual([70, 50]);
+        expect(firstWithoutGrant.usageLimits?.windows.map((w) => w.usedPercent)).toEqual([100, 50]);
         const secondWithoutGrant = yield* instance.snapshot.refresh;
         expect(checks).toBe(beforeTurnReportReads);
-        expect(secondWithoutGrant.usageLimits?.windows.map((w) => w.usedPercent)).toEqual([70, 50]);
+        expect(secondWithoutGrant.usageLimits?.windows.map((w) => w.usedPercent)).toEqual([
+          100, 50,
+        ]);
         grant = true;
         usage = allowance(1791447763610, 85);
         yield* instance.snapshot.refreshUsage!({ fresh: true });

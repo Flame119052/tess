@@ -147,12 +147,13 @@ export const MuseDriver: ProviderDriver<
             return provider;
           }
           const reading = provider.usageLimits;
-          // The newest reading wins: a fresh probe, or the passive report when the probe was
-          // inconclusive. Equal timestamps keep the probe, which is what the CLI just answered.
+          // A launcher reread cannot supersede a turn report from the same instant.
           const newest =
             reading !== undefined &&
             reading.windows.length > 0 &&
-            (!report || Date.parse(reading.checkedAt) >= Date.parse(report.checkedAt))
+            (!report ||
+              Date.parse(reading.checkedAt) > Date.parse(report.checkedAt) ||
+              (report.passive && reading.checkedAt === report.checkedAt))
               ? {
                   checkedAt: reading.checkedAt,
                   windows: reading.windows,
