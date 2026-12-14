@@ -2,10 +2,99 @@ import {
   DEFAULT_SERVER_SETTINGS,
   ProviderDriverKind,
   ProviderInstanceId,
+  SharedSettingsRevisions,
 } from "@t3tools/contracts";
 import { describe, expect, it } from "@effect/vitest";
+import * as Schema from "effect/Schema";
 
-import { filterSharedServerPatch } from "./sharedSettings.ts";
+import {
+  filterSharedServerPatch,
+  planSharedSettingsReplay,
+  splitSharedServerPatch,
+  supportsSharedSettingsSync,
+  type SharedSettingRevision,
+} from "./sharedSettings.ts";
+
+it("accepts legacy revisions and only bounded, causally concurrent rivals", () => {
+  const valid = Schema.is(SharedSettingsRevisions);
+  const legacy = { origin: "a", timestamp: 1, home: true, clock: { a: 1 } };
+  const rival = { origin: "b", timestamp: 2, home: false, clock: { b: 1 }, value: 14 };
+  const current = { ...legacy, clock: { a: 1, b: 1 }, editClock: { a: 1 }, rivals: [rival] };
+  const record = (revision: unknown) => ({ sidebarAutoSettleAfterDays: revision });
+  expect(valid(record(legacy))).toBe(true);
+  expect(valid(record(current))).toBe(true);
+  expect(valid(record({ ...current, editClock: undefined }))).toBe(false);
+  expect(valid(record({ ...current, rivals: [rival, rival] }))).toBe(false);
+  expect(valid(record({ ...current, rivals: [{ ...rival, clock: { a: 1, b: 1 } }] }))).toBe(false);
+  expect(valid(record({ ...current, rivals: [{ ...rival, clock: { b: 2 } }] }))).toBe(false);
+  expect(valid({ worktreesDirectory: legacy })).toBe(false);
+});
+
+it("replays an offline edit on reconnect without echoing it or copying local paths", () => {
+  const { sharedPatch, localPatch } = splitSharedServerPatch({
+    sidebarAutoSettleAfterDays: 7,
+    worktreesDirectory: "/foreign-machine/worktrees",
+  });
+  expect(localPatch).toEqual({ worktreesDirectory: "/foreign-machine/worktrees" });
+  expect(supportsSharedSettingsSync({ connection: { phase: "offline" }, serverConfig: null })).toBe(
+    false,
+  );
+  expect(supportsSharedSettingsSync({ connection: { phase: "connected" }, serverConfig: {} })).toBe(
+    true,
+  );
+
+  const edit = { origin: "home-a", timestamp: 10, clock: { "home-a": 1 }, home: true };
+  const source = { patch: sharedPatch, revisions: { sidebarAutoSettleAfterDays: edit } };
+  const target = { patch: {}, revisions: {} };
+  expect(planSharedSettingsReplay(source, target)).toEqual(sharedPatch);
+  expect(planSharedSettingsReplay(source, source)).toEqual({});
+  expect(
+    planSharedSettingsReplay({ ...source, patch: { ...sharedPatch, ...localPatch } }, target),
+  ).toEqual(sharedPatch);
+  expect(planSharedSettingsReplay(target, source)).toEqual({});
+});
+
+it("prefers causal edits, then home priority and newest concurrent edit", () => {
+  const home = { origin: "a", timestamp: 10, clock: { a: 1 }, home: true };
+  const other = { origin: "b", timestamp: 20, clock: { b: 1 }, home: false };
+  const snapshot = (revision: SharedSettingRevision, value: number) => ({
+    patch: { sidebarAutoSettleAfterDays: value },
+    revisions: { sidebarAutoSettleAfterDays: revision },
+  });
+  expect(planSharedSettingsReplay(snapshot(home, 7), snapshot(other, 14))).toEqual({
+    sidebarAutoSettleAfterDays: 7,
+  });
+  expect(planSharedSettingsReplay(snapshot(other, 14), snapshot(home, 7))).toEqual({
+    sidebarAutoSettleAfterDays: 14,
+  });
+  expect(
+    planSharedSettingsReplay(snapshot({ ...other, home: true }, 14), snapshot(home, 7)),
+  ).toEqual({
+    sidebarAutoSettleAfterDays: 14,
+  });
+  expect(
+    planSharedSettingsReplay(snapshot({ ...other, clock: { a: 1, b: 1 } }, 14), snapshot(home, 7)),
+  ).toEqual({
+    sidebarAutoSettleAfterDays: 14,
+  });
+  expect(
+    planSharedSettingsReplay(snapshot({ ...other, clock: { a: 1, b: 1 } }, 0), snapshot(home, 7)),
+  ).toEqual({
+    sidebarAutoSettleAfterDays: 0,
+  });
+  const homeMerged = { ...home, clock: { a: 1, b: 1 } };
+  const otherMerged = { ...other, clock: { a: 1, b: 1 } };
+  expect(planSharedSettingsReplay(snapshot(homeMerged, 7), snapshot(otherMerged, 14))).toEqual({
+    sidebarAutoSettleAfterDays: 7,
+  });
+  expect(planSharedSettingsReplay(snapshot(otherMerged, 14), snapshot(homeMerged, 7))).toEqual({
+    sidebarAutoSettleAfterDays: 14,
+  });
+  expect(planSharedSettingsReplay(snapshot(homeMerged, 7), snapshot(homeMerged, 7))).toEqual({});
+  expect(planSharedSettingsReplay(snapshot(other, 7), snapshot(home, 7))).toEqual({
+    sidebarAutoSettleAfterDays: 7,
+  });
+});
 
 describe("filterSharedServerPatch", () => {
   it.each(["missing", "disabled", "different-driver", "enabled"] as const)(

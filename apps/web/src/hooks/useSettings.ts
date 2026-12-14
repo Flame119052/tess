@@ -704,6 +704,9 @@ function useUpdateSettingsTarget(environmentId: EnvironmentId | null) {
       if (Object.keys(sharedPatch).length > 0) {
         const sourceSettings = environments.find((target) => target.environmentId === environmentId)
           ?.serverConfig?.settings;
+        const sourceSupportsReplay =
+          environments.find((target) => target.environmentId === environmentId)?.serverConfig
+            ?.environment.capabilities.sharedSettingsReplay === true;
         const targets = new Set(sharedSettingsSyncTargetIds);
         if (environmentId) {
           targets.add(environmentId);
@@ -712,6 +715,12 @@ function useUpdateSettingsTarget(environmentId: EnvironmentId | null) {
         const deniedLabels: string[] = [];
         for (const targetId of targets) {
           const target = environments.find((candidate) => candidate.environmentId === targetId);
+          if (
+            targetId !== environmentId &&
+            sourceSupportsReplay &&
+            target?.serverConfig?.environment.capabilities.sharedSettingsReplay === true
+          )
+            continue;
           const targetPatch = filterSharedServerPatch(
             sharedPatch,
             target?.serverConfig?.settings,

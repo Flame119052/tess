@@ -136,6 +136,7 @@ export const TESS_SETTING_SCOPE_ENTRIES: ReadonlyArray<TessSettingScopeEntry> = 
       "automaticGitFetchInterval",
       "providerHealthRefreshInterval",
       "backgroundActivityProfile",
+      "backgroundCompactionEnabled",
     ],
   ),
   ...serverLocal(
@@ -192,7 +193,7 @@ export const TESS_SETTING_SCOPE_ENTRIES: ReadonlyArray<TessSettingScopeEntry> = 
   ),
   ...serverLocal(
     "Local schema and provider migration markers belong to the settings file they migrated.",
-    ["providerDisplayNamesMigrated", "providerUsageAccessMigrated"],
+    ["providerDisplayNamesMigrated", "providerUsageAccessMigrated", "sharedSettingsRevisions"],
   ),
   ...serverLocal(
     "Product experiment gates, sharing access, linked machines, workflows, prompt suggestions, and MCP gateway access are host capabilities and access policy.",
@@ -201,6 +202,10 @@ export const TESS_SETTING_SCOPE_ENTRIES: ReadonlyArray<TessSettingScopeEntry> = 
       "guestSharingEnabled",
       "linkedEnvironmentsEnabled",
       "autoLinkEnvironmentsEnabled",
+      "homeEnvironmentIds",
+      "threadGroupsEnabled",
+      "dismissedMcpSignIns",
+      "disabledAgentMcpServers",
       "workflowsEnabled",
       "workflowSkippedRunsKept",
       "promptSuggestionsEnabled",
@@ -215,6 +220,7 @@ export const TESS_SETTING_SCOPE_ENTRIES: ReadonlyArray<TessSettingScopeEntry> = 
       "defaultAppearance",
       "defaultAppearanceSetAt",
       "environmentIcon",
+      "environmentName",
       "defaultThreadEnvMode",
     ],
   ),
@@ -274,6 +280,7 @@ export const TESS_SETTING_SCOPE_ENTRIES: ReadonlyArray<TessSettingScopeEntry> = 
     [
       "notificationMode",
       "inAppNotificationsEnabled",
+      "usageLimitsShowUsed",
       "diffColorScheme",
       "chatWidth",
       "htmlPreviewWidth",
@@ -348,6 +355,7 @@ export const TESS_SETTING_SCOPE_ENTRIES: ReadonlyArray<TessSettingScopeEntry> = 
       "threadDetailsUsageEnabled",
       "threadDetailsItems",
       "threadDetailsOrder",
+      "threadPopoutWindowsEnabled",
       "sidebarRowLayout",
       "sidebarWorkingShelfEnabled",
       "sidebarProjectGroupingMode",
@@ -364,6 +372,7 @@ export const TESS_SETTING_SCOPE_ENTRIES: ReadonlyArray<TessSettingScopeEntry> = 
     "Microphones, dictation shortcuts, transcription language, local dictionary, cleanup prompts, and correction cues belong to the device capturing the audio.",
     [
       "voiceMicrophone",
+      "readAloud",
       "voiceMicrophones",
       "voiceShortcutMode",
       "speechLanguage",

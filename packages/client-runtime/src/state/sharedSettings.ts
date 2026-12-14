@@ -2,6 +2,9 @@ import {
   providerInstanceConfigEnabledFlag,
   resolveProviderInstanceEnabled,
   resolveProviderInstanceSyncToLinkedMachines,
+  SHARED_SERVER_SETTING_KEYS,
+  mergeSharedSettingRevision,
+  type SharedSettingRevision,
   type EnvironmentId,
   type ProviderInstanceConfig,
   type ProviderInstanceConfigMap,
@@ -15,19 +18,43 @@ import * as Struct from "effect/Struct";
 
 import type { EnvironmentConnectionPhase } from "../connection/presentation.ts";
 
-const SHARED_SERVER_SETTING_KEYS = [
-  "continueThreadsAfterServerUpdate",
-  "sidebarAutoSettleAfterDays",
-  "sidebarAutoSettleOnMerge",
-  "autoResumeLimitedThreads",
-  "snoozeLimitedThreads",
-  "snoozePresets",
-  "newWorktreesStartFromOrigin",
-  "sourceControlWritingStyle",
-  "textGenerationModelSelection",
-] as const satisfies ReadonlyArray<keyof ServerSettings & keyof ServerSettingsPatch>;
-
 const SHARED_KEY_SET = new Set<string>(SHARED_SERVER_SETTING_KEYS);
+
+export type { SharedSettingRevision } from "@t3tools/contracts";
+
+export interface SharedSettingsReplaySnapshot {
+  readonly patch: ServerSettingsPatch;
+  readonly revisions: Readonly<
+    Partial<Record<(typeof SHARED_SERVER_SETTING_KEYS)[number], SharedSettingRevision>>
+  >;
+}
+
+export function planSharedSettingsReplay(
+  source: SharedSettingsReplaySnapshot,
+  target: SharedSettingsReplaySnapshot,
+): ServerSettingsPatch {
+  const patch: Record<string, unknown> = {};
+  for (const key of SHARED_SERVER_SETTING_KEYS) {
+    const revision = source.revisions[key];
+    if (revision === undefined || !Object.hasOwn(source.patch, key)) continue;
+    const previous = target.revisions[key];
+    if (previous !== undefined) {
+      const previousValue = Object.hasOwn(target.patch, key)
+        ? target.patch[key]
+        : source.patch[key];
+      const baseline = mergeSharedSettingRevision(previous, previousValue, previous, previousValue);
+      const merged = mergeSharedSettingRevision(
+        revision,
+        source.patch[key],
+        previous,
+        previousValue,
+      );
+      if (merged === null || JSON.stringify(merged) === JSON.stringify(baseline)) continue;
+    }
+    patch[key] = source.patch[key];
+  }
+  return patch as ServerSettingsPatch;
+}
 
 export function splitSharedServerPatch(patch: ServerSettingsPatch): {
   sharedPatch: ServerSettingsPatch;

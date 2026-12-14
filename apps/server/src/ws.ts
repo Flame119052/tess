@@ -3685,6 +3685,7 @@ export const layerWsRpc = (
           /* Request instrumentation already owns the span; keep this helper in that context. */
           Effect.fnUntraced(function* ({
             patch,
+            sharedSettingsReplay,
             providerInstanceMutation,
             sparseResult,
             settingsDefaultsDigest,
@@ -3705,7 +3706,12 @@ export const layerWsRpc = (
             const settings = yield* providerInstanceMutation === undefined
               ? Object.keys(patchForLocal).length === 0
                 ? serverSettings.getSettings
-                : serverSettings.updateSettings(patchForLocal)
+                : serverSettings.updateSettings(
+                    patchForLocal,
+                    sharedSettingsReplay === undefined
+                      ? undefined
+                      : { sharedReplay: sharedSettingsReplay },
+                  )
               : serverSettings.updateProviderInstance(providerInstanceMutation, patchForLocal);
             const acknowledged =
               hasTessPatch && tessWrite.kind === "forwarded"

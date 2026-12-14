@@ -41,6 +41,7 @@ import {
   useComposerDraftStore,
 } from "./composerDraftStore";
 import { startProviderInstanceSync } from "./hooks/providerInstanceSync";
+import { startSharedSettingsSync } from "./hooks/sharedSettingsSync";
 import { startDefaultThemeAdoption } from "./hooks/useDefaultTheme";
 import { startEnvironmentThemeRepaint } from "./hooks/useEnvironmentTheme";
 import { startThemeBackground } from "./themeBackground";
@@ -314,6 +315,7 @@ export function startAppServices(): AppRouter {
   startDefaultThemeAdoption();
   startModelPreferencesMigration();
   startProviderInstanceSync(router);
+  startSharedSettingsSync();
   startAgentOpenedPreviews();
   if (isElectron) startElectronBrowserHost();
   startPreviewTitleRecording();

@@ -21,6 +21,9 @@ import {
   resolveProviderInstanceEnabled,
   resolveProviderInstanceSyncToLinkedMachines,
   ResponseStreamingMode,
+  SHARED_SERVER_SETTING_KEYS,
+  mergeSharedSettingRevision,
+  type SharedSettingRevision,
   ServerSettings,
   ServerSettingsError,
   ServerSettingsPatch,
@@ -33,6 +36,7 @@ import {
   withIdleCompaction,
 } from "@t3tools/contracts";
 import * as Cache from "effect/Cache";
+import * as Clock from "effect/Clock";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
@@ -59,6 +63,7 @@ import { redactConfiguredUrl } from "@t3tools/shared/httpObservability";
 import { resolveSymlinkTarget } from "@t3tools/shared/symlink";
 import { isAgentMcpServerOff } from "@t3tools/shared/agentTools";
 import * as ServerConfig from "./config.ts";
+import * as ServerEnvironment from "./environment/ServerEnvironment.ts";
 import { type DeepPartial, deepMerge } from "@t3tools/shared/Struct";
 import { fromJsonStringPretty, fromLenientJson } from "@t3tools/shared/schemaJson";
 import {
@@ -100,6 +105,7 @@ export {
 } from "@t3tools/shared/serverSettings";
 
 const encodeServerSettings = Schema.encodeEffect(ServerSettings);
+const isServerSettingsPatch = Schema.is(ServerSettingsPatch);
 // The in-memory load guard is complete, but the file must omit unchosen policy defaults.
 const storedSettingsSchema = ServerSettings.mapFields((fields) => ({
   ...fields,
@@ -475,6 +481,7 @@ function ensureProviderInstanceMutationAllowed(
 
 type ServerSettingsWriteOptions =
   | { readonly replay: { readonly source: EnvironmentId; readonly sequence: number } }
+  | { readonly sharedReplay: Readonly<Record<string, SharedSettingRevision>> }
   | { readonly restoreReplayReceipts: TessSettingsReplayReceipts };
 
 const alreadyReplayedSettings = (settings: ServerSettings, options?: ServerSettingsWriteOptions) =>
@@ -488,6 +495,30 @@ const applySettingsWrite = (
   options?: ServerSettingsWriteOptions,
 ): ServerSettings => {
   if (options === undefined) return applyServerSettingsPatch(current, patch);
+  if ("sharedReplay" in options) {
+    const accepted: Record<string, unknown> = {};
+    const revisions = { ...current.sharedSettingsRevisions };
+    for (const key of SHARED_SERVER_SETTING_KEYS) {
+      const revision = options.sharedReplay[key];
+      if (revision === undefined || !Object.hasOwn(patch, key)) continue;
+      if ((revision.rivals ?? []).some((rival) => !isServerSettingsPatch({ [key]: rival.value })))
+        continue;
+      const merged = mergeSharedSettingRevision(revision, patch[key], revisions[key], current[key]);
+      if (merged === null || !isServerSettingsPatch({ [key]: merged.value })) continue;
+      if (
+        key === "textGenerationModelSelection" &&
+        JSON.stringify(merged.value) !== JSON.stringify(patch[key]) &&
+        JSON.stringify(merged.value) !== JSON.stringify(current[key])
+      )
+        continue;
+      accepted[key] = merged.value;
+      revisions[key] = merged.revision;
+    }
+    return {
+      ...applyServerSettingsPatch(current, accepted as ServerSettingsPatch),
+      sharedSettingsRevisions: revisions,
+    };
+  }
   if ("restoreReplayReceipts" in options) {
     // A portable snapshot omits machine-local commands and credentials. Even a local
     // restart restores one, so use it only to discover accounts this machine lacks.
@@ -1115,6 +1146,7 @@ function foldLegacyProjectSettings(
 
 const make = Effect.gen(function* () {
   const { settingsPath } = yield* ServerConfig.ServerConfig;
+  const identity = yield* ServerEnvironment.ServerEnvironmentIdentity;
   const fs = yield* FileSystem.FileSystem;
   const pathService = yield* Path.Path;
   const secretStore = yield* ServerSecretStore.ServerSecretStore;
@@ -1763,9 +1795,34 @@ const make = Effect.gen(function* () {
           });
         }
         // After vetting, which can keep stored variables a policy hides from clients.
+        let settingsToPersist = vettedProviders.settings;
+        const changedSharedKeys =
+          writeOptions === undefined && !fromSync
+            ? SHARED_SERVER_SETTING_KEYS.filter(
+                (key) =>
+                  Object.hasOwn(patch, key) &&
+                  JSON.stringify(current[key]) !== JSON.stringify(settingsToPersist[key]),
+              )
+            : [];
+        if (changedSharedKeys.length > 0) {
+          const origin = yield* identity.getEnvironmentId;
+          const timestamp = yield* Clock.currentTimeMillis;
+          const revisions = { ...current.sharedSettingsRevisions };
+          for (const key of changedSharedKeys) {
+            const clock = revisions[key]?.clock ?? {};
+            revisions[key] = {
+              origin,
+              timestamp,
+              home: current.homeEnvironmentIds.includes(origin),
+              clock: { ...clock, [origin]: (clock[origin] ?? 0) + 1 },
+              editClock: { ...clock, [origin]: (clock[origin] ?? 0) + 1 },
+            };
+          }
+          settingsToPersist = { ...settingsToPersist, sharedSettingsRevisions: revisions };
+        }
         const persisted = yield* persistSettingsSecrets(
           current,
-          withoutRemovedSecretProviderReferences(current, vettedProviders.settings),
+          withoutRemovedSecretProviderReferences(current, settingsToPersist),
         );
         const next = yield* normalizeServerSettings(persisted.settings);
         const { resolved, providerCredentialChanged } = yield* Effect.uninterruptibleMask(() =>
@@ -2013,7 +2070,9 @@ const make = Effect.gen(function* () {
   } satisfies ServerSettingsService["Service"];
 });
 
-export const layer = Layer.effect(ServerSettingsService, make);
+export const layer = Layer.effect(ServerSettingsService, make).pipe(
+  Layer.provide(ServerEnvironment.layerIdentity),
+);
 
 /**
  * Whether the user turned off `server`'s MCP sign-in notice on this environment, or turned the
