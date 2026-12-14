@@ -1,5 +1,6 @@
 import { EnvironmentId, type ExecutionEnvironmentDescriptor } from "@t3tools/contracts";
 import { expect, it } from "@effect/vitest";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Ref from "effect/Ref";
 import { HttpClient, HttpClientResponse } from "effect/http";
@@ -7,6 +8,21 @@ import { HttpClient, HttpClientResponse } from "effect/http";
 import { exchangeLinkedDeviceKey } from "./peerDeviceExchange.ts";
 
 const environmentId = EnvironmentId.make("environment-peer");
+const resolvedLink = {
+  link: {
+    environmentId,
+    label: "Peer",
+    urls: ["http://127.0.0.1:9"],
+    access: "auto" as const,
+    linkedAt: DateTime.makeUnsafe(0),
+    expiresAt: DateTime.makeUnsafe(1),
+    lastReachedAt: null,
+    lastError: null,
+  },
+  url: "http://127.0.0.1:9",
+  token: "link-token",
+  capabilities: { repositoryIdentity: true },
+};
 const descriptor = {
   environmentId: EnvironmentId.make("environment-here"),
   label: "Here",
@@ -47,11 +63,7 @@ it.effect("enrolls the device key a linked machine reports, then offers ours", (
       http,
       links: {
         requireRelink: () => Effect.void,
-        resolve: () =>
-          Effect.succeed({
-            url: "http://127.0.0.1:9",
-            token: "link-token",
-          } as never),
+        resolve: () => Effect.succeed(resolvedLink),
       },
       identity: {
         enrollDevice: (input) =>
@@ -85,7 +97,7 @@ it.effect("enrolls the device key a linked machine reports, then offers ours", (
   }),
 );
 
-const exchangeAgainst = (enrollReply: Response) =>
+const exchangeAgainst = (enrollReply: Response, identityReply?: Response) =>
   Effect.gen(function* () {
     const relinked = yield* Ref.make<ReadonlyArray<string>>([]);
     const http = HttpClient.make((request) =>
@@ -93,17 +105,18 @@ const exchangeAgainst = (enrollReply: Response) =>
         HttpClientResponse.fromWeb(
           request,
           new URL(request.url).pathname.endsWith("/device-identity")
-            ? Response.json({
-                environmentId,
-                label: "Peer",
-                device: {
-                  deviceId: "peer-device",
-                  algorithm: "ES256",
-                  publicKey: "peer-key",
-                  keyStorage: "software_file",
-                },
-                operations: [],
-              })
+            ? (identityReply ??
+                Response.json({
+                  environmentId,
+                  label: "Peer",
+                  device: {
+                    deviceId: "peer-device",
+                    algorithm: "ES256",
+                    publicKey: "peer-key",
+                    keyStorage: "software_file",
+                  },
+                  operations: [],
+                }))
             : enrollReply,
         ),
       ),
@@ -113,7 +126,7 @@ const exchangeAgainst = (enrollReply: Response) =>
       http,
       links: {
         requireRelink: (id) => Ref.update(relinked, (seen) => [...seen, id]),
-        resolve: () => Effect.succeed({ url: "http://127.0.0.1:9", token: "link-token" } as never),
+        resolve: () => Effect.succeed(resolvedLink),
       },
       identity: {
         enrollDevice: () => Effect.succeed({} as never),
@@ -135,6 +148,21 @@ it.effect("asks for the link to be made again when the peer says its token is to
       Response.json({ error: "relink_required" }, { status: 403 }),
     );
     expect(result).toEqual({ exchanged: false, relinked: [environmentId] });
+  }),
+);
+
+it.effect("asks for the link to be made again when the peer rejects the link token", () =>
+  Effect.gen(function* () {
+    const enrolled = yield* exchangeAgainst(
+      Response.json({ error: "invalid_mcp_credential" }, { status: 401 }),
+    );
+    expect(enrolled).toEqual({ exchanged: false, relinked: [environmentId] });
+
+    const identified = yield* exchangeAgainst(
+      Response.json({ ok: true }),
+      Response.json({ error: "invalid_mcp_credential" }, { status: 401 }),
+    );
+    expect(identified).toEqual({ exchanged: false, relinked: [environmentId] });
   }),
 );
 

@@ -17,7 +17,7 @@ export const PeerLink = Schema.Struct({
   access: AuthMcpClientAccess,
   linkedAt: Schema.DateTimeUtc,
   expiresAt: Schema.DateTimeUtc,
-  /** An older grant requires new pairing even before its original expiry. */
+  /** The stored grant cannot be used again; only new pairing brings this link back. */
   relinkRequired: Schema.optionalKey(Schema.Boolean),
   lastReachedAt: Schema.NullOr(Schema.DateTimeUtc),
   lastError: Schema.NullOr(Schema.String),

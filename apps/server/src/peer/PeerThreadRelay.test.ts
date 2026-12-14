@@ -241,6 +241,10 @@ it.effect("tells a client why a linked environment's thread cannot be read", () 
 
       yield* b.auth.revokeSession(session);
       expect(yield* reasonOf()).toEqual({ reason: "rejected", label: "Box" });
+      expect((yield* a.links.list)[0]).toMatchObject({
+        status: "expired",
+        relinkRequired: true,
+      });
 
       yield* Ref.set(b.bearers, []);
       yield* TestClock.adjust(Duration.days(31));

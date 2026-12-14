@@ -188,8 +188,11 @@ export class PeerLinks extends Context.Service<
       environmentId: EnvironmentId,
       outcome: { readonly error: string | null },
     ) => Effect.Effect<void>;
-    /** The peer refused this link's token as too old: it shows as expired until linked again. */
-    readonly requireRelink: (environmentId: EnvironmentId) => Effect.Effect<void>;
+    /** The stored grant cannot be used again: it shows as expired until linked again. */
+    readonly requireRelink: (
+      environmentId: EnvironmentId,
+      options?: { readonly expectedLinkedAt?: DateTime.Utc },
+    ) => Effect.Effect<void>;
     /** Whether provider sign-ins may be sent to this linked machine. Off still allows install tells. */
     readonly setProviderLoginSync: (
       environmentId: EnvironmentId,
@@ -467,8 +470,8 @@ const make = Effect.gen(function* () {
       urls: yield* decodeUrls(row.urls_json),
       access: yield* decodeAccess(row.access),
       linkedAt: DateTime.makeUnsafe(row.linked_at),
-      // Its token predates link fencing, so the peer would not fence its work:
-      // like an expired link, only a new pairing code brings it back.
+      // Its stored grant cannot be used again, whether it predates fencing or the
+      // peer refused it: like an expired link, only a new pairing code brings it back.
       expiresAt: DateTime.makeUnsafe(row.fenced === 1 ? row.expires_at : row.linked_at),
       ...(row.fenced === 1 ? {} : { relinkRequired: true }),
       lastReachedAt: row.last_reached_at === null ? null : DateTime.makeUnsafe(row.last_reached_at),
@@ -1307,10 +1310,17 @@ const make = Effect.gen(function* () {
       Effect.ignoreCause({ log: true }),
     );
 
-  const requireRelink: PeerLinks["Service"]["requireRelink"] = (environmentId) =>
-    sql`
-      UPDATE peer_environment_links SET fenced = 0 WHERE environment_id = ${environmentId}
+  const requireRelink: PeerLinks["Service"]["requireRelink"] = (environmentId, options) => {
+    const linkedAt =
+      options?.expectedLinkedAt === undefined
+        ? undefined
+        : DateTime.formatIso(options.expectedLinkedAt);
+    return sql`
+      UPDATE peer_environment_links SET fenced = 0
+      WHERE environment_id = ${environmentId}
+        ${linkedAt === undefined ? sql`` : sql`AND linked_at = ${linkedAt}`}
     `.pipe(Effect.asVoid, Effect.ignoreCause({ log: true }));
+  };
 
   const setProviderLoginSync = Effect.fn("PeerLinks.setProviderLoginSync")(
     (environmentId: EnvironmentId, enabled: boolean, expectedLinkedAt?: DateTime.Utc) =>

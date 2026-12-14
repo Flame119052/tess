@@ -195,7 +195,13 @@ const make = Effect.gen(function* () {
         Effect.map(decodeRefusal),
         Effect.orElseSucceed(() => Option.none()),
       );
-      const failure = fromStatus(response.status, Option.getOrUndefined(refusal)?.error, label);
+      const refusalError = Option.getOrUndefined(refusal)?.error;
+      if (response.status === 401 || refusalError === "not_a_link_session") {
+        yield* links.requireRelink(input.environmentId, {
+          expectedLinkedAt: resolved.link.linkedAt,
+        });
+      }
+      const failure = fromStatus(response.status, refusalError, label);
       // A refusal is still an answer: the link reached the peer, except where it was turned away.
       yield* links.recordOutcome(input.environmentId, {
         error: failure.reason === "thread_not_found" ? null : failure.message,

@@ -52,10 +52,12 @@ import { useNowMinute } from "~/hooks/useNowMinute";
 import { useStableCallback } from "~/hooks/useStableCallback";
 import { observeResize } from "~/lib/observeResize";
 import { cn } from "~/lib/utils";
+import { clientHostEnvironmentId } from "~/state/clientHostEnvironment";
 import { type EnvironmentPresentation, useEnvironments } from "~/state/environments";
 import { environmentIdsKey } from "~/state/environmentAtomList";
 import { peerLinkEnvironment, peerLinkListsAtom, usePeerLinkHosts } from "~/state/peerLinks";
 import { formatEnvironmentQueryError } from "~/state/query";
+import { hostEnvironmentIdAtom } from "~/state/primaryEnvironment";
 import { preparedConnectionsAtom, useEnvironmentsWithScope } from "~/state/session";
 import { accessConfig } from "../auth/ConnectAgentSurface";
 import { connectionPhaseDotClassName } from "../ConnectionStatusDot";
@@ -232,6 +234,7 @@ export function useFleetGraph() {
   const gt = useGT();
   const m = useMessages();
   const { environments } = useEnvironments();
+  const hostEnvironmentId = useAtomValue(hostEnvironmentIdAtom);
   const hosts = usePeerLinkHosts();
   const nowMinute = useNowMinute();
   const hostsKey = environmentIdsKey(hosts.map((host) => host.environmentId));
@@ -296,8 +299,10 @@ export function useFleetGraph() {
               : { state: "loading" },
     };
   });
+  const clientHostId = clientHostEnvironmentId(environments, hostEnvironmentId, isElectron);
   const graph = buildFleetGraph({
     clientLabel: isElectron ? gt`This device` : gt`This browser`,
+    clientHostEnvironmentId: clientHostId,
     environments: inputs,
     now: DateTime.makeUnsafe(nowMinute),
   });

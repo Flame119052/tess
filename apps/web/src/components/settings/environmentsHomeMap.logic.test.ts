@@ -149,6 +149,37 @@ describe("buildHomeMap", () => {
     expect(model.homes[1]!.app).toEqual({ kind: "down", refused: true });
   });
 
+  it("does not call a machine this device just because one saved route uses loopback", () => {
+    const loopbackOnly = {
+      routes: [
+        { id: "loopback", kind: "loopback" as const },
+        { id: "ssh", kind: "ssh" as const },
+      ],
+      activeRouteId: "ssh",
+    };
+    const model = buildHomeMap(
+      graphOf([environment("Desktop", [], loopbackOnly), environment("omarchy", [], loopbackOnly)]),
+      [id("Desktop"), id("omarchy")],
+    );
+
+    expect(model.homes.map((home) => home.thisDevice)).toEqual([false, false]);
+
+    const environments = [
+      environment("Desktop", [], loopbackOnly),
+      environment("omarchy", [], loopbackOnly),
+    ];
+    const local = buildHomeMap(
+      buildFleetGraph({
+        clientLabel: "This device",
+        clientHostEnvironmentId: id("Desktop"),
+        environments,
+        now,
+      }),
+      [id("Desktop"), id("omarchy")],
+    );
+    expect(local.homes.map((home) => home.thisDevice)).toEqual([true, false]);
+  });
+
   it("keeps a chosen home it cannot find as a card", () => {
     const model = buildHomeMap(meshed(), [...HOMES, id("gone")]);
 

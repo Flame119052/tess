@@ -369,12 +369,16 @@ it.effect("reconnect requires the original expired link, addresses and access", 
         expect(denied.reason).toBe("pairing_rejected");
       }
       expect(yield* linkedSessions(b)).toHaveLength(1);
+      yield* TestClock.adjust(Duration.seconds(1));
       const renewed = yield* a.links.link(renewal);
       expect(renewed).toMatchObject({
         environmentId: linked.environmentId,
         access: "auto",
         providerLoginSync: false,
       });
+      expect((yield* a.links.list)[0]?.status).toBe("reachable");
+      // A refusal in flight from the old grant must not expire the renewal that replaced it.
+      yield* a.links.requireRelink(linked.environmentId, { expectedLinkedAt: linked.linkedAt });
       expect((yield* a.links.list)[0]?.status).toBe("reachable");
       const again = yield* a.links
         .link({ ...renewal, pairingCode: (yield* b.auth.issuePairingCredential()).credential })
@@ -862,6 +866,10 @@ it.effect("tells the agent to link again once the peer revokes the link or it ex
       const revoked = yield* probe(a).pipe(Effect.flip);
       expect(revoked.code).toBe("capability_denied");
       expect(revoked.message).toContain("revoked there");
+      expect((yield* a.links.list)[0]).toMatchObject({
+        status: "expired",
+        relinkRequired: true,
+      });
 
       yield* a.links.link({
         url: b.url,

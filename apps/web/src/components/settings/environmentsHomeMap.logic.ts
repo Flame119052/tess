@@ -58,7 +58,7 @@ export interface HomeMachine {
   readonly role: HomeRole;
   readonly node: FleetEnvironmentNode | FleetTargetNode | null;
   readonly machine: EnvironmentMachineKind | null;
-  /** Its server is this device's own: the app reaches it on loopback. */
+  /** Its server is this computer's own environment. */
   readonly thisDevice: boolean;
   readonly app: HomeAppReach;
   readonly links: HomeLinksKnown;
@@ -205,7 +205,7 @@ export function buildHomeMap(
       role,
       node,
       machine: node?.kind === "environment" ? node.machine : null,
-      thisDevice: own.some((edge) => edge.routeKind === "loopback"),
+      thisDevice: node?.kind === "environment" && node.thisDevice,
       app: appReach(node, own),
       links: linksKnown(node),
       out: links.filter((edge) => edge.from === id),
