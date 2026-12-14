@@ -15,7 +15,8 @@ import * as TestClock from "effect/testing/TestClock";
 import type * as EffectAcpSchema from "effect-acp/compat";
 import * as EffectAcpErrors from "effect-acp/errors";
 
-import { DevinDriver } from "./driver.ts";
+import { DevinDriver, devinRoutingSnapshot, learnDevinProbeConfigurations } from "./driver.ts";
+import { makeDevinSessionConfigurationPublisher } from "./adapter.ts";
 import { resolveDevinExecutable } from "./executable.ts";
 import { devinUsageReader } from "./devinUsageScan.ts";
 import { devinQuotaWindows } from "./devinUsageLimits.ts";
@@ -321,6 +322,80 @@ describe("Devin driver", () => {
     }).pipe(Effect.provide(NodeServices.layer)),
   );
 
+  it.effect("replaces an overlapping catalog on a new session and recovers when it returns", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const input = {
+        cacheDir: yield* fs.makeTempDirectoryScoped(),
+        instanceId: ProviderInstanceId.make("devin-session-switch"),
+        settings: DevinDriver.defaultConfig(),
+      };
+      const store = yield* makeDevinModelCatalogStore(input);
+      const large = liveConfiguration(["shared-a", "shared-b", "large-only"]);
+      const small = liveConfiguration(["shared-a", "shared-b"]);
+      const firstSession = store.beginSession();
+      const secondSession = store.beginSession();
+      yield* store.learn(large, firstSession);
+      yield* store.learn(liveConfiguration(["shared-a"]), firstSession);
+      assert.deepEqual((yield* store.get).selectableModelIds, [
+        "shared-a",
+        "shared-b",
+        "large-only",
+      ]);
+      yield* store.learn(small, secondSession);
+      const reloaded = yield* makeDevinModelCatalogStore(input);
+      const provider = yield* providerWithCatalog(input.instanceId, yield* reloaded.get);
+      assert.deepEqual(
+        provider.models.map((model) => model.slug),
+        ["shared-a", "shared-b"],
+      );
+      yield* store.learn(large, firstSession);
+      assert.deepEqual((yield* store.get).selectableModelIds, ["shared-a", "shared-b"]);
+      yield* store.learn(large, store.beginSession());
+      const recovered = yield* providerWithCatalog(input.instanceId, yield* store.get);
+      assert.deepEqual(
+        recovered.models.map((model) => model.slug),
+        ["shared-a", "shared-b", "large-only"],
+      );
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("publishes live adapter reports within their session boundary", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const store = yield* makeDevinModelCatalogStore({
+        cacheDir: yield* fs.makeTempDirectoryScoped(),
+        instanceId: ProviderInstanceId.make("devin-live-session"),
+        settings: DevinDriver.defaultConfig(),
+      });
+      const publish = makeDevinSessionConfigurationPublisher({
+        beginSession: store.beginSession,
+        onSessionConfigurationUpdate: (configuration, session) =>
+          store.learn(configuration, session),
+      });
+      const large = rawModelConfigOptions(["shared-a", "shared-b", "large-only"]);
+      const small = rawModelConfigOptions(["shared-a", "shared-b"]);
+      const first = yield* publish(large, undefined, null, { lastCatalogKey: null });
+      assert.isString(first);
+      yield* publish(rawModelConfigOptions(["shared-a"]), undefined, null, {
+        lastCatalogKey: first as string,
+      });
+      assert.deepEqual((yield* store.get).selectableModelIds, [
+        "shared-a",
+        "shared-b",
+        "large-only",
+      ]);
+      yield* publish(small, undefined, null, { lastCatalogKey: null });
+      assert.deepEqual((yield* store.get).selectableModelIds, ["shared-a", "shared-b"]);
+      yield* publish(large, undefined, null, { lastCatalogKey: null });
+      assert.deepEqual((yield* store.get).selectableModelIds, [
+        "shared-a",
+        "shared-b",
+        "large-only",
+      ]);
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
   it.effect("confirms newly advertised choices from a shorter partial report", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
@@ -439,6 +514,29 @@ describe("Devin driver", () => {
     }).pipe(Effect.provide(NodeServices.layer)),
   );
 
+  it.effect(
+    "routes only models advertised by the current session, even with cached and custom models",
+    () =>
+      Effect.gen(function* () {
+        const instanceId = ProviderInstanceId.make("devin-routing");
+        const account = yield* providerWithCatalog(instanceId, emptyDevinModelCatalogState);
+        const report = liveConfiguration(["available", "another"]);
+        const cached = {
+          ...emptyDevinModelCatalogState,
+          models: liveConfiguration(["cached"]).models,
+          selectableModelIds: ["cached"],
+        };
+        const snapshot = devinRoutingSnapshot(account, cached, report, [
+          "available",
+          "custom-missing",
+        ]);
+        assert.deepEqual(
+          snapshot.models.map((model) => model.slug),
+          ["available", "another"],
+        );
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
   it.effect("probes lazy SWE options from the richer session model state", () =>
     Effect.gen(function* () {
       const fallback = rawModelConfigOptions(["fallback-a"], "fallback-a");
@@ -532,7 +630,20 @@ describe("Devin driver", () => {
       yield* TestClock.adjust("500 millis");
       const configurations = yield* Fiber.join(probing);
       assert.isAtLeast(configurations.length, 1);
-      yield* Effect.forEach(configurations, store.learn, { discard: true });
+      yield* learnDevinProbeConfigurations(store, configurations, store.beginSession());
+      assert.deepEqual((yield* store.get).selectableModelIds, [
+        "fallback-a",
+        "fallback-b",
+        "synthetic-full-a",
+        "synthetic-full-b",
+      ]);
+      yield* learnDevinProbeConfigurations(
+        store,
+        [liveConfiguration(["fallback-a", "fallback-b"])],
+        store.beginSession(),
+      );
+      assert.deepEqual((yield* store.get).selectableModelIds, ["fallback-a", "fallback-b"]);
+      yield* learnDevinProbeConfigurations(store, configurations, store.beginSession());
       assert.deepEqual((yield* store.get).selectableModelIds, [
         "fallback-a",
         "fallback-b",

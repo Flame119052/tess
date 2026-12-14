@@ -35,12 +35,53 @@ import { DEVIN_POOL_ACCOUNTS_ENV, makeDevinUsageLimitsReader } from "./devinUsag
 import { devinAccountsDirectory, devinHome } from "./credentials.ts";
 import { isDevinPoolExecutable, resolveDevinExecutable } from "./executable.ts";
 import { devinUsageReader } from "./devinUsageScan.ts";
-import { makeDevinModelCatalogStore, withDevinModelCatalog } from "./devinModelDiscovery.ts";
+import {
+  makeDevinModelCatalogStore,
+  withDevinModelCatalog,
+  type DevinLiveConfiguration,
+  type DevinModelCatalogState,
+} from "./devinModelDiscovery.ts";
 import { probeDevinLiveConfiguration, probeDevinNativeCatalog } from "./devinProbe.ts";
 import { buildInitialDevinProviderSnapshot, checkDevinProviderStatus } from "./status.ts";
 
 const DRIVER_KIND = ProviderDriverKind.make("devin");
 const decodeDevinSettings = Schema.decodeSync(DevinSettings);
+export function devinRoutingSnapshot(
+  account: ServerProvider,
+  state: DevinModelCatalogState,
+  report: DevinLiveConfiguration,
+  customModels: DevinSettings["customModels"],
+) {
+  const advertised = new Set(report.models.map((model) => model.id));
+  const snapshot = withDevinModelCatalog(
+    account,
+    {
+      ...state,
+      models: report.models,
+      currentModelId: report.currentModelId,
+      selectableModelIds: report.models.map((model) => model.id),
+    },
+    customModels,
+  );
+  return { ...snapshot, models: snapshot.models.filter((model) => advertised.has(model.slug)) };
+}
+
+export const learnDevinProbeConfigurations = Effect.fn("DevinDriver.learnProbeConfigurations")(
+  function* (
+    store: {
+      readonly learn: (
+        configuration: DevinLiveConfiguration,
+        session: string,
+      ) => Effect.Effect<void>;
+    },
+    configurations: ReadonlyArray<DevinLiveConfiguration>,
+    session: string,
+  ) {
+    yield* Effect.forEach(configurations, (configuration) => store.learn(configuration, session), {
+      discard: true,
+    });
+  },
+);
 // Devin updates itself (`devin update`), so T3 offers no one-click update.
 const MAINTENANCE = makeManualOnlyProviderMaintenanceCapabilities({
   provider: DRIVER_KIND,
@@ -207,9 +248,15 @@ export const DevinDriver: ProviderDriver<DevinSettings, DevinDriverEnv> = {
         const probe =
           snapshot.installed && snapshot.auth.status !== "unauthenticated"
             ? nativeProbe.pipe(
-                Effect.andThen(probeDevinLiveConfiguration(probeInput)),
-                Effect.tap((configurations) =>
-                  Effect.forEach(configurations, modelCatalog.learn, { discard: true }),
+                Effect.andThen(
+                  Effect.suspend(() => {
+                    const session = modelCatalog.beginSession();
+                    return probeDevinLiveConfiguration(probeInput).pipe(
+                      Effect.tap((configurations) =>
+                        learnDevinProbeConfigurations(modelCatalog, configurations, session),
+                      ),
+                    );
+                  }),
                 ),
                 Effect.andThen(publishCurrent),
                 Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
@@ -238,8 +285,9 @@ export const DevinDriver: ProviderDriver<DevinSettings, DevinDriverEnv> = {
     );
 
     const orchestrationAdapter = yield* makeDevinAdapterV2Driver({
-      onSessionConfigurationUpdate: (configuration) =>
-        modelCatalog.learn(configuration).pipe(Effect.andThen(publishCatalogChange)),
+      beginSession: modelCatalog.beginSession,
+      onSessionConfigurationUpdate: (configuration, session) =>
+        modelCatalog.learn(configuration, session).pipe(Effect.andThen(publishCatalogChange)),
     })
       .create({
         instanceId,
@@ -286,14 +334,10 @@ export const DevinDriver: ProviderDriver<DevinSettings, DevinDriverEnv> = {
         );
         const report = reports[0];
         if (!report?.models.length) return undefined;
-        return withDevinModelCatalog(
+        return devinRoutingSnapshot(
           account,
-          {
-            ...(yield* modelCatalog.get),
-            models: report.models,
-            currentModelId: report.currentModelId,
-            selectableModelIds: report.models.map((model) => model.id),
-          },
+          yield* modelCatalog.get,
+          report,
           effectiveConfig.customModels,
         );
       }),
