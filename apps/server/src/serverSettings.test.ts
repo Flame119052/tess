@@ -4,7 +4,9 @@ import {
   DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
   type ManagedPolicyDocument,
+  SHARED_SERVER_SETTING_KEYS,
   type SharedSettingRevision,
+  SharedSettingsRevisions,
   ModelSelection,
   ProjectId,
   ProjectScript,
@@ -69,6 +71,7 @@ const recordProviderUsage = (provider: string, instanceId: string | null = provi
   });
 
 const encodeServerSettings = Schema.encodeSync(ServerSettings);
+const decodeSharedSettingsRevisions = Schema.decodeSync(SharedSettingsRevisions);
 // Clients from before HTTP sources decode only "cliproxy" and reject the whole settings payload.
 const decodePreHttpUsageLimitSources = Schema.decodeUnknownSync(
   Schema.Record(
@@ -379,6 +382,71 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
         ),
       );
       assert.deepStrictEqual(reloaded.sharedSettingsRevisions, reset.sharedSettingsRevisions);
+    }).pipe(Effect.provide(layerServerSettings())),
+  );
+  it.effect("converges every shared preference through edit, replay, reset and older edits", () =>
+    Effect.gen(function* () {
+      const service = yield* ServerSettingsModule.ServerSettingsService;
+      const defaults = yield* service.getSettings;
+      const desired = {
+        continueThreadsAfterServerUpdate: false,
+        sidebarAutoSettleAfterDays: null,
+        sidebarAutoSettleOnMerge: false,
+        autoResumeLimitedThreads: true,
+        snoozeLimitedThreads: true,
+        snoozePresets: [{ kind: "after", minutes: 30 }],
+        newWorktreesStartFromOrigin: false,
+        sourceControlWritingStyle: {
+          mode: "custom",
+          customInstructions: "test only",
+          followChangeRequestTemplates: false,
+        },
+        textGenerationModelSelection: {
+          instanceId: ProviderInstanceId.make("codex"),
+          model: "fixture",
+          options: [],
+        },
+      } satisfies ServerSettingsPatch;
+      const keys = SHARED_SERVER_SETTING_KEYS;
+      const pickShared = (settings: ServerSettings): ServerSettingsPatch =>
+        Object.fromEntries(keys.map((key) => [key, settings[key]])) as ServerSettingsPatch;
+      const replay = (timestamp: number) =>
+        decodeSharedSettingsRevisions(
+          Object.fromEntries(
+            keys.map((key) => [
+              key,
+              {
+                origin: "host",
+                timestamp,
+                home: true,
+                clock: { host: timestamp },
+                editClock: { host: timestamp },
+              },
+            ]),
+          ),
+        );
+      const expectShared = (actual: ServerSettings, expected: ServerSettings) => {
+        for (const key of keys) assert.deepStrictEqual(actual[key], expected[key]);
+      };
+      yield* service.updateSettings({ worktreesDirectory: "/synthetic/worker" });
+
+      const changed = yield* service.updateSettings(desired, { sharedReplay: replay(1) });
+      expectShared(changed, { ...defaults, ...desired });
+      assert.deepStrictEqual(Object.keys(changed.sharedSettingsRevisions).sort(), [...keys].sort());
+      assert.equal(changed.worktreesDirectory, "/synthetic/worker");
+
+      const repeated = yield* service.updateSettings(desired, { sharedReplay: replay(1) });
+      assert.deepStrictEqual(repeated.sharedSettingsRevisions, changed.sharedSettingsRevisions);
+
+      const reset = yield* service.updateSettings(pickShared(defaults), {
+        sharedReplay: replay(2),
+      });
+      expectShared(reset, defaults);
+      assert.equal(reset.worktreesDirectory, "/synthetic/worker");
+
+      const older = yield* service.updateSettings(desired, { sharedReplay: replay(1) });
+      expectShared(older, defaults);
+      assert.deepStrictEqual(older.sharedSettingsRevisions, reset.sharedSettingsRevisions);
     }).pipe(Effect.provide(layerServerSettings())),
   );
   it.effect("resolves concurrent replay by home priority without discarding later edits", () =>
