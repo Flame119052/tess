@@ -1,5 +1,6 @@
 import * as Schema from "effect/Schema";
 
+import { AuthMcpClientAccess } from "./auth.ts";
 import { TrimmedNonEmptyString } from "./baseSchemas.ts";
 
 /**
@@ -47,6 +48,10 @@ export const SandboxManagedLink = Schema.Struct({
   /** Bumped on every lifecycle change; forget requires the revision the user saw. */
   revision: Schema.Number,
   lastSeenAt: Schema.optionalKey(TrimmedNonEmptyString),
+  /** The verified link's access level, when the box is currently linked. */
+  access: Schema.optionalKey(AuthMcpClientAccess),
+  /** Whether this machine shares provider sign-ins on that link. */
+  providerLoginSync: Schema.optionalKey(Schema.Boolean),
 });
 export type SandboxManagedLink = typeof SandboxManagedLink.Type;
 
@@ -63,6 +68,12 @@ export const SandboxesListResult = Schema.Struct({
 });
 export type SandboxesListResult = typeof SandboxesListResult.Type;
 
+const shareNeedsFullAccess = Schema.makeFilter(
+  (input: { readonly access?: AuthMcpClientAccess; readonly shareProviderLogins?: boolean }) =>
+    input.shareProviderLogins !== true || input.access === "full-access",
+  { expected: "provider login sharing only with full access" },
+);
+
 export const SandboxesProvisionInput = Schema.Struct({
   /** The name for the new box. The provider bounds and validates it again. */
   name: TrimmedNonEmptyString,
@@ -73,7 +84,11 @@ export const SandboxesProvisionInput = Schema.Struct({
   requestId: Schema.String.check(Schema.isUUID()),
   /** Only after the user agrees to run Tess and publish the authenticated HTTPS endpoint. */
   connect: Schema.optionalKey(Schema.Boolean),
-});
+  /** Access chosen for the new link; omitted keeps Auto for older callers. */
+  access: Schema.optionalKey(AuthMcpClientAccess),
+  /** Explicit opt-in to share provider sign-ins; requires full access. */
+  shareProviderLogins: Schema.optionalKey(Schema.Boolean),
+}).check(shareNeedsFullAccess);
 export type SandboxesProvisionInput = typeof SandboxesProvisionInput.Type;
 
 const SandboxOperationStage = Schema.Literals([
@@ -134,7 +149,11 @@ export const SandboxesAdoptInput = Schema.Struct({
   boxId: TrimmedNonEmptyString,
   /** Consent to start Tess and publish the authenticated address on this exact box. */
   connect: Schema.Literal(true),
-});
+  /** Access chosen for the link; omitted keeps Auto for older callers. */
+  access: Schema.optionalKey(AuthMcpClientAccess),
+  /** Explicit opt-in to share provider sign-ins; requires full access. */
+  shareProviderLogins: Schema.optionalKey(Schema.Boolean),
+}).check(shareNeedsFullAccess);
 export type SandboxesAdoptInput = typeof SandboxesAdoptInput.Type;
 
 export const SandboxesAdoptResult = Schema.Struct({

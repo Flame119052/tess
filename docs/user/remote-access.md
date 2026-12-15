@@ -99,11 +99,11 @@ Turn off **Sync to my other machines** in a provider’s settings to stop future
 
 ### Connect a sandbox
 
-Install the Instabox command-line tool and sign in on the primary machine. Open **Settings → Environments → Sandboxes**. For a running box, choose **Connect to Tess**. For a new box, review the cost and select **Set up Tess on this sandbox** if you want a connection. If setup stops, refresh the list and retry **Connect to Tess** on the same box. This uses the existing box at no additional purchase cost. If creation itself is unconfirmed, check the list before changing the name. A different name starts a new purchase.
+Install the Instabox command-line tool and sign in on the primary machine. Open **Settings → Environments → Sandboxes**. For a running box, choose **Connect to Tess**. For a new box, review the cost and select **Set up Tess on this sandbox** if you want a connection. Choose what agents on this computer may do in the sandbox (Full access by default), and turn on **Share my provider logins with this sandbox** only if you trust the sandbox and want your saved provider sign-ins available there; sharing requires Full access. If setup stops, refresh the list and retry **Connect to Tess** on the same box. This uses the existing box at no additional purchase cost. If creation itself is unconfirmed, check the list before changing the name. A different name starts a new purchase.
 
 If Instabox paused the box for inactivity, run `instabox wake <box-id>` on the machine where you signed in to Instabox. Refresh **Sandboxes** after it wakes. A box you paused yourself stays paused until you resume it in Instabox.
 
-Setup starts Tess at a public HTTPS address protected by Tess sign-in and lets this computer send work using Auto access. It leaves provider sign-in sharing off. Wait for **Connected here** before sending work.
+Setup starts Tess at a public HTTPS address protected by Tess sign-in and lets this computer send work using the access you chose. Provider sign-in sharing stays off unless you explicitly turn it on (it requires Full access). On an existing connection, **Share logins & enable delegation** switches the link to Full access and turns sharing on in one click. Wait for **Connected here** before sending work.
 
 Save your work elsewhere before removing a box. Check the account and box ID and enter its exact name to confirm deletion. If you deleted it through Instabox, refresh the list and use **Retire connection** to clear the sandbox record when its jobs finish. Threads and other linked environments stay in place.
 

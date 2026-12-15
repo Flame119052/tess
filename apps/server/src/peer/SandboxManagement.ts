@@ -1,4 +1,5 @@
 import {
+  type AuthMcpClientAccess,
   EnvironmentId,
   type PeerLink,
   SandboxOperationError,
@@ -58,9 +59,8 @@ const sanitized =
 
 const now = DateTime.now.pipe(Effect.map(DateTime.formatIso));
 
-/** The exact link the sandbox path makes: this box's own address, Auto access, no introducer. */
+/** The exact link the sandbox path makes: this box's own address, no introducer. */
 const managedAutoLink = (boxId: string, link: PeerLink): boolean =>
-  link.access === "auto" &&
   link.autoLinkedViaEnvironmentId === undefined &&
   link.urls.some((url) => SandboxConnection.isSandboxOrigin(boxId, url));
 
@@ -113,9 +113,9 @@ export const make = Effect.fn("SandboxManagement.make")(function* (openTasks: Op
 
   /**
    * Removes the link a confirmed-gone box was adopted with, and only that link: same
-   * `linkedAt`, this box's address, Auto access, no introducer. A hand-paired or replaced
-   * link belongs to its owner, and a record with no remembered identity waits for its
-   * owner's repair. Never called by the read-only list.
+   * `linkedAt`, this box's address, no introducer. A hand-paired or replaced link belongs
+   * to its owner, and a record with no remembered identity waits for its owner's repair.
+   * Never called by the read-only list.
    */
   const cleanupRetiredLinks = Effect.fn("SandboxManagement.cleanupRetiredLinks")(function* () {
     const pending = yield* lifecycle
@@ -207,11 +207,24 @@ export const make = Effect.fn("SandboxManagement.make")(function* (openTasks: Op
       Effect.mapError(() => failed("list", "process-failed")),
     );
     const linked = new Set<string>(names.map((item) => item.environmentId));
-    const links = visible.map((record) => {
-      if (record.targetEnvironmentId === undefined || linked.has(record.targetEnvironmentId))
-        return record;
-      const { targetEnvironmentId: _unlinked, ...unconnected } = record;
-      return unconnected;
+    const links = yield* Effect.forEach(visible, (record) => {
+      if (record.targetEnvironmentId === undefined) return Effect.succeed(record);
+      if (!linked.has(record.targetEnvironmentId)) {
+        const { targetEnvironmentId: _unlinked, ...unconnected } = record;
+        return Effect.succeed(unconnected);
+      }
+      return peers.get(EnvironmentId.make(record.targetEnvironmentId)).pipe(
+        Effect.map((held) =>
+          Option.isSome(held)
+            ? {
+                ...record,
+                access: held.value.access,
+                providerLoginSync: held.value.providerLoginSync === true,
+              }
+            : record,
+        ),
+        Effect.mapError(() => failed("list", "process-failed")),
+      );
     });
     return { boxes, links };
   });
@@ -219,15 +232,21 @@ export const make = Effect.fn("SandboxManagement.make")(function* (openTasks: Op
   const associate = Effect.fn("SandboxManagement.associate")(function* (
     box: SandboxBox,
     operation: "adopt" | "provision",
+    access: AuthMcpClientAccess,
+    shareProviderLogins: boolean,
   ) {
     const records = yield* managed("adopt", box.accountId);
     const previous = records.find((item) => item.boxId === box.boxId);
-    const adopted = yield* connection.connect(
-      box,
-      operation,
-      previous?.targetEnvironmentId,
-      previous?.targetLinkedAt,
-    );
+    const adopted = yield* connection.connect(box, operation, {
+      ...(previous?.targetEnvironmentId === undefined
+        ? {}
+        : { expectedEnvironmentId: previous.targetEnvironmentId }),
+      ...(previous?.targetLinkedAt === undefined
+        ? {}
+        : { previousLinkedAt: previous.targetLinkedAt }),
+      access,
+      shareProviderLogins,
+    });
     const targetEnvironmentId = adopted.environmentId;
     if (
       records.some(
@@ -247,19 +266,31 @@ export const make = Effect.fn("SandboxManagement.make")(function* (openTasks: Op
         now: yield* now,
       })
       .pipe(Effect.mapError(sanitized("adopt")));
-    return { link };
+    return {
+      link: { ...link, access: adopted.access, providerLoginSync: adopted.providerLoginSync },
+    };
   });
 
   const connect = Effect.fn("SandboxManagement.connect")(function* (input: SandboxesAdoptInput) {
+    const access = input.access ?? "auto";
+    const shareProviderLogins = input.shareProviderLogins === true;
+    if (shareProviderLogins && access !== "full-access") {
+      return yield* failed("adopt", "invalid-input");
+    }
     const { boxes } = yield* inventory("adopt", input.accountId);
     const box = boxes.find((candidate) => candidate.boxId === input.boxId);
     if (!box) return yield* failed("adopt", "not-found");
-    return yield* associate(box, "adopt");
+    return yield* associate(box, "adopt", access, shareProviderLogins);
   }, exclusive);
 
   const provision = Effect.fn("SandboxManagement.provision")(function* (
     input: SandboxesProvisionInput,
   ) {
+    const access = input.access ?? "auto";
+    const shareProviderLogins = input.shareProviderLogins === true;
+    if (shareProviderLogins && access !== "full-access") {
+      return yield* failed("provision", "invalid-input");
+    }
     const box = yield* provider
       .provisionBox({ name: input.name, requestId: input.requestId })
       .pipe(Effect.mapError(sanitized("provision")));
@@ -272,7 +303,7 @@ export const make = Effect.fn("SandboxManagement.make")(function* (openTasks: Op
         now: yield* now,
       });
       if (input.connect !== true) return { box };
-      yield* associate(box, "provision");
+      yield* associate(box, "provision", access, shareProviderLogins);
       return { box, connection: "linked" as const };
     });
     return yield* setup.pipe(

@@ -48,6 +48,8 @@ const activeLink = (overrides: Partial<SandboxManagedLink> = {}): SandboxManaged
   origin: "created",
   state: "active",
   revision: 1,
+  access: "full-access",
+  providerLoginSync: true,
   ...overrides,
 });
 
@@ -398,7 +400,18 @@ describe("SandboxesSettings", () => {
       .element(page.getByText(/public HTTPS address protected by Tess sign-in/))
       .toBeVisible();
     await expect.element(page.getByText(/can send work to the sandbox/)).toBeVisible();
-    await expect.element(page.getByText(/Provider sign-ins stay here/)).toBeVisible();
+    const accessPicker = page.getByRole("combobox", {
+      name: "What agents here may do in this sandbox",
+    });
+    await expect.element(accessPicker).toHaveTextContent("Full access");
+    const shareLogins = page.getByRole("checkbox", {
+      name: "Share my provider logins with this sandbox",
+    });
+    await expect.element(shareLogins).not.toBeChecked();
+    await expect.element(shareLogins).toBeEnabled();
+    await expect
+      .element(page.getByText(/Provider logins stay on this computer and are not sent/))
+      .toBeVisible();
 
     await userEvent.click(page.getByRole("button", { name: "Connect sandbox" }));
     await vi.waitFor(() => expect(boundary.adopt).toHaveBeenCalledOnce());
@@ -406,6 +419,8 @@ describe("SandboxesSettings", () => {
       accountId: "123",
       boxId: "box-1",
       connect: true,
+      access: "full-access",
+      shareProviderLogins: false,
     } satisfies SandboxesAdoptInput);
     await expect
       .element(page.getByText(/This computer can now send work to the sandbox/))
@@ -477,6 +492,8 @@ describe("SandboxesSettings", () => {
       accountId: "123",
       boxId: "box-9",
       connect: true,
+      access: "full-access",
+      shareProviderLogins: false,
     } satisfies SandboxesAdoptInput);
     expect(boundary.provision).toHaveBeenCalledOnce();
     await expect
@@ -510,11 +527,20 @@ describe("SandboxesSettings", () => {
       page.getByRole("checkbox", { name: "I understand creating this sandbox may incur cost" }),
     );
     await userEvent.click(page.getByRole("checkbox", { name: "Set up Tess on this sandbox" }));
-    await expect.element(page.getByText(/Provider sign-ins stay here/)).toBeVisible();
+    await expect
+      .element(page.getByRole("checkbox", { name: "Share my provider logins with this sandbox" }))
+      .not.toBeChecked();
+    await expect
+      .element(page.getByText(/Provider logins stay on this computer and are not sent/))
+      .toBeVisible();
     await userEvent.click(page.getByRole("button", { name: "Create sandbox", exact: true }));
 
     await vi.waitFor(() => expect(boundary.provision).toHaveBeenCalledTimes(2));
-    expect(boundary.provision.mock.calls[1]![0].input.connect).toBe(true);
+    expect(boundary.provision.mock.calls[1]![0].input).toMatchObject({
+      connect: true,
+      access: "full-access",
+      shareProviderLogins: false,
+    });
     await expect
       .element(page.getByText(/This computer can now send work to the sandbox/))
       .toBeVisible();
@@ -606,11 +632,105 @@ describe("SandboxesSettings", () => {
         accountId: "123",
         boxId: "box-1",
         connect: true,
+        access: "full-access",
+        shareProviderLogins: false,
       } satisfies SandboxesAdoptInput);
     }
     expect(boundary.provision).not.toHaveBeenCalled();
     await expect
       .element(page.getByText(/This computer can now send work to the sandbox/))
       .toBeVisible();
+  });
+
+  it("sends chosen access and explicit provider login sharing when creating a connected sandbox", async () => {
+    const boundary = setup({ boxes: [alpha] });
+    boundary.provision
+      .mockReset()
+      .mockResolvedValueOnce(AsyncResult.success({ box: freshBox, connection: "linked" }));
+    await using _screen = await render(<SandboxesHarness boundary={boundary} />);
+    await userEvent.click(page.getByRole("button", { name: "Show sandboxes" }));
+    await userEvent.click(page.getByRole("button", { name: "Create a sandbox" }));
+    await expect.element(page.getByPlaceholder("Sandbox name")).toBeVisible();
+    await userEvent.fill(page.getByPlaceholder("Sandbox name"), "fresh-box");
+    await userEvent.click(
+      page.getByRole("checkbox", { name: "I understand creating this sandbox may incur cost" }),
+    );
+    await userEvent.click(page.getByRole("checkbox", { name: "Set up Tess on this sandbox" }));
+    const shareLogins = page.getByRole("checkbox", {
+      name: "Share my provider logins with this sandbox",
+    });
+    await expect.element(shareLogins).not.toBeChecked();
+    await userEvent.click(shareLogins);
+    await expect.element(shareLogins).toBeChecked();
+    await expect
+      .element(page.getByText(/Agents in this sandbox can use your saved provider logins/))
+      .toBeVisible();
+    await userEvent.click(page.getByRole("button", { name: "Create sandbox", exact: true }));
+
+    await vi.waitFor(() => expect(boundary.provision).toHaveBeenCalledOnce());
+    expect(boundary.provision.mock.calls[0]![0].input).toMatchObject({
+      name: "fresh-box",
+      connect: true,
+      access: "full-access",
+      shareProviderLogins: true,
+    });
+  });
+
+  it("disables sharing and clears it when the access choice is below Full access", async () => {
+    const boundary = setup({ boxes: [alpha] });
+    await using _screen = await render(<SandboxesHarness boundary={boundary} />);
+    await userEvent.click(page.getByRole("button", { name: "Show sandboxes" }));
+    await userEvent.click(page.getByRole("button", { name: "Connect to Tess" }));
+    const shareLogins = page.getByRole("checkbox", {
+      name: "Share my provider logins with this sandbox",
+    });
+    await userEvent.click(shareLogins);
+    await expect.element(shareLogins).toBeChecked();
+    await page.getByRole("combobox", { name: "What agents here may do in this sandbox" }).click();
+    await page.getByRole("option", { name: /^Supervised/ }).click();
+    await expect.element(shareLogins).not.toBeChecked();
+    await expect.element(shareLogins).toBeDisabled();
+    await expect
+      .element(page.getByText(/Choose Full access above to share provider logins/))
+      .toBeVisible();
+    await userEvent.click(page.getByRole("button", { name: "Connect sandbox" }));
+
+    await vi.waitFor(() => expect(boundary.adopt).toHaveBeenCalledOnce());
+    expect(boundary.adopt.mock.calls[0]![0].input).toEqual({
+      accountId: "123",
+      boxId: "box-1",
+      connect: true,
+      access: "approval-required",
+      shareProviderLogins: false,
+    } satisfies SandboxesAdoptInput);
+  });
+
+  it("recovers an existing sandbox link with full access and provider login sharing in one click", async () => {
+    const boundary = setup({
+      boxes: [alpha],
+      links: [activeLink({ access: "auto", providerLoginSync: false, revision: 2 })],
+    });
+    boundary.adopt.mockResolvedValueOnce(
+      AsyncResult.success({
+        link: activeLink({ access: "full-access", providerLoginSync: true, revision: 3 }),
+      }),
+    );
+    await using _screen = await render(<SandboxesHarness boundary={boundary} />);
+    await userEvent.click(page.getByRole("button", { name: "Show sandboxes" }));
+    await expect.element(page.getByText(/Provider logins stay on this computer/)).toBeVisible();
+    await expect.element(page.getByText(/Auto ·/)).toBeVisible();
+    const recover = page.getByRole("button", { name: "Share logins & enable delegation" });
+    await expect.element(recover).toBeVisible();
+    await userEvent.click(recover);
+
+    await vi.waitFor(() => expect(boundary.adopt).toHaveBeenCalledOnce());
+    expect(boundary.adopt.mock.calls[0]![0].input).toEqual({
+      accountId: "123",
+      boxId: "box-1",
+      connect: true,
+      access: "full-access",
+      shareProviderLogins: true,
+    } satisfies SandboxesAdoptInput);
+    await expect.element(page.getByText(/Agents here can now delegate work/)).toBeVisible();
   });
 });

@@ -13,7 +13,11 @@ machine. Creating a box and connecting it are separate choices. Setup installs t
 matching Linux Nightly under `~/.local/share/tess-sandbox` in the box, checks the archive
 against the release’s SHA-256 digest and starts Tess in `/data/workspace`. It publishes
 port 3774 over HTTPS and pairs only with the environment that answered inside that box.
-The link lets this machine send work. Provider sign-in sharing stays off.
+The link lets this machine send work. Creation and **Connect to Tess** choose what
+agents on this computer may do in the sandbox (Full access by default) and whether to
+share provider sign-ins. Sharing stays off unless you check **Share my provider logins
+with this sandbox**, which requires Full access. Existing Auto links can be upgraded
+in one click with **Share logins & enable delegation**.
 
 If setup stops, use **Connect to Tess** on the existing box. Check its running server
 version and port before retrying. A different environment or version at that address

@@ -5,6 +5,7 @@ import {
   NodeId,
   ThreadId,
   type PeerLink,
+  type PeerLinkCreateInput,
   PeerLinkError,
   type SandboxBox,
   type SandboxManagedLink,
@@ -45,6 +46,10 @@ const forgetInput = (link: SandboxManagedLink) => ({
   boxId: link.boxId,
   expectedRevision: link.revision,
 });
+const forgetInputForBox = () => ({
+  accountId: box.accountId,
+  boxId: box.boxId,
+});
 const request = { name: box.name, requestId: "d14b23e9-5607-4a3f-be03-ff9ed0805d91" };
 const address = "https://3774-0123456789abcdefghijklmnop.instabox.tech";
 const publication = {
@@ -58,6 +63,16 @@ const publication = {
 };
 
 const fixture = () => {
+  const initialLink: PeerLink = {
+    environmentId: target,
+    label: box.name,
+    urls: [address],
+    access: "auto",
+    linkedAt: DateTime.makeUnsafe("2026-12-13T09:18:00Z"),
+    expiresAt: DateTime.makeUnsafe(1_900_000_000_000),
+    lastReachedAt: null,
+    lastError: null,
+  };
   const state = {
     accountId: box.accountId,
     boxes: [box],
@@ -70,6 +85,7 @@ const fixture = () => {
     peer: target,
     version: String(packageJson.version),
     linked: false,
+    cardLink: initialLink as PeerLink,
     worker: false,
     purchases: 0,
     removals: 0,
@@ -82,6 +98,7 @@ const fixture = () => {
     failInventory: false,
     failRemove: false,
     failUnlink: false,
+    failSync: false as false | "disabled" | "pairing_rejected" | "storage",
     unlinks: [] as Array<string>,
     unlinkRequests: [] as Array<{ environmentId: string; expectedLinkedAt: string | null }>,
     unlinkFailures: 0,
@@ -93,17 +110,16 @@ const fixture = () => {
     extraLinks: new Map<string, PeerLink>(),
     inventoryChecks: 0,
     switchAt: 0,
+    linkUnlessCalls: [] as Array<PeerLinkCreateInput>,
+    linkCalls: [] as Array<PeerLinkCreateInput>,
+    syncCalls: [] as Array<{
+      environmentId: string;
+      enabled: boolean;
+      expectedLinkedAt: string | null;
+    }>,
   };
-  const link: PeerLink = {
-    environmentId: target,
-    label: box.name,
-    urls: [address],
-    access: "auto",
-    linkedAt: DateTime.makeUnsafe("2026-12-13T09:18:00Z"),
-    expiresAt: DateTime.makeUnsafe(1_900_000_000_000),
-    lastReachedAt: null,
-    lastError: null,
-  };
+  const link = initialLink;
+  const heldLink = () => state.replacement ?? state.cardLink;
   const provider = Layer.succeed(SandboxProvider.SandboxProvider, {
     listBoxes: () => Effect.sync(() => state.boxes),
     inventory: Effect.suspend(() =>
@@ -216,7 +232,7 @@ const fixture = () => {
       Effect.sync(() => {
         if (environmentId !== target)
           return Option.fromNullishOr(state.extraLinks.get(environmentId));
-        const held = state.replacement ?? link;
+        const held = heldLink();
         // A pairing that lands right after this read is the race the delete re-checks.
         if (state.raceAfterRead !== null) {
           state.replacement = state.raceAfterRead;
@@ -224,6 +240,10 @@ const fixture = () => {
         }
         return state.linked ? Option.some(held) : Option.none();
       }),
+    storedLinks: Effect.sync(() => [
+      ...(state.linked ? [heldLink()] : []),
+      ...state.extraLinks.values(),
+    ]),
     unlink: (environmentId, options) =>
       state.failUnlink
         ? Effect.sync(() => {
@@ -243,7 +263,7 @@ const fixture = () => {
             });
             if (environmentId === target) {
               if (!state.linked) return { removed: false, endedThere: false };
-              const held = state.replacement ?? link;
+              const held = state.replacement ?? state.cardLink;
               if (
                 options?.expectedLinkedAt !== undefined &&
                 DateTime.formatIso(held.linkedAt) !== DateTime.formatIso(options.expectedLinkedAt)
@@ -258,30 +278,109 @@ const fixture = () => {
             if (removed) state.unlinks.push(environmentId);
             return { removed, endedThere: false };
           }),
+    link: (input) =>
+      Effect.gen(function* () {
+        if (state.unreachable) {
+          return yield* new PeerLinkError({ reason: "unreachable", message: "PRIVATE-PEER-ERROR" });
+        }
+        expect(input).toMatchObject({
+          url: address,
+          expectedEnvironmentId: target,
+          expectedLabel: box.name,
+          pairingCode: "fixture-pair-code",
+        });
+        state.linkCalls.push(input);
+        state.pairs++;
+        state.cardLink = {
+          ...state.cardLink,
+          urls: [input.url],
+          access: input.access,
+          linkedAt: DateTime.add(state.cardLink.linkedAt, { seconds: 60 }),
+          // PeerLinks preserves the stored sharing flag when replacing a row.
+          providerLoginSync: state.cardLink.providerLoginSync === true,
+        };
+        state.replacement = null;
+        state.expires = false;
+        state.linked = true;
+        return state.cardLink;
+      }),
     linkUnlessLinked: (input) =>
       Effect.gen(function* () {
         if (state.unreachable) {
           return yield* new PeerLinkError({ reason: "unreachable", message: "PRIVATE-PEER-ERROR" });
         }
-        expect(input).toEqual({
+        expect(input).toMatchObject({
           url: address,
           expectedEnvironmentId: target,
           expectedLabel: box.name,
           pairingCode: "fixture-pair-code",
-          access: "auto",
         });
+        state.linkUnlessCalls.push(input);
         const replacedLinkedAt =
           state.expiredLinkDuringPair || state.linked
-            ? DateTime.formatIso((state.replacement ?? link).linkedAt)
+            ? DateTime.formatIso((state.replacement ?? state.cardLink).linkedAt)
             : undefined;
         if (!state.alreadyLinked) state.pairs++;
+        if (!state.alreadyLinked) {
+          state.cardLink = {
+            ...state.cardLink,
+            urls: [input.url],
+            access: input.access,
+            providerLoginSync: state.linked ? state.cardLink.providerLoginSync === true : false,
+          };
+          state.replacement = null;
+        }
         state.expires = false;
         state.linked = true;
         return {
-          link,
+          link: heldLink(),
           alreadyLinked: state.alreadyLinked,
           ...(replacedLinkedAt === undefined ? {} : { replacedLinkedAt }),
         };
+      }),
+    setProviderLoginSync: (environmentId, enabled, expectedLinkedAt) =>
+      Effect.gen(function* () {
+        state.syncCalls.push({
+          environmentId,
+          enabled,
+          expectedLinkedAt:
+            expectedLinkedAt === undefined ? null : DateTime.formatIso(expectedLinkedAt),
+        });
+        if (state.failSync !== false) {
+          return yield* new PeerLinkError({
+            reason: state.failSync,
+            message: "PRIVATE-PEER-ERROR",
+          });
+        }
+        if (environmentId !== target || !state.linked) {
+          return yield* new PeerLinkError({
+            reason: "unknown_link",
+            message: "PRIVATE-PEER-ERROR",
+          });
+        }
+        const held = heldLink();
+        if (
+          expectedLinkedAt !== undefined &&
+          DateTime.formatIso(held.linkedAt) !== DateTime.formatIso(expectedLinkedAt)
+        ) {
+          return yield* new PeerLinkError({
+            reason: "pairing_rejected",
+            message: "This link has changed.",
+          });
+        }
+        if (state.expires) {
+          return yield* new PeerLinkError({ reason: "expired", message: "PRIVATE-PEER-ERROR" });
+        }
+        if (enabled && held.access !== "full-access") {
+          return yield* new PeerLinkError({
+            reason: "pairing_rejected",
+            message: "PRIVATE-PEER-ERROR",
+          });
+        }
+        const updated = { ...held, providerLoginSync: enabled };
+        if (state.replacement !== null) state.replacement = updated;
+        else state.cardLink = updated;
+        return updated;
       }),
     resolve: (id) =>
       Effect.gen(function* () {
@@ -290,7 +389,7 @@ const fixture = () => {
         if (state.expires)
           return yield* new PeerLinkError({ reason: "expired", message: "expired" });
         return {
-          link: state.replaceOnResolve ?? link,
+          link: state.replaceOnResolve ?? heldLink(),
           url: state.resolvedUrl,
           token: "fixture",
           capabilities: descriptorOf(target, box.name).capabilities,
@@ -360,6 +459,170 @@ describe("sandbox setup and management", () => {
       expect((yield* service.list).links?.[0]?.targetEnvironmentId).toBe(target);
       state.linked = false;
       expect((yield* service.list).links?.[0]?.targetEnvironmentId).toBeUndefined();
+    }),
+  );
+  it.effect("keeps Auto access and provider sign-in sharing off when older callers omit them", () =>
+    Effect.gen(function* () {
+      const { state, open } = fixture();
+      const service = yield* open;
+      expect((yield* service.connect(consent)).link.targetEnvironmentId).toBe(target);
+      expect(state.linkUnlessCalls[0]?.access).toBe("auto");
+      expect(state.cardLink.access).toBe("auto");
+      expect(state.cardLink.providerLoginSync).toBe(false);
+      expect(state.syncCalls).toEqual([]);
+      expect((yield* service.list).links?.[0]).toMatchObject({
+        access: "auto",
+        providerLoginSync: false,
+      });
+    }),
+  );
+  it.effect("connects with chosen full access and explicit provider sign-in sharing", () =>
+    Effect.gen(function* () {
+      const { state, open } = fixture();
+      const service = yield* open;
+      expect(
+        yield* service.provision({
+          ...request,
+          connect: true,
+          access: "full-access",
+          shareProviderLogins: true,
+        }),
+      ).toEqual({ box, connection: "linked" });
+      expect(state.linkUnlessCalls[0]?.access).toBe("full-access");
+      expect(state.cardLink.access).toBe("full-access");
+      expect(state.cardLink.providerLoginSync).toBe(true);
+      expect(state.syncCalls).toEqual([
+        {
+          environmentId: target,
+          enabled: true,
+          expectedLinkedAt: DateTime.formatIso(state.cardLink.linkedAt),
+        },
+      ]);
+      expect((yield* service.list).links?.[0]).toMatchObject({
+        access: "full-access",
+        providerLoginSync: true,
+        targetEnvironmentId: target,
+      });
+    }),
+  );
+  it.effect(
+    "recovers an existing Auto link to full access with login sharing and keeps cleanup proof",
+    () =>
+      Effect.gen(function* () {
+        const { state, open } = fixture();
+        const service = yield* open;
+        yield* service.connect(consent);
+        expect(state.cardLink.access).toBe("auto");
+        const recovered = yield* service.connect({
+          ...consent,
+          access: "full-access",
+          shareProviderLogins: true,
+        });
+        expect(recovered.link.targetEnvironmentId).toBe(target);
+        expect(recovered.link).toMatchObject({
+          access: "full-access",
+          providerLoginSync: true,
+        });
+        expect(state.linkCalls).toHaveLength(1);
+        expect(state.linkCalls[0]?.access).toBe("full-access");
+        expect(state.pairs).toBe(2);
+        expect(state.cardLink.access).toBe("full-access");
+        expect(state.cardLink.providerLoginSync).toBe(true);
+        expect(state.syncCalls.at(-1)).toEqual({
+          environmentId: target,
+          enabled: true,
+          expectedLinkedAt: DateTime.formatIso(state.cardLink.linkedAt),
+        });
+        expect((yield* service.list).links?.[0]).toMatchObject({
+          access: "full-access",
+          providerLoginSync: true,
+        });
+        expect(yield* service.remove({ ...forgetInputForBox(), confirmedName: box.name })).toEqual({
+          box,
+        });
+        expect(state.unlinks).toEqual([target]);
+        expect(state.linked).toBe(false);
+      }),
+  );
+  it.effect("enables and disables login sharing in place on a full-access link", () =>
+    Effect.gen(function* () {
+      const { state, open } = fixture();
+      const service = yield* open;
+      yield* service.connect({ ...consent, access: "full-access" });
+      expect(state.pairs).toBe(1);
+      expect(state.syncCalls).toEqual([]);
+      yield* service.connect({ ...consent, access: "full-access", shareProviderLogins: true });
+      expect(state.pairs).toBe(1);
+      expect(state.linkCalls).toEqual([]);
+      expect(state.cardLink.providerLoginSync).toBe(true);
+      expect(state.syncCalls.at(-1)?.enabled).toBe(true);
+      yield* service.connect({ ...consent, access: "full-access", shareProviderLogins: false });
+      expect(state.pairs).toBe(1);
+      expect(state.cardLink.providerLoginSync).toBe(false);
+      expect(state.syncCalls.at(-1)?.enabled).toBe(false);
+    }),
+  );
+  it.effect("rejects sharing logins without full access before purchasing or pairing", () =>
+    Effect.gen(function* () {
+      const { state, open } = fixture();
+      const service = yield* open;
+      expect(
+        (yield* Effect.flip(
+          service.connect({ ...consent, access: "auto", shareProviderLogins: true }),
+        )).stage,
+      ).toBe("invalid-input");
+      expect(
+        (yield* Effect.flip(
+          service.provision({
+            ...request,
+            connect: true,
+            access: "approval-required",
+            shareProviderLogins: true,
+          }),
+        )).stage,
+      ).toBe("invalid-input");
+      expect(state.purchases).toBe(0);
+      expect(state.invocations).toBe(0);
+      expect(state.pairs).toBe(0);
+    }),
+  );
+  it.effect("maps login-sharing failures to bounded stages without peer causes", () =>
+    Effect.gen(function* () {
+      const { state, open } = fixture();
+      const service = yield* open;
+      state.failSync = "disabled";
+      const disabled = yield* Effect.flip(
+        service.connect({ ...consent, access: "full-access", shareProviderLogins: true }),
+      );
+      expect(disabled.stage).toBe("not-allowed");
+      expect(JSON.stringify(disabled)).not.toContain("PRIVATE-PEER-ERROR");
+      state.failSync = "pairing_rejected";
+      const rejected = yield* Effect.flip(
+        service.connect({ ...consent, access: "full-access", shareProviderLogins: true }),
+      );
+      expect(rejected.stage).toBe("pairing-failed");
+      state.failSync = "storage";
+      const storage = yield* Effect.flip(
+        service.connect({ ...consent, access: "full-access", shareProviderLogins: true }),
+      );
+      expect(storage.stage).toBe("state-unavailable");
+    }),
+  );
+  it.effect("shares logins on a manual full-access link without claiming its cleanup", () =>
+    Effect.gen(function* () {
+      const { state, open } = fixture();
+      const service = yield* open;
+      state.linked = true;
+      state.cardLink = { ...state.cardLink, access: "full-access", providerLoginSync: false };
+      yield* service.connect({ ...consent, access: "full-access", shareProviderLogins: true });
+      expect(state.pairs).toBe(0);
+      expect(state.linkCalls).toEqual([]);
+      expect(state.cardLink.providerLoginSync).toBe(true);
+      expect(yield* service.remove({ ...forgetInputForBox(), confirmedName: box.name })).toEqual({
+        box,
+      });
+      expect(state.unlinks).toEqual([]);
+      expect(state.linked).toBe(true);
     }),
   );
   it.effect(
