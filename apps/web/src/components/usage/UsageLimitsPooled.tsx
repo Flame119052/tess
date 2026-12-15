@@ -11,6 +11,7 @@ import {
   paceRemainingPercent,
   remainingPercent,
   usageLimitDisplayPercent,
+  usageWindowExhausted,
   type ResetCreditChoice,
 } from "@t3tools/shared/usageLimits";
 import { T, Var, useGT, useMessages, plural, part } from "gt-react";
@@ -140,6 +141,24 @@ function Row({ label, children }: { readonly label: string; readonly children: R
   );
 }
 
+function accountIsLimited(account: LimitAccount, now: number) {
+  return account.limits.windows.some((window) => usageWindowExhausted(account.driver, window, now));
+}
+
+function AccountStatus({ limited }: { readonly limited: boolean }) {
+  const gt = useGT();
+  return (
+    <span
+      className={cn(
+        "inline-flex shrink-0 items-center rounded-full px-1.5 py-px text-2xs font-medium",
+        limited ? "bg-warning/12 text-warning-foreground" : "bg-success/12 text-success-foreground",
+      )}
+    >
+      {limited ? gt`Limited` : gt`Active`}
+    </span>
+  );
+}
+
 function SegmentPopover({
   account,
   window,
@@ -162,6 +181,7 @@ function SegmentPopover({
   const remaining = remainingPercent(window);
   const displayed = usageLimitDisplayPercent(remaining, showUsed);
   const timeLeft = paceRemainingPercent(window, now);
+  const limited = accountIsLimited(account, now);
   const resetsIn = formatResetsIn(window, now, m, "in");
   const where =
     account.environments.length > 0
@@ -176,9 +196,10 @@ function SegmentPopover({
       <div className="flex min-w-0 flex-col gap-0.5">
         <span className="flex items-center gap-2 text-sm font-medium text-foreground">
           <AccountAvatar account={account} />
-          <span className="truncate">
+          <span className="min-w-0 truncate">
             {account.displayName ?? providerClients.get(account.driver)?.label ?? account.driver}
           </span>
+          <AccountStatus limited={limited} />
         </span>
         {account.email ? (
           <RedactedSensitiveText
@@ -198,7 +219,7 @@ function SegmentPopover({
           <Row
             label={
               account.environments.length > 0
-                ? gt`Signed in`
+                ? gt({ context: "machine hosting the provider" })`Host`
                 : gt({ context: "signed in through a source" })`Via`
             }
           >
@@ -663,8 +684,9 @@ function PoolWindowCard({
   const showUsed = useClientSettings((settings) => settings.usageLimitsShowUsed);
   const m = useMessages();
   const nextRefill = nextPoolRefill(pool, now);
+  const nextReset = pool.resets.find((reset) => reset.at > now);
   return (
-    <div className="grid items-center gap-x-6 gap-y-3 rounded-lg border border-border/60 p-4 md:grid-cols-[11rem_minmax(0,1fr)]">
+    <div className="grid items-center gap-x-6 gap-y-3 rounded-lg border border-border/60 bg-card/40 p-4 md:grid-cols-[11rem_minmax(0,1fr)]">
       <div className="flex flex-col gap-1">
         {label !== null ? (
           <span className="text-sm font-medium text-foreground">{label ?? pool.label}</span>
@@ -684,6 +706,13 @@ function PoolWindowCard({
             {pool.pace ? <PaceIcon pace={pool.pace} /> : null}
           </span>
         </span>
+        {nextReset ? (
+          <span className="text-xs text-muted-foreground tabular-nums">
+            <T context="when the usage window resets">
+              Resets in <Var>{formatDuration(nextReset.at - now, m)}</Var>
+            </T>
+          </span>
+        ) : null}
         {nextRefill && pool.columns.length > 1 ? (
           <span className="text-xs text-muted-foreground tabular-nums">
             <T context="usage limit refill">
@@ -782,6 +811,8 @@ function PoolSection({
   const showUsed = useClientSettings((settings) => settings.usageLimitsShowUsed);
   const gt = useGT();
   const m = useMessages();
+  const limitedCount = pool.accounts.filter((account) => accountIsLimited(account, now)).length;
+  const activeCount = pool.accounts.length - limitedCount;
   const [primary, ...others] = displayLimitWindows(pool)
     .map((window) => {
       const details =
@@ -810,20 +841,57 @@ function PoolSection({
   );
   return (
     <section className="flex flex-col gap-3">
-      <div className="flex items-center gap-1">
-        <h2 className="flex items-center gap-2 text-sm font-medium text-foreground">
-          <ProviderInstanceIcon
-            driverKind={pool.driver}
-            displayName={label}
-            indicatorBackground="var(--background)"
-            className="size-5"
-            iconClassName="size-4 text-foreground/80"
-          />
-          {label}
-        </h2>
-        {links.map((link) => (
-          <ExternalUsageInfo key={`${link.driver}:${link.url}`} link={link} />
-        ))}
+      <div className="flex flex-col gap-0.5">
+        <div className="flex items-center gap-1">
+          <h2 className="flex items-center gap-2 text-sm font-medium text-foreground">
+            <ProviderInstanceIcon
+              driverKind={pool.driver}
+              displayName={label}
+              indicatorBackground="var(--background)"
+              className="size-5"
+              iconClassName="size-4 text-foreground/80"
+            />
+            {label}
+          </h2>
+          {links.map((link) => (
+            <ExternalUsageInfo key={`${link.driver}:${link.url}`} link={link} />
+          ))}
+        </div>
+        <p className="flex flex-wrap items-center gap-x-1.5 text-xs text-muted-foreground tabular-nums">
+          {pool.accounts.length > 1 ? (
+            <>
+              <span className="font-medium text-foreground">
+                <T>Pooled</T>
+              </span>
+              <span aria-hidden>·</span>
+            </>
+          ) : null}
+          <span>
+            {gt`${plural(
+              { count: pool.accounts.length },
+              {
+                one: part`${{ count: pool.accounts.length }} account`,
+                other: part`${{ count: pool.accounts.length }} accounts`,
+              },
+            )}`}
+          </span>
+          {activeCount > 0 ? (
+            <>
+              <span aria-hidden>·</span>
+              <span className="text-success-foreground">
+                {gt`${{ count: activeCount }} active`}
+              </span>
+            </>
+          ) : null}
+          {limitedCount > 0 ? (
+            <>
+              <span aria-hidden>·</span>
+              <span className="text-warning-foreground">
+                {gt`${{ count: limitedCount }} limited`}
+              </span>
+            </>
+          ) : null}
+        </p>
       </div>
       {primary && renderCard(primary)}
       {others.length > 0 ? (

@@ -106,6 +106,89 @@ describe("UsageLimitsPooled next refill", () => {
   });
 });
 
+describe("UsageLimitsPooled account states and reset times", () => {
+  it("labels active and limited pooled accounts and shows the next reset on the card", async () => {
+    function account(instanceId: string, displayName: string, usedPercent: number) {
+      return {
+        ...managedChatGpt(instanceId, displayName),
+        usageLimits: {
+          checkedAt,
+          windows: [
+            {
+              id: "session",
+              label: "Session",
+              kind: "session" as const,
+              usedPercent,
+              resetsAt: "2026-10-25T17:00:00.000Z",
+            },
+          ],
+        },
+      };
+    }
+    const presentations = new Map([
+      [
+        EnvironmentId.make("desk"),
+        {
+          entry: { target: { label: "Desk" } },
+          serverConfig: {
+            providers: [account("ada", "Ada", 100), account("bob", "Bob", 40)],
+          },
+        },
+      ],
+    ]);
+    await using screen = await render(
+      <UsageLimitsPooled presentations={presentations} now={Date.parse(checkedAt)} />,
+    );
+
+    await expect.element(screen.getByText("Pooled")).toBeVisible();
+    await expect.element(screen.getByText("2 accounts")).toBeVisible();
+    await expect.element(screen.getByText("1 active")).toBeVisible();
+    await expect.element(screen.getByText("1 limited")).toBeVisible();
+    await expect.element(screen.getByText("Resets in 1h 0m")).toBeVisible();
+  });
+
+  it("keeps the account-level limited badge and host in the segment popover", async () => {
+    const account: ServerProvider = {
+      ...managedChatGpt("ada", "Ada"),
+      driver: ProviderDriverKind.make("opencode"),
+      usageLimits: {
+        checkedAt,
+        windows: [
+          {
+            id: "session",
+            label: "Session",
+            kind: "session",
+            usedPercent: 40,
+            resetsAt: "2026-10-25T18:00:00.000Z",
+          },
+          {
+            id: "weekly",
+            label: "Weekly",
+            kind: "weekly",
+            usedPercent: 100,
+            resetsAt: "2026-10-25T17:00:00.000Z",
+          },
+        ],
+      },
+    };
+    const presentations = new Map([
+      [
+        EnvironmentId.make("desk"),
+        { entry: { target: { label: "Desk" } }, serverConfig: { providers: [account] } },
+      ],
+    ]);
+    await using screen = await render(
+      <UsageLimitsPooled presentations={presentations} now={Date.parse(checkedAt)} />,
+    );
+
+    await screen.getByText(/Session: 60% left/).click();
+    await screen.getByRole("button", { name: /Ada: 60% left/ }).click();
+    await expect.element(screen.getByText("Limited", { exact: true })).toBeVisible();
+    await expect.element(screen.getByText("Host", { exact: true })).toBeVisible();
+    await expect.element(screen.getByText("Desk", { exact: true })).toBeVisible();
+  });
+});
+
 describe("UsageLimitsPooled provider summary", () => {
   it("shows the tightest limit first and keeps the other reset and account details reachable", async () => {
     const provider: ServerProvider = {

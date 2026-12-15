@@ -22767,7 +22767,10 @@
   ],
   "9de56438b790ea40": "Provider settings",
   "41f3328940bf1211": ["Account ", ["initials"]],
+  "bd285e910d8d3f7c": "Limited",
+  "0325345a208bc875": "Active",
   "21fbd82ecb2862c7": "Plan",
+  "4941607c9e4776ab": "Host",
   "542b6cc324265cb6": "Via",
   "1d28859f957f9a4b": "Used",
   "b542cf2e60ab1a0a": "Left",
@@ -22783,6 +22786,8 @@
   "a8a79aa2f38c0d46": "Segment",
   "6bbf019322d4310a": "$0 cap",
   "809a44f7d19a7a67": "Manage usage",
+  "0f8bf9c96f5dc5c4": [["count"], " active"],
+  "0f2b6eaef80ed06f": [["count"], " limited"],
   "3463b74d903987e8": [
     ["label"],
     " · ",
@@ -22797,6 +22802,13 @@
   ],
   "8df7cab528d61531": "used",
   "a00e74aaa421c524": "left",
+  "87e670ccbe83fb3b": [
+    "Resets in ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
   "13dbd2758ed966d5": [
     {
       "t": "span",
@@ -22825,6 +22837,7 @@
     }
   ],
   "ff5469abf73a623c": "Tess cannot show limits for ChatGPT connections. View your usage in ChatGPT, or use a Codex CLI subscription login to see limits here.",
+  "e5f9778c421fe9ef": "Pooled",
   "8bd6f07136317c8f": "No provider on the selected environments reports subscription limits.",
   "d57eef71f53204b9": "Cost",
   "794c799ae95f95cd": "Unpriced",

@@ -24702,7 +24702,10 @@
   ],
   "9de56438b790ea40": "Ustawienia dostawcy",
   "41f3328940bf1211": ["Konto ", ["initials"]],
+  "bd285e910d8d3f7c": "Ograniczone",
+  "0325345a208bc875": "Aktywny",
   "21fbd82ecb2862c7": "Plan",
+  "4941607c9e4776ab": "Host",
   "542b6cc324265cb6": "Przez",
   "1d28859f957f9a4b": "Wykorzystano",
   "b542cf2e60ab1a0a": "Zostało",
@@ -24718,6 +24721,8 @@
   "a8a79aa2f38c0d46": "Segment",
   "6bbf019322d4310a": "Limit $0",
   "809a44f7d19a7a67": "Zarządzaj użyciem",
+  "0f8bf9c96f5dc5c4": [["count"], " aktywne"],
+  "0f2b6eaef80ed06f": [["count"], " ograniczone"],
   "3463b74d903987e8": [
     ["label"],
     " · ",
@@ -24734,6 +24739,13 @@
   ],
   "8df7cab528d61531": "wykorzystano",
   "a00e74aaa421c524": "zostało",
+  "87e670ccbe83fb3b": [
+    "Reset za ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
   "13dbd2758ed966d5": [
     {
       "t": "span",
@@ -24762,6 +24774,7 @@
     }
   ],
   "ff5469abf73a623c": "Tess nie może pokazać limitów dla połączeń ChatGPT. Sprawdź użycie w ChatGPT albo użyj logowania subskrypcją Codex CLI, aby zobaczyć limity tutaj.",
+  "e5f9778c421fe9ef": "Połączone",
   "8bd6f07136317c8f": "Żaden dostawca w wybranych środowiskach nie raportuje limitów subskrypcji.",
   "d57eef71f53204b9": "Koszt",
   "794c799ae95f95cd": "Bez ceny",

@@ -23165,7 +23165,10 @@
   ],
   "9de56438b790ea40": "Paramètres du fournisseur",
   "41f3328940bf1211": ["Compte ", ["initials"]],
+  "bd285e910d8d3f7c": "Limité",
+  "0325345a208bc875": "Actif",
   "21fbd82ecb2862c7": "Forfait",
+  "4941607c9e4776ab": "Hôte",
   "542b6cc324265cb6": "Via",
   "1d28859f957f9a4b": "Utilisé",
   "b542cf2e60ab1a0a": "Restant",
@@ -23181,6 +23184,8 @@
   "a8a79aa2f38c0d46": "Segment",
   "6bbf019322d4310a": "Plafond de 0 $",
   "809a44f7d19a7a67": "Gérer l’utilisation",
+  "0f8bf9c96f5dc5c4": [["count"], " actif"],
+  "0f2b6eaef80ed06f": [["count"], " limité"],
   "3463b74d903987e8": [
     ["label"],
     " · ",
@@ -23195,6 +23200,13 @@
   ],
   "8df7cab528d61531": "utilisés",
   "a00e74aaa421c524": "restant",
+  "87e670ccbe83fb3b": [
+    "Réinitialisation dans ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
   "13dbd2758ed966d5": [
     {
       "t": "span",
@@ -23223,6 +23235,7 @@
     }
   ],
   "ff5469abf73a623c": "Tess ne peut pas afficher les limites des connexions ChatGPT. Consultez votre utilisation dans ChatGPT ou utilisez une connexion par abonnement Codex CLI pour voir les limites ici.",
+  "e5f9778c421fe9ef": "Regroupé",
   "8bd6f07136317c8f": "Aucun fournisseur des environnements sélectionnés ne signale de limites d’abonnement.",
   "d57eef71f53204b9": "Coût",
   "794c799ae95f95cd": "Sans prix",

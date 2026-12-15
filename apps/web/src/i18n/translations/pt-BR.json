@@ -23079,7 +23079,10 @@
   ],
   "9de56438b790ea40": "Configurações do provedor",
   "41f3328940bf1211": ["Conta ", ["initials"]],
+  "bd285e910d8d3f7c": "Limitado",
+  "0325345a208bc875": "Ativo",
   "21fbd82ecb2862c7": "Plano",
+  "4941607c9e4776ab": "Host",
   "542b6cc324265cb6": "Via",
   "1d28859f957f9a4b": "Usado",
   "b542cf2e60ab1a0a": "Restante",
@@ -23095,6 +23098,8 @@
   "a8a79aa2f38c0d46": "Segmento",
   "6bbf019322d4310a": "Limite de $0",
   "809a44f7d19a7a67": "Gerenciar uso",
+  "0f8bf9c96f5dc5c4": [["count"], " ativo"],
+  "0f2b6eaef80ed06f": [["count"], " limitado"],
   "3463b74d903987e8": [
     ["label"],
     " · ",
@@ -23109,6 +23114,13 @@
   ],
   "8df7cab528d61531": "usado",
   "a00e74aaa421c524": "restante",
+  "87e670ccbe83fb3b": [
+    "Renova em ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
   "13dbd2758ed966d5": [
     {
       "t": "span",
@@ -23137,6 +23149,7 @@
     }
   ],
   "ff5469abf73a623c": "O Tess não consegue mostrar os limites das conexões do ChatGPT. Veja seu uso no ChatGPT ou use um login de assinatura do Codex CLI para ver os limites aqui.",
+  "e5f9778c421fe9ef": "Combinado",
   "8bd6f07136317c8f": "Nenhum provedor nos ambientes selecionados informa limites de assinatura.",
   "d57eef71f53204b9": "Custo",
   "794c799ae95f95cd": "Sem preço",
