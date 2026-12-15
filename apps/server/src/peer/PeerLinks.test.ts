@@ -314,6 +314,30 @@ it.effect("records a per-machine provider login sync choice that survives relist
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
+it.effect("distinguishes a new pairing from replacing a previously paired link", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const b = yield* serveB(box);
+      const a = yield* makeA(laptop);
+      const pair = Effect.gen(function* () {
+        return yield* a.links.linkUnlessLinked({
+          url: b.url,
+          pairingCode: (yield* b.auth.issuePairingCredential()).credential,
+          access: "auto",
+          expectedEnvironmentId: box.environmentId,
+        });
+      });
+      const first = yield* pair;
+      expect(first.alreadyLinked).toBe(false);
+      expect(first.replacedLinkedAt).toBeUndefined();
+      yield* a.links.requireRelink(box.environmentId);
+      const next = yield* pair;
+      expect(next.alreadyLinked).toBe(false);
+      expect(next.replacedLinkedAt).toBe(DateTime.formatIso(first.link.linkedAt));
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
 it.effect("reconnect requires the original expired link, addresses and access", () =>
   Effect.scoped(
     Effect.gen(function* () {

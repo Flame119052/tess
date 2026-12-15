@@ -88,6 +88,7 @@ const fixture = () => {
     replacement: null as PeerLink | null,
     raceAfterRead: null as PeerLink | null,
     alreadyLinked: false,
+    expiredLinkDuringPair: false,
     replaceOnResolve: null as PeerLink | null,
     extraLinks: new Map<string, PeerLink>(),
     inventoryChecks: 0,
@@ -269,9 +270,18 @@ const fixture = () => {
           pairingCode: "fixture-pair-code",
           access: "auto",
         });
+        const replacedLinkedAt =
+          state.expiredLinkDuringPair || state.linked
+            ? DateTime.formatIso((state.replacement ?? link).linkedAt)
+            : undefined;
         if (!state.alreadyLinked) state.pairs++;
+        state.expires = false;
         state.linked = true;
-        return { link, alreadyLinked: state.alreadyLinked };
+        return {
+          link,
+          alreadyLinked: state.alreadyLinked,
+          ...(replacedLinkedAt === undefined ? {} : { replacedLinkedAt }),
+        };
       }),
     resolve: (id) =>
       Effect.gen(function* () {
@@ -689,6 +699,56 @@ describe("sandbox setup and management", () => {
       expect(state.linked).toBe(true);
     }),
   );
+  it.effect("never claims a manual link after repairing it on Retry", () =>
+    Effect.gen(function* () {
+      const { state, open } = fixture();
+      const service = yield* open;
+      state.linked = true;
+      yield* service.connect(consent);
+      state.expires = true;
+      yield* service.connect(consent);
+      expect(state.pairs).toBe(1);
+      yield* service.remove({
+        accountId: box.accountId,
+        boxId: box.boxId,
+        confirmedName: box.name,
+      });
+      expect(state.unlinks).toEqual([]);
+      expect(state.linked).toBe(true);
+    }),
+  );
+  it.effect("does not claim an expired link that appeared during Connect", () =>
+    Effect.gen(function* () {
+      const { state, open } = fixture();
+      const service = yield* open;
+      state.expiredLinkDuringPair = true;
+      yield* service.connect(consent);
+      yield* service.remove({
+        accountId: box.accountId,
+        boxId: box.boxId,
+        confirmedName: box.name,
+      });
+      expect(state.unlinks).toEqual([]);
+      expect(state.linked).toBe(true);
+    }),
+  );
+  it.effect("keeps proof when renewing its own expired link", () =>
+    Effect.gen(function* () {
+      const { state, open } = fixture();
+      const service = yield* open;
+      yield* service.connect(consent);
+      state.expires = true;
+      yield* service.connect(consent);
+      expect(state.pairs).toBe(2);
+      yield* service.remove({
+        accountId: box.accountId,
+        boxId: box.boxId,
+        confirmedName: box.name,
+      });
+      expect(state.unlinks).toEqual([target]);
+      expect(state.linked).toBe(false);
+    }),
+  );
   it.effect("keeps cleanup proof through a reconnect that reuses the same link", () =>
     Effect.gen(function* () {
       const { state, open } = fixture();
@@ -729,6 +789,27 @@ describe("sandbox setup and management", () => {
       expect(yield* service.remove(input)).toEqual({ box });
       expect(state.unlinks).toEqual([]);
       expect(state.linked).toBe(true);
+    }),
+  );
+  it.effect("updates open maps when the link was deleted before unlink reported an error", () =>
+    Effect.gen(function* () {
+      const { state, open } = fixture();
+      const service = yield* open;
+      yield* service.connect(consent);
+      state.failUnlink = true;
+      yield* service.remove({
+        accountId: box.accountId,
+        boxId: box.boxId,
+        confirmedName: box.name,
+      });
+      expect(state.unlinkFailures).toBe(1);
+      // The link row disappeared even though removing the corresponding secret failed.
+      state.linked = false;
+      state.failUnlink = false;
+      yield* service.retryLinkCleanup;
+      yield* service.retryLinkCleanup;
+      expect(yield* Stream.runHead(service.linkRevisions)).toEqual(Option.some(1));
+      expect(state.unlinkRequests).toEqual([]);
     }),
   );
   it.effect("keeps a denied link cleanup pending for a later retry", () =>

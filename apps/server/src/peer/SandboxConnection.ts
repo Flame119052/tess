@@ -307,19 +307,12 @@ const make = Effect.gen(function* () {
     }
     const live = yield* links.resolve(id).pipe(Effect.mapError(linkFailure));
     if (live.link.environmentId !== id || !matches(live.url)) return yield* mismatch();
-    if (!result.alreadyLinked) {
-      // This flow made the pairing; it may claim cleanup only while that very link remains.
-      if (DateTime.formatIso(live.link.linkedAt) !== DateTime.formatIso(result.link.linkedAt)) {
-        return yield* mismatch();
-      }
-      return { environmentId: id, linkedAt: result.link.linkedAt };
-    }
-    // The pairing appeared elsewhere: keep the proof only if it is the link this record
-    // already owned, never claim a stranger's link as this sandbox's own.
-    return previousLinkedAt !== undefined &&
-      DateTime.formatIso(live.link.linkedAt) === previousLinkedAt
-      ? { environmentId: id, linkedAt: live.link.linkedAt }
-      : { environmentId: id };
+    const pairedAt = DateTime.formatIso(result.link.linkedAt);
+    if (DateTime.formatIso(live.link.linkedAt) !== pairedAt) return yield* mismatch();
+    // Renewing a manual or pre-upgrade pairing never transfers ownership to the sandbox.
+    const prior = result.alreadyLinked ? pairedAt : result.replacedLinkedAt;
+    const owned = prior === undefined ? Option.isNone(existing) : prior === previousLinkedAt;
+    return owned ? { environmentId: id, linkedAt: live.link.linkedAt } : { environmentId: id };
   });
 
   return SandboxConnection.of({ connect });

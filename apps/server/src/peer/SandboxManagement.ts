@@ -147,8 +147,13 @@ export const make = Effect.fn("SandboxManagement.make")(function* (openTasks: Op
             return yield* Effect.logWarning("A retired sandbox's link could not be read", {
               boxId: item.boxId,
             });
+          // Unlink can commit the row deletion but fail to remove its secret. A later
+          // retry must notify open maps even when the row has already disappeared.
+          const removedLink = SubscriptionRef.update(linkRevision, (revision) => revision + 1).pipe(
+            Effect.andThen(confirm(item)),
+          );
           const held = read.value;
-          if (Option.isNone(held)) return yield* confirm(item);
+          if (Option.isNone(held)) return yield* removedLink;
           if (Option.isNone(expected))
             return yield* keep("A retired sandbox's link has no provable identity; keeping it");
           const link = held.value;
@@ -164,9 +169,7 @@ export const make = Effect.fn("SandboxManagement.make")(function* (openTasks: Op
           });
           if (!removed)
             return yield* keep("A retired sandbox's link changed before removal; keeping it");
-          // A retry can finish after every client has refreshed its map.
-          yield* SubscriptionRef.update(linkRevision, (revision) => revision + 1);
-          yield* confirm(item);
+          yield* removedLink;
         }).pipe(
           Effect.catch((error) =>
             Effect.logWarning("A retired sandbox's link is still here", {

@@ -152,9 +152,14 @@ export class PeerLinks extends Context.Service<
      * Links like `link`, except that a machine whose link has not expired is
      * left as it is, with its pairing code unused.
      */
-    readonly linkUnlessLinked: (
-      input: PeerLinkCreateInput,
-    ) => Effect.Effect<{ readonly link: PeerLink; readonly alreadyLinked: boolean }, PeerLinkError>;
+    readonly linkUnlessLinked: (input: PeerLinkCreateInput) => Effect.Effect<
+      {
+        readonly link: PeerLink;
+        readonly alreadyLinked: boolean;
+        readonly replacedLinkedAt?: string;
+      },
+      PeerLinkError
+    >;
     readonly list: Effect.Effect<ReadonlyArray<PeerLinkSummary>, PeerLinkError>;
     /** The unexpired links' names, from what is stored, without asking any peer. */
     readonly names: Effect.Effect<ReadonlyArray<PeerLinkName>, PeerLinkError>;
@@ -899,8 +904,9 @@ const make = Effect.gen(function* () {
         if (updated === undefined) return yield* staleLink();
         return Option.some({ ...renewal, provider_login_sync: updated.provider_login_sync ?? 0 });
       }
-      const previous = yield* readRow(peer.environmentId);
-      yield* sql`
+      // When pairing only if needed, never replace a link which appeared during sign-in.
+      const previous = keepLinked ? row : yield* readRow(peer.environmentId);
+      const [saved] = yield* sql<{ environment_id: string }>`
         INSERT INTO peer_environment_links (
           environment_id, secret_name, label, urls_json, access, linked_at, expires_at,
           last_reached_at, last_error, fenced, auto_via_environment_id, auto_via_label,
@@ -925,7 +931,15 @@ const make = Effect.gen(function* () {
           last_error = NULL,
           auto_via_environment_id = excluded.auto_via_environment_id,
           auto_via_label = excluded.auto_via_label
+        ${
+          keepLinked
+            ? sql`WHERE peer_environment_links.secret_name = ${Option.isSome(previous) ? previous.value.secret_name : null}
+            AND (peer_environment_links.fenced = 0 OR peer_environment_links.expires_at <= ${DateTime.formatIso(now)})`
+            : sql``
+        }
+        RETURNING environment_id
       `.pipe(Effect.catch(failStorage));
+      if (saved === undefined) return yield* staleLink();
       if (autoVia === undefined) {
         yield* sql`
           DELETE FROM peer_link_tombstones WHERE environment_id = ${linked.environmentId}
@@ -951,7 +965,11 @@ const make = Effect.gen(function* () {
       }
     }
     const providerLoginSync = Option.isSome(previous) && previous.value.provider_login_sync === 1;
-    return { link: { ...linked, providerLoginSync }, alreadyLinked: false };
+    return {
+      link: { ...linked, providerLoginSync },
+      alreadyLinked: false,
+      ...(Option.isSome(previous) ? { replacedLinkedAt: previous.value.linked_at } : {}),
+    };
   });
 
   const link: PeerLinks["Service"]["link"] = (input, options) =>
