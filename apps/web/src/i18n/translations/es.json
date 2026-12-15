@@ -16569,6 +16569,17 @@
     ["total"],
     " pares de equipos principales vinculados en ambos sentidos"
   ],
+  "7faa182e9651f8ac": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [0, " requiere atención"],
+        "other": [0, " requieren atención"]
+      }
+    ]
+  ],
+  "80eea8bf570080ab": "Revisar",
   "fb2f047c93fbdd05": [
     "Los vínculos que mantiene ",
     ["machines"],
@@ -16600,11 +16611,9 @@
       }
     ]
   ],
-  "80eea8bf570080ab": "Revisar",
   "8eaca83676c25e41": "Vinculado en ambos sentidos",
   "6b59efdf032d5b9c": "Más pesado: más acceso",
   "a9f1eb30b5560aae": "Lento para responder",
-  "c8b93eff52f2cff2": "Con errores o vencido",
   "515e51144f464bb3": "No responde",
   "68e242fbb4e1a37a": "vincula con",
   "20b87e7f49f66711": "Detalles",
@@ -16981,16 +16990,6 @@
   "85d84266c832b8af": ["Renovar el vínculo con ", ["target"], " con un código de emparejamiento"],
   "4200d7a1377a9ab0": ["Vincular con ", ["target"], " con un código de emparejamiento"],
   "c50d044a5c197a2c": "Dos vínculos, uno en cada sentido.",
-  "7faa182e9651f8ac": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [0, " requiere atención"],
-        "other": [0, " requieren atención"]
-      }
-    ]
-  ],
   "ff52b2b875909a63": [
     [
       "machines",

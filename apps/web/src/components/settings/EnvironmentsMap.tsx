@@ -1051,7 +1051,10 @@ export function FleetCanvas({
       </div>
       {/* Below the canvas, not over it: nothing on the map can end up under the controls. */}
       <div className="flex items-center justify-between gap-3 bg-background/50 px-3 py-1">
-        <FleetLegend twoWay={fleetTwoWayLinks(drawing).size > 0} />
+        <FleetLegend
+          twoWay={fleetTwoWayLinks(drawing).size > 0}
+          refused={drawing.edges.some((edge) => isRouteEdge(edge) && edge.state === "refused")}
+        />
         <div className="flex shrink-0 items-center gap-1 rounded-lg border border-border/60 bg-popover/90 p-0.5 shadow-xs/5">
           <Button
             size="icon-xs"
@@ -1085,7 +1088,7 @@ export function FleetCanvas({
 }
 
 /** How the two families of line are read: routes by state, links by weight. */
-function FleetLegend({ twoWay }: { readonly twoWay: boolean }) {
+function FleetLegend({ twoWay, refused }: { readonly twoWay: boolean; readonly refused: boolean }) {
   const gt = useGT();
   const sample = (state: FleetRouteState) => (
     <svg aria-hidden viewBox="0 0 18 4" className={cn("h-1 w-4.5", ROUTE_STYLES[state].wire)}>
@@ -1112,8 +1115,14 @@ function FleetLegend({ twoWay }: { readonly twoWay: boolean }) {
       </li>
       <li className="flex items-center gap-1.5">
         {sample("down")}
-        {gt`Offline`}
+        {routeStateLabel("down", gt)}
       </li>
+      {refused ? (
+        <li className="flex items-center gap-1.5 text-destructive">
+          {sample("refused")}
+          {routeStateLabel("refused", gt)}
+        </li>
+      ) : null}
       <li className="flex items-center gap-1.5">
         <svg aria-hidden viewBox="0 0 22 6" className="h-1.5 w-5.5 text-foreground/70">
           <path d="M0 3L22 0.5V5.5Z" fill="currentColor" />

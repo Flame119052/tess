@@ -266,8 +266,8 @@ export function buildHomeMap(
       b: b.id,
       ab: forward ? edge : (previous?.ab ?? null),
       ba: forward ? (previous?.ba ?? null) : edge,
-      abKnown: a.links === "loaded",
-      baKnown: b.links === "loaded",
+      abKnown: a.links === "loaded" || a.links === "off",
+      baKnown: b.links === "loaded" || b.links === "off",
     });
   }
   const gaps: HomeGap[] = [];
@@ -337,6 +337,21 @@ export function homeMapSummary(model: HomeMapModel): HomeMapSummary {
       .map((entry) => entry.id),
     missingHomes: model.homes.filter((home) => home.node === null).map((home) => home.id),
   };
+}
+
+/** The first connection with a link that is failing, expired, unreachable, slow or close to expiry. */
+export function homeMapFirstAttention(model: HomeMapModel): HomeConnection | null {
+  for (const connection of model.connections) {
+    for (const edge of [connection.ab, connection.ba]) {
+      if (
+        edge !== null &&
+        (edge.health.kind !== "reachable" || edge.health.expiresInDays !== null)
+      ) {
+        return connection;
+      }
+    }
+  }
+  return null;
 }
 
 export type HomeFocus =

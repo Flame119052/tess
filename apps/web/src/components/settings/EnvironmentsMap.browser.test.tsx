@@ -196,4 +196,5 @@ it("fits the linked-only worker and shows alternate routes on demand", async () 
   await expect
     .poll(() => scene.querySelectorAll("path[stroke=transparent]").length)
     .toBeGreaterThan(2);
+  await expect.element(page.getByText("Sign-in refused")).toBeVisible();
 });

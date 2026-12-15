@@ -16618,6 +16618,17 @@
     ["total"],
     " Hauptcomputerpaare in beide Richtungen verbunden"
   ],
+  "7faa182e9651f8ac": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [0, " braucht Aufmerksamkeit"],
+        "other": [0, " brauchen Aufmerksamkeit"]
+      }
+    ]
+  ],
+  "80eea8bf570080ab": "Prüfen",
   "fb2f047c93fbdd05": [
     "Die von ",
     ["machines"],
@@ -16649,11 +16660,9 @@
       }
     ]
   ],
-  "80eea8bf570080ab": "Prüfen",
   "8eaca83676c25e41": "In beide Richtungen verbunden",
   "6b59efdf032d5b9c": "Schwerer: mehr Zugriff",
   "a9f1eb30b5560aae": "Langsame Antwort",
-  "c8b93eff52f2cff2": "Fehlerhaft oder abgelaufen",
   "515e51144f464bb3": "Antwortet nicht",
   "68e242fbb4e1a37a": "ist verknüpft mit",
   "20b87e7f49f66711": "Details",
@@ -17016,16 +17025,6 @@
   "85d84266c832b8af": ["Verknüpfung zu ", ["target"], " mit Kopplungscode erneuern"],
   "4200d7a1377a9ab0": ["Mit ", ["target"], " per Kopplungscode verknüpfen"],
   "c50d044a5c197a2c": "Zwei Verknüpfungen, eine je Richtung.",
-  "7faa182e9651f8ac": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [0, " braucht Aufmerksamkeit"],
-        "other": [0, " brauchen Aufmerksamkeit"]
-      }
-    ]
-  ],
   "ff52b2b875909a63": [
     [
       "machines",

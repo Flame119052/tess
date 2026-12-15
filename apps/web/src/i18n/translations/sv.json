@@ -16497,6 +16497,17 @@
   "f8466b51a2b17d6d": "Inga länkar",
   "bacc7c327f85d291": [["usable"], " av ", ["total"], " länkar som agenter kan använda"],
   "6e1713f2c6729b70": [["linked"], " av ", ["total"], " primärdatorpar länkade åt båda hållen"],
+  "7faa182e9651f8ac": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [0, " behöver åtgärdas"],
+        "other": [0, " behöver åtgärdas"]
+      }
+    ]
+  ],
+  "80eea8bf570080ab": "Granska",
   "fb2f047c93fbdd05": [
     "Länkar som innehas av ",
     ["machines"],
@@ -16522,11 +16533,9 @@
       }
     ]
   ],
-  "80eea8bf570080ab": "Granska",
   "8eaca83676c25e41": "Länkad åt båda hållen",
   "6b59efdf032d5b9c": "Tyngre: mer åtkomst",
   "a9f1eb30b5560aae": "Långsam att svara",
-  "c8b93eff52f2cff2": "Felande eller utgången",
   "515e51144f464bb3": "Svarar inte",
   "68e242fbb4e1a37a": "länkar till",
   "20b87e7f49f66711": "Detaljer",
@@ -16883,16 +16892,6 @@
   "85d84266c832b8af": ["Förnya länken till ", ["target"], " med en parkopplingskod"],
   "4200d7a1377a9ab0": ["Länka till ", ["target"], " med en parkopplingskod"],
   "c50d044a5c197a2c": "Två länkar, en åt varje håll.",
-  "7faa182e9651f8ac": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [0, " behöver åtgärdas"],
-        "other": [0, " behöver åtgärdas"]
-      }
-    ]
-  ],
   "ff52b2b875909a63": [
     [
       "machines",

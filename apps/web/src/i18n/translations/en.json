@@ -16386,6 +16386,17 @@
   "f8466b51a2b17d6d": "No links",
   "bacc7c327f85d291": [["usable"], " of ", ["total"], " links usable by agents"],
   "6e1713f2c6729b70": [["linked"], " of ", ["total"], " home pairs linked both ways"],
+  "7faa182e9651f8ac": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [0, " needs attention"],
+        "other": [0, " need attention"]
+      }
+    ]
+  ],
+  "80eea8bf570080ab": "Review",
   "fb2f047c93fbdd05": [
     "Links held by ",
     ["machines"],
@@ -16411,11 +16422,9 @@
       }
     ]
   ],
-  "80eea8bf570080ab": "Review",
   "8eaca83676c25e41": "Linked both ways",
   "6b59efdf032d5b9c": "Heavier: more access",
   "a9f1eb30b5560aae": "Slow to answer",
-  "c8b93eff52f2cff2": "Failing or expired",
   "515e51144f464bb3": "Not answering",
   "68e242fbb4e1a37a": "links to",
   "20b87e7f49f66711": "Details",
@@ -16750,16 +16759,6 @@
   "85d84266c832b8af": ["Renew link to ", ["target"], " with a pairing code"],
   "4200d7a1377a9ab0": ["Link to ", ["target"], " with a pairing code"],
   "c50d044a5c197a2c": "Two links, one each way.",
-  "7faa182e9651f8ac": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [0, " needs attention"],
-        "other": [0, " need attention"]
-      }
-    ]
-  ],
   "ff52b2b875909a63": [
     [
       "machines",

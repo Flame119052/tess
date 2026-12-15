@@ -17942,6 +17942,19 @@
   "f8466b51a2b17d6d": "Brak łączy",
   "bacc7c327f85d291": [["usable"], " z ", ["total"], " łączy dostępnych dla agentów"],
   "6e1713f2c6729b70": [["linked"], " z ", ["total"], " głównych par połączonych w obie strony"],
+  "7faa182e9651f8ac": [
+    [
+      "count",
+      "plural",
+      {
+        "few": [0, " wymagają uwagi"],
+        "many": [0, " wymaga uwagi"],
+        "one": [0, " wymaga uwagi"],
+        "other": [0, " wymaga uwagi"]
+      }
+    ]
+  ],
+  "80eea8bf570080ab": "Przejrzyj",
   "fb2f047c93fbdd05": [
     "Łącza utrzymywane przez ",
     ["machines"],
@@ -17983,11 +17996,9 @@
       }
     ]
   ],
-  "80eea8bf570080ab": "Przejrzyj",
   "8eaca83676c25e41": "Połączone w obie strony",
   "6b59efdf032d5b9c": "Cięższe: większy dostęp",
   "a9f1eb30b5560aae": "Wolno odpowiada",
-  "c8b93eff52f2cff2": "Błędne lub wygasłe",
   "515e51144f464bb3": "Nie odpowiada",
   "68e242fbb4e1a37a": "powiązane z",
   "20b87e7f49f66711": "Szczegóły",
@@ -18369,18 +18380,6 @@
   "85d84266c832b8af": ["Odnów powiązanie z ", ["target"], " kodem parowania"],
   "4200d7a1377a9ab0": ["Powiąż z ", ["target"], " kodem parowania"],
   "c50d044a5c197a2c": "Dwa powiązania, po jednym w każdą stronę.",
-  "7faa182e9651f8ac": [
-    [
-      "count",
-      "plural",
-      {
-        "few": [0, " wymagają uwagi"],
-        "many": [0, " wymaga uwagi"],
-        "one": [0, " wymaga uwagi"],
-        "other": [0, " wymaga uwagi"]
-      }
-    ]
-  ],
   "ff52b2b875909a63": [
     [
       "machines",

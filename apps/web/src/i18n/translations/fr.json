@@ -16628,6 +16628,17 @@
     ["total"],
     " paires de machines principales liées dans les deux sens"
   ],
+  "7faa182e9651f8ac": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [0, " demande votre attention"],
+        "other": [0, " demandent votre attention"]
+      }
+    ]
+  ],
+  "80eea8bf570080ab": "Examiner",
   "fb2f047c93fbdd05": [
     "Les liens détenus par ",
     ["machines"],
@@ -16659,11 +16670,9 @@
       }
     ]
   ],
-  "80eea8bf570080ab": "Examiner",
   "8eaca83676c25e41": "Liée dans les deux sens",
   "6b59efdf032d5b9c": "Plus lourd : plus d’accès",
   "a9f1eb30b5560aae": "Lent à répondre",
-  "c8b93eff52f2cff2": "En échec ou expiré",
   "515e51144f464bb3": "Ne répond pas",
   "68e242fbb4e1a37a": "est associé à",
   "20b87e7f49f66711": "Détails",
@@ -17044,16 +17053,6 @@
   "85d84266c832b8af": ["Renouveler l’association avec ", ["target"], " avec un code d’appairage"],
   "4200d7a1377a9ab0": ["Associer à ", ["target"], " avec un code d’appairage"],
   "c50d044a5c197a2c": "Deux associations, une dans chaque sens.",
-  "7faa182e9651f8ac": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [0, " demande votre attention"],
-        "other": [0, " demandent votre attention"]
-      }
-    ]
-  ],
   "ff52b2b875909a63": [
     [
       "machines",
