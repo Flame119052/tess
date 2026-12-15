@@ -8,6 +8,7 @@ import {
   OrchestratorMcpFailure,
   type OrchestrationV2ThreadLaunchWorkspaceStrategy,
   ProjectId,
+  SourceControlRepositoryError,
   type TaskFolderError,
   type Project as ProjectRecord,
   type RunId,
@@ -46,6 +47,7 @@ import * as ManagedProjectFolders from "../../../project/ManagedProjectFolders.t
 import * as Repositories from "../../../sourceControl/SourceControlRepositoryService.ts";
 import * as GitVcsDriver from "../../../vcs/GitVcsDriver.ts";
 import { resolveStoredPathSync } from "../../../workspace/volumeRelocation.ts";
+import * as WorkspacePaths from "../../../workspace/WorkspacePaths.ts";
 import * as ServerSettings from "../../../serverSettings.ts";
 import { ProviderBlocks } from "../../../provider/ProviderBlocks.ts";
 import { helperStartRefusal } from "../../../provider/ProviderStartCheck.ts";
@@ -80,9 +82,110 @@ import { ThreadToolkit } from "../thread/tools.ts";
 import { ProjectToolkit } from "./tools.ts";
 
 const isAboveCeilingError = Schema.is(OrchestratorRuntimeModeAboveCeilingError);
+const isWorkspaceRootNotExistsError = Schema.is(WorkspacePaths.WorkspaceRootNotExistsError);
+const isWorkspaceRootNotDirectoryError = Schema.is(WorkspacePaths.WorkspaceRootNotDirectoryError);
+const isWorkspaceRootCreateFailedError = Schema.is(WorkspacePaths.WorkspaceRootCreateFailedError);
+const isWorkspaceRootStatFailedError = Schema.is(WorkspacePaths.WorkspaceRootStatFailedError);
+const isSourceControlRepositoryError = Schema.is(SourceControlRepositoryError);
+
+const PROJECT_FAILURE_URL_QUERY = /\b([a-z][a-z0-9+.-]*:\/\/[^\s?]*)\?[^\s]*/gi;
+const PROJECT_FAILURE_URL_USERINFO = /\b([a-z][a-z0-9+.-]*:\/\/)[^\s/?#]+@/gi;
+const PROJECT_FAILURE_SECRET_VALUE =
+  /\b(token|secret|password|passwd|api[_-]?key|authorization)\b(\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;]+)/gi;
+const PROJECT_FAILURE_SECRET_LITERAL =
+  /\b(?:gh[pousr]_[A-Za-z0-9_]{8,}|github_pat_[A-Za-z0-9_]{8,}|sk-[A-Za-z0-9_-]{8,})\b/g;
+const PROJECT_FAILURE_GENERIC_MESSAGE =
+  /^(?:The operation could not be completed\.?|Failed to dispatch orchestration (?:V2 )?command.*)$/i;
+
+function redactProjectFailureText(text: string): string {
+  return text
+    .replace(PROJECT_FAILURE_URL_QUERY, "$1")
+    .replace(PROJECT_FAILURE_URL_USERINFO, "$1")
+    .replace(PROJECT_FAILURE_SECRET_VALUE, "$1$2<redacted>")
+    .replace(PROJECT_FAILURE_SECRET_LITERAL, "<redacted>")
+    .trim();
+}
+
+function workspaceFailureMessage(value: unknown): string | null {
+  if (isWorkspaceRootNotExistsError(value)) {
+    return "The workspace folder does not exist. Create it first, or pass createWorkspaceRootIfMissing:true.";
+  }
+  if (isWorkspaceRootNotDirectoryError(value)) {
+    return "The workspace path is not a folder. Choose a folder path for the project.";
+  }
+  if (isWorkspaceRootCreateFailedError(value)) {
+    return "The workspace folder could not be created. Check that its parent path is writable, or create the folder first, then retry.";
+  }
+  if (isWorkspaceRootStatFailedError(value)) {
+    return "The workspace folder could not be accessed. Check that it exists and the server can read it, then retry.";
+  }
+  return null;
+}
+
+function projectOperationFailureMessage(error: Project.ProjectOperationError): string {
+  const seen = new Set<unknown>();
+  const visit = (value: unknown): string | null => {
+    if (value === null || value === undefined || seen.has(value)) return null;
+    if (typeof value === "string") {
+      const text = redactProjectFailureText(value);
+      return text.length > 0 && !PROJECT_FAILURE_GENERIC_MESSAGE.test(text) ? text : null;
+    }
+    if (typeof value !== "object") return null;
+    seen.add(value);
+    const workspaceMessage = workspaceFailureMessage(value);
+    if (workspaceMessage !== null) return workspaceMessage;
+    if (isSourceControlRepositoryError(value)) {
+      const detail = redactProjectFailureText(value.detail);
+      return detail.length > 0 ? detail : null;
+    }
+    const record = value as Record<string, unknown>;
+    // Underlying causes carry the actionable reason; wrapper messages are generic.
+    for (const key of ["cause", "error", "errors"] as const) {
+      if (key in record) {
+        const nested = visit(record[key]);
+        if (nested !== null) return nested;
+      }
+    }
+    if (record._tag === "ProjectOperationError") return null;
+    if (typeof record.detail === "string") {
+      const detail = redactProjectFailureText(record.detail);
+      if (detail.length > 0 && !PROJECT_FAILURE_GENERIC_MESSAGE.test(detail)) return detail;
+    }
+    if (value instanceof Error) {
+      const message =
+        projectFailureTextFromMessage(value.message) ??
+        projectFailureTextFromMessage(record.message);
+      if (message !== null) return message;
+    }
+    return projectFailureTextFromMessage(record.message);
+  };
+  const detail = visit(error.cause);
+  if (detail !== null) return Array.from(detail).slice(0, 1000).join("");
+  switch (error.operation) {
+    case "normalize-workspace":
+      return "The workspace folder could not be opened. Check that it exists, is a folder, and the server can read it, then retry.";
+    case "delete-thread":
+      return "A thread in this project could not be deleted. Retry; if it still fails, check the server logs.";
+    case "dispatch-project-command":
+      return "The project change could not be saved. Retry; if it still fails, check the server logs.";
+    default:
+      return "The project data could not be loaded. Retry; if it still fails, check the server logs.";
+  }
+}
+
+function projectFailureTextFromMessage(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const text = redactProjectFailureText(value);
+  return text.length > 0 && !PROJECT_FAILURE_GENERIC_MESSAGE.test(text) ? text : null;
+}
 
 function projectFailure(error: Project.ProjectServiceError) {
-  if (error._tag === "ProjectOperationError") return unavailable();
+  if (error._tag === "ProjectOperationError") {
+    return new OrchestratorMcpFailure({
+      code: "orchestration_error",
+      message: projectOperationFailureMessage(error),
+    });
+  }
   const message =
     error._tag === "ProjectInvalidError"
       ? error.detail

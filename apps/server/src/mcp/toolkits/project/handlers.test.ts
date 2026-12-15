@@ -14,6 +14,8 @@ import {
   type ProjectScript,
   type RuntimeMode,
   type OrchestrationV2ThreadShell,
+  SourceControlProviderKind,
+  SourceControlRepositoryError,
   ThreadId,
 } from "@t3tools/contracts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
@@ -34,6 +36,7 @@ import * as ThreadManagement from "../../../orchestration-v2/ThreadManagementSer
 import * as ServerConfig from "../../../config.ts";
 import * as ServerSettings from "../../../serverSettings.ts";
 import * as Project from "../../../project/ProjectService.ts";
+import * as WorkspacePaths from "../../../workspace/WorkspacePaths.ts";
 import * as ProjectCloneTracker from "../../../project/ProjectCloneTracker.ts";
 import * as ManagedProjectFolders from "../../../project/ManagedProjectFolders.ts";
 import * as HandoffImport from "../../../peer/handoff/HandoffImport.ts";
@@ -1362,6 +1365,73 @@ it.effect("an agent cannot delete the built-in scratch project, even with force"
       code: "invalid_request",
       message: expect.stringMatching(/scratch|no project/i),
     });
+  }),
+);
+
+it.effect("project operation failures report an actionable reason without credentials", () =>
+  Effect.gen(function* () {
+    const cases = [
+      {
+        cause: new SourceControlRepositoryError({
+          provider: SourceControlProviderKind.make("github"),
+          operation: "cloneRepository",
+          detail:
+            "fatal: unable to access 'https://user:s3cret@github.com/octocat/t3code.git/?access_token=tok123': Could not resolve host: github.com",
+        }),
+        includes: "Could not resolve host",
+        excludes: ["s3cret", "tok123", "user:"],
+      },
+      {
+        cause: new WorkspacePaths.WorkspaceRootNotExistsError({
+          workspaceRoot: "/work/missing",
+          normalizedWorkspaceRoot: "/work/missing",
+        }),
+        includes: "createWorkspaceRootIfMissing",
+        excludes: [],
+      },
+      {
+        cause: new Error(
+          "disk failed token=topsecret at https://user:pw@example.com/repo?token=abc",
+        ),
+        includes: "disk failed",
+        excludes: ["topsecret", "pw", "abc"],
+      },
+    ] as const;
+
+    for (const item of cases) {
+      const harness = clientLaunchHarness({ runtimeModeCeiling: "full-access", launched: [] });
+      const dependencies = Layer.merge(
+        harness.dependencies,
+        Layer.mock(Project.ProjectService)({
+          create: () =>
+            Effect.fail(
+              new Project.ProjectOperationError({
+                operation: "normalize-workspace",
+                workspaceRoot: "/projects/client-target",
+                cause: item.cause,
+              }),
+            ),
+        }),
+      );
+      const toolkit = yield* ProjectToolkit.pipe(
+        Effect.provide(
+          McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer).pipe(
+            Layer.provide(dependencies),
+          ),
+        ),
+      );
+      const results = yield* toolkit
+        .handle("t3_project_create", {
+          title: "Clone",
+          workspaceRoot: "/projects/client-target",
+        })
+        .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(dependencies));
+      const result = results.at(-1)?.result as { message?: string; code?: string };
+      expect(result.code).toBe("orchestration_error");
+      expect(result.message).toContain(item.includes);
+      expect(result.message).not.toContain("The operation could not be completed.");
+      for (const secret of item.excludes) expect(result.message).not.toContain(secret);
+    }
   }),
 );
 
