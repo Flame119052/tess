@@ -2112,7 +2112,7 @@ function SharingActions({
   const action =
     "group flex min-w-0 cursor-pointer items-center gap-3 px-3 py-3 text-left hover:bg-accent/50 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring sm:px-4";
   return (
-    <div className="grid grid-cols-1 divide-y divide-border/60 border-b border-border/60 sm:grid-cols-2 sm:divide-x sm:divide-y-0">
+    <div className="grid grid-cols-1 divide-y divide-border/60 border-b border-border/60 lg:grid-cols-2 lg:divide-x lg:divide-y-0">
       <button type="button" className={action} onClick={() => onOpen({ section: "homes" })}>
         <HouseIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden />
         <span className="min-w-0 flex-1">
