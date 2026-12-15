@@ -106,6 +106,134 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { useAtomCommand } from "../../state/use-atom-command";
 
+type GT = ReturnType<typeof useGT>;
+
+function humanizeWhenIdentifier(identifier: string): string {
+  const words = identifier
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .replace(/[_-]+/g, " ")
+    .trim()
+    .toLocaleLowerCase();
+  if (!words) return identifier;
+  return words.charAt(0).toLocaleUpperCase() + words.slice(1);
+}
+
+function whenIdentifierLabel(identifier: string, gt: GT): string {
+  switch (identifier) {
+    case "terminalFocus":
+      return gt`In terminal`;
+    case "terminalOpen":
+      return gt`Terminal open`;
+    case "previewOpen":
+      return gt`Preview open`;
+    case "previewFocus":
+      return gt`In preview`;
+    case "composerFocus":
+      return gt`In chat`;
+    case "composerEmpty":
+      return gt`Chat composer empty`;
+    case "editableFocus":
+      return gt`In a text field`;
+    case "draftThreadRoute":
+      return gt`On a new thread`;
+    case "turnRunning":
+      return gt`Turn running`;
+    case "modelPickerOpen":
+      return gt`Model picker open`;
+    case "rightPanelOpen":
+      return gt`Side panel open`;
+    case "usagePageOpen":
+      return gt`On usage page`;
+    case "isMac":
+      return gt`On a Mac`;
+    case "isWeb":
+      return gt`In browser`;
+    case "isDesktop":
+      return gt`Desktop app`;
+    case "true":
+      return gt`Always`;
+    case "false":
+      return gt`Never`;
+    default:
+      return humanizeWhenIdentifier(identifier);
+  }
+}
+
+function whenNegatedIdentifierLabel(identifier: string, gt: GT): string {
+  switch (identifier) {
+    case "terminalFocus":
+      return gt`Outside terminal`;
+    case "terminalOpen":
+      return gt`Terminal closed`;
+    case "previewOpen":
+      return gt`Preview closed`;
+    case "previewFocus":
+      return gt`Outside preview`;
+    case "composerFocus":
+      return gt`Outside chat`;
+    case "composerEmpty":
+      return gt`Chat composer has text`;
+    case "editableFocus":
+      return gt`Not in a text field`;
+    case "draftThreadRoute":
+      return gt`Not on a new thread`;
+    case "turnRunning":
+      return gt`No turn running`;
+    case "modelPickerOpen":
+      return gt`Model picker closed`;
+    case "rightPanelOpen":
+      return gt`Side panel closed`;
+    case "usagePageOpen":
+      return gt`Not on usage page`;
+    case "isMac":
+      return gt`Not on a Mac`;
+    case "isWeb":
+      return gt`Not in browser`;
+    case "isDesktop":
+      return gt`Not in desktop app`;
+    case "true":
+      return gt`Never`;
+    case "false":
+      return gt`Always`;
+    default:
+      return gt({
+        context: "negated keybinding condition",
+      })`Not ${{ condition: whenIdentifierLabel(identifier, gt) }}`;
+  }
+}
+
+function whenNodeLabel(node: KeybindingWhenNode, gt: GT): string {
+  switch (node.type) {
+    case "identifier":
+      return whenIdentifierLabel(node.name, gt);
+    case "not":
+      return node.node.type === "identifier"
+        ? whenNegatedIdentifierLabel(node.node.name, gt)
+        : gt`Not (${{ condition: whenNodeLabel(node.node, gt) }})`;
+    case "and":
+      return gt`${{ left: whenNodeGroupLabel(node.left, "and", gt) }} and ${{ right: whenNodeGroupLabel(node.right, "and", gt) }}`;
+    case "or":
+      return gt`${{ left: whenNodeGroupLabel(node.left, "or", gt) }} or ${{ right: whenNodeGroupLabel(node.right, "or", gt) }}`;
+  }
+}
+
+function whenNodeGroupLabel(node: KeybindingWhenNode, parent: "and" | "or", gt: GT): string {
+  const label = whenNodeLabel(node, gt);
+  return (node.type === "and" || node.type === "or") && node.type !== parent
+    ? gt`(${{ condition: label }})`
+    : label;
+}
+
+function whenExpressionLabel(
+  expression: string,
+  value: KeybindingWhenNode | undefined,
+  gt: GT,
+): string {
+  if (expression.trim().length === 0) return gt`Always`;
+  if (value === undefined) return expression;
+  return whenNodeLabel(value, gt);
+}
+
 function KeybindingPill({ shortcut }: { shortcut: KeybindingShortcut }) {
   const parts = formatShortcutKeyParts(shortcut);
   return (
@@ -310,7 +438,9 @@ function WhenVariableSelect({
   return (
     <Select value={value} onValueChange={(nextValue) => nextValue && onChange(nextValue)}>
       <SelectTrigger size="compact" className="min-w-0 flex-1">
-        <SelectValue placeholder={gt`Condition`} />
+        <SelectValue placeholder={gt`Condition`}>
+          {value.length > 0 ? whenIdentifierLabel(value, gt) : null}
+        </SelectValue>
         {unknownIdentifiers && unknownIdentifiers.length > 0 ? (
           <UnknownWhenVariableWarning identifiers={unknownIdentifiers} focusable={false} />
         ) : null}
@@ -318,7 +448,7 @@ function WhenVariableSelect({
       <SelectContent alignItemWithTrigger={false} matchTriggerWidth={false} className="max-h-72">
         {options.map((option) => (
           <SelectItem key={option} value={option} className="w-full">
-            <span className="truncate">{option}</span>
+            <span className="truncate">{whenIdentifierLabel(option, gt)}</span>
           </SelectItem>
         ))}
       </SelectContent>
@@ -384,7 +514,7 @@ function WhenExpressionNodeEditor({
         <Toggle
           pressed={condition.negated}
           onPressedChange={(pressed) => onChange(setConditionNegated(node, pressed))}
-          aria-label={gt`Negate ${{ condition: condition.identifier }}`}
+          aria-label={gt`Negate ${{ condition: whenIdentifierLabel(condition.identifier, gt) }}`}
           variant="outline"
           size="compact"
           className="min-w-10"
@@ -979,7 +1109,7 @@ function WhenClauseControl({
         }
         aria-label={editLabel}
       >
-        <span className="truncate font-mono">{expression || gt`Always`}</span>
+        <span className="truncate">{whenExpressionLabel(expression, value, gt)}</span>
         <ChevronDownIcon className="size-3.5 shrink-0 opacity-60" />
       </PopoverTrigger>
       <PopoverContent align="start" sideOffset={6}>

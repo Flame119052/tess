@@ -16684,6 +16684,16 @@
       }
     ]
   ],
+  "3c3a7bfb0d14496f": [
+    [
+      "days",
+      "plural",
+      {
+        "one": [0, " day left"],
+        "other": [0, " days left"]
+      }
+    ]
+  ],
   "386326d53cb75a3d": [["status"], ". Links unknown"],
   "c2879fcb4586a015": ["Link ", ["label"], " to another machine"],
   "707b6166d96ab097": "Drop on a machine to link",
@@ -16727,18 +16737,18 @@
   "0fe287ef0e9482b7": "Need an update",
   "61f6d6b3d5470ca7": "Off",
   "54749e4dbf685fcb": "Reconnecting…",
-  "f72516a40690ca9b": "Loading links…",
-  "d3f32dede5097df3": "Links could not be loaded",
-  "f35cf967407cad8c": "Linked environments is off",
-  "106b99257587dee9": "Links not readable from here",
-  "eea985e0ba09609c": [
+  "d69597ff35d360a1": "Loading links",
+  "be53870e49aa9544": "Links failed",
+  "294cc8b30ad4f20f": "Links off",
+  "46b4b3c2966ce844": "Links hidden",
+  "65b590a26fda723c": [
     [
       "count",
       "plural",
       {
-        "=0": "No links out",
-        "one": [0, " link out"],
-        "other": [0, " links out"]
+        "=0": "No links",
+        "one": [0, " link"],
+        "other": [0, " links"]
       }
     ]
   ],
@@ -16759,6 +16769,7 @@
   "85d84266c832b8af": ["Renew link to ", ["target"], " with a pairing code"],
   "4200d7a1377a9ab0": ["Link to ", ["target"], " with a pairing code"],
   "c50d044a5c197a2c": "Two links, one each way.",
+  "f72516a40690ca9b": "Loading links…",
   "ff52b2b875909a63": [
     [
       "machines",
@@ -16821,6 +16832,7 @@
     ]
   ],
   "f9e672cf5df2d078": "Not connected, so its links are not shown.",
+  "24a55cd14f407625": "Open Labs settings",
   "a5a81207a4c4b080": [
     [
       "count",
@@ -17169,6 +17181,41 @@
   "0d1271defa812dae": "Open keybindings.json",
   "ba861fd9cbf4595e": "Connect an environment to change keybindings.",
   "d2579ef5c9a5da83": "This connection can view keybindings but cannot change them.",
+  "a95bda5fce4a6b27": "In terminal",
+  "2047eb2b4362a0c7": "Terminal open",
+  "8f0ffa2dd7dd7ddc": "Preview open",
+  "8537cef6f165538c": "In preview",
+  "157867a223186ea1": "In chat",
+  "e1b6c08852e34aff": "Chat composer empty",
+  "86ba5375f04e8bb4": "In a text field",
+  "29d19f5f0e37ec0c": "On a new thread",
+  "d7698af3cd05519c": "Turn running",
+  "b59e9cd754a94b46": "Model picker open",
+  "578f74123fa95b07": "Side panel open",
+  "3c3747522054bf39": "On usage page",
+  "ee893804e4c27af9": "On a Mac",
+  "26cac44d83ee8dec": "In browser",
+  "bd552766bcbbe3b3": "Desktop app",
+  "f9f3f5a213e56730": "Never",
+  "673a4f34d53977c9": ["Not (", ["condition"], ")"],
+  "b0e94f2e0dc679e1": [["left"], " and ", ["right"]],
+  "ff4d6a1e0c884eb3": [["left"], " or ", ["right"]],
+  "f2928bd5238763ac": "Outside terminal",
+  "88cfbc015b5fd1d2": "Preview closed",
+  "2a75ef7077d3910b": "Outside preview",
+  "beac0fe3ce5a1afd": "Outside chat",
+  "cc063fa6ca8d51e0": "Chat composer has text",
+  "958e1d9d1789514b": "Not in a text field",
+  "404441b3a286b4b0": "Not on a new thread",
+  "b378f1d4049e4dcb": "No turn running",
+  "e48029dd5c50c2f5": "Model picker closed",
+  "6231adf8e3d98702": "Side panel closed",
+  "a0c9f7adfa74cd10": "Not on usage page",
+  "5bdf8183f5583dd7": "Not on a Mac",
+  "828a57a948aa8875": "Not in browser",
+  "b3dd19261676f4aa": "Not in desktop app",
+  "71382985875629f4": ["Not ", ["condition"]],
+  "dcafc1f4f66a7364": ["(", ["condition"], ")"],
   "45ee0114fd8ffd9a": "Tess does not recognize this condition yet. It can still be saved, but it may not match unless the runtime provides it.",
   "be1f3ea0fa490562": "The most recent matching binding wins when both conditions can apply.",
   "bc73d7a0c9ccc021": "Fix the expression above to continue editing visually.",
@@ -18968,7 +19015,6 @@
   "26fa470bd81ee396": "These permissions apply to this client’s current connection.",
   "1782dacf498be3dc": "Repository conventions",
   "06365705636b0fb8": "Conventional Commits",
-  "f9f3f5a213e56730": "Never",
   "747a2a601e144c99": "Text generation model",
   "a0eb7688cfcce321": "Source control writer model",
   "efc2eb36edee473b": "Inherit",
@@ -22132,7 +22178,6 @@
       "v": "v"
     }
   ],
-  "bd552766bcbbe3b3": "Desktop app",
   "d34613bf880c6c24": "Nothing to update",
   "9f1635a2f4fa4dad": [
     [

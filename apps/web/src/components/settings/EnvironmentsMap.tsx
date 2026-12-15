@@ -1183,20 +1183,20 @@ function environmentStatusText(
   if (node.phase !== "connected") return connectionStateText(node, environment, refused, gt);
   switch (node.outgoing) {
     case "loading":
-      return gt`Loading links…`;
+      return gt`Loading links`;
     case "error":
-      return gt`Links could not be loaded`;
+      return gt`Links failed`;
     case "off":
-      return gt`Linked environments is off`;
+      return gt`Links off`;
     case "unknown":
-      return gt`Links not readable from here`;
+      return gt`Links hidden`;
     case "loaded":
       return gt`${plural(
         { count: linkCount },
         {
-          "=0": "No links out",
-          one: part`${n} link out`,
-          other: part`${n} links out`,
+          "=0": "No links",
+          one: part`${n} link`,
+          other: part`${n} links`,
         },
       )}`;
   }
@@ -1983,7 +1983,7 @@ const FleetScene = memo(function FleetScene({
               {...focusProps(target, rect, node.label)}
               className={cn(
                 nodeClass(node.id),
-                "gap-2 rounded-full border border-foreground/25 bg-card px-3.5 text-foreground hover:border-foreground/50",
+                "gap-1.5 rounded-full border border-foreground/25 bg-card px-2 text-foreground hover:border-foreground/50",
               )}
             >
               <ClientIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
@@ -2000,6 +2000,8 @@ const FleetScene = memo(function FleetScene({
             incoming.length === 1 ? incoming[0] : focused.length === 1 ? focused[0] : undefined;
           const first = shown ?? incoming.toSorted(byTrouble)[0];
           const compact = rect.height < 32;
+          const expiresInDays =
+            first?.health.kind === "reachable" ? first.health.expiresInDays : undefined;
           return (
             <button
               key={node.id}
@@ -2038,9 +2040,7 @@ const FleetScene = memo(function FleetScene({
                   <span
                     className={cn(
                       "block truncate text-2xs leading-4",
-                      first.health.kind === "reachable" && first.health.expiresInDays === null
-                        ? "text-muted-foreground"
-                        : healthTone(first.health),
+                      expiresInDays === null ? "text-muted-foreground" : healthTone(first.health),
                     )}
                   >
                     {shown === undefined
@@ -2054,9 +2054,17 @@ const FleetScene = memo(function FleetScene({
                             other: part`${n} links in`,
                           },
                         )}`
-                      : first.health.kind === "reachable" && first.health.expiresInDays === null
-                        ? m(accessConfig[first.link.access].label)
-                        : `${m(accessConfig[first.link.access].label)} · ${healthLabel(first.health, gt)}`}
+                      : expiresInDays === undefined
+                        ? healthLabel(first.health, gt)
+                        : expiresInDays === null
+                          ? m(accessConfig[first.link.access].label)
+                          : gt`${plural(
+                              { days: expiresInDays },
+                              {
+                                one: part`${n} day left`,
+                                other: part`${n} days left`,
+                              },
+                            )}`}
                   </span>
                 )}
               </span>

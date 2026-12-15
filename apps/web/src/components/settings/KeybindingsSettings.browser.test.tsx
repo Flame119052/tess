@@ -109,3 +109,39 @@ it("re-enables Save when a When editor closes on an expression it could not pars
   await expect.element(expression).toHaveValue("terminalFocus");
   await expect.element(screen.getByRole("button", { name: "Save" })).toBeEnabled();
 });
+
+it("shows plain-English conditions while keeping the raw expression in the editor", async () => {
+  await using screen = await render(
+    <RegistryProvider>
+      <KeybindingsSettingsPanel />
+    </RegistryProvider>,
+  );
+
+  await expect
+    .element(screen.getByRole("button", { name: "Edit when clause for Navigation: Back" }))
+    .toHaveTextContent("Outside terminal");
+  const terminalWhen = screen.getByRole("button", {
+    name: "Edit when clause for Terminal: Toggle",
+  });
+  await expect.element(terminalWhen).toHaveTextContent("Always");
+  await terminalWhen.click();
+  const terminalExpression = screen.getByRole("textbox", { name: "When expression" });
+  await userEvent.type(terminalExpression, "terminalFocus");
+  await userEvent.keyboard("{Escape}");
+  await expect.element(terminalWhen).toHaveTextContent("In terminal");
+  await terminalWhen.click();
+  await expect.element(terminalExpression).toHaveValue("terminalFocus");
+  await userEvent.keyboard("{Escape}");
+
+  await screen.getByRole("button", { name: "Add keybinding" }).click();
+  const newWhen = screen.getByRole("button", { name: "Edit when clause for new keybinding" });
+  await expect.element(newWhen).toHaveTextContent("Always");
+  await newWhen.click();
+  const expression = screen.getByRole("textbox", { name: "When expression" });
+  await userEvent.type(expression, "customMode && !terminalFocus");
+  await userEvent.keyboard("{Escape}");
+
+  await expect.element(newWhen).toHaveTextContent("Custom mode and Outside terminal");
+  await newWhen.click();
+  await expect.element(expression).toHaveValue("customMode && !terminalFocus");
+});

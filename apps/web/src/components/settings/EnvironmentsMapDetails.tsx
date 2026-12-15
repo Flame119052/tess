@@ -1,4 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
+import { Link } from "@tanstack/react-router";
 import { connectionStatusTitle } from "@t3tools/client-runtime/connection";
 import type { PeerLinkHealth } from "@t3tools/client-runtime/state/peerLinks";
 import { AuthMcpClientAccess, resolveEnvironmentMachineKind } from "@t3tools/contracts";
@@ -802,7 +803,26 @@ function NodeDetails({
         ) : null)}
       <div className={cn(SECTION, "space-y-3 border-t border-border/60")}>
         {environment && saved !== null ? <Reconnect environment={environment} /> : null}
-        {note ? <p className="max-w-2xl text-muted-foreground">{note}</p> : null}
+        {note ? (
+          <div className="flex max-w-2xl flex-wrap items-center gap-2 text-muted-foreground">
+            <p className="min-w-0 flex-1 basis-56">{note}</p>
+            {node.phase === "connected" && node.outgoing === "off" ? (
+              <Button
+                size="xs"
+                variant="outline"
+                render={
+                  <Link
+                    to="/settings/labs"
+                    search={{ machine: node.environmentId }}
+                    hash="linked-environments-beta"
+                  />
+                }
+              >
+                {gt`Open Labs settings`}
+              </Button>
+            ) : null}
+          </div>
+        ) : null}
         <LinkList
           title={
             loaded

@@ -16950,6 +16950,16 @@
       }
     ]
   ],
+  "3c3a7bfb0d14496f": [
+    [
+      "days",
+      "plural",
+      {
+        "one": [0, " day left"],
+        "other": [0, " days left"]
+      }
+    ]
+  ],
   "386326d53cb75a3d": [["status"], ". Verknüpfungen unbekannt"],
   "c2879fcb4586a015": [["label"], " mit einem anderen Rechner verknüpfen"],
   "707b6166d96ab097": "Zum Verknüpfen auf einem Rechner ablegen",
@@ -16993,18 +17003,18 @@
   "0fe287ef0e9482b7": "Update nötig",
   "61f6d6b3d5470ca7": "Aus",
   "54749e4dbf685fcb": "Verbinde neu…",
-  "f72516a40690ca9b": "Verknüpfungen werden geladen…",
-  "d3f32dede5097df3": "Verknüpfungen konnten nicht geladen werden",
-  "f35cf967407cad8c": "Verknüpfte Umgebungen sind aus",
-  "106b99257587dee9": "Verknüpfungen von hier nicht lesbar",
-  "eea985e0ba09609c": [
+  "d69597ff35d360a1": "Loading links",
+  "be53870e49aa9544": "Links failed",
+  "294cc8b30ad4f20f": "Links off",
+  "46b4b3c2966ce844": "Links hidden",
+  "65b590a26fda723c": [
     [
       "count",
       "plural",
       {
-        "=0": "Keine ausgehenden Verknüpfungen",
-        "one": [0, " ausgehende Verknüpfung"],
-        "other": [0, " ausgehende Verknüpfungen"]
+        "=0": "No links",
+        "one": [0, " link"],
+        "other": [0, " links"]
       }
     ]
   ],
@@ -17025,6 +17035,7 @@
   "85d84266c832b8af": ["Verknüpfung zu ", ["target"], " mit Kopplungscode erneuern"],
   "4200d7a1377a9ab0": ["Mit ", ["target"], " per Kopplungscode verknüpfen"],
   "c50d044a5c197a2c": "Zwei Verknüpfungen, eine je Richtung.",
+  "f72516a40690ca9b": "Verknüpfungen werden geladen…",
   "ff52b2b875909a63": [
     [
       "machines",
@@ -17087,6 +17098,7 @@
     ]
   ],
   "f9e672cf5df2d078": "Nicht verbunden, daher werden die Verknüpfungen nicht angezeigt.",
+  "24a55cd14f407625": "Open Labs settings",
   "a5a81207a4c4b080": [
     [
       "count",
@@ -17440,6 +17452,41 @@
   "0d1271defa812dae": "keybindings.json öffnen",
   "ba861fd9cbf4595e": "Verbinde eine Umgebung, um Tastenkürzel zu ändern.",
   "d2579ef5c9a5da83": "Diese Verbindung kann Tastenkürzel anzeigen, aber nicht ändern.",
+  "a95bda5fce4a6b27": "In terminal",
+  "2047eb2b4362a0c7": "Terminal open",
+  "8f0ffa2dd7dd7ddc": "Preview open",
+  "8537cef6f165538c": "In preview",
+  "157867a223186ea1": "In chat",
+  "e1b6c08852e34aff": "Chat composer empty",
+  "86ba5375f04e8bb4": "In a text field",
+  "29d19f5f0e37ec0c": "On a new thread",
+  "d7698af3cd05519c": "Turn running",
+  "b59e9cd754a94b46": "Model picker open",
+  "578f74123fa95b07": "Side panel open",
+  "3c3747522054bf39": "On usage page",
+  "ee893804e4c27af9": "On a Mac",
+  "26cac44d83ee8dec": "In browser",
+  "bd552766bcbbe3b3": "Desktop-App",
+  "f9f3f5a213e56730": "Nie",
+  "673a4f34d53977c9": ["Not (", ["condition"], ")"],
+  "b0e94f2e0dc679e1": [["left"], " and ", ["right"]],
+  "ff4d6a1e0c884eb3": [["left"], " or ", ["right"]],
+  "f2928bd5238763ac": "Outside terminal",
+  "88cfbc015b5fd1d2": "Preview closed",
+  "2a75ef7077d3910b": "Outside preview",
+  "beac0fe3ce5a1afd": "Outside chat",
+  "cc063fa6ca8d51e0": "Chat composer has text",
+  "958e1d9d1789514b": "Not in a text field",
+  "404441b3a286b4b0": "Not on a new thread",
+  "b378f1d4049e4dcb": "No turn running",
+  "e48029dd5c50c2f5": "Model picker closed",
+  "6231adf8e3d98702": "Side panel closed",
+  "a0c9f7adfa74cd10": "Not on usage page",
+  "5bdf8183f5583dd7": "Not on a Mac",
+  "828a57a948aa8875": "Not in browser",
+  "b3dd19261676f4aa": "Not in desktop app",
+  "71382985875629f4": ["Not ", ["condition"]],
+  "dcafc1f4f66a7364": ["(", ["condition"], ")"],
   "45ee0114fd8ffd9a": "Tess erkennt diese Bedingung noch nicht. Sie kann trotzdem gespeichert werden, greift aber möglicherweise nicht, sofern die Laufzeit sie nicht bereitstellt.",
   "be1f3ea0fa490562": "Wenn beide Bedingungen zutreffen können, gewinnt die zuletzt passende Zuweisung.",
   "bc73d7a0c9ccc021": "Korrigiere den Ausdruck oben, um visuell weiterzubearbeiten.",
@@ -19246,7 +19293,6 @@
   "26fa470bd81ee396": "Diese Berechtigungen gelten für die aktuelle Verbindung dieses Clients.",
   "1782dacf498be3dc": "Repository-Konventionen",
   "06365705636b0fb8": "Conventional Commits",
-  "f9f3f5a213e56730": "Nie",
   "747a2a601e144c99": "Modell für Textgenerierung",
   "a0eb7688cfcce321": "Modell für Versionskontrolltexte",
   "efc2eb36edee473b": "Übernehmen",
@@ -22471,7 +22517,6 @@
       "v": "v"
     }
   ],
-  "bd552766bcbbe3b3": "Desktop-App",
   "d34613bf880c6c24": "Keine Updates verfügbar",
   "9f1635a2f4fa4dad": [
     [
