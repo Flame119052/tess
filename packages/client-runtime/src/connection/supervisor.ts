@@ -411,8 +411,17 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
   const currentRoutes = Ref.get(currentEntry).pipe(Effect.map(connectionRoutes));
   const preferredRouteId = yield* Ref.make(Option.none<string>());
   const routeCooldowns = yield* Ref.make<ReadonlyMap<string, bigint>>(new Map());
-  // Outlives sessions so a reconnect shows a refusal seen earlier; a route leaves once it connects.
-  const refusedRoutes = yield* Ref.make(NO_REFUSED_ROUTES);
+  // Outlives automatic reconnects so a refusal seen earlier stays visible until
+  // the route answers ready, connects, is removed, or the user disconnects/retries.
+  // The generation keeps an in-flight preflight from writing after a reset.
+  const refusedRoutes = yield* Ref.make({
+    generation: 0,
+    ids: NO_REFUSED_ROUTES,
+  });
+  const resetRefusedRoutes = Ref.update(refusedRoutes, ({ generation }) => ({
+    generation: generation + 1,
+    ids: NO_REFUSED_ROUTES,
+  }));
   // The generation keeps a check that started before a reset from recording
   // its stale failures after it.
   const silentRoutes = yield* Ref.make({
@@ -605,19 +614,36 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
     lease: ConnectedLease,
     candidates: ReadonlyArray<ConnectionRoute>,
     results: ReadonlyArray<ConnectionDriver.RoutePreflight>,
+    expectedGeneration: number,
   ) {
-    const refused = candidates
-      .filter((_route, position) => results[position] === "refused")
-      .map((route) => connectionRouteId(route.target));
-    if (refused.length === 0) return;
+    const refused: Array<string> = [];
+    const ready = new Set<string>();
+    for (const [position, route] of candidates.entries()) {
+      const result = results[position];
+      if (result === "refused") refused.push(connectionRouteId(route.target));
+      else if (result === "ready") ready.add(connectionRouteId(route.target));
+    }
+    if (refused.length === 0 && ready.size === 0) return;
+    const routes = yield* currentRoutes;
+    const routeIds = new Set(routes.map((route) => connectionRouteId(route.target)));
     const known = yield* Ref.updateAndGet(refusedRoutes, (current) =>
-      mergeRefusedRoutes(current, refused, () => true),
+      current.generation !== expectedGeneration
+        ? current
+        : {
+            generation: current.generation,
+            ids: mergeRefusedRoutes(
+              current.ids,
+              refused,
+              (id) => !ready.has(id) && routeIds.has(id),
+            ),
+          },
     );
+    if (known.generation !== expectedGeneration) return;
     yield* SubscriptionRef.updateSome(state, (current) =>
       current.phase === "connected" &&
       current.generation === lease.generation &&
-      current.refusedRouteIds !== known
-        ? Option.some({ ...current, refusedRouteIds: known })
+      current.refusedRouteIds !== known.ids
+        ? Option.some({ ...current, refusedRouteIds: known.ids })
         : Option.none(),
     );
   });
@@ -629,6 +655,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
     const now = yield* Clock.monotonicTimeNanos;
     const cooldowns = yield* Ref.get(routeCooldowns);
     const silent = yield* Ref.get(silentRoutes);
+    const refusedGeneration = (yield* Ref.get(refusedRoutes)).generation;
     const better = connectionRoutes(latest)
       .slice(0, current)
       .filter((route) => {
@@ -651,7 +678,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
       return { generation: previous.generation, routes };
     });
     if (!(yield* isLiveLease(lease))) return;
-    yield* recordRefusedRoutes(lease, better, results);
+    yield* recordRefusedRoutes(lease, better, results, refusedGeneration);
     const index = results.indexOf("ready");
     if (index === -1) return;
     yield* signal({
@@ -701,13 +728,14 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
       return id !== activeId && (cooldowns.get(id) ?? 0n) <= checkNow;
     });
     if (alternates.length === 0) return;
+    const refusedGeneration = (yield* Ref.get(refusedRoutes)).generation;
     const results = yield* Effect.forEach(
       alternates,
       (route: ConnectionRoute) => driver.preflight(latest, route),
       { concurrency: "unbounded" },
     );
     if (!(yield* isLiveLease(lease))) return;
-    yield* recordRefusedRoutes(lease, alternates, results);
+    yield* recordRefusedRoutes(lease, alternates, results, refusedGeneration);
     const pickReadyRouteId = () =>
       Ref.get(currentEntry).pipe(
         Effect.map((entry) => {
@@ -1465,14 +1493,15 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
       learner === undefined
         ? baseLease
         : { ...baseLease, applyReportedEndpoints: learner.applyNow };
-    const refusedRouteIds = yield* Ref.updateAndGet(refusedRoutes, (known) =>
-      mergeRefusedRoutes(
-        known,
+    const { ids: refusedRouteIds } = yield* Ref.updateAndGet(refusedRoutes, (known) => ({
+      generation: known.generation,
+      ids: mergeRefusedRoutes(
+        known.ids,
         active.lease.refusedRouteIds,
         (id) =>
           id !== activeRouteId && routes.some((route) => connectionRouteId(route.target) === id),
       ),
-    );
+    }));
     const connectedAt = yield* Clock.currentTimeMillis;
     generation = nextGeneration;
     yield* Ref.set(activeLease, Option.some(connectedLease));
@@ -1597,12 +1626,14 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
       if (retryRequested) {
         resetRetryLadder();
         latestFailure = null;
+        yield* resetRefusedRoutes;
       }
       const currentIntent = yield* Ref.get(intent);
       if (!currentIntent.desired) {
         resetRetryLadder();
         latestFailure = null;
         yield* clearLease;
+        yield* resetRefusedRoutes;
         yield* setState(availableState(currentIntent, generation));
         yield* waitForSignal;
         continue;
@@ -1883,7 +1914,27 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
     Effect.withSpan("EnvironmentSupervisor.checkHttpOrigin"),
   );
 
-  const updateEntry = (next: ConnectionCatalogEntry) => Ref.set(currentEntry, next);
+  const updateEntry = Effect.fn("EnvironmentSupervisor.updateEntry")(function* (
+    next: ConnectionCatalogEntry,
+  ) {
+    yield* Ref.set(currentEntry, next);
+    const routeIds = new Set(
+      connectionRoutes(next).map((route) => connectionRouteId(route.target)),
+    );
+    yield* Ref.update(refusedRoutes, (current) => ({
+      generation: current.generation,
+      ids: mergeRefusedRoutes(current.ids, NO_REFUSED_ROUTES, (id) => routeIds.has(id)),
+    }));
+    yield* SubscriptionRef.updateSome(state, (current) => {
+      if (current.phase !== "connected") return Option.none();
+      const nextRefused = mergeRefusedRoutes(current.refusedRouteIds, NO_REFUSED_ROUTES, (id) =>
+        routeIds.has(id),
+      );
+      return nextRefused === current.refusedRouteIds
+        ? Option.none()
+        : Option.some({ ...current, refusedRouteIds: nextRefused });
+    });
+  });
 
   return EnvironmentSupervisor.of({
     target,
