@@ -17,13 +17,15 @@ import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { APP_DISPLAY_NAME, APP_VERSION } from "../branding";
 import { AppSidebarLayout } from "../components/AppSidebarLayout";
 import { CommandPalette } from "../components/CommandPalette";
-import { CustomSnoozeDialogHost } from "../components/LazyRootDialogs";
+import {
+  CustomSnoozeDialogHost,
+  LazyGuestShareDialogHostGate,
+  LazyThreadHandoffDialogHostGate,
+  LazyThreadWorkspaceDialogHostGate,
+} from "../components/LazyRootDialogs";
 import { AddProjectToMachineDialogHost } from "../components/AddProjectToMachineDialog";
-import { ThreadHandoffDialogHost } from "../components/chat/ThreadHandoffDialog";
 import { ThreadGroupDialogHost } from "../components/ThreadGroupDialog";
 import { ThreadPopoutHost } from "../components/ThreadPopoutHost";
-import { GuestShareDialogHost } from "../components/chat/GuestShareControls";
-import { ThreadWorkspaceDialogHost } from "../components/chat/ThreadWorkspaceDialog";
 import { ConfirmDialogHost } from "../components/ConfirmDialogHost";
 import { WorktreeLayoutApprovalDialogHost } from "../components/WorktreeLayoutApprovalDialogHost";
 import { DevReplayHost } from "../components/DevReplayHost";
@@ -207,9 +209,9 @@ function RootRouteBranch() {
       <WorktreeLayoutApprovalDialogHost />
       <CustomSnoozeDialogHost />
       <ThreadGroupDialogHost />
-      <GuestShareDialogHost />
-      <ThreadHandoffDialogHost />
-      <ThreadWorkspaceDialogHost />
+      <LazyGuestShareDialogHostGate />
+      <LazyThreadHandoffDialogHostGate />
+      <LazyThreadWorkspaceDialogHostGate />
       <ProjectCloneToastCoordinator />
       <IdentityVerificationPrompt />
       <AddProjectToMachineDialogHost />

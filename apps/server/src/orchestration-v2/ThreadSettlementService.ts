@@ -336,7 +336,22 @@ export const make = Effect.gen(function* () {
   const terminals = yield* TerminalManager.TerminalManager;
   const projectScripts = yield* ProjectSetupScriptRunner.ProjectSetupScriptRunner;
   // Repeated thread.settled retains settledAt; run the action only once per settlement.
+  const MAX_REMEMBERED_SETTLE_ACTIONS = 2048;
   const settleActionRunAt = new Map<ThreadId, number>();
+  const rememberSettleAction = (threadId: ThreadId, settledAtMs: number) => {
+    settleActionRunAt.delete(threadId);
+    settleActionRunAt.set(threadId, settledAtMs);
+    if (settleActionRunAt.size <= MAX_REMEMBERED_SETTLE_ACTIONS) return;
+    settleActionRunAt.delete(settleActionRunAt.keys().next().value!);
+  };
+  const rememberedSettleAction = (threadId: ThreadId) => {
+    const settledAtMs = settleActionRunAt.get(threadId);
+    if (settledAtMs !== undefined) {
+      settleActionRunAt.delete(threadId);
+      settleActionRunAt.set(threadId, settledAtMs);
+    }
+    return settledAtMs;
+  };
   const noPullRequestRechecks = makeNoPullRequestRechecks();
 
   const sweep = Effect.fn("ThreadSettlementServiceV2.sweep")(function* (
@@ -832,7 +847,7 @@ export const make = Effect.gen(function* () {
       const settledAtMs = toMillis(settledAt);
       if (settledAt === null || settledAtMs === null) return yield* dequeue;
       // The run that started this settlement's script dequeues it once its command is written.
-      if (settleActionRunAt.get(threadId) === settledAtMs) return;
+      if (rememberedSettleAction(threadId) === settledAtMs) return;
       // The parent's worktree belongs to the parent; shared-worktree children
       // (subagents, forks, side chats) skip duplicate cleanup there.
       if (thread.lineage.parentThreadId !== null) {
@@ -856,7 +871,7 @@ export const make = Effect.gen(function* () {
         trigger: "settle",
         observeCompletion: {},
       });
-      settleActionRunAt.set(threadId, settledAtMs);
+      rememberSettleAction(threadId, settledAtMs);
       yield* (
         run.status === "started"
           ? (run.commandWritten ?? Effect.succeed(true))
@@ -868,7 +883,7 @@ export const make = Effect.gen(function* () {
             ? // The script that ran is for the thread's current settlement, which may be newer.
               pendingSettleScripts.settle(threadId, settledAt)
             : Effect.sync(() => {
-                if (settleActionRunAt.get(threadId) === settledAtMs) {
+                if (rememberedSettleAction(threadId) === settledAtMs) {
                   settleActionRunAt.delete(threadId);
                 }
               }),
@@ -914,7 +929,7 @@ export const make = Effect.gen(function* () {
       const settledAt =
         settled.worktreePath !== null &&
         settled.settledAt !== null &&
-        settleActionRunAt.get(threadId) !== toMillis(settled.settledAt)
+        rememberedSettleAction(threadId) !== toMillis(settled.settledAt)
           ? settled.settledAt
           : null;
       // The settlement's write persisted the queue entry; marking it here keeps storage cleanup

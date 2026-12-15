@@ -7,6 +7,7 @@ import {
   MessageId,
   NodeId,
   RunId,
+  RuntimeRequestId,
   TurnItemId,
   type OrchestrationV2Checkpoint,
   type OrchestrationV2ConversationMessage,
@@ -619,6 +620,219 @@ it("matches full structure comparisons across streamed, batched, and reordered u
     [reasoning.id, 0],
     [assistant.id, 1],
   ]);
+});
+
+describe("assistantMessageTextAtom targeted streaming dispatch", () => {
+  const ref = { environmentId: EnvironmentId.make("environment-text-hub"), threadId: v2ThreadId };
+  const itemFor = (id: string, ordinal: number, text: string): OrchestrationV2TurnItem => ({
+    ...assistant,
+    id: TurnItemId.make(id),
+    messageId: MessageId.make(`message-${id}`),
+    ordinal,
+    text,
+  });
+  const messageFor = (item: Extract<OrchestrationV2TurnItem, { type: "assistant_message" }>) => ({
+    ...assistantMessage,
+    id: item.messageId,
+    text: item.text,
+  });
+  const rowFor = (item: OrchestrationV2TurnItem, position: number) => ({
+    position,
+    visibility: "local" as const,
+    sourceThreadId: v2ThreadId,
+    sourceItemId: item.id,
+    item,
+  });
+  const deltaFor = (
+    projection: OrchestrationV2ThreadProjection,
+    itemId: TurnItemId,
+    chunk: string,
+    sequence: number,
+  ) => {
+    const item = projection.turnItems.find(
+      (candidate): candidate is Extract<OrchestrationV2TurnItem, { type: "assistant_message" }> =>
+        candidate.id === itemId && candidate.type === "assistant_message",
+    );
+    expect(item).toBeDefined();
+    return {
+      kind: "text-delta" as const,
+      sequence,
+      target: "message" as const,
+      id: item!.messageId,
+      mirrorItemId: item!.id,
+      offset: item!.text.length,
+      chunk,
+      occurredAt: later,
+    };
+  };
+
+  it("wakes only the replaced row's subscribed atom and rereads cold atoms accurately", () => {
+    const active = itemFor("active-assistant", 1, "Hel") as Extract<
+      OrchestrationV2TurnItem,
+      { type: "assistant_message" }
+    >;
+    const sibling = itemFor("sibling-assistant", 2, "Sibling") as Extract<
+      OrchestrationV2TurnItem,
+      { type: "assistant_message" }
+    >;
+    const cold = itemFor("cold-assistant", 3, "Cold") as Extract<
+      OrchestrationV2TurnItem,
+      { type: "assistant_message" }
+    >;
+    const initial: OrchestrationV2ThreadProjection = {
+      ...v2Projection,
+      messages: [active, sibling, cold].map(messageFor),
+      turnItems: [active, sibling, cold],
+      visibleTurnItems: [rowFor(active, 0), rowFor(sibling, 1), rowFor(cold, 2)],
+    };
+    const stateAtom = Atom.make(
+      AsyncResult.success({ ...EMPTY_ENVIRONMENT_THREAD_STATE, data: Option.some(initial) }),
+    );
+    const details = createEnvironmentThreadDetailAtoms(() => stateAtom);
+    const registry = AtomRegistry.make();
+    const activeAtom = details.assistantMessageTextAtom(ref, active.id);
+    const siblingAtom = details.assistantMessageTextAtom(ref, sibling.id);
+    const coldAtom = details.assistantMessageTextAtom(ref, cold.id);
+    const unmountActive = registry.mount(activeAtom);
+    const unmountSibling = registry.mount(siblingAtom);
+    expect(registry.get(activeAtom)).toBe("Hel");
+    expect(registry.get(siblingAtom)).toBe("Sibling");
+    expect(registry.get(coldAtom)).toBe("Cold");
+
+    const counts = { active: 0, sibling: 0 };
+    const unsubscribers = [
+      registry.subscribe(activeAtom, () => {
+        counts.active += 1;
+      }),
+      registry.subscribe(siblingAtom, () => {
+        counts.sibling += 1;
+      }),
+    ];
+
+    let current = initial;
+    const activeNext = applyOrchestrationV2ThreadTextDelta(
+      current,
+      deltaFor(current, active.id, "lo", 2),
+    );
+    expect(activeNext).not.toBeNull();
+    expect(sameThreadStructure(current, activeNext!)).toBe(true);
+    current = activeNext!;
+    registry.set(
+      stateAtom,
+      AsyncResult.success({ ...EMPTY_ENVIRONMENT_THREAD_STATE, data: Option.some(current) }),
+    );
+    expect(counts).toEqual({ active: 1, sibling: 0 });
+    expect(registry.get(activeAtom)).toBe("Hello");
+    expect(registry.get(siblingAtom)).toBe("Sibling");
+    expect(registry.get(coldAtom)).toBe("Cold");
+
+    const coldNext = applyOrchestrationV2ThreadTextDelta(
+      current,
+      deltaFor(current, cold.id, "er", 3),
+    );
+    expect(coldNext).not.toBeNull();
+    current = coldNext!;
+    registry.set(
+      stateAtom,
+      AsyncResult.success({ ...EMPTY_ENVIRONMENT_THREAD_STATE, data: Option.some(current) }),
+    );
+    expect(counts).toEqual({ active: 1, sibling: 0 });
+    expect(registry.get(coldAtom)).toBe("Colder");
+
+    for (const unsubscribe of unsubscribers) unsubscribe();
+    unmountActive();
+    unmountSibling();
+    registry.dispose();
+  });
+
+  it("keeps targeted text updates working through resolved question history rows", () => {
+    const requestId = RuntimeRequestId.make("resolved-question");
+    const question: OrchestrationV2TurnItem = {
+      id: TurnItemId.make("question-item"),
+      threadId: v2ThreadId,
+      runId: null,
+      nodeId: NodeId.make("question-node"),
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal: 0,
+      status: "completed",
+      title: null,
+      startedAt: v2Now,
+      completedAt: v2Now,
+      updatedAt: v2Now,
+      type: "user_input_request",
+      requestId,
+      responseMode: "message",
+      questions: [
+        {
+          id: "next",
+          header: "Next",
+          question: "What should happen next?",
+          required: true,
+          allowCustomAnswer: false,
+          options: [{ label: "Continue", value: "continue", description: "Resume work" }],
+        },
+      ],
+    };
+    const active = itemFor("question-stream-assistant", 1, "Hel") as Extract<
+      OrchestrationV2TurnItem,
+      { type: "assistant_message" }
+    >;
+    const initial: OrchestrationV2ThreadProjection = {
+      ...v2Projection,
+      runtimeRequests: [
+        {
+          id: requestId,
+          nodeId: NodeId.make("question-node"),
+          providerTurnId: null,
+          nativeRequestRef: null,
+          kind: "user_input",
+          status: "resolved",
+          responseCapability: { type: "message" },
+          createdAt: v2Now,
+          resolvedAt: v2Now,
+          answers: { next: "continue" },
+        },
+      ],
+      messages: [messageFor(active)],
+      turnItems: [question, active],
+      visibleTurnItems: [rowFor(question, 0), rowFor(active, 1)],
+    };
+    const stateAtom = Atom.make(
+      AsyncResult.success({ ...EMPTY_ENVIRONMENT_THREAD_STATE, data: Option.some(initial) }),
+    );
+    const details = createEnvironmentThreadDetailAtoms(() => stateAtom);
+    const registry = AtomRegistry.make();
+    const timelineAtom = details.timelineVisibleTurnItemsAtom(ref);
+    const textAtom = details.assistantMessageTextAtom(ref, active.id);
+    const unmountTimeline = registry.mount(timelineAtom);
+    const unmountText = registry.mount(textAtom);
+    const firstTimeline = registry.get(timelineAtom);
+    let timelineNotifications = 0;
+    const unsubscribeTimeline = registry.subscribe(timelineAtom, () => {
+      timelineNotifications += 1;
+    });
+
+    const next = applyOrchestrationV2ThreadTextDelta(
+      initial,
+      deltaFor(initial, active.id, "lo", 2),
+    );
+    expect(next).not.toBeNull();
+    registry.set(
+      stateAtom,
+      AsyncResult.success({ ...EMPTY_ENVIRONMENT_THREAD_STATE, data: Option.some(next!) }),
+    );
+
+    expect(registry.get(textAtom)).toBe("Hello");
+    expect(registry.get(timelineAtom)).toBe(firstTimeline);
+    expect(timelineNotifications).toBe(0);
+    unsubscribeTimeline();
+    unmountTimeline();
+    unmountText();
+    registry.dispose();
+  });
 });
 
 describe("deriveWorkspaceMutationId", () => {

@@ -11,9 +11,12 @@ import {
 } from "@t3tools/contracts";
 import {
   appendTerminalOutput,
+  appendTerminalOutputScreen,
   EMPTY_TERMINAL_OUTPUT,
+  EMPTY_TERMINAL_OUTPUT_SCREEN,
   normalizeTerminalOutput,
   TERMINAL_OUTPUT_TAIL_CHARS,
+  terminalOutputResumeText,
   type TerminalOutputState,
 } from "@t3tools/shared/terminalOutput";
 import * as DateTime from "effect/DateTime";
@@ -226,6 +229,33 @@ layer("CommandOutputHub", (it) => {
         });
         assert.equal(yield* Queue.take(frames), "ended");
       }),
+  );
+
+  it.effect("defers ANSI folding until a subscriber without changing split or burst output", () =>
+    Effect.gen(function* () {
+      const hub = yield* CommandOutputHub.CommandOutputHub;
+      const threadId = yield* seedThread;
+      yield* writeCommandItem(threadId, { status: "running" });
+      const burst = `${"x".repeat(33_000)}\r100%\n`;
+      const chunks = [
+        "\u001b[32mbuilding\u001b[0m\n10%\r55%\u001b[3",
+        "1m",
+        burst.slice(0, 17_000),
+        burst.slice(17_000),
+      ];
+      let expectedScreen = EMPTY_TERMINAL_OUTPUT_SCREEN;
+      for (const chunk of chunks) {
+        expectedScreen = appendTerminalOutputScreen(expectedScreen, chunk);
+        yield* hub.append({ threadId, itemId: ITEM_ID, chunk });
+      }
+
+      const frames = yield* subscribeFrames(threadId);
+      const first = yield* takeFrame(frames);
+      assert.equal(first.kind, "replace");
+      assert.isTrue(first.running);
+      assert.equal(first.text, terminalOutputResumeText(expectedScreen));
+      assert.equal(first.truncated, expectedScreen.truncated);
+    }),
   );
 
   it.effect("a finished command sends only its bounded final output", () =>

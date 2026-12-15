@@ -8,6 +8,7 @@ import type {
   OrchestrationV2DomainEvent,
   OrchestrationV2Run,
   OrchestrationV2ThreadProjection,
+  OrchestrationV2ProjectedTurnItem,
   OrchestrationV2ThreadTextDelta,
   OrchestrationV2TurnItem,
   PlanId,
@@ -42,6 +43,57 @@ export function getProjectionArrayReplacementIndex(
   next: ReadonlyArray<unknown>,
 ): number | undefined {
   return arrayReplacements.get(previous)?.get(next);
+}
+
+export interface StreamedTextDeltaLink {
+  readonly previous: OrchestrationV2ThreadProjection;
+  readonly itemId: TurnItemId;
+  readonly itemType: "assistant_message" | "reasoning";
+  readonly visibleRowIndex: number;
+  readonly emptinessUnchanged: boolean;
+  readonly nextText: string;
+}
+
+// Streaming links are exact object-to-object edges; weak keys keep old chunks collectable.
+const streamedTextDeltaLinks = new WeakMap<
+  OrchestrationV2ThreadProjection,
+  StreamedTextDeltaLink
+>();
+
+export function getStreamedTextDeltaLink(
+  projection: OrchestrationV2ThreadProjection,
+): StreamedTextDeltaLink | undefined {
+  return streamedTextDeltaLinks.get(projection);
+}
+
+export interface StreamedVisibleRowLink {
+  readonly previous: ReadonlyArray<OrchestrationV2ProjectedTurnItem>;
+  readonly itemType: "assistant_message" | "reasoning";
+  readonly index: number;
+  readonly emptinessUnchanged: boolean;
+}
+
+const streamedVisibleRowLinks = new WeakMap<
+  ReadonlyArray<OrchestrationV2ProjectedTurnItem>,
+  StreamedVisibleRowLink
+>();
+
+export function recordStreamedVisibleRowLink(
+  previous: ReadonlyArray<object>,
+  next: ReadonlyArray<object>,
+  link: Omit<StreamedVisibleRowLink, "previous">,
+): void {
+  if (previous === next) return;
+  streamedVisibleRowLinks.set(next as ReadonlyArray<OrchestrationV2ProjectedTurnItem>, {
+    ...link,
+    previous: previous as ReadonlyArray<OrchestrationV2ProjectedTurnItem>,
+  });
+}
+
+export function getStreamedVisibleRowLink(
+  rows: ReadonlyArray<object>,
+): StreamedVisibleRowLink | undefined {
+  return streamedVisibleRowLinks.get(rows as ReadonlyArray<OrchestrationV2ProjectedTurnItem>);
 }
 
 export function replaceProjectionArrayItem<T>(
@@ -531,6 +583,7 @@ function applyTurnItemTextDelta(
     readonly done?: true;
   },
   options?: ApplyOrchestrationV2ProjectionEventOptions,
+  sourceProjection?: OrchestrationV2ThreadProjection,
 ): OrchestrationV2ThreadProjection | null {
   let itemIndex = projection.turnItems.length - 1;
   while (itemIndex >= 0 && projection.turnItems[itemIndex]!.id !== input.id) {
@@ -608,13 +661,35 @@ function applyTurnItemTextDelta(
     existingRow.sourceThreadId === nextItem.threadId &&
     existingRow.item.ordinal === nextItem.ordinal
   ) {
-    return {
+    const visibleTurnItems = replaceProjectionArrayItem(rows, visibleIndex, {
+      ...existingRow,
+      item: nextItem,
+    });
+    const result = {
       ...next,
-      visibleTurnItems: replaceProjectionArrayItem(rows, visibleIndex, {
-        ...existingRow,
-        item: nextItem,
-      }),
+      visibleTurnItems,
     };
+    if (
+      input.done !== true &&
+      (existing.type === "assistant_message" || existing.type === "reasoning")
+    ) {
+      const emptinessUnchanged =
+        (previousText.trim().length === 0) === (nextText.trim().length === 0);
+      streamedTextDeltaLinks.set(result, {
+        previous: sourceProjection ?? projection,
+        itemId: nextItem.id,
+        itemType: existing.type,
+        visibleRowIndex: visibleIndex,
+        emptinessUnchanged,
+        nextText,
+      });
+      recordStreamedVisibleRowLink(rows, visibleTurnItems, {
+        itemType: existing.type,
+        index: visibleIndex,
+        emptinessUnchanged,
+      });
+    }
+    return result;
   }
   return {
     ...next,
@@ -667,6 +742,7 @@ export function applyOrchestrationV2ThreadTextDelta(
           ...(delta.done === true ? { done: true as const } : {}),
         },
         options,
+        delta.done === true ? undefined : projection,
       );
     }
     case "turn-item":

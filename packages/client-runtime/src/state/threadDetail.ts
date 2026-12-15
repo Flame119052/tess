@@ -39,7 +39,11 @@ import {
   type PendingThreadRequests,
 } from "./threadRequests.ts";
 import { arrayElementsEqual, parseThreadKey, threadKey } from "./entities.ts";
-import { getProjectionArrayReplacementIndex } from "./orchestrationV2Projection.ts";
+import {
+  getProjectionArrayReplacementIndex,
+  getStreamedTextDeltaLink,
+  getStreamedVisibleRowLink,
+} from "./orchestrationV2Projection.ts";
 
 const EMPTY_VISIBLE_TURN_ITEMS: OrchestrationV2ThreadProjection["visibleTurnItems"] = Object.freeze(
   [],
@@ -248,6 +252,16 @@ function sameApartFromStreamedAssistantText(
   previous: OrchestrationV2ThreadProjection["visibleTurnItems"],
   next: OrchestrationV2ThreadProjection["visibleTurnItems"],
 ): boolean {
+  if (previous === next) return true;
+  const link = getStreamedVisibleRowLink(next);
+  if (
+    link !== undefined &&
+    link.previous === previous &&
+    link.itemType === "assistant_message" &&
+    link.emptinessUnchanged
+  ) {
+    return true;
+  }
   return sameProjectionArray(
     previous,
     next,
@@ -274,6 +288,8 @@ export function sameThreadStructure(
   next: OrchestrationV2ThreadProjection,
 ): boolean {
   if (previous === next) return true;
+  const streamedLink = getStreamedTextDeltaLink(next);
+  if (streamedLink !== undefined && streamedLink.previous === previous) return true;
   for (const key in next) {
     if (
       !Object.hasOwn(next, key) ||
@@ -421,45 +437,81 @@ export function createEnvironmentThreadDetailAtoms<E>(
     );
   });
 
-  // O(1) lookup by item id across streamed single-index replacements without rebuilding a Map per chunk.
-  const visibleTurnItemIndexAtomFamily = Atom.family((key: string) => {
-    let indexedRows: OrchestrationV2ThreadProjection["visibleTurnItems"] | null = null;
-    const indexById = new Map<string, number>();
-    return Atom.make((get) => {
-      const rows = get(visibleTurnItemsAtomFamily(key));
-      if (rows !== indexedRows) {
-        const replacedIndex =
-          indexedRows === null ? undefined : getProjectionArrayReplacementIndex(indexedRows, rows);
+  // Per-item text fan-out: one rows subscription maintains the id index, and a
+  // single streamed replacement wakes only the replaced message's listeners.
+  const threadTextHubAtomFamily = Atom.family((key: string) =>
+    Atom.make((get) => {
+      let currentRows = EMPTY_VISIBLE_TURN_ITEMS;
+      const indexById = new Map<string, number>();
+      const listeners = new Map<string, Set<(text: string | null) => void>>();
+      const textForRow = (row: VisibleTurnItem | undefined) =>
+        row?.item.type === "assistant_message" ? row.item.text : null;
+      const getText = (itemId: string) => {
+        const index = indexById.get(itemId);
+        return index === undefined ? null : textForRow(currentRows[index]);
+      };
+      const notify = (itemId: string, text: string | null) => {
+        const itemListeners = listeners.get(itemId);
+        if (itemListeners === undefined) return;
+        for (const listener of itemListeners) listener(text);
+      };
+      const onRows = (rows: OrchestrationV2ThreadProjection["visibleTurnItems"]) => {
+        if (rows === currentRows) return;
+        const replacedIndex = getProjectionArrayReplacementIndex(currentRows, rows);
+        const previousRow = replacedIndex === undefined ? undefined : currentRows[replacedIndex];
+        const row = replacedIndex === undefined ? undefined : rows[replacedIndex];
         if (
           replacedIndex !== undefined &&
-          indexedRows !== null &&
-          rows[replacedIndex]?.item.id === indexedRows[replacedIndex]?.item.id
+          previousRow !== undefined &&
+          row !== undefined &&
+          previousRow.item.id === row.item.id
         ) {
-          indexedRows = rows;
-        } else {
-          indexById.clear();
-          for (let index = 0; index < rows.length; index += 1) {
-            indexById.set(rows[index]!.item.id, index);
-          }
-          indexedRows = rows;
+          currentRows = rows;
+          const nextText = textForRow(row);
+          if (nextText !== textForRow(previousRow)) notify(row.item.id, nextText);
+          return;
         }
-      }
-      return { rows, indexById };
-    }).pipe(
-      Atom.setIdleTTL(0),
-      Atom.withLabel(`environment-thread-visible-turn-item-index:${key}`),
-    );
-  });
+
+        const previousTexts = new Map<string, string | null>();
+        for (const itemId of listeners.keys()) previousTexts.set(itemId, getText(itemId));
+        indexById.clear();
+        for (let index = 0; index < rows.length; index += 1) {
+          indexById.set(rows[index]!.item.id, index);
+        }
+        currentRows = rows;
+        for (const [itemId, previousText] of previousTexts) {
+          const nextText = getText(itemId);
+          if (nextText !== previousText) notify(itemId, nextText);
+        }
+      };
+      get.subscribe(visibleTurnItemsAtomFamily(key), onRows, { immediate: true });
+      return {
+        getText,
+        subscribe(itemId: string, listener: (text: string | null) => void) {
+          let itemListeners = listeners.get(itemId);
+          if (itemListeners === undefined) {
+            itemListeners = new Set();
+            listeners.set(itemId, itemListeners);
+          }
+          itemListeners.add(listener);
+          return () => {
+            itemListeners.delete(listener);
+            if (itemListeners.size === 0) listeners.delete(itemId);
+          };
+        },
+      };
+    }).pipe(Atom.setIdleTTL(0), Atom.withLabel(`environment-thread-text-hub:${key}`)),
+  );
 
   const assistantMessageTextAtomFamily = Atom.family((key: string) => {
     const separator = key.lastIndexOf("\u0000");
     const thread = key.slice(0, separator);
     const itemId = key.slice(separator + 1);
     return Atom.make((get) => {
-      const { rows, indexById } = get(visibleTurnItemIndexAtomFamily(thread));
-      const index = indexById.get(itemId);
-      const item = index === undefined ? undefined : rows[index]?.item;
-      return item?.type === "assistant_message" ? item.text : null;
+      const hub = get(threadTextHubAtomFamily(thread));
+      const unsubscribe = hub.subscribe(itemId, (text) => get.setSelf(text));
+      get.addFinalizer(unsubscribe);
+      return hub.getText(itemId);
     }).pipe(Atom.setIdleTTL(0), Atom.withLabel(`environment-thread-assistant-message-text:${key}`));
   });
 

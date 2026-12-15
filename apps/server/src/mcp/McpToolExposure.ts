@@ -19,7 +19,7 @@ const MAX_RESULTS = 10;
 // Antigravity caps inline MCP tool results around 10 KB; stay comfortably under it so JSON schemas never truncate.
 const MAX_PROXY_SCHEMA_BYTES = 8_000;
 // Sessions that ended are never reported here, so keep only the newest.
-const MAX_SESSIONS = 256;
+const MAX_SESSIONS = 1024;
 
 export interface ListedTool {
   readonly name: string;

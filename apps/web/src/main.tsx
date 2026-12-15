@@ -29,8 +29,7 @@ if (isElectron) {
   }
 }
 
-export const startup = initialRouteLoad
-  .then(whenLocaleReady)
+export const startup = Promise.all([initialRouteLoad, whenLocaleReady()])
   .then(() => {
     // Route chunk failures resolve router.load() and surface later through the error boundary.
     if (chunkLoadState.reloadScheduled) return;

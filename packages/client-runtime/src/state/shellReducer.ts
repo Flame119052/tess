@@ -4,6 +4,7 @@ import type {
   OrchestrationV2ShellStreamItem,
   OrchestrationV2ThreadShell,
   OrchestrationV2ThreadShellPatch,
+  ThreadId,
 } from "@t3tools/contracts";
 import { sameData } from "./sameData.ts";
 
@@ -41,13 +42,71 @@ export function reuseUnchangedThreadShells(
   return changed ? { ...next, threads } : next;
 }
 
+export interface ShellThreadReplacementHint {
+  readonly previous: ReadonlyArray<OrchestrationV2ThreadShell>;
+  readonly index: number;
+  readonly threadId: ThreadId;
+  readonly previousThread: OrchestrationV2ThreadShell;
+  readonly nextThread: OrchestrationV2ThreadShell;
+}
+
+const shellThreadReplacementHints = new WeakMap<
+  ReadonlyArray<OrchestrationV2ThreadShell>,
+  ShellThreadReplacementHint
+>();
+
+export function getShellThreadReplacementHint(
+  previous: ReadonlyArray<OrchestrationV2ThreadShell>,
+  next: ReadonlyArray<OrchestrationV2ThreadShell>,
+): ShellThreadReplacementHint | undefined {
+  const hint = shellThreadReplacementHints.get(next);
+  return hint?.previous === previous ? hint : undefined;
+}
+
+const isThreadShell = (value: unknown): value is OrchestrationV2ThreadShell =>
+  typeof value === "object" && value !== null && "lineage" in value && "projectId" in value;
+
+export function recordShellThreadReplacement(
+  previous: ReadonlyArray<unknown>,
+  next: ReadonlyArray<unknown>,
+  index: number,
+): void {
+  const previousThread = previous[index];
+  const nextThread = next[index];
+  if (!isThreadShell(previousThread) || !isThreadShell(nextThread)) return;
+  shellThreadReplacementHints.set(next as ReadonlyArray<OrchestrationV2ThreadShell>, {
+    previous: previous as ReadonlyArray<OrchestrationV2ThreadShell>,
+    index,
+    threadId: nextThread.id,
+    previousThread,
+    nextThread,
+  });
+}
+
 function upsertById<T extends { readonly id: unknown }>(
   items: ReadonlyArray<T>,
   item: T,
+  existingIndex?: number,
 ): ReadonlyArray<T> {
-  const index = items.findIndex((candidate) => candidate.id === item.id);
+  const index =
+    existingIndex !== undefined
+      ? existingIndex
+      : items.findIndex((candidate) => candidate.id === item.id);
   if (index === -1) return [...items, item];
-  return items.map((candidate, candidateIndex) => (candidateIndex === index ? item : candidate));
+  if (items[index] === item) return items;
+  const next = items.slice();
+  next[index] = item;
+  recordShellThreadReplacement(items, next, index);
+  return next;
+}
+
+function withoutThreadIfPresent(
+  threads: ReadonlyArray<OrchestrationV2ThreadShell>,
+  threadId: ThreadId,
+): ReadonlyArray<OrchestrationV2ThreadShell> {
+  return threads.some((thread) => thread.id === threadId)
+    ? threads.filter((thread) => thread.id !== threadId)
+    : threads;
 }
 
 function retainRepositoryIdentity(
@@ -167,40 +226,38 @@ export function applyShellStreamEvent(
         snapshotSequence: event.sequence,
       };
     case "thread.updated": {
-      const existing =
+      const existingIndex =
         event.location === "active"
-          ? snapshot.threads.find((thread) => thread.id === event.thread.id)
-          : undefined;
+          ? snapshot.threads.findIndex((thread) => thread.id === event.thread.id)
+          : -1;
+      const existing = existingIndex === -1 ? undefined : snapshot.threads[existingIndex];
       if (existing !== undefined && sameData(existing, event.thread)) {
         return { ...snapshot, snapshotSequence: event.sequence };
       }
-      const withoutThread = (threads: OrchestrationV2ShellSnapshot["threads"]) =>
-        threads.filter((thread) => thread.id !== event.thread.id);
       return {
         ...snapshot,
         threads:
           event.location === "active"
-            ? upsertById(snapshot.threads, event.thread)
-            : withoutThread(snapshot.threads),
+            ? upsertById(snapshot.threads, event.thread, existingIndex)
+            : withoutThreadIfPresent(snapshot.threads, event.thread.id),
         // The archive has its own bounded query/subscription. Older servers may
         // still send archive-located deltas here; remove them from the normal
         // shell instead of growing its persisted cache again.
-        archivedThreads: withoutThread(snapshot.archivedThreads),
+        archivedThreads: withoutThreadIfPresent(snapshot.archivedThreads, event.thread.id),
         snapshotSequence: event.sequence,
       };
     }
     case "thread.patched": {
       if (event.location !== "active") {
-        const withoutThread = (threads: OrchestrationV2ShellSnapshot["threads"]) =>
-          threads.filter((thread) => thread.id !== event.threadId);
         return {
           ...snapshot,
-          threads: withoutThread(snapshot.threads),
-          archivedThreads: withoutThread(snapshot.archivedThreads),
+          threads: withoutThreadIfPresent(snapshot.threads, event.threadId),
+          archivedThreads: withoutThreadIfPresent(snapshot.archivedThreads, event.threadId),
           snapshotSequence: event.sequence,
         };
       }
-      const existing = snapshot.threads.find((thread) => thread.id === event.threadId);
+      const existingIndex = snapshot.threads.findIndex((thread) => thread.id === event.threadId);
+      const existing = existingIndex === -1 ? undefined : snapshot.threads[existingIndex];
       if (existing === undefined) return snapshot;
       const patched = applyShellStreamThreadPatch(existing, event.patch);
       if (patched === existing) {
@@ -208,8 +265,8 @@ export function applyShellStreamEvent(
       }
       return {
         ...snapshot,
-        threads: upsertById(snapshot.threads, patched),
-        archivedThreads: snapshot.archivedThreads.filter((thread) => thread.id !== event.threadId),
+        threads: upsertById(snapshot.threads, patched, existingIndex),
+        archivedThreads: withoutThreadIfPresent(snapshot.archivedThreads, event.threadId),
         snapshotSequence: event.sequence,
       };
     }
@@ -228,24 +285,65 @@ export function applyShellStreamEvent(
 /** Index a collection lazily and materialize it only if a delta changes its rows. */
 function batchRows<T extends { readonly id: unknown }>(rows: ReadonlyArray<T>) {
   let byId: Map<T["id"], T> | undefined;
+  let positions: Map<T["id"], number> | undefined;
   let changed = false;
+  let replacement: { readonly id: T["id"]; readonly previous: T; readonly next: T } | undefined;
+  let replacementInvalid = false;
   const index = () => {
     if (byId === undefined) {
       byId = new Map();
-      for (const row of rows) byId.set(row.id, row);
+      positions = new Map();
+      for (const [position, row] of rows.entries()) {
+        byId.set(row.id, row);
+        positions.set(row.id, position);
+      }
     }
     return byId;
   };
   return {
     get: (id: T["id"]) => index().get(id),
     set: (row: T) => {
+      const previous = index().get(row.id);
+      if (previous === undefined) {
+        replacementInvalid = true;
+      } else if (previous !== row) {
+        if (replacement === undefined) {
+          replacement = { id: row.id, previous, next: row };
+        } else if (replacement.id === row.id) {
+          replacement = { id: row.id, previous: replacement.previous, next: row };
+        } else {
+          replacementInvalid = true;
+        }
+      }
       index().set(row.id, row);
       changed = true;
     },
     remove: (id: T["id"]) => {
-      if (index().delete(id)) changed = true;
+      if (index().delete(id)) {
+        changed = true;
+        replacementInvalid = true;
+      }
     },
-    finish: () => (changed ? Array.from(index().values()) : rows),
+    finish: () => {
+      if (!changed) return rows;
+      const next = Array.from(index().values());
+      if (
+        !replacementInvalid &&
+        replacement !== undefined &&
+        replacement.previous !== replacement.next &&
+        next.length === rows.length
+      ) {
+        const position = positions?.get(replacement.id);
+        if (
+          position !== undefined &&
+          rows[position] === replacement.previous &&
+          next[position] === replacement.next
+        ) {
+          recordShellThreadReplacement(rows, next, position);
+        }
+      }
+      return next;
+    },
   };
 }
 

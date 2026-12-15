@@ -110,6 +110,15 @@ const makeTempDatabase = Effect.gen(function* () {
   return { filename, other };
 });
 
+it.effect("reader workers use a dedicated page cache", () =>
+  withReaderClient((sql) =>
+    Effect.gen(function* () {
+      const rows = yield* SqliteClient.readOnly(sql<{ cache_size: number }>`PRAGMA cache_size`);
+      assert.equal(rows[0]?.cache_size, -16_384);
+    }),
+  ),
+);
+
 it.effect.each([false, true])("batches worker results without losing rows (reader=%s)", (reader) =>
   Effect.gen(function* () {
     const { filename } = yield* makeTempDatabase;

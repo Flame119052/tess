@@ -865,7 +865,19 @@ export const make = Effect.gen(function* () {
   );
 
   // Threads that ran a close command this run, with the commands already read for.
+  const MAX_TRACKED_CLOSE_COMMAND_THREADS = 1024;
   const closeCommands = new Map<ThreadId, Set<string>>();
+  const rememberCloseCommandThread = (threadId: ThreadId, ended: Set<string>) => {
+    closeCommands.delete(threadId);
+    closeCommands.set(threadId, ended);
+    if (closeCommands.size <= MAX_TRACKED_CLOSE_COMMAND_THREADS) return;
+    closeCommands.delete(closeCommands.keys().next().value!);
+  };
+  const rememberedCloseCommands = (threadId: ThreadId) => {
+    const ended = closeCommands.get(threadId);
+    if (ended !== undefined) rememberCloseCommandThread(threadId, ended);
+    return ended;
+  };
   const refreshUnmergedLinks = (threadId: ThreadId) =>
     projections.getThreadsWithPullRequests(threadId).pipe(
       Effect.flatMap((threads) =>
@@ -1006,8 +1018,8 @@ export const make = Effect.gen(function* () {
             );
             const active = isOrchestrationV2WorkActive(item.status);
             if (isChangeRequestCloseCommand(item.input)) {
-              const ended = closeCommands.get(event.threadId) ?? new Set<string>();
-              closeCommands.set(event.threadId, ended);
+              const ended = rememberedCloseCommands(event.threadId) ?? new Set<string>();
+              rememberCloseCommandThread(event.threadId, ended);
               if (!active && !ended.has(item.id)) {
                 ended.add(item.id);
                 reaction = Effect.andThen(reaction, refreshUnmergedLinks(event.threadId));

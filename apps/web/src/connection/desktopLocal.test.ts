@@ -1,7 +1,9 @@
 import { type DesktopEnvironmentBootstrap, PRIMARY_LOCAL_ENVIRONMENT_ID } from "@t3tools/contracts";
-import { describe, expect, it } from "vite-plus/test";
+import { AtomRegistry } from "effect/reactivity";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { createDesktopBootstrapsReader } from "./desktopLocal";
+import { desktopLocalBootstrapsAtom } from "./useDesktopLocalBootstraps";
 
 describe("desktop local topology reads", () => {
   it("reuses snapshots when polling returns fresh objects for the same topology", () => {
@@ -101,5 +103,71 @@ describe("desktop local topology reads", () => {
       throw new Error("IPC unavailable again");
     };
     expect(reader.readSecondarySnapshot()).toBe(removedSnapshot);
+  });
+});
+
+describe("desktopLocalBootstrapsAtom polling", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it("creates no interval when the desktop bridge is absent", () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("window", {});
+    const setIntervalSpy = vi.spyOn(globalThis, "setInterval");
+    const registry = AtomRegistry.make();
+    const unmount = registry.mount(desktopLocalBootstrapsAtom);
+
+    expect(registry.get(desktopLocalBootstrapsAtom)).toEqual([]);
+    expect(setIntervalSpy).not.toHaveBeenCalled();
+    unmount();
+    registry.dispose();
+  });
+
+  it("pauses while hidden and reads immediately when visibility returns", () => {
+    vi.useFakeTimers();
+    const listeners = new Map<string, () => void>();
+    const documentStub = {
+      hidden: false,
+      addEventListener: vi.fn((type: string, listener: () => void) => {
+        listeners.set(type, listener);
+      }),
+      removeEventListener: vi.fn((type: string) => {
+        listeners.delete(type);
+      }),
+    };
+    const secondary = {
+      id: "wsl:default",
+      label: "WSL",
+      httpBaseUrl: "http://127.0.0.1:4000",
+      wsBaseUrl: "ws://127.0.0.1:4000",
+    };
+    const getLocalEnvironmentBootstraps = vi.fn(() => [secondary]);
+    vi.stubGlobal("window", { desktopBridge: { getLocalEnvironmentBootstraps } });
+    vi.stubGlobal("document", documentStub);
+    const registry = AtomRegistry.make();
+    const unmount = registry.mount(desktopLocalBootstrapsAtom);
+    registry.get(desktopLocalBootstrapsAtom);
+    const readsAfterMount = getLocalEnvironmentBootstraps.mock.calls.length;
+
+    vi.advanceTimersByTime(2_000);
+    expect(getLocalEnvironmentBootstraps.mock.calls.length).toBe(readsAfterMount + 1);
+
+    documentStub.hidden = true;
+    vi.advanceTimersByTime(4_000);
+    expect(getLocalEnvironmentBootstraps.mock.calls.length).toBe(readsAfterMount + 1);
+
+    documentStub.hidden = false;
+    listeners.get("visibilitychange")?.();
+    expect(getLocalEnvironmentBootstraps.mock.calls.length).toBe(readsAfterMount + 2);
+
+    unmount();
+    registry.dispose();
+    expect(documentStub.removeEventListener).toHaveBeenCalledWith(
+      "visibilitychange",
+      expect.any(Function),
+    );
   });
 });
