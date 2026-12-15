@@ -2896,6 +2896,265 @@ it.layer(
       }),
     );
 
+    it.effect("keeps a shared usage pass alive when its first waiter cancels", () =>
+      Effect.gen(function* () {
+        const driver = ProviderDriverKind.make("codex");
+        const instanceId = ProviderInstanceId.make("codex");
+        const provider = {
+          instanceId,
+          driver,
+          status: "ready",
+          enabled: true,
+          installed: true,
+          auth: { status: "authenticated" },
+          checkedAt: "2026-06-10T00:00:00.000Z",
+          version: "1.0.0",
+          models: [],
+          slashCommands: [],
+          skills: [],
+        } as const satisfies ServerProvider;
+        const usageChecks = yield* Ref.make(0);
+        const latestSnapshot = yield* Ref.make<ServerProvider>(provider);
+        const usageStarted = yield* Deferred.make<void>();
+        const releaseUsage = yield* Deferred.make<void>();
+        const instances = [
+          {
+            instanceId,
+            driverKind: driver,
+            continuationIdentity: { driverKind: driver, continuationKey: "codex:instance:codex" },
+            displayName: undefined,
+            enabled: true,
+            snapshot: {
+              resolveMaintenance: () =>
+                Effect.succeed(
+                  makeManualOnlyProviderMaintenanceCapabilities({
+                    provider: driver,
+                    packageName: null,
+                  }),
+                ),
+              getSnapshot: Ref.get(latestSnapshot),
+              refresh: Ref.get(latestSnapshot),
+              refreshUsage: () =>
+                Effect.gen(function* () {
+                  const call = yield* Ref.updateAndGet(usageChecks, (count) => count + 1);
+                  if (call === 1) {
+                    yield* Deferred.succeed(usageStarted, undefined);
+                    yield* Deferred.await(releaseUsage);
+                  }
+                  const next = {
+                    ...provider,
+                    usageLimits: {
+                      checkedAt: "2026-06-10T00:05:00.000Z",
+                      windows: [],
+                    },
+                  };
+                  yield* Ref.set(latestSnapshot, next);
+                }),
+              streamChanges: Stream.empty,
+              applyUsageLimits: () => Effect.void,
+            },
+            orchestrationAdapter: {} as ProviderInstance["orchestrationAdapter"],
+            textGeneration: {} as ProviderInstance["textGeneration"],
+          },
+        ] satisfies ReadonlyArray<ProviderInstance>;
+        const instanceRegistryLayer = Layer.succeed(
+          ProviderInstanceRegistry.ProviderInstanceRegistry,
+          {
+            getInstance: (requestedId) =>
+              Effect.succeed(instances.find((instance) => instance.instanceId === requestedId)),
+            listInstances: Effect.succeed(instances),
+            listUnavailable: Effect.succeed([]),
+            streamChanges: Stream.empty,
+            subscribeChanges: Effect.flatMap(PubSub.unbounded<void>(), PubSub.subscribe),
+          },
+        );
+        const layerModelManifest = Layer.succeed(ModelManifest.ModelManifest, {
+          current: Effect.succeed(ModelManifest.BUNDLED_MODEL_MANIFEST),
+          refresh: Effect.succeed(ModelManifest.BUNDLED_MODEL_MANIFEST),
+          forceRefresh: Effect.succeed(ModelManifest.BUNDLED_MODEL_MANIFEST),
+          refreshOnDemand: Effect.succeed(ModelManifest.BUNDLED_MODEL_MANIFEST),
+          refreshInBackground: Effect.void,
+        });
+        const scope = yield* Scope.make();
+        yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void));
+        const runtimeServices = yield* Layer.build(
+          ProviderRegistry.layer.pipe(
+            Layer.provide(layerUnusedMutator),
+            Layer.provide(layerModelManifest),
+            Layer.provideMerge(instanceRegistryLayer),
+            Layer.provideMerge(
+              ServerConfig.layerTest(process.cwd(), {
+                prefix: "t3-provider-registry-shared-usage-",
+              }),
+            ),
+            Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+          ),
+        ).pipe(Scope.provide(scope));
+
+        yield* Effect.gen(function* () {
+          const registry = yield* ProviderRegistry.ProviderRegistry;
+          const first = yield* registry.refreshUsageLimits().pipe(Effect.forkChild);
+          yield* Deferred.await(usageStarted);
+          const second = yield* registry.refreshUsageLimits().pipe(Effect.forkChild);
+          yield* Effect.yieldNow;
+          yield* Fiber.interrupt(first);
+          assert.strictEqual(yield* Ref.get(usageChecks), 1);
+          yield* Deferred.succeed(releaseUsage, undefined);
+          yield* Fiber.join(second);
+          assert.strictEqual(yield* Ref.get(usageChecks), 1);
+          const providers = yield* registry.getProviders;
+          assert.strictEqual(
+            providers.find((entry) => entry.instanceId === instanceId)?.usageLimits?.checkedAt,
+            "2026-06-10T00:05:00.000Z",
+          );
+        }).pipe(Effect.provide(runtimeServices));
+      }),
+    );
+
+    it.effect("drops a late usage result after the account's instance is replaced", () =>
+      Effect.gen(function* () {
+        const driver = ProviderDriverKind.make("codex");
+        const instanceId = ProviderInstanceId.make("codex");
+        const baseProvider = {
+          instanceId,
+          driver,
+          status: "ready",
+          enabled: true,
+          installed: true,
+          auth: { status: "authenticated" },
+          checkedAt: "2026-06-10T00:00:00.000Z",
+          version: "1.0.0",
+          models: [],
+          slashCommands: [],
+          skills: [],
+        } as const satisfies ServerProvider;
+        const oldUsageStarted = yield* Deferred.make<void>();
+        const releaseOldUsage = yield* Deferred.make<void>();
+        const newInstanceLive = yield* Deferred.make<void>();
+        const newInstanceSignalled = yield* Ref.make(false);
+        const changes = yield* PubSub.unbounded<void>();
+        const oldInstance = {
+          instanceId,
+          driverKind: driver,
+          continuationIdentity: { driverKind: driver, continuationKey: "codex:instance:codex" },
+          displayName: undefined,
+          enabled: true,
+          snapshot: {
+            resolveMaintenance: () =>
+              Effect.succeed(
+                makeManualOnlyProviderMaintenanceCapabilities({
+                  provider: driver,
+                  packageName: null,
+                }),
+              ),
+            getSnapshot: Effect.succeed({
+              ...baseProvider,
+              usageLimits: { checkedAt: "2026-06-10T00:01:00.000Z", windows: [] },
+            }),
+            refresh: Effect.succeed(baseProvider),
+            refreshUsage: () =>
+              Effect.gen(function* () {
+                yield* Deferred.succeed(oldUsageStarted, undefined);
+                yield* Deferred.await(releaseOldUsage);
+              }),
+            streamChanges: Stream.empty,
+            applyUsageLimits: () => Effect.void,
+          },
+          orchestrationAdapter: {} as ProviderInstance["orchestrationAdapter"],
+          textGeneration: {} as ProviderInstance["textGeneration"],
+        } satisfies ProviderInstance;
+        const newProvider = {
+          ...baseProvider,
+          checkedAt: "2026-06-10T00:10:00.000Z",
+          usageLimits: { checkedAt: "2026-06-10T00:10:00.000Z", windows: [] },
+        } satisfies ServerProvider;
+        const newInstance = {
+          ...oldInstance,
+          snapshot: {
+            ...oldInstance.snapshot,
+            getSnapshot: Effect.gen(function* () {
+              const signalled = yield* Ref.getAndSet(newInstanceSignalled, true);
+              if (!signalled) yield* Deferred.succeed(newInstanceLive, undefined);
+              return newProvider;
+            }),
+            refresh: Effect.succeed(newProvider),
+          },
+        } satisfies ProviderInstance;
+        const instancesRef = yield* Ref.make<ReadonlyArray<ProviderInstance>>([oldInstance]);
+        const instanceRegistryLayer = Layer.succeed(
+          ProviderInstanceRegistry.ProviderInstanceRegistry,
+          {
+            getInstance: (requestedId) =>
+              Ref.get(instancesRef).pipe(
+                Effect.map((instances) =>
+                  instances.find((instance) => instance.instanceId === requestedId),
+                ),
+              ),
+            listInstances: Ref.get(instancesRef),
+            listUnavailable: Effect.succeed([]),
+            streamChanges: Stream.fromPubSub(changes),
+            subscribeChanges: PubSub.subscribe(changes),
+          },
+        );
+        const layerModelManifest = Layer.succeed(ModelManifest.ModelManifest, {
+          current: Effect.succeed(ModelManifest.BUNDLED_MODEL_MANIFEST),
+          refresh: Effect.succeed(ModelManifest.BUNDLED_MODEL_MANIFEST),
+          forceRefresh: Effect.succeed(ModelManifest.BUNDLED_MODEL_MANIFEST),
+          refreshOnDemand: Effect.succeed(ModelManifest.BUNDLED_MODEL_MANIFEST),
+          refreshInBackground: Effect.void,
+        });
+        const scope = yield* Scope.make();
+        yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void));
+        const runtimeServices = yield* Layer.build(
+          ProviderRegistry.layer.pipe(
+            Layer.provide(layerUnusedMutator),
+            Layer.provide(layerModelManifest),
+            Layer.provideMerge(instanceRegistryLayer),
+            Layer.provideMerge(
+              ServerConfig.layerTest(process.cwd(), {
+                prefix: "t3-provider-registry-obsolete-usage-",
+              }),
+            ),
+            Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+          ),
+        ).pipe(Scope.provide(scope));
+
+        yield* Effect.gen(function* () {
+          const registry = yield* ProviderRegistry.ProviderRegistry;
+          const published = yield* registry.streamChanges.pipe(
+            Stream.filter((providers) =>
+              providers.some(
+                (entry) =>
+                  entry.instanceId === instanceId &&
+                  entry.usageLimits?.checkedAt === "2026-06-10T00:10:00.000Z",
+              ),
+            ),
+            Stream.toQueue({ capacity: "unbounded" }),
+          );
+          yield* Effect.yieldNow;
+          const lateRefresh = yield* registry
+            .refreshUsageLimits(instanceId, { fresh: true })
+            .pipe(Effect.forkChild);
+          yield* Deferred.await(oldUsageStarted);
+          yield* Ref.set(instancesRef, [newInstance]);
+          yield* PubSub.publish(changes, undefined);
+          yield* Deferred.await(newInstanceLive);
+          const synced = yield* Queue.take(published);
+          assert.strictEqual(
+            synced.find((entry) => entry.instanceId === instanceId)?.usageLimits?.checkedAt,
+            "2026-06-10T00:10:00.000Z",
+          );
+          yield* Deferred.succeed(releaseOldUsage, undefined);
+          yield* Fiber.join(lateRefresh);
+          const providers = yield* registry.getProviders;
+          assert.strictEqual(
+            providers.find((entry) => entry.instanceId === instanceId)?.usageLimits?.checkedAt,
+            "2026-06-10T00:10:00.000Z",
+          );
+        }).pipe(Effect.scoped, Effect.provide(runtimeServices));
+      }),
+    );
+
     it.effect("keeps an enriched snapshot that streams in before a manual refresh returns", () =>
       Effect.gen(function* () {
         const driver = ProviderDriverKind.make("acpRegistry");
