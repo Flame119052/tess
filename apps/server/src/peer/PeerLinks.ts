@@ -183,10 +183,14 @@ export class PeerLinks extends Context.Service<
     readonly resolve: (
       environmentId: EnvironmentId,
     ) => Effect.Effect<ResolvedPeerLink, PeerLinkError>;
-    /** Records the outcome of a call, so listing shows whether the peer answered last time. */
+    /**
+     * Records the outcome of a call, so listing shows whether the peer answered last time.
+     * `expectedLinkedAt` keeps a late reply's grant from overwriting its replacement.
+     */
     readonly recordOutcome: (
       environmentId: EnvironmentId,
       outcome: { readonly error: string | null },
+      options?: { readonly expectedLinkedAt?: DateTime.Utc },
     ) => Effect.Effect<void>;
     /** The stored grant cannot be used again: it shows as expired until linked again. */
     readonly requireRelink: (
@@ -199,10 +203,14 @@ export class PeerLinks extends Context.Service<
       enabled: boolean,
       expectedLinkedAt?: DateTime.Utc,
     ) => Effect.Effect<PeerLink, PeerLinkError>;
-    /** Records a later end the peer gives the link's session: using a link renews it there. */
+    /**
+     * Records a later end the peer gives the link's session: using a link renews it there.
+     * `expectedLinkedAt` keeps a late reply's grant from extending its replacement.
+     */
     readonly recordExpiry: (
       environmentId: EnvironmentId,
       expiresAt: DateTime.Utc,
+      options?: { readonly expectedLinkedAt?: DateTime.Utc },
     ) => Effect.Effect<void>;
     /** The stored links as they are, without asking any peer whether it answers. */
     readonly storedLinks: Effect.Effect<ReadonlyArray<PeerLink>, PeerLinkError>;
@@ -1230,6 +1238,7 @@ const make = Effect.gen(function* () {
           return yield* new PeerLinkError({
             reason: "expired",
             message: `The link to ${link.label} expired. Link it again with a new pairing code from ${link.label}.`,
+            grantLinkedAt: link.linkedAt,
           });
         }
         stored = yield* secrets.get(row.value.secret_name).pipe(Effect.catch(failStorage));
@@ -1246,12 +1255,14 @@ const make = Effect.gen(function* () {
         return yield* new PeerLinkError({
           reason: "unknown_link",
           message: `The link to ${link.label} lost its credential. Link it again.`,
+          grantLinkedAt: link.linkedAt,
         });
       }
       if (Option.isNone(stored)) {
         return yield* new PeerLinkError({
           reason: "unknown_link",
           message: `The link to ${link.label} lost its credential. Link it again.`,
+          grantLinkedAt: link.linkedAt,
         });
       }
       // The token goes only to an address that still answers as this peer,
@@ -1272,6 +1283,7 @@ const make = Effect.gen(function* () {
         return yield* new PeerLinkError({
           reason: "unreachable",
           message: `${link.label} did not answer at ${link.urls.join(", ")}.`,
+          grantLinkedAt: link.linkedAt,
         });
       }
       const { url, peer } = answered.value;
@@ -1281,6 +1293,7 @@ const make = Effect.gen(function* () {
         return yield* new PeerLinkError({
           reason: "incompatible",
           message: `${link.label} runs a Tess version that cannot keep a linked agent's limits. Update it, then link again.`,
+          grantLinkedAt: link.linkedAt,
         });
       }
       return {
@@ -1292,23 +1305,35 @@ const make = Effect.gen(function* () {
     },
   );
 
-  const recordOutcome: PeerLinks["Service"]["recordOutcome"] = (environmentId, outcome) =>
-    DateTime.now.pipe(
+  const recordOutcome: PeerLinks["Service"]["recordOutcome"] = (
+    environmentId,
+    outcome,
+    options,
+  ) => {
+    const linkedAt =
+      options?.expectedLinkedAt === undefined
+        ? undefined
+        : DateTime.formatIso(options.expectedLinkedAt);
+    const sameGrant = linkedAt === undefined ? sql`` : sql`AND linked_at = ${linkedAt}`;
+    return DateTime.now.pipe(
       Effect.flatMap((now) =>
         outcome.error === null
           ? sql`
               UPDATE peer_environment_links
               SET last_reached_at = ${DateTime.formatIso(now)}, last_error = NULL
               WHERE environment_id = ${environmentId}
+                ${sameGrant}
             `
           : sql`
               UPDATE peer_environment_links SET last_error = ${outcome.error}
               WHERE environment_id = ${environmentId}
+                ${sameGrant}
             `,
       ),
       Effect.asVoid,
       Effect.ignoreCause({ log: true }),
     );
+  };
 
   const requireRelink: PeerLinks["Service"]["requireRelink"] = (environmentId, options) => {
     const linkedAt =
@@ -1382,11 +1407,21 @@ const make = Effect.gen(function* () {
       }),
   );
 
-  const recordExpiry: PeerLinks["Service"]["recordExpiry"] = (environmentId, expiresAt) =>
-    sql`
+  const recordExpiry: PeerLinks["Service"]["recordExpiry"] = (
+    environmentId,
+    expiresAt,
+    options,
+  ) => {
+    const linkedAt =
+      options?.expectedLinkedAt === undefined
+        ? undefined
+        : DateTime.formatIso(options.expectedLinkedAt);
+    return sql`
       UPDATE peer_environment_links SET expires_at = ${DateTime.formatIso(expiresAt)}
       WHERE environment_id = ${environmentId} AND expires_at < ${DateTime.formatIso(expiresAt)}
+        ${linkedAt === undefined ? sql`` : sql`AND linked_at = ${linkedAt}`}
     `.pipe(Effect.asVoid, Effect.ignoreCause({ log: true }));
+  };
 
   const storedLinks: PeerLinks["Service"]["storedLinks"] = Effect.gen(function* () {
     return yield* Effect.forEach(yield* readRows, toLink);

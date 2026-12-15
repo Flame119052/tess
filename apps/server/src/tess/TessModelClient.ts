@@ -587,7 +587,11 @@ const make = Effect.gen(function* () {
           .pipe(Effect.timeout(10_000), Effect.option);
         if (response._tag === "None") {
           yield* peerLinks
-            .recordOutcome(decision.host.environmentId, { error: "model stream timed out" })
+            .recordOutcome(
+              decision.host.environmentId,
+              { error: "model stream timed out" },
+              { expectedLinkedAt: peer.link.linkedAt },
+            )
             .pipe(Effect.ignore);
           yield* Effect.logWarning("Tess mind offload fell back to local execution.", {
             hostId: decision.host.hostId,
@@ -599,9 +603,11 @@ const make = Effect.gen(function* () {
         if (response.value.status < 200 || response.value.status >= 300) {
           const errorText = yield* response.value.text.pipe(Effect.orElseSucceed(() => ""));
           yield* peerLinks
-            .recordOutcome(decision.host.environmentId, {
-              error: `model stream HTTP ${response.value.status}`,
-            })
+            .recordOutcome(
+              decision.host.environmentId,
+              { error: `model stream HTTP ${response.value.status}` },
+              { expectedLinkedAt: peer.link.linkedAt },
+            )
             .pipe(Effect.ignore);
           yield* Effect.logWarning("Tess mind offload fell back to local execution.", {
             hostId: decision.host.hostId,
@@ -612,7 +618,11 @@ const make = Effect.gen(function* () {
           return streamDirect(request);
         }
         yield* peerLinks
-          .recordOutcome(decision.host.environmentId, { error: null })
+          .recordOutcome(
+            decision.host.environmentId,
+            { error: null },
+            { expectedLinkedAt: peer.link.linkedAt },
+          )
           .pipe(Effect.ignore);
         yield* Effect.logInfo("Tess mind inference is running on an approved peer.", {
           hostId: decision.host.hostId,

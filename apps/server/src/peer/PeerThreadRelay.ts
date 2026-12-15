@@ -203,18 +203,30 @@ const make = Effect.gen(function* () {
       }
       const failure = fromStatus(response.status, refusalError, label);
       // A refusal is still an answer: the link reached the peer, except where it was turned away.
-      yield* links.recordOutcome(input.environmentId, {
-        error: failure.reason === "thread_not_found" ? null : failure.message,
-      });
+      yield* links.recordOutcome(
+        input.environmentId,
+        { error: failure.reason === "thread_not_found" ? null : failure.message },
+        { expectedLinkedAt: resolved.link.linkedAt },
+      );
       return yield* failure;
     }
-    yield* links.recordOutcome(input.environmentId, { error: null });
+    yield* links.recordOutcome(
+      input.environmentId,
+      { error: null },
+      {
+        expectedLinkedAt: resolved.link.linkedAt,
+      },
+    );
     // A peer renews a link each time it is used, and says when it now ends.
     const renewed = Option.flatMap(
       Option.fromNullishOr(response.headers[McpInvocationContext.LINK_EXPIRES_AT_HEADER]),
       DateTime.make,
     );
-    if (Option.isSome(renewed)) yield* links.recordExpiry(input.environmentId, renewed.value);
+    if (Option.isSome(renewed)) {
+      yield* links.recordExpiry(input.environmentId, renewed.value, {
+        expectedLinkedAt: resolved.link.linkedAt,
+      });
+    }
     return { label, response, timeout };
   });
 

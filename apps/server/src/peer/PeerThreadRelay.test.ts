@@ -90,30 +90,45 @@ const serveBox = Effect.gen(function* () {
 });
 
 /** A, holding the link and relaying B's threads to its own clients. */
-const makeLaptop = Effect.gen(function* () {
-  const linking = yield* layerLinkingEnvironment(laptop).pipe(Layer.build);
-  const answered = yield* Queue.unbounded<number>();
-  const relay = yield* PeerThreadRelay.layer.pipe(
-    Layer.provide(Layer.succeedContext(linking)),
-    Layer.provide(
-      Layer.effect(
-        HttpClient.HttpClient,
-        Effect.map(
+const makeLaptopWith = (holdFirst401?: {
+  readonly paused: Deferred.Deferred<void>;
+  readonly resume: Deferred.Deferred<void>;
+}) =>
+  Effect.gen(function* () {
+    const linking = yield* layerLinkingEnvironment(laptop).pipe(Layer.build);
+    const answered = yield* Queue.unbounded<number>();
+    const held401 = yield* Ref.make(false);
+    const relay = yield* PeerThreadRelay.layer.pipe(
+      Layer.provide(Layer.succeedContext(linking)),
+      Layer.provide(
+        Layer.effect(
           HttpClient.HttpClient,
-          HttpClient.tap((response) => Queue.offer(answered, response.status)),
-        ),
-      ).pipe(Layer.provide(FetchHttpClient.layer)),
-    ),
-    Layer.build,
-  );
-  return {
-    links: Context.get(linking, PeerLinks.PeerLinks),
-    settings: Context.get(linking, ServerSettings.ServerSettingsService),
-    relay: Context.get(relay, PeerThreadRelay.PeerThreadRelay),
-    /** The status of each answer the relay got, once its headers arrived. */
-    answered,
-  };
-});
+          Effect.map(
+            HttpClient.HttpClient,
+            HttpClient.tap((response) =>
+              Effect.gen(function* () {
+                yield* Queue.offer(answered, response.status);
+                if (response.status !== 401 || holdFirst401 === undefined) return;
+                const first401 = yield* Ref.modify(held401, (held) => [!held, true] as const);
+                if (!first401) return;
+                yield* Deferred.succeed(holdFirst401.paused, undefined);
+                yield* Deferred.await(holdFirst401.resume);
+              }),
+            ),
+          ),
+        ).pipe(Layer.provide(FetchHttpClient.layer)),
+      ),
+      Layer.build,
+    );
+    return {
+      links: Context.get(linking, PeerLinks.PeerLinks),
+      settings: Context.get(linking, ServerSettings.ServerSettingsService),
+      relay: Context.get(relay, PeerThreadRelay.PeerThreadRelay),
+      /** The status of each answer the relay got, once its headers arrived. */
+      answered,
+    };
+  });
+const makeLaptop = makeLaptopWith();
 
 const encodeStreamItem = Schema.encodeSync(
   Schema.fromJsonString(Schema.toCodecJson(OrchestrationV2ThreadStreamItem)),
@@ -250,6 +265,50 @@ it.effect("tells a client why a linked environment's thread cannot be read", () 
       yield* TestClock.adjust(Duration.days(31));
       expect(yield* reasonOf()).toEqual({ reason: "expired", label: "Box" });
       expect(yield* Ref.get(b.bearers)).toEqual([]);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("keeps the renewed link green when a thread read refusal finishes late", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const b = yield* serveBox;
+      const paused = yield* Deferred.make<void>();
+      const resume = yield* Deferred.make<void>();
+      const a = yield* makeLaptopWith({ paused, resume });
+      const first = yield* linkTo(a.links, b, "full-access");
+      yield* a.links.setProviderLoginSync(first.environmentId, true);
+      const session = (yield* b.linkedSessions)[0]!.sessionId;
+      yield* b.auth.revokeSession(session);
+      const inFlight = yield* a.relay
+        .subscribe(input)
+        .pipe(Stream.runHead, Effect.flip, Effect.forkScoped);
+      yield* Deferred.await(paused);
+      yield* a.links.requireRelink(first.environmentId, { expectedLinkedAt: first.linkedAt });
+      yield* TestClock.adjust(Duration.seconds(1));
+      const replacement = yield* a.links.link({
+        url: b.url,
+        pairingCode: (yield* b.auth.issuePairingCredential({
+          access: first.access,
+          purpose: "peer-link",
+        })).credential,
+        expectedEnvironmentId: first.environmentId,
+        renewLinkedAt: first.linkedAt,
+        access: first.access,
+      });
+      expect(DateTime.toEpochMillis(replacement.linkedAt)).toBeGreaterThan(
+        DateTime.toEpochMillis(first.linkedAt),
+      );
+      expect(yield* a.relay.historyPage({ ...input, cursor: "cursor-1" })).toMatchObject({
+        hasMoreHistory: false,
+      });
+      expect((yield* a.links.list)[0]?.lastError).toBeNull();
+      yield* Deferred.succeed(resume, undefined);
+      expect((yield* Fiber.join(inFlight)).reason).toBe("rejected");
+      const final = (yield* a.links.list)[0];
+      expect(final?.status).toBe("reachable");
+      expect(final?.lastError).toBeNull();
+      expect(final?.providerLoginSync).toBe(true);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

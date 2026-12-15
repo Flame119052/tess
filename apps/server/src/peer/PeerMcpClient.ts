@@ -187,7 +187,8 @@ const make = Effect.gen(function* () {
       ),
       {
         onNone: () => Effect.void,
-        onSome: (expiresAt) => links.recordExpiry(link.environmentId, expiresAt),
+        onSome: (expiresAt) =>
+          links.recordExpiry(link.environmentId, expiresAt, { expectedLinkedAt: link.linkedAt }),
       },
     );
 
@@ -253,9 +254,25 @@ const make = Effect.gen(function* () {
       ),
   );
 
-  const call: PeerMcpClient["Service"]["call"] = Effect.fn("PeerMcpClient.call")(
-    function* (input) {
-      const resolved = yield* links.resolve(input.environmentId);
+  const call: PeerMcpClient["Service"]["call"] = Effect.fn("PeerMcpClient.call")(function* (input) {
+    const resolved = yield* links.resolve(input.environmentId).pipe(
+      Effect.tapError((error) =>
+        // Listing checks again whether the peer answers, so a stored
+        // "did not answer" would only outlast the peer waking up.
+        error.reason === "unreachable"
+          ? Effect.void
+          : links.recordOutcome(
+              input.environmentId,
+              { error: error.message },
+              error.grantLinkedAt === undefined
+                ? undefined
+                : { expectedLinkedAt: error.grantLinkedAt },
+            ),
+      ),
+      Effect.mapError(fromLinkError),
+    );
+
+    const useResolved = Effect.gen(function* () {
       const limitHeader = {
         [McpInvocationContext.MODE_LIMIT_HEADER]: `${input.limits.runtimeMode}/${input.limits.interactionMode}`,
       };
@@ -383,32 +400,35 @@ const make = Effect.gen(function* () {
             }),
         ),
       );
-    },
-    (effect, input) =>
-      effect.pipe(
-        Effect.tapError((error) =>
-          // Listing checks again whether the peer answers, so a stored
-          // "did not answer" would only outlast the peer waking up.
-          error._tag === "HttpClientError" ||
-          error._tag === "PeerSessionNotStarted" ||
-          error._tag === "PeerGatewayError" ||
-          (error._tag === "PeerLinkError" && error.reason === "unreachable")
-            ? Effect.void
-            : links.recordOutcome(input.environmentId, { error: error.message }),
-        ),
-        // A refusal is still an answer: the link works, so only this call fails.
-        Effect.tap(() => links.recordOutcome(input.environmentId, { error: null })),
-        Effect.catchTags({
-          PeerLinkError: (error) => Effect.fail(fromLinkError(error)),
-          PeerSessionNotStarted: () => Effect.fail(transportFailure.sessionNotStarted),
-          PeerGatewayError: (error) =>
-            Effect.fail(transportFailure.gateway(error.status, error.toolRequestSent)),
-          // Past the handshake, so the tool request left before the transport dropped.
-          HttpClientError: () => Effect.fail(transportFailure.replyLost),
-        }),
-        Effect.flatMap(Effect.fromResult),
+    });
+
+    const expectedLinkedAt = resolved.link.linkedAt;
+    return yield* useResolved.pipe(
+      Effect.tapError((error) =>
+        error._tag === "HttpClientError" ||
+        error._tag === "PeerSessionNotStarted" ||
+        error._tag === "PeerGatewayError"
+          ? Effect.void
+          : links.recordOutcome(
+              input.environmentId,
+              { error: error.message },
+              { expectedLinkedAt },
+            ),
       ),
-  );
+      // A refusal is still an answer: the link works, so only this call fails.
+      Effect.tap(() =>
+        links.recordOutcome(input.environmentId, { error: null }, { expectedLinkedAt }),
+      ),
+      Effect.catchTags({
+        PeerSessionNotStarted: () => Effect.fail(transportFailure.sessionNotStarted),
+        PeerGatewayError: (error) =>
+          Effect.fail(transportFailure.gateway(error.status, error.toolRequestSent)),
+        // Past the handshake, so the tool request left before the transport dropped.
+        HttpClientError: () => Effect.fail(transportFailure.replyLost),
+      }),
+      Effect.flatMap(Effect.fromResult),
+    );
+  });
 
   return PeerMcpClient.of({ call });
 });

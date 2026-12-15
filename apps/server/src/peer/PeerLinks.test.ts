@@ -380,10 +380,161 @@ it.effect("reconnect requires the original expired link, addresses and access", 
       // A refusal in flight from the old grant must not expire the renewal that replaced it.
       yield* a.links.requireRelink(linked.environmentId, { expectedLinkedAt: linked.linkedAt });
       expect((yield* a.links.list)[0]?.status).toBe("reachable");
+
+      // Nor may that late call write the replacement's health or expiry. The
+      // replacement's own outcomes still write, so the guard does not hide new state.
+      const lateExpiry = DateTime.add(renewed.expiresAt, { days: 1 });
+      yield* a.links.recordOutcome(
+        linked.environmentId,
+        { error: "current refusal" },
+        { expectedLinkedAt: renewed.linkedAt },
+      );
+      expect((yield* a.links.list)[0]?.lastError).toBe("current refusal");
+      yield* a.links.recordOutcome(
+        linked.environmentId,
+        { error: "late refusal" },
+        { expectedLinkedAt: linked.linkedAt },
+      );
+      yield* a.links.recordOutcome(
+        linked.environmentId,
+        { error: null },
+        { expectedLinkedAt: linked.linkedAt },
+      );
+      yield* a.links.recordExpiry(linked.environmentId, lateExpiry, {
+        expectedLinkedAt: linked.linkedAt,
+      });
+      expect((yield* a.links.list)[0]?.lastError).toBe("current refusal");
+      expect(DateTime.toEpochMillis((yield* a.links.list)[0]!.expiresAt)).toBe(
+        DateTime.toEpochMillis(renewed.expiresAt),
+      );
+      yield* a.links.recordOutcome(
+        linked.environmentId,
+        { error: null },
+        { expectedLinkedAt: renewed.linkedAt },
+      );
+      yield* a.links.recordExpiry(linked.environmentId, lateExpiry, {
+        expectedLinkedAt: renewed.linkedAt,
+      });
+      expect((yield* a.links.list)[0]).toMatchObject({ lastError: null });
+      expect((yield* a.links.list)[0]?.lastReachedAt).not.toBeNull();
+      expect(DateTime.toEpochMillis((yield* a.links.list)[0]!.expiresAt)).toBe(
+        DateTime.toEpochMillis(lateExpiry),
+      );
       const again = yield* a.links
         .link({ ...renewal, pairingCode: (yield* b.auth.issuePairingCredential()).credential })
         .pipe(Effect.flip);
       expect(again.reason).toBe("pairing_rejected");
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("keeps the renewed link green when the previous call finishes late", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const b = yield* serveB(box);
+      const paused = yield* Deferred.make<void>();
+      const resume = yield* Deferred.make<void>();
+      const delayed = Layer.effect(
+        HttpClient.HttpClient,
+        Effect.gen(function* () {
+          const client = yield* HttpClient.HttpClient;
+          return HttpClient.tap(client, (response) =>
+            response.status === 401
+              ? Deferred.succeed(paused, undefined).pipe(Effect.andThen(Deferred.await(resume)))
+              : Effect.void,
+          );
+        }),
+      ).pipe(Layer.provide(FetchHttpClient.layer));
+      const a = yield* makeA(laptop, undefined, delayed);
+      const first = yield* linkTo(a.links, b, "full-access");
+      yield* a.links.setProviderLoginSync(first.environmentId, true);
+      yield* probe(a);
+      const [session] = yield* linkedSessions(b);
+      yield* b.auth.revokeSession(session!.sessionId);
+      const inFlight = yield* probe(a).pipe(Effect.flip, Effect.forkScoped);
+      yield* Deferred.await(paused);
+      yield* a.links.requireRelink(first.environmentId, { expectedLinkedAt: first.linkedAt });
+      yield* TestClock.adjust(Duration.seconds(1));
+      const replacement = yield* a.links.link({
+        url: b.url,
+        pairingCode: (yield* b.auth.issuePairingCredential({
+          access: first.access,
+          purpose: "peer-link",
+        })).credential,
+        expectedEnvironmentId: first.environmentId,
+        renewLinkedAt: first.linkedAt,
+        access: first.access,
+      });
+      expect(DateTime.toEpochMillis(replacement.linkedAt)).toBeGreaterThan(
+        DateTime.toEpochMillis(first.linkedAt),
+      );
+      yield* probe(a);
+      expect((yield* a.links.list)[0]?.lastError).toBeNull();
+      yield* Deferred.succeed(resume, undefined);
+      expect((yield* Fiber.join(inFlight)).code).toBe("capability_denied");
+      const final = (yield* a.links.list)[0];
+      expect(final?.status).toBe("reachable");
+      expect(final?.lastError).toBeNull();
+      expect(final?.providerLoginSync).toBe(true);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("keeps the renewed link green when the previous peer version answers late", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const b = yield* serveB(box);
+      const paused = yield* Deferred.make<void>();
+      const resume = yield* Deferred.make<void>();
+      let stallNext = false;
+      const delayed = Layer.effect(
+        HttpClient.HttpClient,
+        Effect.gen(function* () {
+          const client = yield* HttpClient.HttpClient;
+          return HttpClient.tap(client, () =>
+            stallNext
+              ? Deferred.succeed(paused, undefined).pipe(Effect.andThen(Deferred.await(resume)))
+              : Effect.void,
+          );
+        }),
+      ).pipe(Layer.provide(FetchHttpClient.layer));
+      const a = yield* makeA(laptop, undefined, delayed);
+      const first = yield* linkTo(a.links, b);
+      yield* probe(a);
+      yield* Ref.set(b.descriptor, descriptorOf("environment-box", "Box", { linkFence: false }));
+      stallNext = true;
+      const inFlight = yield* probe(a).pipe(Effect.flip, Effect.forkScoped);
+      yield* Deferred.await(paused);
+      stallNext = false;
+      yield* Ref.set(b.descriptor, box);
+      yield* a.links.requireRelink(first.environmentId, { expectedLinkedAt: first.linkedAt });
+      yield* TestClock.adjust(Duration.seconds(1));
+      const replacement = yield* a.links.link({
+        url: b.url,
+        pairingCode: (yield* b.auth.issuePairingCredential()).credential,
+        expectedEnvironmentId: first.environmentId,
+        renewLinkedAt: first.linkedAt,
+        access: first.access,
+      });
+      expect(DateTime.toEpochMillis(replacement.linkedAt)).toBeGreaterThan(
+        DateTime.toEpochMillis(first.linkedAt),
+      );
+      yield* probe(a);
+      expect((yield* a.links.list)[0]?.lastError).toBeNull();
+      yield* Deferred.succeed(resume, undefined);
+      expect((yield* Fiber.join(inFlight)).message).toContain(
+        "cannot keep a linked agent's limits",
+      );
+      const final = (yield* a.links.list)[0];
+      expect(final?.status).toBe("reachable");
+      expect(final?.lastError).toBeNull();
+
+      // The same failure from the replacement still explains what is wrong now.
+      yield* Ref.set(b.descriptor, descriptorOf("environment-box", "Box", { linkFence: false }));
+      expect((yield* probe(a).pipe(Effect.flip)).message).toContain(
+        "cannot keep a linked agent's limits",
+      );
+      expect((yield* a.links.list)[0]?.lastError).toContain("cannot keep a linked agent's limits");
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

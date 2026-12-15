@@ -953,11 +953,15 @@ const make = Effect.gen(function* () {
       .pipe(Effect.timeout(30_000), Effect.option);
     if (Option.isNone(response) || response.value.status < 200 || response.value.status >= 300) {
       yield* peerLinks
-        .recordOutcome(environmentId, {
-          error: Option.isNone(response)
-            ? "speech synthesis timed out"
-            : `speech synthesis HTTP ${response.value.status}`,
-        })
+        .recordOutcome(
+          environmentId,
+          {
+            error: Option.isNone(response)
+              ? "speech synthesis timed out"
+              : `speech synthesis HTTP ${response.value.status}`,
+          },
+          { expectedLinkedAt: resolved.value.link.linkedAt },
+        )
         .pipe(Effect.ignore);
       yield* Effect.logWarning("Tess speech offload fell back to local synthesis.", {
         hostId: decision.host.hostId,
@@ -974,7 +978,13 @@ const make = Effect.gen(function* () {
       Effect.option,
     );
     if (Option.isNone(audio)) return null;
-    yield* peerLinks.recordOutcome(environmentId, { error: null }).pipe(Effect.ignore);
+    yield* peerLinks
+      .recordOutcome(
+        environmentId,
+        { error: null },
+        { expectedLinkedAt: resolved.value.link.linkedAt },
+      )
+      .pipe(Effect.ignore);
     yield* Effect.logInfo("Tess speech synthesis ran on an approved peer.", {
       hostId: decision.host.hostId,
       label: decision.host.label,

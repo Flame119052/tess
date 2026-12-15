@@ -163,6 +163,8 @@ export class PeerLinkError extends Schema.TaggedError<PeerLinkError>()("PeerLink
   message: Schema.String,
   /** The environment that answered at the addresses of the one the user picked, when one did. */
   answeredAs: Schema.optionalKey(Schema.String),
+  /** The stored grant whose use failed, when resolving one; late outcomes must not replace its successor. */
+  grantLinkedAt: Schema.optionalKey(Schema.DateTimeUtc),
   cause: Schema.optionalKey(Schema.Defect()),
 }) {}
 
