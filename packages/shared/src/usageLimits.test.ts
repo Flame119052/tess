@@ -301,6 +301,108 @@ describe("new thread model fallback", () => {
   );
 });
 
+describe("model aliases in usage limits", () => {
+  it("resolves a selected model name or alias before matching driver windows", () => {
+    const cursor = provider({
+      driver: ProviderDriverKind.make("cursor"),
+      models: [
+        {
+          slug: "grok-code",
+          name: "Grok Code",
+          isCustom: false,
+          aliases: ["cursor-grok"],
+          capabilities: null,
+        },
+      ],
+      usageLimits: {
+        checkedAt: "2026-09-03T11:00:00.000Z",
+        windows: [
+          { ...window, id: "autoPercentUsed", label: "Cursor Models", usedPercent: 20 },
+          { ...window, id: "apiPercentUsed", label: "Other Models", usedPercent: 100 },
+        ],
+      },
+    });
+    // Cursor Models spend both allowances, so only the API window being full leaves
+    // Grok untouched. The display name and alias must resolve to the same model.
+    for (const model of ["grok-code", "Grok Code", "cursor-grok"]) {
+      expect(exhaustedUsageWindow(cursor, now, model)).toBeUndefined();
+    }
+    const withClaude = {
+      ...cursor,
+      models: [
+        ...cursor.models,
+        { slug: "claude-opus", name: "Claude Opus", isCustom: false, capabilities: null },
+      ],
+    };
+    expect(exhaustedUsageWindow(withClaude, now, "Claude Opus")?.id).toBe("apiPercentUsed");
+    const selection = { instanceId: cursor.instanceId, model: "Grok Code", options: [] };
+    const resolved = resolveNewThreadModelSelection({
+      defaultSelection: selection,
+      fallbackSelection: {
+        instanceId: availableProvider().instanceId,
+        model: "other",
+        options: [],
+      },
+      providers: [cursor, availableProvider()],
+      now,
+    });
+    expect(resolved.selection).toEqual(selection);
+  });
+
+  it("reopens an expired window while another active cap still blocks", () => {
+    const muse = provider({
+      driver: ProviderDriverKind.make("muse"),
+      models: [
+        {
+          slug: "muse-default",
+          name: "Muse",
+          isCustom: false,
+          isDefault: true,
+          capabilities: null,
+        },
+      ],
+      usageLimits: {
+        checkedAt: "2026-09-03T11:00:00.000Z",
+        windows: [
+          {
+            ...window,
+            id: "session",
+            usedPercent: 100,
+            resetsAt: "2026-09-03T11:10:00.000Z",
+          },
+          {
+            ...window,
+            id: "weekly",
+            usedPercent: 100,
+            resetsAt: "2026-09-05T00:00:00.000Z",
+          },
+        ],
+      },
+    });
+    const afterSessionReset = Date.parse("2026-09-03T11:20:00.000Z");
+    expect(exhaustedUsageWindow(muse, afterSessionReset, "muse-default")?.id).toBe("weekly");
+    const fresh = {
+      ...muse,
+      usageLimits: {
+        checkedAt: "2026-09-03T11:20:00.000Z",
+        windows: [
+          { ...window, id: "session", usedPercent: 5, resetsAt: "2026-09-03T16:20:00.000Z" },
+          { ...window, id: "weekly", usedPercent: 100, resetsAt: "2026-09-05T00:00:00.000Z" },
+        ],
+      },
+    };
+    expect(exhaustedUsageWindow(fresh, afterSessionReset, "default")?.id).toBe("weekly");
+  });
+});
+
+function availableProvider() {
+  return provider({
+    instanceId: ProviderInstanceId.make("opencode"),
+    driver: ProviderDriverKind.make("opencode"),
+    models: [{ slug: "other", name: "Other", isCustom: false, capabilities: null }],
+  });
+}
+
 describe("pace", () => {
   it("shows consumed quota and elapsed pace when used display is selected", () => {
     expect(usageLimitDisplayPercent(80, false)).toBe(80);

@@ -1,4 +1,7 @@
 import { describe, expect, it } from "@effect/vitest";
+import * as Clock from "effect/Clock";
+import * as Duration from "effect/Duration";
+import * as Effect from "effect/Effect";
 
 import type { MuseSubscriptionUsage } from "./protocol.ts";
 import {
@@ -6,6 +9,7 @@ import {
   museCurrentUsageWindows,
   museUsageLimitResetAt,
   museUsageRefreshDue,
+  museWaitUntil,
 } from "./usageLimits.ts";
 
 const usage = {
@@ -73,4 +77,33 @@ describe("Muse reset windows", () => {
     expect(museUsageRefreshDue({ windows: [weekly] }, afterSessionReset)).toBe(false);
     expect(museUsageRefreshDue(undefined, afterSessionReset)).toBe(false);
   });
+});
+
+describe("Muse reset waits", () => {
+  it.effect("waits again when the wall clock is still before the reset instant", () =>
+    Effect.gen(function* () {
+      const at = 10_000;
+      let now = 9_000;
+      let sleeps = 0;
+      const clock: Clock.Clock = {
+        currentTimeMillisUnsafe: () => now,
+        currentTimeMillis: Effect.sync(() => now),
+        currentTimeNanosUnsafe: () => BigInt(now) * 1_000_000n,
+        currentTimeNanos: Effect.sync(() => BigInt(now) * 1_000_000n),
+        monotonicTimeNanosUnsafe: () => 0n,
+        monotonicTimeNanos: Effect.succeed(0n),
+        sleep: (duration) =>
+          Effect.sync(() => {
+            sleeps += 1;
+            now =
+              sleeps === 1
+                ? now + Duration.toMillis(duration) - 500
+                : now + Duration.toMillis(duration);
+          }),
+      };
+      yield* museWaitUntil(at).pipe(Effect.provideService(Clock.Clock, clock));
+      expect(sleeps).toBe(2);
+      expect(now).toBe(at);
+    }),
+  );
 });

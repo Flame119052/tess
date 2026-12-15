@@ -431,8 +431,22 @@ it.layer(layerTest)("MuseDriver usage", (it) => {
         expect(checks).toBe(beforeActive);
         expect(spawn.mock.calls.length).toBe(spawnCallsBefore);
 
-        // The weekly reset passes. The automatic check reads, and Muse has no usage yet.
-        yield* TestClock.adjust("3 minutes");
+        // Usage is already open when the last window ends. No click or launcher read is needed.
+        const visible = yield* Queue.unbounded<string[]>();
+        yield* instance.snapshot.streamChanges.pipe(
+          Stream.runForEach((next) =>
+            Queue.offer(visible, next.usageLimits?.windows.map((window) => window.id) ?? []),
+          ),
+          Effect.forkScoped({ startImmediately: true }),
+        );
+        yield* TestClock.adjust("119 seconds");
+        expect((yield* instance.snapshot.getSnapshot).usageLimits?.windows).toHaveLength(1);
+        yield* TestClock.adjust("1 second");
+        expect((yield* instance.snapshot.getSnapshot).usageLimits).toBeUndefined();
+        expect(yield* Queue.takeAll(visible)).toContainEqual([]);
+        expect(checks).toBe(beforeActive);
+        yield* TestClock.adjust("1 minute");
+        // The next automatic check can still fetch a new allowance after the reset.
         usage = noUsage;
         const beforeMissing = checks;
         yield* instance.snapshot.refreshUsage!();
@@ -492,7 +506,16 @@ it.layer(layerTest)("MuseDriver usage", (it) => {
           ["session", 100],
           ["weekly", 50],
         ]);
+        yield* Queue.takeAll(visible);
+        const checksBeforeReset = checks;
         yield* TestClock.adjust("2 minutes");
+        expect(yield* Queue.takeAll(visible)).toContainEqual(["weekly"]);
+        expect(
+          (yield* instance.snapshot.getSnapshot).usageLimits?.windows.map(
+            (window) => window.usedPercent,
+          ),
+        ).toEqual([50]);
+        expect(checks).toBe(checksBeforeReset);
         const afterReset = recoveredAt + 2 * 60_000;
         usage = allowance({
           asOfMs: afterReset,

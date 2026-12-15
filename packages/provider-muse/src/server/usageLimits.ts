@@ -1,9 +1,21 @@
+import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
 import type { ServerProviderUsageWindow } from "@t3tools/contracts";
 import { clampPercent } from "@t3tools/provider-core/server/usageLimits";
 import type { ProviderUsageLimitsReport } from "@t3tools/provider-core/server/snapshot";
 
 import { LATEST_DATE_MS, type MuseSubscriptionUsage } from "./protocol.ts";
+
+/** Waits for a reset instant, rechecking wall time in case the system clock moved back. */
+export const museWaitUntil = (atMs: number): Effect.Effect<void> =>
+  Clock.currentTimeMillis.pipe(
+    Effect.flatMap((now) =>
+      now >= atMs
+        ? Effect.void
+        : Effect.sleep(atMs - now).pipe(Effect.andThen(museWaitUntil(atMs))),
+    ),
+  );
 
 const isoMillis = (ms: number) => DateTime.formatIso(DateTime.makeUnsafe(ms));
 
