@@ -951,22 +951,40 @@ const make = Effect.gen(function* () {
         ),
       )
       .pipe(Effect.timeout(30_000), Effect.option);
-    if (Option.isNone(response) || response.value.status < 200 || response.value.status >= 300) {
+    if (Option.isNone(response)) {
+      yield* Effect.logWarning("Tess speech offload fell back to local synthesis.", {
+        hostId: decision.host.hostId,
+        label: decision.host.label,
+        status: null,
+      });
+      return null;
+    }
+    const status = response.value.status;
+    if (status === 401) {
       yield* peerLinks
-        .recordOutcome(
-          environmentId,
-          {
-            error: Option.isNone(response)
-              ? "speech synthesis timed out"
-              : `speech synthesis HTTP ${response.value.status}`,
-          },
-          { expectedLinkedAt: resolved.value.link.linkedAt },
-        )
+        .requireRelink(environmentId, { expectedLinkedAt: resolved.value.link.linkedAt })
         .pipe(Effect.ignore);
       yield* Effect.logWarning("Tess speech offload fell back to local synthesis.", {
         hostId: decision.host.hostId,
         label: decision.host.label,
-        status: Option.isSome(response) ? response.value.status : null,
+        status,
+      });
+      return null;
+    }
+    if (status < 200 || status >= 300) {
+      if (status < 500) {
+        yield* peerLinks
+          .recordOutcome(
+            environmentId,
+            { error: `speech synthesis HTTP ${status}` },
+            { expectedLinkedAt: resolved.value.link.linkedAt },
+          )
+          .pipe(Effect.ignore);
+      }
+      yield* Effect.logWarning("Tess speech offload fell back to local synthesis.", {
+        hostId: decision.host.hostId,
+        label: decision.host.label,
+        status,
       });
       return null;
     }

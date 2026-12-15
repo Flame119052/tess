@@ -9,6 +9,7 @@ import {
 import * as FeatureFlags from "@t3tools/shared/FeatureFlags";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Deferred from "effect/Deferred";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
@@ -132,11 +133,17 @@ const layerHttp = (
   );
 };
 
+const makePeerEvents = () => ({
+  outcomes: [] as Array<{ environmentId: EnvironmentId; error: string | null }>,
+  relinks: [] as Array<EnvironmentId>,
+});
+
 const makeLayer = (
   platform: NodeJS.Platform = "darwin",
   settingsOverrides: Parameters<typeof ServerSettings.layerTest>[0] = {},
   httpLayer: Layer.Layer<HttpClient.HttpClient> = layerHttp([], []),
   flags: Partial<FeatureFlags.FeatureFlagValues> = {},
+  peerEvents: ReturnType<typeof makePeerEvents> = makePeerEvents(),
 ) => {
   const serverConfig = ServerConfig.layerTest(process.cwd(), { prefix: "t3-tts-offload-" }).pipe(
     Layer.provide(NodeServices.layer),
@@ -161,7 +168,14 @@ const makeLayer = (
     }),
     Layer.mock(PeerLinks.PeerLinks)({
       resolve: () => Effect.succeed(peerResolution),
-      recordOutcome: () => Effect.void,
+      recordOutcome: (environmentId, outcome) =>
+        Effect.sync(() => {
+          peerEvents.outcomes.push({ environmentId, error: outcome.error });
+        }),
+      requireRelink: (environmentId) =>
+        Effect.sync(() => {
+          peerEvents.relinks.push(environmentId);
+        }),
     }),
     ServerSettings.layerTest({
       ttsModelId: DEFAULT_TTS_MODEL_ID,
@@ -538,10 +552,13 @@ it.effect("omits the render plan when direction control is disabled", () =>
 const runSpeechWithHttp = <A, E, R>(
   responses: ReadonlyArray<Response>,
   body: (calls: ReadonlyArray<HttpClientRequest.HttpClientRequest>) => Effect.Effect<A, E, R>,
+  peerEvents: ReturnType<typeof makePeerEvents> = makePeerEvents(),
 ) => {
   const calls: HttpClientRequest.HttpClientRequest[] = [];
   return body(calls).pipe(
-    Effect.provide(makeLayer("darwin", hostPlacementSettings, layerHttp(responses, calls))),
+    Effect.provide(
+      makeLayer("darwin", hostPlacementSettings, layerHttp(responses, calls), {}, peerEvents),
+    ),
   );
 };
 
@@ -593,6 +610,66 @@ it.effect("falls back to local speech synthesis when the approved peer refuses",
     }),
   ),
 );
+
+it.effect("does not mark the peer link failing when speech offload gets a transient 5xx", () => {
+  const peerEvents = makePeerEvents();
+  return runSpeechWithHttp(
+    [new Response("busy", { status: 503 })],
+    (calls) =>
+      Effect.gen(function* () {
+        yield* writeOffloadEntityState;
+        const tts = yield* TtsService.TtsService;
+
+        const audio = yield* tts.synthesize({ text: "Transient failure.", tierId: "local-low" });
+
+        expect(audio).toEqual(mocks.wav);
+        expect(calls).toHaveLength(1);
+        expect(peerEvents.outcomes).toEqual([]);
+        expect(peerEvents.relinks).toEqual([]);
+      }),
+    peerEvents,
+  );
+});
+
+it.effect("does not mark the peer link failing when speech offload times out", () => {
+  const peerEvents = makePeerEvents();
+  const started = Deferred.makeUnsafe<void>();
+  const neverHttp = Layer.succeed(
+    HttpClient.HttpClient,
+    HttpClient.make(() => Deferred.succeed(started, undefined).pipe(Effect.andThen(Effect.never))),
+  );
+  return Effect.gen(function* () {
+    yield* writeOffloadEntityState;
+    const tts = yield* TtsService.TtsService;
+    const pending = yield* tts
+      .synthesize({ text: "Timeout.", tierId: "local-low" })
+      .pipe(Effect.forkScoped);
+    yield* Deferred.await(started);
+    yield* TestClock.adjust(Duration.seconds(31));
+    expect(yield* Fiber.join(pending)).toEqual(mocks.wav);
+    expect(peerEvents.outcomes).toEqual([]);
+    expect(peerEvents.relinks).toEqual([]);
+  }).pipe(Effect.provide(makeLayer("darwin", hostPlacementSettings, neverHttp, {}, peerEvents)));
+});
+
+it.effect("requires relinking when speech offload is rejected with 401", () => {
+  const peerEvents = makePeerEvents();
+  return runSpeechWithHttp(
+    [new Response("unauthorized", { status: 401 })],
+    () =>
+      Effect.gen(function* () {
+        yield* writeOffloadEntityState;
+        const tts = yield* TtsService.TtsService;
+
+        const audio = yield* tts.synthesize({ text: "Revoked link.", tierId: "local-low" });
+
+        expect(audio).toEqual(mocks.wav);
+        expect(peerEvents.relinks).toEqual([EnvironmentId.make("peer")]);
+        expect(peerEvents.outcomes).toEqual([]);
+      }),
+    peerEvents,
+  );
+});
 
 it.effect("disableOffload keeps speech synthesis local even when placement names a peer", () =>
   runSpeechWithHttp([new Response("unused", { status: 500 })], (calls) =>
