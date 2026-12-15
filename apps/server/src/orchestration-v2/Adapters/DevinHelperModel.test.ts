@@ -195,3 +195,194 @@ it.effect.each([
     assert.equal(prompts, 1);
   }).pipe(Effect.provide(layerTest), Effect.scoped),
 );
+
+it.effect("revalidates the worker session catalog before sending after an account swap", () =>
+  Effect.gen(function* () {
+    const instanceId = ProviderInstanceId.make("devin-fixture");
+    const threadId = ThreadId.make("thread-devin-swap");
+    let modelIds = ["small", "custom-model"];
+    let prompts = 0;
+    const modelOption = () => ({
+      id: "model",
+      name: "Model",
+      category: "model",
+      type: "select" as const,
+      currentValue: "small",
+      options: modelIds.map((value) => ({ value, name: value })),
+    });
+    const start = {
+      sessionId: "worker-session",
+      initializeResult: { protocolVersion: 1 },
+      sessionSetupResult: {
+        sessionId: "worker-session",
+        models: {
+          currentModelId: "small",
+          availableModels: modelIds.map((modelId) => ({ modelId, name: modelId })),
+        },
+        configOptions: [modelOption()],
+      },
+      modelConfigId: "model",
+    };
+    const fake = new Proxy(
+      {
+        start: () => Effect.succeed(start),
+        getEvents: () => Stream.empty,
+        drainEvents: Effect.void,
+        get getConfigOptions() {
+          return Effect.sync(() => [modelOption()]);
+        },
+        getModeState: Effect.undefined,
+        configOptionChanges: Stream.empty,
+        setSessionModel: () => Effect.succeed({}),
+        setConfigOption: () => Effect.succeed({ configOptions: [modelOption()] }),
+        prompt: () =>
+          Effect.sync(() => {
+            prompts++;
+          }).pipe(Effect.as({ stopReason: "end_turn" as const })),
+      },
+      { get: (target, key) => (key in target ? Reflect.get(target, key) : () => Effect.void) },
+    ) as unknown as AcpSessionRuntime.AcpSessionRuntime["Service"];
+    const adapter = yield* makeDevinAdapterV2({
+      instanceId,
+      selfInvocation: { command: "node", entrypoint: undefined },
+      settings: {
+        enabled: true,
+        binaryPath: "",
+        accountsDirectory: "",
+        customModels: ["custom-model"],
+      },
+      environment: {},
+      makeRuntime: () => Effect.succeed(fake),
+    });
+    const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      cwd: process.cwd(),
+    });
+    const modelSelection = { instanceId, model: "custom-model" } as const;
+    const runtime = yield* adapter.openSession({
+      threadId,
+      providerSessionId: ProviderSessionId.make("session-swap"),
+      modelSelection,
+      runtimePolicy,
+      isDelegatedHelper: true,
+    });
+    const providerThread = yield* runtime.ensureThread({ threadId, modelSelection, runtimePolicy });
+
+    // The pool moved this worker to an account whose live session does not offer the model.
+    modelIds = ["small"];
+    start.sessionSetupResult.models.availableModels = [{ modelId: "small", name: "small" }];
+    const attempt = yield* runtime
+      .startTurn(
+        makeTurnInput({
+          threadId,
+          providerThread,
+          instanceId,
+          modelSelection,
+          runtimePolicy,
+          now: yield* DateTime.now,
+        }),
+      )
+      .pipe(Effect.result);
+    assert.isTrue(attempt._tag === "Failure");
+    if (attempt._tag === "Failure") {
+      assert.match(String(attempt.failure.cause), /did not accept the model/);
+    }
+    assert.equal(prompts, 0);
+  }).pipe(Effect.provide(layerTest), Effect.scoped),
+);
+
+it.effect("keeps a deliberate manual custom model after the live select stops offering it", () =>
+  Effect.gen(function* () {
+    const instanceId = ProviderInstanceId.make("devin-fixture");
+    const threadId = ThreadId.make("thread-devin-manual");
+    let modelIds = ["small", "custom-model"];
+    let prompts = 0;
+    const prompted = yield* Deferred.make<void>();
+    const modelOption = () => ({
+      id: "model",
+      name: "Model",
+      category: "model",
+      type: "select" as const,
+      currentValue: "small",
+      options: modelIds.map((value) => ({ value, name: value })),
+    });
+    const start = {
+      sessionId: "manual-session",
+      initializeResult: { protocolVersion: 1 },
+      sessionSetupResult: {
+        sessionId: "manual-session",
+        models: {
+          currentModelId: "small",
+          availableModels: modelIds.map((modelId) => ({ modelId, name: modelId })),
+        },
+        configOptions: [modelOption()],
+      },
+      modelConfigId: "model",
+    };
+    const fake = new Proxy(
+      {
+        start: () => Effect.succeed(start),
+        getEvents: () => Stream.empty,
+        drainEvents: Effect.void,
+        get getConfigOptions() {
+          return Effect.sync(() => [modelOption()]);
+        },
+        getModeState: Effect.undefined,
+        configOptionChanges: Stream.empty,
+        setSessionModel: () => Effect.succeed({}),
+        setConfigOption: () => Effect.succeed({ configOptions: [modelOption()] }),
+        prompt: () =>
+          Effect.sync(() => {
+            prompts++;
+          }).pipe(
+            Effect.andThen(Deferred.succeed(prompted, undefined)),
+            Effect.as({ stopReason: "end_turn" as const }),
+          ),
+      },
+      { get: (target, key) => (key in target ? Reflect.get(target, key) : () => Effect.void) },
+    ) as unknown as AcpSessionRuntime.AcpSessionRuntime["Service"];
+    const adapter = yield* makeDevinAdapterV2({
+      instanceId,
+      selfInvocation: { command: "node", entrypoint: undefined },
+      settings: {
+        enabled: true,
+        binaryPath: "",
+        accountsDirectory: "",
+        customModels: ["custom-model"],
+      },
+      environment: {},
+      makeRuntime: () => Effect.succeed(fake),
+    });
+    const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      cwd: process.cwd(),
+    });
+    const modelSelection = { instanceId, model: "custom-model" } as const;
+    const runtime = yield* adapter.openSession({
+      threadId,
+      providerSessionId: ProviderSessionId.make("session-manual"),
+      modelSelection,
+      runtimePolicy,
+      isDelegatedHelper: false,
+    });
+    const providerThread = yield* runtime.ensureThread({ threadId, modelSelection, runtimePolicy });
+
+    // The manual override remains the owner's choice even after the live account changes.
+    modelIds = ["small"];
+    start.sessionSetupResult.models.availableModels = [{ modelId: "small", name: "small" }];
+    yield* runtime.startTurn(
+      makeTurnInput({
+        threadId,
+        providerThread,
+        instanceId,
+        modelSelection,
+        runtimePolicy,
+        now: yield* DateTime.now,
+      }),
+    );
+    yield* Deferred.await(prompted);
+    assert.equal(prompts, 1);
+  }).pipe(Effect.provide(layerTest), Effect.scoped),
+);
