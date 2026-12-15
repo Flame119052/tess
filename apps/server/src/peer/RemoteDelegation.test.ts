@@ -4,6 +4,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   CommandId,
+  EnvironmentId,
   EventId,
   MessageId,
   type ModelSelection,
@@ -69,6 +70,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as CommandReceiptStore from "../orchestration-v2/CommandReceiptStore.ts";
 import * as SourceControlRepositoryService from "../sourceControl/SourceControlRepositoryService.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import * as CloudBuildService from "./CloudBuildService.ts";
 import * as PeerForwarding from "./PeerForwarding.ts";
 import * as PeerLinks from "./PeerLinks.ts";
 import { descriptorOf, layerLinkingEnvironment, linkTo, servePeer } from "./PeerLinks.testkit.ts";
@@ -807,6 +809,8 @@ const makeLaptop = (
   kept?: Context.Context<Layer.Success<ReturnType<typeof layerLinkingEnvironment>>>,
   /** Runs as each follow attempt here starts, on its follower's fiber. */
   beforeFollow: Effect.Effect<void, Orchestrator.OrchestratorV2Error> = Effect.void,
+  /** Optional cloud build service mock for cloud delegation tests. */
+  cloud?: CloudBuildService.CloudBuildService["Service"],
 ) =>
   Effect.gen(function* () {
     const linking = kept ?? (yield* layerLinkingEnvironment(laptop).pipe(Layer.build));
@@ -871,6 +875,11 @@ const makeLaptop = (
                     : null,
                 ),
             }),
+          ),
+          Layer.provide(
+            cloud === undefined
+              ? Layer.empty
+              : Layer.succeed(CloudBuildService.CloudBuildService, cloud),
           ),
         ),
       ),
@@ -3569,4 +3578,103 @@ it.effect(
       })).pipe(Effect.flip);
       expect(blocked.code).toBe("invalid_request");
     }),
+);
+
+it.effect(
+  "a cloud task whose cancel fails stays unconfirmed and retries after restart until acknowledged",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+        const offers = yield* SubscriptionRef.make<
+          ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+        >([]);
+        const cancelAttempts = yield* Ref.make(0);
+        const cloudMock = (succeedAfter: number): CloudBuildService.CloudBuildService["Service"] =>
+          ({
+            cancel: () =>
+              Effect.gen(function* () {
+                const attempt = yield* Ref.updateAndGet(cancelAttempts, (n) => n + 1);
+                if (attempt <= succeedAfter) {
+                  return yield* new CloudBuildService.CloudBuildError({
+                    message: "network offline",
+                  });
+                }
+              }),
+          }) as unknown as CloudBuildService.CloudBuildService["Service"];
+
+        const cloudCompute = RemoteDelegation.cloudComputeId(
+          4242,
+          "a".repeat(40),
+          "tests",
+          "b".repeat(32),
+        );
+
+        // Before restart: cloud cancel fails during task_cancel; stop must stay unconfirmed.
+        const cloudTaskId = yield* Effect.scoped(
+          Effect.gen(function* () {
+            const before = yield* makeLaptop(
+              database,
+              offers,
+              undefined,
+              Effect.void,
+              cloudMock(10),
+            );
+            yield* seedParent(before);
+            const parent = yield* before.threads.getThreadRecords(parentThreadId, []);
+            const recorded = yield* before.threads.dispatch({
+              type: "delegated_task.remote.request",
+              commandId: CommandId.make("command:seed-cloud-task"),
+              parentThreadId,
+              parentRunId,
+              parentNodeId: parentRootNode,
+              task: "Run cloud tests",
+              driver: ProviderDriverKind.make("remote"),
+              modelSelection: parent.thread.modelSelection,
+              remoteChild: {
+                environmentId: EnvironmentId.make("environment-cloud"),
+                threadId: parentThreadId,
+                label: "GitHub Actions",
+                title: "Cloud tests",
+                computeId: cloudCompute,
+              },
+              completionWake: "always",
+            });
+            const taskEvent = recorded.storedEvents.find(
+              (stored) => stored.event.type === "subagent.updated",
+            );
+            const taskId =
+              taskEvent?.event.type === "subagent.updated"
+                ? taskEvent.event.payload.id
+                : NodeId.make("missing");
+
+            const cancel = yield* before.call("task_cancel", { taskId });
+            expect(cancel.structuredContent).toEqual({
+              taskId,
+              status: "cancel_requested",
+            });
+            const afterCancel = yield* taskResult(before, taskId);
+            expect(afterCancel?.status).toBe("cancelled");
+            expect(afterCancel?.result).toContain("could not be sent");
+            expect(afterCancel?.remoteChild?.stoppedThere).not.toBe(true);
+            const open = yield* before.projections.getOpenRemoteDelegatedTasks;
+            expect(open.some((entry) => entry.taskId === taskId)).toBe(true);
+            return taskId;
+          }),
+        );
+
+        // After restart: cloud comes back online; recovery retries cancel and confirms stoppedThere.
+        const attemptsBeforeRestart = yield* Ref.get(cancelAttempts);
+        const after = yield* makeLaptop(
+          database,
+          offers,
+          undefined,
+          Effect.void,
+          cloudMock(attemptsBeforeRestart),
+        );
+        yield* after.remote.start();
+        yield* stoppedThere(after, cloudTaskId, null);
+        expect(yield* Ref.get(cancelAttempts)).toBeGreaterThan(attemptsBeforeRestart);
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

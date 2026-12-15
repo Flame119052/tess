@@ -2531,59 +2531,55 @@ export default function ChatView(props: ChatViewProps) {
       return AsyncResult.success(undefined);
     }
 
-    let result: AtomCommandResult<void, unknown> = AsyncResult.success(undefined);
     const metadataUpdate = resolveThreadMetadataUpdateForNextTurn({
       currentModelSelection: serverThread.modelSelection,
       currentBranch: serverThread.branch,
       ...(input.branch ? { nextBranch: input.branch } : {}),
     });
+    const pendingUpdates: Array<Promise<AtomCommandResult<void, unknown>>> = [];
     if (metadataUpdate) {
-      result = mapAtomCommandResult(
-        await updateThreadMetadata({
+      pendingUpdates.push(
+        updateThreadMetadata({
           environmentId,
           input: {
             threadId: input.threadId,
             ...metadataUpdate,
           },
-        }),
-        () => undefined,
+        }).then((next) => mapAtomCommandResult(next, () => undefined)),
       );
-      if (result._tag === "Failure") {
-        return result;
-      }
     }
 
     if (input.runtimeMode !== serverThread.runtimeMode) {
-      result = mapAtomCommandResult(
-        await setThreadRuntimeMode({
+      pendingUpdates.push(
+        setThreadRuntimeMode({
           environmentId,
           input: {
             threadId: input.threadId,
             runtimeMode: input.runtimeMode,
             createdAt: input.createdAt,
           },
-        }),
-        () => undefined,
+        }).then((next) => mapAtomCommandResult(next, () => undefined)),
       );
-      if (result._tag === "Failure") {
-        return result;
-      }
     }
 
     if (input.interactionMode !== serverThread.interactionMode) {
-      result = mapAtomCommandResult(
-        await setThreadInteractionMode({
+      pendingUpdates.push(
+        setThreadInteractionMode({
           environmentId,
           input: {
             threadId: input.threadId,
             interactionMode: input.interactionMode,
             createdAt: input.createdAt,
           },
-        }),
-        () => undefined,
+        }).then((next) => mapAtomCommandResult(next, () => undefined)),
       );
     }
-    return result;
+
+    if (pendingUpdates.length === 0) {
+      return AsyncResult.success(undefined);
+    }
+    const results = await Promise.all(pendingUpdates);
+    return results.find((entry) => entry._tag === "Failure") ?? AsyncResult.success(undefined);
   };
 
   const {

@@ -44,7 +44,7 @@ export function getProjectionArrayReplacementIndex(
   return arrayReplacements.get(previous)?.get(next);
 }
 
-function replaceProjectionArrayItem<T>(
+export function replaceProjectionArrayItem<T>(
   items: ReadonlyArray<T>,
   index: number,
   item: T,
@@ -594,6 +594,28 @@ function applyTurnItemTextDelta(
   const latestLocalTurnOrdinal = options?.latestLocalTurnOrdinal;
   const turnItems = replaceProjectionArrayItem(projection.turnItems, itemIndex, nextItem);
   const next = { ...projection, updatedAt: input.occurredAt, turnItems };
+  // Streamed text deltas only mutate content on assistant_message/reasoning/proposed_plan;
+  // an already-visible local row with the same ordinal stays visible without rescanning runs.
+  const rows = projection.visibleTurnItems;
+  let visibleIndex = rows.length - 1;
+  while (visibleIndex >= 0 && rows[visibleIndex]!.sourceItemId !== nextItem.id) {
+    visibleIndex -= 1;
+  }
+  const existingRow = visibleIndex === -1 ? undefined : rows[visibleIndex]!;
+  if (
+    existingRow !== undefined &&
+    existingRow.visibility === "local" &&
+    existingRow.sourceThreadId === nextItem.threadId &&
+    existingRow.item.ordinal === nextItem.ordinal
+  ) {
+    return {
+      ...next,
+      visibleTurnItems: replaceProjectionArrayItem(rows, visibleIndex, {
+        ...existingRow,
+        item: nextItem,
+      }),
+    };
+  }
   return {
     ...next,
     visibleTurnItems: shouldShowLocalTurnItem(next, nextItem)

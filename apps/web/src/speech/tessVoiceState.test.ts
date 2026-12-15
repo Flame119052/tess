@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vite-plus/test";
-import { INITIAL_TESS_HUD_STATE, tessVoiceBarMode, transitionTessHudState } from "./tessVoiceState";
+import {
+  INITIAL_TESS_HUD_STATE,
+  tessVoiceBarMode,
+  tessVoiceTogglePatch,
+  transitionTessHudState,
+} from "./tessVoiceState";
 
 describe("transitionTessHudState", () => {
   it("walks the full wake-word -> listening -> thinking -> speaking -> standby lifecycle", () => {
@@ -68,5 +73,38 @@ describe("transitionTessHudState", () => {
     state = transitionTessHudState(state, { type: "UNMUTE" });
     expect(state.phase).toBe("standby");
     expect(state.muted).toBe(false);
+  });
+
+  it("keeps voice-bar dismissal distinct from wake detection and supports machine overrides + reverse toggle", () => {
+    // Closing the voice bar writes only tessVoiceHudEnabled, never tessWakeWordEnabled.
+    expect(tessVoiceTogglePatch({}, "tessVoiceHudEnabled", false)).toEqual({
+      tessVoiceHudEnabled: false,
+    });
+    // Reverse action re-enables only tessVoiceHudEnabled.
+    expect(tessVoiceTogglePatch({}, "tessVoiceHudEnabled", true)).toEqual({
+      tessVoiceHudEnabled: true,
+    });
+    // Pausing wake detection writes only tessWakeWordEnabled.
+    expect(tessVoiceTogglePatch({}, "tessWakeWordEnabled", false)).toEqual({
+      tessWakeWordEnabled: false,
+    });
+    // Existing machine override stays scoped to that machine rather than clobbering shared settings.
+    expect(
+      tessVoiceTogglePatch({ tessVoiceHudEnabled: true }, "tessVoiceHudEnabled", false),
+    ).toEqual({
+      tessEnvironmentOverride: {
+        operation: "set",
+        key: "tessVoiceHudEnabled",
+        value: false,
+      },
+    });
+    // Machine-selected Settings toggle writes a machine override without affecting the other key.
+    expect(tessVoiceTogglePatch({}, "tessVoiceHudEnabled", false, true)).toEqual({
+      tessEnvironmentOverride: {
+        operation: "set",
+        key: "tessVoiceHudEnabled",
+        value: false,
+      },
+    });
   });
 });

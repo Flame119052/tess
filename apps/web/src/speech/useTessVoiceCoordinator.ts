@@ -55,8 +55,8 @@ import { m } from "../i18n/messages";
 import { newMessageId, newThreadId } from "../lib/utils";
 import {
   useProjects,
+  useQuietThreadShells,
   useThreadShell,
-  useThreadShells,
   useThreadVisibleTurnItems,
 } from "../state/entities";
 import { readEnvironmentProviders, useEnvironment } from "../state/environments";
@@ -444,7 +444,7 @@ export function useTessVoiceCoordinator() {
     AuthOrchestrationOperateScope,
   );
   const projects = useProjects();
-  const threadShells = useThreadShells();
+  const threadShells = useQuietThreadShells();
   const verifyCallerIdentity = useAtomCommand(
     serverEnvironment.identityVerify,
     "caller identity verification",
@@ -488,7 +488,9 @@ export function useTessVoiceCoordinator() {
       : null);
 
   const coordinatorShell = useThreadShell(coordinatorThreadRef);
-  const visibleItems = useThreadVisibleTurnItems(coordinatorThreadRef);
+  const visibleItems = useThreadVisibleTurnItems(
+    settings.tessAutoSpeakResponses ? coordinatorThreadRef : null,
+  );
 
   const startTurn = useOrchestrationCommand(threadEnvironment.startTurn, { reportFailure: false });
   const pinThread = useOrchestrationCommand(threadEnvironment.pin, { reportFailure: false });
@@ -994,9 +996,7 @@ export function useTessVoiceCoordinator() {
         stateRef.current.muted ||
         stateRef.current.phase === "listening" ||
         stateRef.current.phase === "thinking",
-      onLevel: (nextLevel) => {
-        if (stateRef.current.phase === "standby") setLevel(nextLevel);
-      },
+      onLevel: () => undefined,
       onWake: (match) => {
         if (disposed || stateRef.current.muted) return;
         // Instant barge-in cancellation on wake word!

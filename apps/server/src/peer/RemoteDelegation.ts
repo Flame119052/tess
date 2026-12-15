@@ -1866,7 +1866,15 @@ const make = Effect.gen(function* () {
             remote.stoppedThere !== true)
         ) {
           if (repoDir !== "") {
-            yield* cloud.cancel(ref.runId, repoDir).pipe(Effect.ignore);
+            yield* cloud.cancel(ref.runId, repoDir).pipe(
+              Effect.mapError(
+                (error) =>
+                  new OrchestratorMcpFailure({
+                    code: "orchestration_error",
+                    message: error.message,
+                  }),
+              ),
+            );
           }
           yield* complete(
             parentThreadId,
@@ -2127,6 +2135,13 @@ const make = Effect.gen(function* () {
   ) {
     const remote = task.remoteChild!;
     if (task.result !== null) {
+      if (
+        remote.stoppedThere === false ||
+        ((task.status === "cancelled" || task.status === "interrupted") &&
+          remote.stoppedThere !== true)
+      ) {
+        yield* followOne(task.threadId, task.id).pipe(Effect.forkIn(followers));
+      }
       return {
         taskId: task.id,
         status:
@@ -2139,6 +2154,7 @@ const make = Effect.gen(function* () {
     cloudWaiters.delete(task.id);
     if (entry !== undefined) yield* entry.interrupt.pipe(Effect.ignore);
     let note = "";
+    let confirmedStopped = true;
     const runId = parseCloudComputeId(remote.computeId)?.runId ?? null;
     if (runId !== null && Option.isSome(cloudSvc)) {
       const parentThread = yield* threads
@@ -2161,11 +2177,19 @@ const make = Effect.gen(function* () {
               Effect.option,
             );
       if (Option.isNone(cancelledOnCloud)) {
+        confirmedStopped = false;
         note = ` The cloud cancel for run ${runId} could not be sent; the run may still finish there.`;
       }
     }
     const cancelled = reason === undefined ? "Cancelled." : `Cancelled: ${reason}`;
-    yield* complete(task.threadId, task.id, "cancelled", `${cancelled}${note}`, "stopped").pipe(
+    yield* complete(
+      task.threadId,
+      task.id,
+      "cancelled",
+      `${cancelled}${note}`,
+      confirmedStopped ? "stopped" : undefined,
+      remote.stopCount,
+    ).pipe(
       Effect.tapError((cause) =>
         Effect.logWarning("Unable to record the delegated task cancellation", { cause }),
       ),
@@ -2177,6 +2201,9 @@ const make = Effect.gen(function* () {
           }),
       ),
     );
+    if (!confirmedStopped) {
+      yield* followOne(task.threadId, task.id).pipe(Effect.forkIn(followers));
+    }
     return {
       taskId: task.id,
       status: "cancel_requested",

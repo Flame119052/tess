@@ -14,7 +14,7 @@ import {
   VolumeXIcon,
   XIcon,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
 import { useStableCallback } from "../../hooks/useStableCallback";
@@ -43,13 +43,33 @@ export function TessVoiceHud({ hidden = false }: { readonly hidden?: boolean }) 
   const settings = tess.settings;
   const phase = tess.state.phase;
   const barMode = tessVoiceBarMode(phase, settings.tessVoiceHudEnabled);
+  const barModeRef = useRef(barMode);
+  const mountedRef = useRef(true);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- mirrors barMode into a ref so an async pop-out check reads the latest state
+  useLayoutEffect(() => {
+    barModeRef.current = barMode;
+  }, [barMode]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tracks mount lifetime so an async pop-out opened during unmount is closed immediately
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const popOut = useStableCallback(async () => {
     const opened = await openTessPopout({
       title: gt`Tess`,
       onClose: () => setPopout(null),
     });
-    if (opened) setPopout(opened);
+    if (!opened) return;
+    if (!mountedRef.current || barModeRef.current === "hidden") {
+      opened.close();
+      return;
+    }
+    setPopout(opened);
   });
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the pop-out window is an external resource this component owns
@@ -66,7 +86,10 @@ export function TessVoiceHud({ hidden = false }: { readonly hidden?: boolean }) 
   const setBarVisible = useStableCallback((show: boolean) => {
     if (!show) {
       setExpanded(false);
-      popout?.close();
+      if (popout) {
+        popout.close();
+        setPopout(null);
+      }
     }
     void tess.updateTessSettings(
       tessVoiceTogglePatch(settings.tessEnvironmentOverrides, "tessVoiceHudEnabled", show),

@@ -657,3 +657,112 @@ describe("deriveWorkspaceMutationId", () => {
     );
   });
 });
+
+it("keeps derived thread atoms quiet across streamed assistant text deltas", () => {
+  const ref = { environmentId: EnvironmentId.make("env-bench"), threadId: v2ThreadId };
+  const initial = withItem({ ...assistant, text: "Hel" });
+  const stateAtom = Atom.make(
+    AsyncResult.success({
+      ...EMPTY_ENVIRONMENT_THREAD_STATE,
+      data: Option.some<OrchestrationV2ThreadProjection>(initial),
+    }),
+  );
+  const details = createEnvironmentThreadDetailAtoms(() => stateAtom);
+  const registry = AtomRegistry.make();
+
+  const quietAtom = details.quietThreadAtom(ref);
+  const timelineAtom = details.timelineVisibleTurnItemsAtom(ref);
+  const queueAtom = details.queueWorkflowAtom(ref);
+  const stopAtom = details.runStopAtom(ref);
+  const queuedAtom = details.queuedCountAtom(ref);
+  const checkpointsAtom = details.checkpointSummariesAtom(ref);
+  const pendingRequestsAtom = details.pendingRequestsAtom(ref);
+  const activeTextAtom = details.assistantMessageTextAtom(ref, assistant.id);
+
+  // Prime each atom before subscribing so only post-mount notifications are counted.
+  registry.get(quietAtom);
+  registry.get(timelineAtom);
+  registry.get(queueAtom);
+  registry.get(stopAtom);
+  registry.get(queuedAtom);
+  registry.get(checkpointsAtom);
+  registry.get(pendingRequestsAtom);
+  registry.get(activeTextAtom);
+
+  const counts = {
+    quiet: 0,
+    timeline: 0,
+    queue: 0,
+    stop: 0,
+    queued: 0,
+    checkpoints: 0,
+    pendingRequests: 0,
+    activeText: 0,
+  };
+  const unsub = [
+    registry.subscribe(quietAtom, () => {
+      counts.quiet += 1;
+    }),
+    registry.subscribe(timelineAtom, () => {
+      counts.timeline += 1;
+    }),
+    registry.subscribe(queueAtom, () => {
+      counts.queue += 1;
+    }),
+    registry.subscribe(stopAtom, () => {
+      counts.stop += 1;
+    }),
+    registry.subscribe(queuedAtom, () => {
+      counts.queued += 1;
+    }),
+    registry.subscribe(checkpointsAtom, () => {
+      counts.checkpoints += 1;
+    }),
+    registry.subscribe(pendingRequestsAtom, () => {
+      counts.pendingRequests += 1;
+    }),
+    registry.subscribe(activeTextAtom, () => {
+      counts.activeText += 1;
+    }),
+  ];
+
+  let current: OrchestrationV2ThreadProjection = initial;
+  let offset = 3;
+  for (let i = 1; i <= 20; i += 1) {
+    const chunk = `chunk-${i} `;
+    const next = applyOrchestrationV2ThreadTextDelta(current, {
+      kind: "text-delta",
+      sequence: i + 1,
+      occurredAt: DateTime.makeUnsafe(`2026-06-20T00:00:${String(i).padStart(2, "0")}.000Z`),
+      target: "message",
+      id: assistantMessage.id,
+      mirrorItemId: assistant.id,
+      offset,
+      chunk,
+    });
+    expect(next).not.toBeNull();
+    current = next!;
+    offset += chunk.length;
+    registry.set(
+      stateAtom,
+      AsyncResult.success({
+        ...EMPTY_ENVIRONMENT_THREAD_STATE,
+        data: Option.some(current),
+      }),
+    );
+  }
+
+  for (const stop of unsub) stop();
+  expect(counts).toEqual({
+    quiet: 0,
+    timeline: 0,
+    queue: 0,
+    stop: 0,
+    queued: 0,
+    checkpoints: 0,
+    pendingRequests: 0,
+    activeText: 20,
+  });
+  expect(registry.get(activeTextAtom)).toContain("chunk-20");
+  registry.dispose();
+});

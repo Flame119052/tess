@@ -4,6 +4,7 @@ import {
   type HostPressure,
   severeHostPressureKinds,
 } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
 
 import { hideHostPressure, shownHostPressureKinds } from "./hostPressureDismissals.ts";
@@ -41,5 +42,29 @@ describe("host pressure dismissals", () => {
       severeSince: { cpu: 1_000, disk: 6_000 },
     });
     expect(shownHostPressureKinds(hidden, alsoFull, 7_000)).toEqual(["disk"]);
+  });
+
+  it("falls back to a one-hour timed hide when severeSince is missing so warnings cannot hide forever", () => {
+    const missingSince = machine({ memory: "severe", severeSince: {} });
+    const hidden = hideHostPressure([], [missingSince], "untilClear", 5_000);
+    expect(hidden).toEqual([
+      { environmentId: studio, kind: "memory", since: null, until: 5_000 + HOUR },
+    ]);
+    expect(shownHostPressureKinds(hidden, missingSince, 5_000 + HOUR - 1)).toEqual([]);
+    expect(shownHostPressureKinds(hidden, missingSince, 5_000 + HOUR)).toEqual(["memory"]);
+  });
+
+  it("expires a tomorrow dismissal at 09:00 on the next local day", () => {
+    const overloaded = machine({ disk: "severe", severeSince: { disk: 1_000 } });
+    const start = DateTime.toEpochMillis(DateTime.makeUnsafe("2026-09-13T14:30:00.000Z"));
+    const hidden = hideHostPressure([], [overloaded], "tomorrow", start);
+    const until = hidden[0]?.until;
+    expect(until).not.toBeNull();
+    expect(until).toBeGreaterThan(start);
+    const localUntil = DateTime.setZone(DateTime.makeUnsafe(until!), DateTime.zoneMakeLocal());
+    expect(DateTime.getPart(localUntil, "hour")).toBe(9);
+    expect(DateTime.getPart(localUntil, "minute")).toBe(0);
+    expect(shownHostPressureKinds(hidden, overloaded, until! - 1)).toEqual([]);
+    expect(shownHostPressureKinds(hidden, overloaded, until!)).toEqual(["disk"]);
   });
 });

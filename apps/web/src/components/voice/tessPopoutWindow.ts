@@ -78,6 +78,7 @@ export async function openTessPopout(input: {
   };
   const closePopout = () => popout.close();
   popout.addEventListener("pagehide", close);
+  popout.addEventListener("beforeunload", close);
   window.addEventListener("pagehide", closePopout);
   return popout;
 }
