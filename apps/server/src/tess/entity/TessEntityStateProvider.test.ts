@@ -4,12 +4,15 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
+import * as PlatformNodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import {
   DEFAULT_SERVER_SETTINGS,
   emptyTessEntityPortableState,
   EnvironmentId,
+  ProviderDriverKind,
+  ProviderInstanceId,
   type TessEntityArtifact,
   type TessEntityChange,
   type TessSessionStatus,
@@ -19,11 +22,16 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 
-import { ServerSecretStore } from "../../auth/ServerSecretStore.ts";
+import * as ServerSecretStoreModule from "../../auth/ServerSecretStore.ts";
 import { ServerConfig } from "../../config.ts";
 import { ServerEnvironment } from "../../environment/ServerEnvironment.ts";
 import { ServerSettingsService } from "../../serverSettings.ts";
+import * as ServerSettingsModule from "../../serverSettings.ts";
+import * as ManagedPolicy from "../../policy/ManagedPolicy.ts";
+import * as SqlitePersistence from "../../persistence/Sqlite.ts";
+import { SECRET_REDACTED } from "../../settingsSecrets.ts";
 import * as TessKernel from "../TessKernelService.ts";
 import { TessLiveAwarenessService } from "../TessLiveAwarenessService.ts";
 import { tessHomeRootFor } from "../TessMachineSetupService.ts";
@@ -47,6 +55,54 @@ const homeArtifact = (relativePath: string, contents: string): TessEntityArtifac
     sha256: NodeCrypto.createHash("sha256").update(bytes).digest("hex"),
     updatedAt: "2026-01-01T00:00:00.000Z",
   };
+};
+
+const realSettingsLayer = <E, R>(configLayer: Layer.Layer<ServerConfig, E, R>) =>
+  ServerSettingsModule.layer.pipe(
+    Layer.provideMerge(ServerSecretStoreModule.layer),
+    Layer.provide(ManagedPolicy.layerTest()),
+    Layer.provideMerge(Layer.fresh(SqlitePersistence.layerMemory)),
+    Layer.provideMerge(configLayer),
+  );
+
+const testProviderWithRealSettings = (baseDir: string) => {
+  const config = ServerConfig.layerTest(".", baseDir).pipe(Layer.provide(NodeServices.layer));
+  return layerRuntimeStateProvider.pipe(
+    Layer.provideMerge(
+      Layer.mergeAll(
+        config,
+        realSettingsLayer(config),
+        TessKernel.layer.pipe(Layer.provide(config)),
+        Layer.mock(TessRuntimeService)({
+          setMigrationMode: () => Effect.void,
+          exportPortableState: Effect.succeed({
+            conversations: [],
+            pendingConfirmations: [],
+            activeTurns: [],
+          }),
+          importPortableState: () => Effect.void,
+        }),
+        Layer.mock(TessProactiveService)({
+          exportState: Effect.succeed(emptyTessEntityPortableState.proactive),
+          importState: () => Effect.void,
+        }),
+        Layer.mock(TessLiveAwarenessService)({
+          exportState: Effect.succeed(emptyTessEntityPortableState.live),
+          importState: () => Effect.void,
+        }),
+        Layer.mock(ServerEnvironment)({
+          getDescriptor: Effect.succeed({
+            environmentId: EnvironmentId.make("trial-environment"),
+            label: "Entity snapshot test",
+            platform: { os: "linux", arch: "x64" },
+            serverVersion: "0.0.0-test",
+            capabilities: { repositoryIdentity: true },
+          }),
+        }),
+      ),
+    ),
+    Layer.provide(Layer.mergeAll(NodeServices.layer, PlatformNodeCrypto.layer)),
+  );
 };
 
 const testProvider = (
@@ -85,7 +141,7 @@ const testProvider = (
           importState: () => Effect.void,
         }),
         Layer.mock(ServerSettingsService)({ getSettings: Effect.succeed(DEFAULT_SERVER_SETTINGS) }),
-        Layer.mock(ServerSecretStore)({}),
+        Layer.mock(ServerSecretStoreModule.ServerSecretStore)({}),
         Layer.mock(ServerEnvironment)({
           getDescriptor: Effect.succeed({
             environmentId: EnvironmentId.make("trial-environment"),
@@ -248,6 +304,257 @@ describe("portable state capture", () => {
 });
 
 describe("portable state restore", () => {
+  it.effect(
+    "carries an OpenDesign sign-in through capture, fresh launch, replay, reload, opt-out, and removal",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const root = yield* fs.makeTempDirectoryScoped({ prefix: "tess-opendesign-portable-" });
+        const sourceDir = NodePath.join(root, "source");
+        const targetDir = NodePath.join(root, "target");
+        const instanceId = ProviderInstanceId.make("opendesign");
+        const optedOutInstanceId = ProviderInstanceId.make("opendesign_local");
+        const driver = ProviderDriverKind.make("opendesign");
+        const fixtureKey = "opendesign-fixture-key";
+        const optedOutFixtureKey = "opendesign-opted-out-fixture-key";
+
+        const captured = yield* Effect.gen(function* () {
+          const settings = yield* ServerSettingsService;
+          const provider = yield* TessEntityStateProvider;
+          yield* settings.updateProviderInstance({
+            operation: "create",
+            instanceId,
+            instance: {
+              driver,
+              enabled: true,
+              config: { apiKey: fixtureKey, modelId: "test-model" },
+            },
+          });
+          yield* settings.updateProviderInstance({
+            operation: "create",
+            instanceId: optedOutInstanceId,
+            instance: {
+              driver,
+              enabled: true,
+              syncToLinkedMachines: false,
+              config: { apiKey: optedOutFixtureKey, modelId: "test-model" },
+            },
+          });
+          return {
+            portable: yield* provider.capture,
+            secrets: yield* provider.exportConnectorSecrets,
+          };
+        }).pipe(Effect.provide(testProviderWithRealSettings(sourceDir)));
+
+        expect(JSON.stringify(captured.portable)).not.toContain(fixtureKey);
+        expect(JSON.stringify(captured.portable)).not.toContain(optedOutFixtureKey);
+        expect(captured.portable.settings?.providerInstances?.[instanceId]?.config).toMatchObject({
+          apiKey: SECRET_REDACTED,
+          modelId: "test-model",
+        });
+        expect(captured.portable.settings?.providerInstances?.[optedOutInstanceId]).toMatchObject({
+          syncToLinkedMachines: false,
+          config: { apiKey: SECRET_REDACTED, modelId: "test-model" },
+        });
+        const segment = (value: string) => Buffer.from(value, "utf8").toString("base64url");
+        const apiKeySecretName = `provider-config-${segment(instanceId)}-${segment(driver)}-${segment("apiKey")}`;
+        const optedOutSecretName = `provider-config-${segment(optedOutInstanceId)}-${segment(driver)}-${segment("apiKey")}`;
+        expect(captured.secrets.map(({ secretName }) => secretName)).toEqual([apiKeySecretName]);
+
+        yield* Effect.gen(function* () {
+          const provider = yield* TessEntityStateProvider;
+          const settings = yield* ServerSettingsService;
+          const config = yield* ServerConfig;
+          yield* provider.restore(captured.portable);
+          yield* provider.importConnectorSecrets(captured.secrets);
+
+          const restored = yield* settings.getSettings;
+          expect(restored.providerInstances[instanceId]?.config).toMatchObject({
+            apiKey: fixtureKey,
+            modelId: "test-model",
+          });
+          expect(restored.providerInstances[optedOutInstanceId]?.config).toMatchObject({
+            apiKey: "",
+            modelId: "test-model",
+          });
+          yield* provider.importConnectorSecrets([
+            {
+              secretName: optedOutSecretName,
+              valueBase64: Buffer.from(optedOutFixtureKey, "utf8").toString("base64"),
+            },
+          ]);
+          expect(
+            (yield* settings.getSettings).providerInstances[optedOutInstanceId]?.config,
+          ).toMatchObject({
+            apiKey: "",
+            modelId: "test-model",
+          });
+          const raw = yield* fs.readFileString(config.settingsPath);
+          expect(raw).not.toContain(fixtureKey);
+          expect(raw).toContain(SECRET_REDACTED);
+
+          yield* provider.restore(captured.portable);
+          expect((yield* settings.getSettings).providerInstances[instanceId]?.config).toMatchObject(
+            {
+              apiKey: fixtureKey,
+              modelId: "test-model",
+            },
+          );
+        }).pipe(Effect.provide(testProviderWithRealSettings(targetDir)));
+
+        const reloaded = yield* Effect.gen(function* () {
+          const settings = yield* ServerSettingsService;
+          return yield* settings.getSettings;
+        }).pipe(
+          Effect.provide(
+            realSettingsLayer(ServerConfig.layerTest(".", targetDir)).pipe(
+              Layer.provide(Layer.mergeAll(NodeServices.layer, PlatformNodeCrypto.layer)),
+            ),
+          ),
+        );
+        expect(reloaded.providerInstances[instanceId]?.config).toMatchObject({
+          apiKey: fixtureKey,
+          modelId: "test-model",
+        });
+
+        yield* Effect.gen(function* () {
+          const provider = yield* TessEntityStateProvider;
+          const settings = yield* ServerSettingsService;
+          const secretStore = yield* ServerSecretStoreModule.ServerSecretStore;
+          yield* settings.updateProviderInstance({ operation: "remove", instanceId });
+          expect(Option.isNone(yield* secretStore.get(apiKeySecretName))).toBe(true);
+
+          yield* provider.restore(captured.portable);
+          yield* provider.importConnectorSecrets(captured.secrets);
+
+          expect((yield* settings.getSettings).providerInstances[instanceId]).toBeUndefined();
+          expect(Option.isNone(yield* secretStore.get(apiKeySecretName))).toBe(true);
+        }).pipe(Effect.provide(testProviderWithRealSettings(targetDir)));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect.each([
+    { scenario: "fresh" },
+    { scenario: "partial" },
+    { scenario: "existing" },
+    { scenario: "local-only" },
+    { scenario: "local-only-partial" },
+    { scenario: "disabled" },
+    { scenario: "removed" },
+    { scenario: "second-import" },
+    { scenario: "restore-only" },
+    { scenario: "external-reference" },
+  ] as const)(
+    "approved import handles the synthetic OpenDesign $scenario profile",
+    ({ scenario }) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const root = yield* fs.makeTempDirectoryScoped({ prefix: "tess-synthetic-od-" });
+        const target = NodePath.join(root, "destination");
+        const instanceId = ProviderInstanceId.make("opendesign");
+        const driver = ProviderDriverKind.make("opendesign");
+        const local = "local-fixture";
+        const first = "first-fixture";
+        const second = "second-fixture";
+        const externalReference = { provider: "settings", reference: "opendesign-external-key" };
+
+        const saved = (value: string) =>
+          Effect.gen(function* () {
+            const settings = yield* ServerSettingsService;
+            const provider = yield* TessEntityStateProvider;
+            yield* settings.updateProviderInstance({
+              operation: "create",
+              instanceId,
+              instance: {
+                driver,
+                enabled: true,
+                config: { apiKey: value, modelId: "sender-model" },
+              },
+            });
+            return {
+              portable: yield* provider.capture,
+              entries: yield* provider.exportConnectorSecrets,
+            };
+          }).pipe(Effect.provide(testProviderWithRealSettings(NodePath.join(root, value))));
+
+        const data = yield* saved(first);
+        const next = scenario === "second-import" ? yield* saved(second) : null;
+        const verify = (settings: import("@t3tools/contracts").ServerSettings) => {
+          const row = settings.providerInstances[instanceId];
+          if (scenario === "removed") {
+            expect(row).toBeUndefined();
+            return;
+          }
+          const config = row?.config as Record<string, unknown> | undefined;
+          expect(config?.modelId).toBe(scenario === "fresh" ? "sender-model" : "local-model");
+          expect(row?.enabled).toBe(scenario !== "disabled");
+          if (scenario === "disabled") return;
+          if (scenario === "external-reference") {
+            expect(config?.apiKey).toEqual(externalReference);
+            return;
+          }
+          if (scenario === "local-only-partial") {
+            expect(config?.apiKey ?? "").toBe("");
+            return;
+          }
+          const want =
+            scenario === "local-only" || scenario === "restore-only"
+              ? local
+              : next !== null
+                ? second
+                : first;
+          expect(config?.apiKey).toBe(want);
+        };
+
+        yield* Effect.gen(function* () {
+          const settings = yield* ServerSettingsService;
+          const provider = yield* TessEntityStateProvider;
+          if (scenario !== "fresh") {
+            const config =
+              scenario === "partial" || scenario === "local-only-partial"
+                ? { modelId: "local-model" }
+                : scenario === "external-reference"
+                  ? { apiKey: externalReference, modelId: "local-model" }
+                  : { apiKey: local, modelId: "local-model" };
+            yield* settings.updateProviderInstance({
+              operation: "create",
+              instanceId,
+              instance: {
+                driver,
+                config,
+                enabled: scenario !== "disabled",
+                syncToLinkedMachines:
+                  scenario !== "local-only" && scenario !== "local-only-partial",
+              },
+            });
+            if (scenario === "removed") {
+              yield* settings.updateProviderInstance({ operation: "remove", instanceId });
+            }
+          }
+          yield* provider.restore(data.portable);
+          if (scenario !== "restore-only") yield* provider.importConnectorSecrets(data.entries);
+          if (next !== null) yield* provider.importConnectorSecrets(next.entries);
+          verify(yield* settings.getSettings);
+          yield* provider.restore(data.portable);
+          verify(yield* settings.getSettings);
+          const config = yield* ServerConfig;
+          const onDisk = yield* fs.readFileString(config.settingsPath);
+          expect([local, first, second].some((value) => onDisk.includes(value))).toBe(false);
+          if (scenario === "external-reference" || scenario === "local-only-partial") {
+            const secretStore = yield* ServerSecretStoreModule.ServerSecretStore;
+            const segment = (value: string) => Buffer.from(value, "utf8").toString("base64url");
+            const slot = `provider-config-${segment(instanceId)}-${segment(driver)}-${segment("apiKey")}`;
+            expect(Option.isNone(yield* secretStore.get(slot))).toBe(true);
+          }
+        }).pipe(Effect.provide(testProviderWithRealSettings(target)));
+
+        yield* Effect.gen(function* () {
+          const settings = yield* ServerSettingsService;
+          verify(yield* settings.getSettings);
+        }).pipe(Effect.provide(testProviderWithRealSettings(target)));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
   it.effect("replaces a read-only Git object on repeated restores", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
