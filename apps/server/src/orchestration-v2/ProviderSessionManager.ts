@@ -3781,8 +3781,25 @@ export const layerWithOptions = (
 
               const adapter = yield* lookupAdapter(target);
               yield* checkDriver(target, adapter.driver);
-              const [openedWithLinkedEnvironments, prepared] = yield* Effect.all(
+              const [isDelegatedHelper, openedWithLinkedEnvironments, prepared] = yield* Effect.all(
                 [
+                  adapter.driver === "devin"
+                    ? projectionStore.getThread(input.threadId).pipe(
+                        Effect.map(
+                          (thread) =>
+                            thread.lineage.relationshipToParent === "subagent" ||
+                            thread.delegatedFrom != null,
+                        ),
+                        Effect.mapError(
+                          (cause) =>
+                            new ProviderSessionOpenError({
+                              instanceId: input.modelSelection.instanceId,
+                              providerSessionId: input.providerSessionId,
+                              cause,
+                            }),
+                        ),
+                      )
+                    : Effect.succeed(false),
                   readLinkedEnvironments,
                   prepareMcpSession(input.threadId, input.modelSelection.instanceId, adapter),
                 ],
@@ -3814,6 +3831,7 @@ export const layerWithOptions = (
                     providerSessionId: input.providerSessionId,
                     modelSelection: input.modelSelection,
                     runtimePolicy: input.runtimePolicy,
+                    ...(isDelegatedHelper ? { isDelegatedHelper: true } : {}),
                     promptSuggestions: promptSuggestionsEnabled,
                     backgroundCompaction: backgroundCompactionEnabled,
                     ...(input.resumeFromSession === undefined

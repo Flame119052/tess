@@ -557,6 +557,7 @@ export interface AcpAdapterV2Flavor {
     ChildProcessSpawner.ChildProcessSpawner | SecureRandom.SecureRandom | Scope.Scope
   >;
   readonly customModels?: ReadonlyArray<string>;
+  readonly requireOfferedCustomModelsForHelpers?: boolean;
   /** The agent may run another model than session/new reports, so the model is always written. */
   readonly alwaysSetModel?: boolean;
   /** Values the client shows for options a new session's selection leaves unset. */
@@ -10454,21 +10455,28 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           modelSelection: ModelSelection,
         ) {
           const model = flavor.resolveModelId?.(modelSelection) ?? modelSelection.model;
+          const requireOffer =
+            input.isDelegatedHelper === true &&
+            flavor.requireOfferedCustomModelsForHelpers === true &&
+            flavor.customModels?.includes(model) === true;
           if (
             flavor.applyModelSelection !== undefined ||
             model.length === 0 ||
-            model === "default" ||
-            model === "auto" ||
-            flavor.customModels?.includes(model) === true
+            (!requireOffer &&
+              (model === "default" ||
+                model === "auto" ||
+                flavor.customModels?.includes(model) === true))
           )
             return;
           const option = findModelConfigOption(yield* runtime.getConfigOptions);
           const models = (yield* Ref.get(activeSessionSetup))?.sessionSetupResult.models;
+          const inModelState = models?.availableModels.some((choice) => choice.modelId === model);
           const available =
             option?.type === "select"
-              ? flattenSelectChoices(option.options).some((choice) => choice.value === model)
-              : models?.availableModels.some((choice) => choice.modelId === model);
-          if (available === false) {
+              ? flattenSelectChoices(option.options).some((choice) => choice.value === model) ||
+                (requireOffer && inModelState === true)
+              : inModelState;
+          if (available === false || (requireOffer && available !== true)) {
             return yield* new AcpModelSelectionError({
               model: modelSelection.model,
               cause: EffectAcpErrors.AcpRequestError.invalidParams(
@@ -10510,11 +10518,14 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             });
           // Returns false when the live catalog does not offer the model yet.
           const applyCatalogModel = Effect.fnUntraced(function* () {
-            // Stored catalog choices can expire; explicitly configured custom IDs
-            // are validated by the agent instead.
-            const isCustomModel = flavor.customModels?.includes(requestedModel) === true;
-            const modelOption = findModelConfigOption(yield* runtime.getConfigOptions);
             const modelState = startResult.sessionSetupResult.models;
+            // Helpers must see custom IDs in this session; manual custom IDs go to the agent.
+            const isCustomModel =
+              flavor.customModels?.includes(requestedModel) === true &&
+              (!(input.isDelegatedHelper === true && flavor.requireOfferedCustomModelsForHelpers) ||
+                modelState?.availableModels.some((model) => model.modelId === requestedModel) ===
+                  true);
+            const modelOption = findModelConfigOption(yield* runtime.getConfigOptions);
             if (modelOption?.type === "select") {
               if (
                 !isCustomModel &&

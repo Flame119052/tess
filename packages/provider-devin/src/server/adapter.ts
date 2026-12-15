@@ -111,7 +111,7 @@ export const buildDevinAcpSpawnInput = Effect.fn("DevinAdapterV2.buildSpawnInput
   } satisfies AcpSessionRuntime.AcpSpawnInput;
 });
 
-const makeDevinAdapterV2 = Effect.fn("makeDevinAdapterV2")(function* (
+export const makeDevinAdapterV2 = Effect.fn("makeDevinAdapterV2")(function* (
   options: DevinAdapterV2Options,
 ) {
   const fileSystem = yield* FileSystem.FileSystem;
@@ -149,6 +149,7 @@ const makeDevinAdapterV2 = Effect.fn("makeDevinAdapterV2")(function* (
     runtimeHarness: "Devin",
     capabilities: AcpProviderCapabilitiesV2,
     customModels,
+    requireOfferedCustomModelsForHelpers: true,
     compactViaAdvertisedCommand: true,
     promptFailure: devinPromptFailure,
     clientCapabilitiesMeta: DEVIN_CLIENT_CAPABILITIES_META,
