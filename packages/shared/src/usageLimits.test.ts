@@ -188,6 +188,72 @@ describe("new thread model fallback", () => {
     ).toEqual(selection);
   });
 
+  it("keeps plan scope so a Plus-only request never falls back to Pro or another subscription", () => {
+    const plusSelection = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-6.1-sol" };
+    const plus = provider({
+      auth: { status: "authenticated", label: "ChatGPT Plus Subscription" },
+      usageLimits: {
+        checkedAt: limited.checkedAt,
+        plan: "ChatGPT Plus Subscription",
+        windows: [{ ...window, usedPercent: 100 }],
+      },
+    });
+    const samePlan = provider({
+      instanceId: ProviderInstanceId.make("codex_plus_2"),
+      auth: { status: "authenticated", label: "ChatGPT Plus Subscription" },
+      usageLimits: {
+        checkedAt: limited.checkedAt,
+        plan: "ChatGPT Plus Subscription",
+        windows: [{ ...window, usedPercent: 20 }],
+      },
+    });
+    const pro = provider({
+      instanceId: ProviderInstanceId.make("codex_pro"),
+      auth: { status: "authenticated", label: "ChatGPT Pro 200 Subscription" },
+      usageLimits: {
+        checkedAt: limited.checkedAt,
+        plan: "ChatGPT Pro 200 Subscription",
+        windows: [{ ...window, usedPercent: 20 }],
+      },
+    });
+    const claude = provider({
+      instanceId: ProviderInstanceId.make("claude"),
+      driver: ProviderDriverKind.make("claudeAgent"),
+      auth: { status: "authenticated", label: "Claude Pro Subscription" },
+      usageLimits: {
+        checkedAt: limited.checkedAt,
+        plan: "Claude Pro Subscription",
+        windows: [{ ...window, usedPercent: 20 }],
+      },
+    });
+    const resolveTo = (fallbackProvider: ServerProvider) =>
+      resolveNewThreadModelSelection({
+        defaultSelection: plusSelection,
+        fallbackSelection: {
+          instanceId: fallbackProvider.instanceId,
+          model: "fallback-model",
+        },
+        providers: [plus, fallbackProvider],
+        now,
+      }).selection;
+
+    expect(resolveTo(pro)).toEqual(plusSelection);
+    expect(resolveTo(claude)).toEqual(plusSelection);
+    expect(resolveTo(samePlan)).toEqual({
+      instanceId: samePlan.instanceId,
+      model: "fallback-model",
+    });
+    // A request without a subscription plan keeps the owner's cross-provider fallback.
+    expect(
+      resolveNewThreadModelSelection({
+        defaultSelection: selection,
+        fallbackSelection: fallback,
+        providers: [limited, { ...available, usageLimits: claude.usageLimits }],
+        now,
+      }).selection,
+    ).toEqual(fallback);
+  });
+
   it("falls back from pooled Devin only when every pooled account is exhausted", () => {
     const devinSelection = { instanceId: ProviderInstanceId.make("devin"), model: "devin-model" };
     const input = {
