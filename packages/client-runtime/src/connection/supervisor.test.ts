@@ -1824,4 +1824,193 @@ describe("EnvironmentSupervisor routes", () => {
       expect(retried.refusedRouteIds).toEqual([]);
     }),
   );
+
+  it.effect(
+    "keeps a newer ready observation when an older refusal for the same route arrives late",
+    () =>
+      Effect.gen(function* () {
+        const tailscalePreflights = yield* Ref.make(0);
+        const olderHeld = yield* Deferred.make<void>();
+        const releaseOlder = yield* Deferred.make<void>();
+        const olderFinished = yield* Deferred.make<void>();
+        const hostChecks = yield* Ref.make(0);
+        const harness = yield* makeHarness({
+          checkRoute: (route) =>
+            Effect.succeed<ConnectionDriver.RouteCheck>(
+              connectionRouteId(route.target) === LAN_TARGET.connectionId
+                ? "silent"
+                : connectionRouteId(route.target) === tailscaleTarget.connectionId
+                  ? "answered"
+                  : "unchecked",
+            ),
+          prepare: (_attempt, target) =>
+            connectionRouteId(target) === tailscaleTarget.connectionId
+              ? Effect.fail(hostRefusal())
+              : Effect.succeed(preparedFor(target)),
+          preflight: (route) => {
+            const id = connectionRouteId(route.target);
+            if (id === LAN_TARGET.connectionId) return Effect.succeed("silent");
+            if (id !== tailscaleTarget.connectionId) return Effect.succeed("unchecked");
+            return Ref.updateAndGet(tailscalePreflights, (count) => count + 1).pipe(
+              Effect.flatMap((call): Effect.Effect<ConnectionDriver.RoutePreflight> => {
+                if (call === 1) {
+                  return Deferred.succeed(olderHeld, undefined).pipe(
+                    Effect.andThen(Deferred.await(releaseOlder)),
+                    Effect.as("refused"),
+                  );
+                }
+                if (call === 2) return Effect.succeed("ready");
+                return Deferred.succeed(olderFinished, undefined).pipe(Effect.as("silent"));
+              }),
+            );
+          },
+          checkHost: () =>
+            Ref.updateAndGet(hostChecks, (count) => count + 1).pipe(
+              Effect.map((count): ConnectionDriver.RouteCheck =>
+                count === 1 ? "silent" : "answered",
+              ),
+            ),
+        });
+        const supervisor = yield* EnvironmentSupervisor.make(multiRouteEntry, {
+          initiallyDesired: true,
+        }).pipe(Effect.provide(harness.dependencies));
+
+        const overSsh = yield* awaitState(
+          supervisor.state,
+          (state) => state.phase === "connected" && state.generation === 1,
+        );
+        expect(overSsh.refusedRouteIds).toEqual([tailscaleTarget.connectionId]);
+
+        yield* harness.wake("network-changed");
+        yield* Deferred.await(olderHeld);
+        expect(yield* SubscriptionRef.get(supervisor.state)).toMatchObject({
+          phase: "connected",
+          generation: 1,
+          refusedRouteIds: [tailscaleTarget.connectionId],
+        });
+
+        yield* supervisor.checkHttpOrigin ?? Effect.void;
+        const recovered = yield* awaitState(
+          supervisor.state,
+          (state) => state.phase === "connected" && state.refusedRouteIds.length === 0,
+        );
+        expect(recovered.generation).toBe(1);
+
+        yield* Deferred.succeed(releaseOlder, undefined);
+        yield* harness.wake("network-changed");
+        yield* Deferred.await(olderFinished);
+
+        expect(yield* SubscriptionRef.get(supervisor.state)).toMatchObject({
+          phase: "connected",
+          generation: 1,
+          refusedRouteIds: [],
+        });
+      }),
+  );
+
+  it.effect("keeps a genuine current refusal visible on a later check", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness({
+        checkRoute: (route) =>
+          Effect.succeed<ConnectionDriver.RouteCheck>(
+            connectionRouteId(route.target) === connectionRouteId(SSH_ENTRY.target)
+              ? "unchecked"
+              : "silent",
+          ),
+        prepare: (_attempt, target) => Effect.succeed(preparedFor(target)),
+        preflight: (route) =>
+          Effect.succeed<ConnectionDriver.RoutePreflight>(
+            connectionRouteId(route.target) === tailscaleTarget.connectionId ? "refused" : "silent",
+          ),
+      });
+      const supervisor = yield* EnvironmentSupervisor.make(multiRouteEntry, {
+        initiallyDesired: true,
+      }).pipe(Effect.provide(harness.dependencies));
+
+      const overSsh = yield* awaitState(
+        supervisor.state,
+        (state) => state.phase === "connected" && state.generation === 1,
+      );
+      expect(overSsh.refusedRouteIds).toEqual([]);
+
+      yield* harness.wake("network-changed");
+      const refused = yield* awaitState(supervisor.state, (state) =>
+        state.refusedRouteIds.includes(tailscaleTarget.connectionId),
+      );
+      expect(refused.generation).toBe(1);
+      expect(refused.refusedRouteIds).toEqual([tailscaleTarget.connectionId]);
+    }),
+  );
+
+  it.effect("ignores a delayed refusal for a route that was removed and added again", () =>
+    Effect.gen(function* () {
+      const tailscalePreflights = yield* Ref.make(0);
+      const olderHeld = yield* Deferred.make<void>();
+      const releaseOlder = yield* Deferred.make<void>();
+      const olderFinished = yield* Deferred.make<void>();
+      const harness = yield* makeHarness({
+        checkRoute: (route) =>
+          Effect.succeed<ConnectionDriver.RouteCheck>(
+            connectionRouteId(route.target) === LAN_TARGET.connectionId
+              ? "silent"
+              : connectionRouteId(route.target) === tailscaleTarget.connectionId
+                ? "answered"
+                : "unchecked",
+          ),
+        prepare: (_attempt, target) =>
+          connectionRouteId(target) === tailscaleTarget.connectionId
+            ? Effect.fail(hostRefusal())
+            : Effect.succeed(preparedFor(target)),
+        preflight: (route) => {
+          const id = connectionRouteId(route.target);
+          if (id === LAN_TARGET.connectionId) return Effect.succeed("silent");
+          if (id !== tailscaleTarget.connectionId) return Effect.succeed("unchecked");
+          return Ref.updateAndGet(tailscalePreflights, (count) => count + 1).pipe(
+            Effect.flatMap((call): Effect.Effect<ConnectionDriver.RoutePreflight> => {
+              if (call === 1) {
+                return Deferred.succeed(olderHeld, undefined).pipe(
+                  Effect.andThen(Deferred.await(releaseOlder)),
+                  Effect.as("refused"),
+                );
+              }
+              return Deferred.succeed(olderFinished, undefined).pipe(Effect.as("silent"));
+            }),
+          );
+        },
+      });
+      const supervisor = yield* EnvironmentSupervisor.make(multiRouteEntry, {
+        initiallyDesired: true,
+      }).pipe(Effect.provide(harness.dependencies));
+
+      const overSsh = yield* awaitState(
+        supervisor.state,
+        (state) => state.phase === "connected" && state.generation === 1,
+      );
+      expect(overSsh.refusedRouteIds).toEqual([tailscaleTarget.connectionId]);
+
+      yield* harness.wake("network-changed");
+      yield* Deferred.await(olderHeld);
+
+      const withoutTailscale: ConnectionCatalogEntry = {
+        target: LAN_TARGET,
+        profile: LAN_ROUTE.profile,
+        alternateRoutes: [sshRoute],
+        enabled: true,
+      };
+      yield* supervisor.updateEntry?.(withoutTailscale) ?? Effect.void;
+      expect((yield* SubscriptionRef.get(supervisor.state)).refusedRouteIds).toEqual([]);
+      yield* supervisor.updateEntry?.(multiRouteEntry) ?? Effect.void;
+      expect((yield* SubscriptionRef.get(supervisor.state)).refusedRouteIds).toEqual([]);
+
+      yield* Deferred.succeed(releaseOlder, undefined);
+      yield* harness.wake("network-changed");
+      yield* Deferred.await(olderFinished);
+
+      expect(yield* SubscriptionRef.get(supervisor.state)).toMatchObject({
+        phase: "connected",
+        generation: 1,
+        refusedRouteIds: [],
+      });
+    }),
+  );
 });
