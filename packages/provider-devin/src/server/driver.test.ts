@@ -360,6 +360,59 @@ describe("Devin driver", () => {
     }).pipe(Effect.provide(NodeServices.layer)),
   );
 
+  it.effect("replaces a richer catalog with a sparse new account's single model", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const input = {
+        cacheDir: yield* fs.makeTempDirectoryScoped(),
+        instanceId: ProviderInstanceId.make("devin-sparse-account"),
+        settings: DevinDriver.defaultConfig(),
+      };
+      const store = yield* makeDevinModelCatalogStore(input);
+      const session = store.beginSession();
+      yield* store.learn(liveConfiguration(["swe-2-1", "claude-opus-5-5-high", "gpt-5"]), session);
+      const next = store.beginSession();
+      yield* store.learn(liveConfiguration(["swe-1-6-slow"]), next);
+      const state = yield* store.get;
+      assert.deepEqual(state.selectableModelIds, ["swe-1-6-slow"]);
+      const provider = yield* providerWithCatalog(input.instanceId, state);
+      assert.deepEqual(
+        provider.models.map((model) => model.slug),
+        ["swe-1-6-slow"],
+      );
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "keeps equal CLI versions from sharing one account's catalog with another instance",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const cacheDir = yield* fs.makeTempDirectoryScoped();
+        const settings = DevinDriver.defaultConfig();
+        const first = yield* makeDevinModelCatalogStore({
+          cacheDir,
+          instanceId: ProviderInstanceId.make("devin-account-a"),
+          settings,
+        });
+        const second = yield* makeDevinModelCatalogStore({
+          cacheDir,
+          instanceId: ProviderInstanceId.make("devin-account-b"),
+          settings,
+        });
+        yield* first.learn(liveConfiguration(["account-a-only", "shared"]), first.beginSession());
+        yield* second.learn(liveConfiguration(["account-b-only"]), second.beginSession());
+        assert.deepEqual((yield* first.get).selectableModelIds, ["account-a-only", "shared"]);
+        assert.deepEqual((yield* second.get).selectableModelIds, ["account-b-only"]);
+        const reloaded = yield* makeDevinModelCatalogStore({
+          cacheDir,
+          instanceId: ProviderInstanceId.make("devin-account-b"),
+          settings,
+        });
+        assert.deepEqual((yield* reloaded.get).selectableModelIds, ["account-b-only"]);
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
   it.effect("publishes live adapter reports within their session boundary", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
@@ -535,6 +588,25 @@ describe("Devin driver", () => {
       );
       yield* TestClock.adjust("2 seconds");
       assert.isUndefined(probing.pollUnsafe());
+      yield* fixture.emit(rawModelConfigOptions(["swe-2-1-medium", "full-b", "full-c"]));
+      yield* TestClock.adjust("500 millis");
+      const configurations = yield* Fiber.join(probing);
+      assert.deepEqual(
+        configurations.at(-1)?.models.map(({ id }) => id),
+        ["swe-2-1-medium", "full-b", "full-c"],
+      );
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("keeps a larger report emitted 500 ms into the grace window", () =>
+    Effect.gen(function* () {
+      const fallback = rawModelConfigOptions(["swe-2-flash-medium", "swe-1-6-slow"]);
+      const fixture = yield* makeProbeRuntime({ setupConfigOptions: fallback });
+      const probing = yield* probeDevinSessionConfigurations(fixture.runtime).pipe(
+        Effect.scoped,
+        Effect.forkChild,
+      );
+      yield* TestClock.adjust("500 millis");
       yield* fixture.emit(rawModelConfigOptions(["swe-2-1-medium", "full-b", "full-c"]));
       yield* TestClock.adjust("500 millis");
       const configurations = yield* Fiber.join(probing);

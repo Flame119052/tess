@@ -7,6 +7,7 @@ import {
   ProviderSessionId,
   ThreadId,
 } from "@t3tools/contracts";
+import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -582,6 +583,30 @@ it.layer(layerTest)("MuseDriver usage", (it) => {
         expect(
           reread.usageLimits?.windows.map((window) => [window.id, window.usedPercent]),
         ).toEqual([["weekly", 48]]);
+
+        // A genuinely newer reset reopens the short window. The weekly cap still blocks
+        // until its own reset, so Usage and Auto keep agreeing on the same active limit.
+        const nowAfterReset = yield* Clock.currentTimeMillis;
+        usage = allowance({
+          asOfMs: nowAfterReset,
+          tier: "Probe",
+          windowUsedPercent: 3,
+          windowResetsAtMs: nowAfterReset + 5 * 60 * 60_000,
+          weeklyUsedPercent: 100,
+          weeklyResetsAtMs: recoveredWeeklyReset,
+        });
+        yield* instance.snapshot.refreshUsage!({ fresh: true });
+        const reopened = yield* instance.snapshot.getSnapshot;
+        expect(
+          reopened.usageLimits?.windows.map((window) => [window.id, window.usedPercent]),
+        ).toEqual([
+          ["session", 3],
+          ["weekly", 100],
+        ]);
+        expect(exhaustedUsageWindow(reopened, nowAfterReset)).toMatchObject({
+          id: "weekly",
+          resetsAt: iso(recoveredWeeklyReset),
+        });
       }),
   );
 });
