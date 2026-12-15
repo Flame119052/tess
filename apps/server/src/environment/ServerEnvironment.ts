@@ -6,6 +6,7 @@ import {
   type ExecutionEnvironmentDescriptor,
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { readTessEnv } from "@t3tools/shared/tessEnvironment";
 import { MAX_SOCKET_ACK_WINDOW } from "@t3tools/shared/socketFrameParts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -89,7 +90,7 @@ export const make = Effect.gen(function* () {
     desktopManaged: serverConfig.mode === "desktop",
     launcherManaged: launcher.managed,
     // The machine's own updater, named in its service definition.
-    selfUpdateCommand: (yield* HostProcess.Environment)[SELF_UPDATE_COMMAND_ENV],
+    selfUpdateCommand: readTessEnv(yield* HostProcess.Environment, SELF_UPDATE_COMMAND_ENV),
   });
   const serverInstallation = serverSelfUpdate === null ? yield* resolveServerInstallation : null;
   // The desktop reports whether it can install updates; requests travel over its control fd.

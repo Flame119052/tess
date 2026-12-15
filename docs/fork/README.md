@@ -170,7 +170,9 @@ The installer copies and verifies the entire app on the internal disk before swa
 installed. If a shutdown follows the swap, open Nightly and run `tess-ship recover` after it starts.
 If Nightly cannot open, quit it if necessary and run `tess-ship rollback` from Terminal. A failed
 update keeps the pre-update database backup. Rollback swaps the app bundles and leaves the live
-database in place. See `~/.tess-ship/tess-ship.log`, `~/.tess-ship/tess-ship-check.log` or run `tess-ship status`.
+database in place. Disposable fixture tests exercise a healthy upgrade and a deliberate failed-start rollback, check
+that drafts, account references, local overrides and pending work files are untouched, and verify the failed app plus
+its pre-update database backup are archived. See `~/.tess-ship/tess-ship.log`, `~/.tess-ship/tess-ship-check.log` or run `tess-ship status`.
 
 The first `tess-ship` run moves `~/.t3-ship` to `~/.tess-ship` and leaves `~/.t3-ship` as a link, so an older app build still reads the same state. `~/.local/bin/t3-ship` stays as a small forwarding shim to
 `~/.local/bin/tess-ship`; the first run also retires `com.krish.t3-ship` and loads `com.krish.tess-ship`, so exactly
@@ -243,22 +245,24 @@ The fork release also includes the Linux server archive and AppImage.
 "Update everything" on the Mac moves every machine here that is behind, and each machine's own row in the update
 dialog does the same for that machine. A machine updates in whichever of these ways applies:
 
-| How the server runs                                                                   | What updates it                                                                    |
-| ------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
-| The desktop app's own backend (the iMac)                                              | the desktop app's update, on its track                                             |
-| omarchy's desktop app                                                                 | `tess-omarchy-update --install-and-restart`, named by `T3CODE_SELF_UPDATE_COMMAND` |
-| `tess service install` on Linux — the unit runs `~/.tess/bin/tess __service-launcher` | T3 Code's service launcher, which restarts the server itself                       |
-| Any other install that sets `T3CODE_SELF_UPDATE_COMMAND`                              | that command, after T3 Code stages the release and points `tess` at it             |
-| Anything else                                                                         | nothing: the row says "needs a manual update" and why                              |
+| How the server runs                                                                   | What updates it                                                                  |
+| ------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------- |
+| The desktop app's own backend (the iMac)                                              | the desktop app's update, on its track                                           |
+| omarchy's desktop app                                                                 | `tess-omarchy-update --install-and-restart`, named by `TESS_SELF_UPDATE_COMMAND` |
+| `tess service install` on Linux — the unit runs `~/.tess/bin/tess __service-launcher` | T3 Code's service launcher, which restarts the server itself                     |
+| Any other install that sets `TESS_SELF_UPDATE_COMMAND`                                | that command, after T3 Code stages the release and points `tess` at it           |
+| Anything else                                                                         | nothing: the row says "needs a manual update" and why                            |
 
-`T3CODE_SELF_UPDATE_COMMAND` is for an install T3 Code cannot restart by itself, such as a hand-written unit that
+`TESS_SELF_UPDATE_COMMAND` is for an install T3 Code cannot restart by itself, such as a hand-written unit that
 runs `~/.local/bin/tess` directly. T3 Code downloads and verifies the release, moves the `tess` launcher to it, runs the
 command with the version as its last argument, and the app that reconnects is what proves the new version came up.
 The command must restart the service, e.g. `systemctl --user --no-block restart t3code.service`. Machines on another
-track or on a preview build still skip, with the reason on the row.
+track or on a preview build still skip, with the reason on the row. Other machines (SSH, `tess update`, service
+launcher, self-update and release metadata) read `TESS_RELEASE_BASE_URL` first. Both `T3CODE_SELF_UPDATE_COMMAND`
+and `T3CODE_RELEASE_BASE_URL` remain accepted as legacy fallbacks; when both spellings are set, the `TESS_` value wins.
 
 - **paperclip-vps** runs the `tess` server (`systemctl --user` unit `t3code.service`, as root). Its drop-in
-  `t3code.service.d/fork-releases.conf` sets `T3CODE_RELEASE_BASE_URL` to the fork's releases, so "Update everything"
+  `t3code.service.d/fork-releases.conf` sets `TESS_RELEASE_BASE_URL` (or legacy `T3CODE_RELEASE_BASE_URL`) to the fork's releases, so "Update everything"
   on the Mac updates it to the Mac's version. The unit starts the launcher, so T3 Code restarts it itself and it
   needs no updater command.
 - **omarchy** runs the desktop app unpacked under `~/.local/share/t3code/current/` (never the AppImage itself: its
@@ -269,7 +273,7 @@ track or on a preview build still skip, with the reason on the row.
   `t3-omarchy-*` paths), the `t3code.service` user unit, and the
   `t3code.desktop` entry that calls the launcher, so no menu entry pins a version the cleanup then deletes. `t3code.service`
   keeps its name because the server's own self-update, restart and service detection know that unit. The unit
-  exports `T3CODE_SELF_UPDATE_COMMAND` and `T3CODE_RELEASE_BASE_URL` (the fork's releases, as on paperclip-vps;
+  exports `TESS_SELF_UPDATE_COMMAND` and `TESS_RELEASE_BASE_URL` (the fork's releases, as on paperclip-vps;
   without it a remote update fetches upstream's server archive, which has no fork version) and runs the app with `Restart=on-failure`: an OOM kill or a crash brings it
   back within seconds, quitting the app (exit 0) stays quit, and a remote update runs
   `tess-omarchy-update --install-and-restart <version>` so the machine swaps `current` and restarts into that exact
@@ -293,6 +297,18 @@ cannot prove it owns. See [03_providers.md](../internals/03_providers.md).
 An ACP Registry instance that sets its own command (`commandPath`) is the user's install, so it stays manual: T3 Code
 will not replace a binary it did not write. Everything else in `~/.t3/tools` is T3 Code's, and one click installs the
 newest version beside the old one and points the instance at it.
+
+Bun global installs are recognized by the configured `BUN_INSTALL` root (`bin/*` and
+`install/global/node_modules/*`), not only `~/.bun/bin`, and a symlink that resolves through `.bun/install/global`
+is still treated as T3 Code's.
+
+An owner can set `TESS_PROVIDER_UPDATE_COMMAND` on a provider instance to supply a custom one-click updater. The value
+is an executable plus arguments, without a shell: quotes group an argument with spaces, while shell syntax, control
+characters, `~` and unclosed quotes are refused. A valid command runs with the provider's environment and supersedes
+the ownership check, with progress and a clear exit error in Settings. An invalid value turns one-click updates off
+for that provider and shows the parse error (including "Needs attention") instead of falling back silently. The legacy
+`T3CODE_PROVIDER_UPDATE_COMMAND` is read only when the new name is unset; setting the new name to a blank value
+explicitly disables the override. Custom commands only install the latest version; an exact-version install is refused.
 
 Tess Entity replicates connector commands, arguments, and environment settings to every host. Secret values move through the encrypted handoff.
 

@@ -4,6 +4,7 @@ import {
   ServerNpmReleaseInput,
 } from "@t3tools/contracts";
 import { CLI_RELEASE_BASE_URL_ENV, cliReleaseAssetUrl } from "@t3tools/shared/cliRelease";
+import { tessConfig } from "@t3tools/shared/tessEnvironment";
 import * as Cache from "effect/Cache";
 import * as Config from "effect/Config";
 import * as Context from "effect/Context";
@@ -39,7 +40,7 @@ export class NpmRelease extends Context.Service<
 export const make = Effect.fn("NpmRelease.make")(function* () {
   const http = yield* HttpClient.HttpClient;
   const releaseBaseUrl = Option.getOrUndefined(
-    yield* Config.String(CLI_RELEASE_BASE_URL_ENV).pipe(Config.option),
+    yield* tessConfig(CLI_RELEASE_BASE_URL_ENV, Config.String).pipe(Config.option),
   );
   const unavailable = new ServerNpmReleaseError({
     reason: "Could not read Tess release metadata.",

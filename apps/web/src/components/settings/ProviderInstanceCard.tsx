@@ -929,8 +929,9 @@ export function ProviderInstanceCard({
     compatibility !== undefined &&
     compatibility.status !== "supported" &&
     compatibility.status !== "unknown";
-  const VersionAdvisoryIcon =
-    hasCompatibilityWarning || isReinstall ? AlertTriangleIcon : ArrowUpCircleIcon;
+  const alertAdvisory =
+    hasCompatibilityWarning || isReinstall || versionAdvisory?.emphasis === "strong";
+  const VersionAdvisoryIcon = alertAdvisory ? AlertTriangleIcon : ArrowUpCircleIcon;
   const onRunVersionAction = readOnly
     ? undefined
     : versionAdvisory?.targetVersion
@@ -1169,10 +1170,7 @@ export function ProviderInstanceCard({
                   <Spinner tone="muted" {...(mode === "list" ? { size: "sm" as const } : {})} />
                 ) : (
                   <VersionAdvisoryIcon
-                    className={cn(
-                      mode === "list" && "size-3.5",
-                      (hasCompatibilityWarning || isReinstall) && "text-warning",
-                    )}
+                    className={cn(mode === "list" && "size-3.5", alertAdvisory && "text-warning")}
                   />
                 )}
               </Button>

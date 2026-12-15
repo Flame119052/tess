@@ -183,6 +183,15 @@ export function getProviderVersionAdvisoryPresentation(
       targetVersion,
     };
   }
+  if (advisory?.canUpdate === false && advisory.status !== "behind_latest" && advisory.message) {
+    return {
+      title: resolve(msg("Needs attention")),
+      detail: advisory.message,
+      updateCommand: advisory.updateCommand,
+      emphasis: "strong",
+      targetVersion: null,
+    };
+  }
   if (
     !advisory ||
     advisory.status === "current" ||
