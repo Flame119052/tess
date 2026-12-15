@@ -184,8 +184,8 @@ export function TessVoiceHud({ hidden = false }: { readonly hidden?: boolean }) 
     }
 
     const mutations = new MutationObserver(() => {
-      const stack = document.querySelector<HTMLElement>('[data-chat-composer-stack="true"]');
-      if (stack !== observedStack) schedule();
+      if (observedStack?.isConnected) return;
+      schedule();
     });
     mutations.observe(document.body, { childList: true, subtree: true });
     window.addEventListener("resize", schedule);
