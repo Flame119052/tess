@@ -187,6 +187,41 @@ describe("CodexAdapterV2 assistant message streaming", () => {
       assert.equal((yield* Ref.get(updates)).length, 2);
     }),
   );
+
+  it.effect("flushes the first token immediately, then coalesces the cooldown burst", () =>
+    Effect.gen(function* () {
+      const updates = yield* Ref.make<ReadonlyArray<ProviderTextDeltaUpdate>>([]);
+      const coalescer = yield* makeProviderTextDeltaCoalescer({
+        flushIntervalMs: 50,
+        emit: (update) => Ref.update(updates, (current) => [...current, update]),
+      });
+
+      yield* coalescer.append({ turnId: "turn-1", itemId: "message-1", delta: "first" });
+      yield* Effect.yieldNow;
+      assert.deepEqual(yield* Ref.get(updates), [
+        { turnId: "turn-1", itemId: "message-1", text: "first", completed: false },
+      ]);
+
+      yield* coalescer.append({ turnId: "turn-1", itemId: "message-1", delta: "second" });
+      yield* TestClock.adjust("25 millis");
+      yield* coalescer.append({ turnId: "turn-1", itemId: "message-1", delta: " third" });
+      yield* TestClock.adjust("25 millis");
+      yield* Effect.yieldNow;
+      assert.deepEqual((yield* Ref.get(updates)).slice(1), [
+        { turnId: "turn-1", itemId: "message-1", text: "firstsecond third", completed: false },
+      ]);
+
+      yield* TestClock.adjust("50 millis");
+      yield* coalescer.append({ turnId: "turn-1", itemId: "message-1", delta: "leading again" });
+      yield* Effect.yieldNow;
+      assert.deepEqual((yield* Ref.get(updates)).at(-1), {
+        turnId: "turn-1",
+        itemId: "message-1",
+        text: "firstsecond thirdleading again",
+        completed: false,
+      });
+    }),
+  );
 });
 
 describe("CodexAdapterV2 runtime policy", () => {

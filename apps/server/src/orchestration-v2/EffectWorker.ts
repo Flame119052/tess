@@ -139,10 +139,13 @@ export const layerExecutor: Layer.Layer<
     // A continuation, or the result a waiting parent is owed, starts work already under way.
     // The run's own message, not the thread's creator, says who started this turn. Without it,
     // the turn counts as the user's, so a hiccup never holds work started by hand.
-    const turnStart = Effect.fn("EffectWorker.turnStart")(
-      function* (threadId: ThreadId, runId: RunId) {
+    const turnStart = Effect.fn("EffectWorker.turnStart")(function* (
+      threadId: ThreadId,
+      runId: RunId,
+    ) {
+      const readBase = Effect.gen(function* () {
         const run = yield* projectionStore.getRun(threadId, runId);
-        if (run === undefined) return { exempt: true, origin: "user" as const };
+        if (run === undefined) return { baseExempt: true, origin: "user" as const, run };
         const message = (yield* projectionStore.getMessagesById(threadId, [run.userMessageId])).get(
           run.userMessageId,
         );
@@ -150,43 +153,59 @@ export const layerExecutor: Layer.Layer<
           message !== undefined && messageIsAgentWork(message)
             ? ("agent" as const)
             : ("user" as const);
-        if (
-          run.restartContinuationOfRunId !== undefined ||
-          run.usageLimitContinuationOfRunId !== undefined ||
-          run.manualContinuationOfRunId !== undefined ||
-          message?.delegatedCompletion !== undefined
-        ) {
-          return { exempt: true, origin };
-        }
-        // A nested helper its parent is blocked on in a delegate_task wait must not sit in
-        // the helper queue: the slot it waits for frees only when the child finishes. The
-        // exemption is recomputed on every admit attempt, so it lasts only while the
-        // parent is actually blocked on a wait.
-        if (origin === "agent") {
-          const thread = yield* projectionStore.findThread(threadId);
-          const parentThreadId = thread?.lineage.parentThreadId ?? null;
-          if (parentThreadId !== null) {
+        return {
+          baseExempt:
+            run.restartContinuationOfRunId !== undefined ||
+            run.usageLimitContinuationOfRunId !== undefined ||
+            run.manualContinuationOfRunId !== undefined ||
+            message?.delegatedCompletion !== undefined,
+          origin,
+          run,
+        };
+      }).pipe(
+        Effect.orElseSucceed(() => ({
+          baseExempt: false,
+          origin: "user" as const,
+          run: undefined,
+        })),
+      );
+      const base = yield* Effect.cached(readBase);
+      const origin = base.pipe(Effect.map((current) => current.origin));
+      const exemptUncached = base.pipe(
+        Effect.flatMap((current) => {
+          if (current.baseExempt) return Effect.succeed(true);
+          if (current.origin !== "agent" || current.run === undefined) {
+            return Effect.succeed(false);
+          }
+          return Effect.gen(function* () {
+            // A nested helper its parent is blocked on in a delegate_task wait must not sit in
+            // the helper queue: the slot it waits for frees only when the child finishes. The
+            // exemption is recomputed on every admit attempt, so it lasts only while the
+            // parent is actually blocked on a wait.
+            const thread = yield* projectionStore.findThread(threadId);
+            const parentThreadId = thread?.lineage.parentThreadId ?? null;
+            if (parentThreadId === null) return false;
             const parent = yield* projectionStore.getThreadRecords(parentThreadId, [
               "runs",
               "turnItems",
               "subagents",
             ]);
-            const blocked = deriveParentBlockedOnChildWait({
+            return deriveParentBlockedOnChildWait({
               parentThreadId,
               activeRun: parent.runs.find((parentRun) => parentRun.status === "running") ?? null,
               turnItems: parent.turnItems,
               subagents: parent.subagents,
               childThreadId: threadId,
               childRunId: runId,
-              delegatedTaskId: run.delegatedTaskId,
+              delegatedTaskId: current.run.delegatedTaskId,
             });
-            if (blocked) return { exempt: true, origin };
-          }
-        }
-        return { exempt: false, origin };
-      },
-      Effect.orElseSucceed(() => ({ exempt: false, origin: "user" as const })),
-    );
+          });
+        }),
+        Effect.orElseSucceed(() => false),
+      );
+      const exempt = yield* Effect.cached(exemptUncached);
+      return { exempt, origin };
+    });
     const startRun = (
       effect: EffectOutbox.OrchestrationEffectV2,
       runId: RunId,
@@ -350,36 +369,34 @@ export const layerExecutor: Layer.Layer<
                   }),
               ),
             );
-            return turnStart(effect.threadId, runId).pipe(
-              Effect.flatMap(({ exempt, origin }) =>
-                loadGuard
-                  .request({
-                    threadId: effect.threadId,
-                    runId,
-                    effectId: effect.id,
-                    exempt: Effect.succeed(exempt),
-                    origin: Effect.succeed(origin),
-                  })
-                  .pipe(
-                    Effect.onInterrupt(() => loadGuard.releaseEffects([effect.id])),
-                    Effect.flatMap(
-                      (
-                        verdict,
-                      ): Effect.Effect<
-                        void,
-                        OrchestrationEffectExecutionError | OrchestrationEffectDeferred
-                      > =>
-                        verdict === "admit"
-                          ? start
-                          : Effect.fail(
-                              new OrchestrationEffectDeferred({
-                                effectId: effect.id,
-                                delayMs: LOAD_GUARD_RECHECK_MS,
-                              }),
-                            ),
-                    ),
+            return Effect.flatMap(turnStart(effect.threadId, runId), ({ exempt, origin }) =>
+              loadGuard
+                .request({
+                  threadId: effect.threadId,
+                  runId,
+                  effectId: effect.id,
+                  exempt,
+                  origin,
+                })
+                .pipe(
+                  Effect.onInterrupt(() => loadGuard.releaseEffects([effect.id])),
+                  Effect.flatMap(
+                    (
+                      verdict,
+                    ): Effect.Effect<
+                      void,
+                      OrchestrationEffectExecutionError | OrchestrationEffectDeferred
+                    > =>
+                      verdict === "admit"
+                        ? start
+                        : Effect.fail(
+                            new OrchestrationEffectDeferred({
+                              effectId: effect.id,
+                              delayMs: LOAD_GUARD_RECHECK_MS,
+                            }),
+                          ),
                   ),
-              ),
+                ),
             );
           }
           case "provider-turn.interrupt": {

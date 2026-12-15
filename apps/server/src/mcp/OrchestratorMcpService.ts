@@ -3775,20 +3775,30 @@ const make = Effect.gen(function* () {
           "Delegated tasks require an active run owned by this MCP provider session.",
         );
       }
-      const providers = yield* loadProviders;
       const key = yield* requestKey(input.clientRequestId);
       const commandId = stableCommandId({
         scope,
         requestKey: key,
         operation: "delegate-task",
       });
-      const isRetryOfAcceptedDelegation = yield* threadManagement.hasReceipt(commandId);
       // A retry of a task Tess placed on a linked machine returns that task, not a second one.
       const remoteCommandId =
         input.clientRequestId === undefined
           ? undefined
           : RemoteDelegation.remoteDelegateCommandId(scope.requestNamespace, input.clientRequestId);
-      if (remoteCommandId !== undefined && (yield* threadManagement.hasReceipt(remoteCommandId))) {
+      const [providers, isRetryOfAcceptedDelegation, hasRemoteReceipt, parentCwd] =
+        yield* Effect.all(
+          [
+            loadProviders,
+            threadManagement.hasReceipt(commandId),
+            remoteCommandId === undefined
+              ? Effect.succeed(false)
+              : threadManagement.hasReceipt(remoteCommandId),
+            parentWorkspaceCwd(parent),
+          ],
+          { concurrency: "unbounded" },
+        );
+      if (remoteCommandId !== undefined && hasRemoteReceipt) {
         const taskId = IdAllocator.derive.delegatedTaskNode({ commandId: remoteCommandId });
         return yield* input.mode === "wait"
           ? awaitTask(scope, taskId, taskId, input.timeoutMs)
@@ -3802,7 +3812,7 @@ const make = Effect.gen(function* () {
         parent,
         target: reviewer?.target ?? input.target,
         providers,
-        cwd: yield* parentWorkspaceCwd(parent),
+        cwd: parentCwd,
         skipProjectEnablementFilter: isRetryOfAcceptedDelegation,
         replaysAcceptedCommand: isRetryOfAcceptedDelegation,
       }).pipe(Effect.result);
@@ -3857,20 +3867,35 @@ const make = Effect.gen(function* () {
           parent.thread.worktreePath === null
             ? root
             : yield* RemoteDelegation.delegationCwd(parent.thread.worktreePath);
-        const base = yield* gitDriver
-          .resolveCommit({
-            cwd,
-            revision: "HEAD",
-          })
-          .pipe(
-            Effect.mapError(() =>
-              failure("invalid_request", "Unable to resolve the parent checkout commit."),
-            ),
-          );
+        // Other repositories in the project can only match a branch name, so resolve
+        // the parent's branch while HEAD is read; when it points at the same commit,
+        // that ref itself proves the project root contains the commit.
+        const branch = parent.thread.branch;
+        const [base, branchResolved] = yield* Effect.all(
+          [
+            gitDriver
+              .resolveCommit({
+                cwd,
+                revision: "HEAD",
+              })
+              .pipe(
+                Effect.mapError(() =>
+                  failure("invalid_request", "Unable to resolve the parent checkout commit."),
+                ),
+              ),
+            branch === null
+              ? Effect.undefined
+              : gitDriver
+                  .resolveCommit({ cwd: root, revision: `refs/heads/${branch}` })
+                  .pipe(Effect.orElseSucceed(() => undefined)),
+          ],
+          { concurrency: "unbounded" },
+        );
+        const branchAtBase = branchResolved?.commitSha === base.commitSha;
         // Launch preparation creates the worktree from the project root, so a
         // parent checkout in another repository (such as a Git folder inside
         // Scratch) would hand it a commit it cannot find.
-        if (parent.thread.worktreePath !== null) {
+        if (parent.thread.worktreePath !== null && !branchAtBase) {
           yield* gitDriver
             .resolveCommit({ cwd: root, revision: base.commitSha })
             .pipe(
@@ -3882,18 +3907,9 @@ const make = Effect.gen(function* () {
               ),
             );
         }
-        // Other repositories in the project can only match a branch name, so name the
-        // parent's branch when it still points at the parent's commit.
-        const branch = parent.thread.branch;
-        const branchAtBase =
-          branch !== null &&
-          (yield* gitDriver.resolveCommit({ cwd: root, revision: `refs/heads/${branch}` }).pipe(
-            Effect.map((resolved) => resolved.commitSha === base.commitSha),
-            Effect.orElseSucceed(() => false),
-          ));
         workspaceStrategy = {
           type: "worktree",
-          baseRef: branchAtBase ? branch : base.commitSha,
+          baseRef: branchAtBase && branch !== null ? branch : base.commitSha,
           startFromOrigin: false,
         };
       }

@@ -879,6 +879,41 @@ it.effect.each(["sha1"] as const)(
     }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
 );
 
+it.effect("caches a linked worktree index stat across clean-head reads", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const liveProcess = yield* VcsProcess.VcsProcess;
+    let indexScans = 0;
+    const driver = yield* GitVcsDriver.makeVcsDriverShape().pipe(
+      Effect.provideService(VcsProcess.VcsProcess, {
+        run: (input) => {
+          if (input.args.join("\0") === "ls-files\0-v\0-z") indexScans += 1;
+          return liveProcess.run(input);
+        },
+      }),
+    );
+    const sandbox = yield* fs.makeTempDirectoryScoped({ prefix: "t3-clean-head-worktree-" });
+    const cwd = path.join(sandbox, "repo");
+    yield* fs.makeDirectory(cwd);
+    const git = (args: ReadonlyArray<string>) =>
+      driver.execute({ operation: "clean-head-test", cwd, args });
+    yield* git(["init"]);
+    yield* git(["config", "user.name", "Test"]);
+    yield* git(["config", "user.email", "test@test.com"]);
+    yield* fs.writeFileString(path.join(cwd, "file.txt"), "initial\n");
+    yield* git(["add", "."]);
+    yield* git(["commit", "-m", "initial"]);
+    const worktree = path.join(sandbox, "linked");
+    yield* git(["worktree", "add", "--detach", worktree, "HEAD"]);
+    const head = (yield* git(["rev-parse", "HEAD"])).stdout.trim();
+
+    assert.strictEqual(yield* driver.checkpoints.resolveCleanHead(worktree), head);
+    assert.strictEqual(yield* driver.checkpoints.resolveCleanHead(worktree), head);
+    assert.strictEqual(indexScans, 1);
+  }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
+);
+
 it.effect("checkpoint capture skips untracked nested repositories without a commit", () =>
   Effect.gen(function* () {
     const fileSystem = yield* FileSystem.FileSystem;

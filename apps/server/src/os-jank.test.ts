@@ -4,11 +4,18 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import { CommandAvailability, WindowsShellEnvironment } from "@t3tools/shared/shell";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Stream from "effect/Stream";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Observe the existing synchronous shell probe without launching the user's login shell.
 import * as NodeChildProcess from "node:child_process";
 import { assert, vi } from "vite-plus/test";
 
-import { fixPath, refreshWindowsPath } from "./os-jank.ts";
+import {
+  clearLoginShellVariablesCache,
+  fixPath,
+  readLoginShellVariables,
+  refreshWindowsPath,
+} from "./os-jank.ts";
 
 vi.mock("node:child_process", { spy: true });
 
@@ -118,6 +125,120 @@ effectIt.effect("waits longer for a login shell that times out at startup", () =
       }),
     (probe) => Effect.sync(() => probe.mockRestore()),
   ),
+);
+
+const cooperativeValue = <A>(value: A) =>
+  Effect.gen(function* () {
+    for (let index = 0; index < 5; index += 1) yield* Effect.yieldNow;
+    return value;
+  });
+
+const fakeLoginShellSpawner = (output: string) => {
+  let spawnCount = 0;
+  const spawner = ChildProcessSpawner.ChildProcessSpawner.of({
+    spawn: () =>
+      Effect.sync(() => {
+        spawnCount += 1;
+        return {
+          pid: ChildProcessSpawner.ProcessId(1_000 + spawnCount),
+          exitCode: cooperativeValue(ChildProcessSpawner.ExitCode(0)),
+          stdout: Stream.fromEffect(cooperativeValue(new TextEncoder().encode(output))),
+          stderr: Stream.empty,
+          stdin: undefined as never,
+          all: Stream.empty,
+          isRunning: Effect.succeed(false),
+          kill: () => Effect.void,
+          getInputFd: () => undefined as never,
+          getOutputFd: () => Stream.empty,
+        } as never;
+      }),
+    exitCode: () => Effect.succeed(ChildProcessSpawner.ExitCode(0)),
+    lines: () => Effect.succeed([]),
+    streamLines: () => Stream.empty,
+    streamString: () => Stream.empty,
+    string: () => Effect.succeed(""),
+  });
+  return {
+    spawner,
+    get spawnCount() {
+      return spawnCount;
+    },
+  };
+};
+
+const loginShellTestEnv =
+  (spawner: ChildProcessSpawner.ChildProcessSpawner["Service"]) =>
+  <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+    effect.pipe(
+      Effect.provideService(HostProcess.Platform, "darwin"),
+      Effect.provideService(HostProcess.Environment, { SHELL: "/bin/zsh" }),
+      Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+    );
+
+effectIt.effect("coalesces concurrent login shell variable probes into one shell", () =>
+  Effect.gen(function* () {
+    clearLoginShellVariablesCache();
+    const probe = fakeLoginShellSpawner(
+      "__T3CODE_ENV_API_TOKEN_START__\nsecret\n__T3CODE_ENV_API_TOKEN_END__\n",
+    );
+
+    const values = yield* Effect.forEach(
+      Array.from({ length: 10 }),
+      () => readLoginShellVariables(["API_TOKEN"]),
+      { concurrency: "unbounded" },
+    ).pipe(loginShellTestEnv(probe.spawner));
+
+    assert.equal(probe.spawnCount, 1);
+    assert.deepEqual(
+      values,
+      Array.from({ length: 10 }, () => ({ API_TOKEN: "secret" })),
+    );
+  }),
+);
+
+effectIt.effect("reuses login shell variables within their short TTL", () =>
+  Effect.gen(function* () {
+    clearLoginShellVariablesCache();
+    const probe = fakeLoginShellSpawner(
+      "__T3CODE_ENV_API_TOKEN_START__\nsecret\n__T3CODE_ENV_API_TOKEN_END__\n",
+    );
+
+    const first = yield* readLoginShellVariables(["API_TOKEN"]).pipe(
+      loginShellTestEnv(probe.spawner),
+    );
+    const second = yield* readLoginShellVariables(["API_TOKEN"]).pipe(
+      loginShellTestEnv(probe.spawner),
+    );
+
+    assert.equal(probe.spawnCount, 1);
+    assert.deepEqual(first, { API_TOKEN: "secret" });
+    assert.deepEqual(second, { API_TOKEN: "secret" });
+  }),
+);
+
+effectIt.effect("does not cache a failed login shell variable probe", () =>
+  Effect.gen(function* () {
+    clearLoginShellVariablesCache();
+    let spawnCount = 0;
+    const spawner = ChildProcessSpawner.ChildProcessSpawner.of({
+      spawn: () => {
+        spawnCount += 1;
+        return Effect.fail(new Error("spawn failed") as never);
+      },
+      exitCode: () => Effect.succeed(ChildProcessSpawner.ExitCode(0)),
+      lines: () => Effect.succeed([]),
+      streamLines: () => Stream.empty,
+      streamString: () => Stream.empty,
+      string: () => Effect.succeed(""),
+    });
+
+    const first = yield* readLoginShellVariables(["API_TOKEN"]).pipe(loginShellTestEnv(spawner));
+    const second = yield* readLoginShellVariables(["API_TOKEN"]).pipe(loginShellTestEnv(spawner));
+
+    assert.equal(spawnCount, 2);
+    assert.deepEqual(first, {});
+    assert.deepEqual(second, {});
+  }),
 );
 
 effectIt.effect("replaces a Path-spelled Windows PATH instead of adding a second key", () =>

@@ -586,3 +586,140 @@ it.effect(
       }
     }),
 );
+
+it.effect(
+  "uses a non-blocking clean HEAD baseline, awaits it when materializing, and falls back when dirty",
+  () =>
+    Effect.gen(function* () {
+      const makeScope = (name: string): OrchestrationV2CheckpointScope => ({
+        id: CheckpointScopeId.make(`checkpoint-scope:${name}`),
+        threadId: ThreadId.make(`thread:${name}`),
+        runId: RunId.make(`run:${name}:1`),
+        nodeId: NodeId.make(`node:${name}:1`),
+        parentScopeId: null,
+        providerThreadId: ProviderThreadId.make(`provider-thread:${name}`),
+        kind: "root_run",
+        ordinalWithinParent: 0,
+        advancesAppRunCount: true,
+        cwd: `/repo/${name}`,
+        createdAt: DateTime.makeUnsafe("2026-07-28T00:00:00.000Z"),
+      });
+
+      const runCleanCase = (name: string, noteFreshHead: boolean) =>
+        Effect.gen(function* () {
+          const scope = makeScope(name);
+          const head = "a".repeat(40);
+          let resolveCleanHeadCalls = 0;
+          let workspaceCaptures = 0;
+          let headCaptures = 0;
+          let refLookups = 0;
+          const refs = yield* Ref.make<ReadonlySet<string>>(new Set());
+          const headStarted = yield* Deferred.make<void>();
+          const releaseHead = yield* Deferred.make<void>();
+          const layerTest = CheckpointService.layer.pipe(
+            Layer.provide(
+              Layer.mergeAll(
+                IdAllocator.layer,
+                layerNoTrackedFolders,
+                Layer.mock(CheckpointStore.CheckpointStore)({
+                  isGitRepository: () => Effect.succeed(true),
+                  resolveCleanHead: () =>
+                    Effect.sync(() => {
+                      resolveCleanHeadCalls += 1;
+                      return head;
+                    }),
+                  captureHeadCheckpoint: ({ checkpointRef }) =>
+                    Effect.gen(function* () {
+                      headCaptures += 1;
+                      yield* Deferred.succeed(headStarted, undefined);
+                      yield* Deferred.await(releaseHead);
+                      yield* Ref.update(refs, (current) => new Set([...current, checkpointRef]));
+                    }),
+                  hasCheckpointRef: ({ checkpointRef }) =>
+                    Effect.gen(function* () {
+                      refLookups += 1;
+                      return (yield* Ref.get(refs)).has(checkpointRef);
+                    }),
+                  captureCheckpoint: () =>
+                    Effect.sync(() => {
+                      workspaceCaptures += 1;
+                      return null;
+                    }),
+                }),
+              ),
+            ),
+            Layer.provideMerge(NodeCrypto.layer),
+          );
+          yield* Effect.gen(function* () {
+            const checkpoints = yield* CheckpointService.CheckpointServiceV2;
+            const noteFreshWorktreeHead = checkpoints.noteFreshWorktreeHead;
+            if (noteFreshHead && noteFreshWorktreeHead !== undefined) {
+              yield* noteFreshWorktreeHead({ cwd: scope.cwd, head });
+            }
+            yield* checkpoints.captureBaseline({ scope, ordinalWithinScope: 0 });
+            yield* Deferred.await(headStarted);
+            const materializing = yield* checkpoints
+              .materializeBaselineCheckpoint({
+                scope,
+                ordinalWithinScope: 0,
+                nodeId: scope.nodeId,
+                capturedAt: scope.createdAt,
+              })
+              .pipe(Effect.forkChild);
+            yield* Effect.yieldNow;
+            assert.strictEqual(refLookups, noteFreshHead ? 0 : 1);
+            yield* Deferred.succeed(releaseHead, undefined);
+            const materialized = yield* Fiber.join(materializing);
+            assert.strictEqual(materialized.status, "ready");
+            assert.strictEqual(refLookups, noteFreshHead ? 1 : 2);
+          }).pipe(Effect.provide(layerTest));
+          return { resolveCleanHeadCalls, workspaceCaptures, headCaptures };
+        });
+
+      assert.deepEqual(yield* runCleanCase("clean-head-baseline", false), {
+        resolveCleanHeadCalls: 1,
+        workspaceCaptures: 0,
+        headCaptures: 1,
+      });
+      assert.deepEqual(yield* runCleanCase("fresh-worktree-baseline", true), {
+        resolveCleanHeadCalls: 0,
+        workspaceCaptures: 0,
+        headCaptures: 1,
+      });
+
+      const dirtyScope = makeScope("dirty-head-baseline");
+      let workspaceCaptures = 0;
+      let headCaptures = 0;
+      const layerTest = CheckpointService.layer.pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            layerNoTrackedFolders,
+            Layer.mock(CheckpointStore.CheckpointStore)({
+              isGitRepository: () => Effect.succeed(true),
+              resolveCleanHead: () => Effect.succeed(null),
+              captureHeadCheckpoint: () =>
+                Effect.sync(() => {
+                  headCaptures += 1;
+                }),
+              hasCheckpointRef: () => Effect.succeed(false),
+              captureCheckpoint: () =>
+                Effect.sync(() => {
+                  workspaceCaptures += 1;
+                  return null;
+                }),
+            }),
+          ),
+        ),
+        Layer.provideMerge(NodeCrypto.layer),
+      );
+      yield* Effect.gen(function* () {
+        const checkpoints = yield* CheckpointService.CheckpointServiceV2;
+        yield* checkpoints.captureBaseline({ scope: dirtyScope, ordinalWithinScope: 0 });
+      }).pipe(Effect.provide(layerTest));
+      assert.deepEqual(
+        { workspaceCaptures, headCaptures },
+        { workspaceCaptures: 1, headCaptures: 0 },
+      );
+    }),
+);

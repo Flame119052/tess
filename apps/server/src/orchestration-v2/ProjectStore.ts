@@ -228,12 +228,77 @@ export const make = Effect.gen(function* () {
     <A, E, R>(effect: Effect.Effect<A, E, R>) =>
       effect.pipe(Effect.mapError((cause) => new ProjectStoreV2Error({ operation, cause })));
 
-  const get: ProjectStoreV2["Service"]["get"] = (projectId, options) =>
-    selectRows({ projectId, includeDeleted: options?.includeDeleted === true }).pipe(
+  const PROJECT_CACHE_LIMIT = 512;
+  const projectCache = new Map<ProjectId, ProjectRow | null>();
+  const projectShellCache = new Map<ProjectId, OrchestrationProjectShell | null>();
+  const projectVersions = new Map<ProjectId, number>();
+  const activeProjectWrites = new Map<ProjectId, number>();
+  let activeApplies = 0;
+  let globalClearGeneration = 0;
+  let accountedProjectWrites = NodeSqliteClient.getTableWriteGenerations(sql).projectWrites;
+
+  const touchLru = <K, V>(cache: Map<K, V>, key: K, value: V) => {
+    cache.delete(key);
+    cache.set(key, value);
+    if (cache.size > PROJECT_CACHE_LIMIT) {
+      const oldest = cache.keys().next().value;
+      if (oldest !== undefined) cache.delete(oldest);
+    }
+  };
+
+  const syncExternalWrites = () => {
+    if (activeApplies > 0) return;
+    const current = NodeSqliteClient.getTableWriteGenerations(sql).projectWrites;
+    if (current === accountedProjectWrites) return;
+    projectCache.clear();
+    projectShellCache.clear();
+    globalClearGeneration += 1;
+    accountedProjectWrites = current;
+  };
+
+  const readProjectRow = (projectId: ProjectId) =>
+    selectRows({ projectId, includeDeleted: true }).pipe(
       NodeSqliteClient.readOnly,
-      Effect.map((rows) => Option.fromUndefinedOr(rows[0])),
+      Effect.map((rows) => rows[0] ?? null),
       mapError("get"),
     );
+
+  const get: ProjectStoreV2["Service"]["get"] = (projectId, options) =>
+    Effect.suspend(() => {
+      syncExternalWrites();
+      const serve = (row: ProjectRow | null) =>
+        row === null || (row.deletedAt !== null && options?.includeDeleted !== true)
+          ? Effect.succeedNone
+          : Effect.succeedSome(row);
+      if (
+        activeApplies === 0 &&
+        (activeProjectWrites.get(projectId) ?? 0) === 0 &&
+        projectCache.has(projectId)
+      ) {
+        const hit = projectCache.get(projectId) ?? null;
+        touchLru(projectCache, projectId, hit);
+        return serve(hit);
+      }
+      const clearGen = globalClearGeneration;
+      const version = projectVersions.get(projectId) ?? 0;
+      const projectWrites = NodeSqliteClient.getTableWriteGenerations(sql).projectWrites;
+      return readProjectRow(projectId).pipe(
+        Effect.tap((row) =>
+          Effect.sync(() => {
+            if (
+              activeApplies === 0 &&
+              (activeProjectWrites.get(projectId) ?? 0) === 0 &&
+              globalClearGeneration === clearGen &&
+              (projectVersions.get(projectId) ?? 0) === version &&
+              NodeSqliteClient.getTableWriteGenerations(sql).projectWrites === projectWrites
+            ) {
+              touchLru(projectCache, projectId, row);
+            }
+          }),
+        ),
+        Effect.flatMap(serve),
+      );
+    });
 
   const list: ProjectStoreV2["Service"]["list"] = (options) =>
     selectRows({
@@ -265,7 +330,7 @@ export const make = Effect.gen(function* () {
       mapError("findActiveByWorkspaceRoot"),
     );
 
-  const apply: ProjectStoreV2["Service"]["apply"] = Effect.fn("ProjectStoreV2.apply")(
+  const applyEvent: ProjectStoreV2["Service"]["apply"] = Effect.fn("ProjectStoreV2.apply")(
     function* (event) {
       if (event.type === "project.created") {
         const payload = event.payload;
@@ -321,13 +386,70 @@ export const make = Effect.gen(function* () {
     },
   );
 
+  const apply: ProjectStoreV2["Service"]["apply"] = (event) =>
+    Effect.suspend(() => {
+      const projectId = event.payload.projectId;
+      syncExternalWrites();
+      activeApplies += 1;
+      const genBefore = NodeSqliteClient.getTableWriteGenerations(sql).projectWrites;
+      activeProjectWrites.set(projectId, (activeProjectWrites.get(projectId) ?? 0) + 1);
+      projectVersions.set(projectId, (projectVersions.get(projectId) ?? 0) + 1);
+      projectCache.delete(projectId);
+      projectShellCache.delete(projectId);
+      return applyEvent(event).pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            const active = (activeProjectWrites.get(projectId) ?? 1) - 1;
+            if (active === 0) activeProjectWrites.delete(projectId);
+            else activeProjectWrites.set(projectId, active);
+            projectVersions.set(projectId, (projectVersions.get(projectId) ?? 0) + 1);
+            projectCache.delete(projectId);
+            projectShellCache.delete(projectId);
+            const genAfter = NodeSqliteClient.getTableWriteGenerations(sql).projectWrites;
+            accountedProjectWrites += genAfter - genBefore;
+            activeApplies -= 1;
+          }),
+        ),
+      );
+    });
+
   return ProjectStoreV2.of({
     apply,
     get,
     list,
     findActiveByWorkspaceRoot,
     getShell: Effect.fn("ProjectStoreV2.getShell")(function (projectId) {
-      return get(projectId).pipe(Effect.map(Option.map(toShell)));
+      return Effect.suspend(() => {
+        syncExternalWrites();
+        if (
+          activeApplies === 0 &&
+          (activeProjectWrites.get(projectId) ?? 0) === 0 &&
+          projectShellCache.has(projectId)
+        ) {
+          const hit = projectShellCache.get(projectId) ?? null;
+          touchLru(projectShellCache, projectId, hit);
+          return Effect.succeed(Option.fromNullOr(hit));
+        }
+        const clearGen = globalClearGeneration;
+        const version = projectVersions.get(projectId) ?? 0;
+        const projectWrites = NodeSqliteClient.getTableWriteGenerations(sql).projectWrites;
+        return get(projectId, { includeDeleted: false }).pipe(
+          Effect.map(Option.map(toShell)),
+          Effect.tap((shell) =>
+            Effect.sync(() => {
+              if (
+                activeApplies === 0 &&
+                (activeProjectWrites.get(projectId) ?? 0) === 0 &&
+                globalClearGeneration === clearGen &&
+                (projectVersions.get(projectId) ?? 0) === version &&
+                NodeSqliteClient.getTableWriteGenerations(sql).projectWrites === projectWrites
+              ) {
+                touchLru(projectShellCache, projectId, Option.getOrNull(shell));
+              }
+            }),
+          ),
+        );
+      });
     }),
     listShells: Effect.fn("ProjectStoreV2.listShells")(function (options) {
       return list({
