@@ -17826,7 +17826,6 @@
   "effd613ec02d2f4c": "Enter your credentials below.",
   "0739a81c1e02a6b3": "Signed in.",
   "87db335d17f1a59a": "Discovering sign-in methods…",
-  "706a381ab54273c1": "No in-app sign-in advertised. Follow the provider's docs to finish setup.",
   "381447d7c9182f7e": ["Connect on ", ["environment"], " to load models."],
   "3447b7e316cd3161": ["Sign in on ", ["environment"], "."],
   "2ff57f87e8109ebd": "Provider sign-in failed. Try again.",
@@ -17905,7 +17904,14 @@
   "965f8441ae89f0ab": [["provider"], " update command copied"],
   "f8629709823c09c4": "Run it in a terminal when you are ready to update.",
   "1dab73615bc88ab3": ["Could not copy ", ["provider"], " update command"],
-  "ff7afc361cca444d": ["Sign-in last synced from ", ["machine"], "."],
+  "df277f5e18c2a3d7": "Needs local sign-in on this machine.",
+  "69106cb7dffaf7c7": "Local only. Turn on syncing to copy this sign-in to linked machines.",
+  "789b87d8385777e3": "Local only. Give a linked machine full access to copy this sign-in.",
+  "40ef92b924a6893b": [
+    "Synced from ",
+    ["machine"],
+    ". Changes here copy to machines you enable in Linked environments."
+  ],
   "ca8d27c23c244873": "Shares this sign-in only with machines you enable in Linked environments. Turn off to stop future syncs.",
   "d756b352c0ab8b98": "Incompatible",
   "cefb1c0307768675": "Unsupported",
@@ -18004,7 +18010,33 @@
   "5d91deb6e6c5cb88": "Ready",
   "52458fddde851df6": ["Ready on ", ["ready"], " of ", ["total"], " machines"],
   "b7d2b3e87fd73e81": [["remaining"], "% left"],
-  "5bbf2eac46cb9e21": "Not synced",
+  "1de4de5947a025c6": [
+    "Install this provider on ",
+    ["machine"],
+    ", then sync the sign-in from ",
+    ["source"],
+    "."
+  ],
+  "611aad99cd47467d": ["Install this provider on ", ["machine"], " to get started."],
+  "cc944ca10d534f8a": [
+    ["machine"],
+    " needs sign-in. Sync it from ",
+    ["source"],
+    ", or sign in there."
+  ],
+  "701968566fe1c42c": ["Sign in on ", ["machine"], " to make this provider ready to share."],
+  "6933fc493ec269ff": [
+    ["machine"],
+    " is local only. Turn on syncing there to copy sign-ins from ",
+    ["source"],
+    "."
+  ],
+  "7e9756c206a36d27": "Local only",
+  "a98c6bc26476f8b2": "Needs local sign-in",
+  "72ddd441598fea78": "Missing CLI",
+  "1a72bbbe42a2aaa1": "Needs sign-in",
+  "d68914ee54054b6d": ["Synced from ", ["machine"]],
+  "9be1345b7ba1d646": "Ready to share",
   "5b8d2243b04e2763": "Sync sign-in",
   "5956e1dbe22d1cb1": "No providers match your search.",
   "2da10feda785e931": "Not signed in",
@@ -18127,6 +18159,8 @@
   "1d487dc5b3bc2704": ["Enable ", ["name"]],
   "c5dc359ae97ce1e9": "Setup unavailable",
   "a7480b33edca5a5a": "Provider setup is read-only.",
+  "599e567e4ceb4c7a": "Checking setup",
+  "35e65adf5823fbde": ["Waiting for ", ["environment"], " to report ", ["name"], "."],
   "4a5322248e3eb6a1": "Update required",
   "fb86ececef091faa": ["Update this environment to manage ", ["name"], "."],
   "4737b0dad5c901c7": ["Checking ", ["name"], "."],
@@ -18139,10 +18173,12 @@
   "a910641d182b4244": "Not installed.",
   "cd5668bfc4cbc581": "Provider setup failed. Try again.",
   "5eea4fa67809479c": "Provider setup failed.",
-  "fb5a760be0ab6e2c": [
-    "Remove the downloaded Antigravity runtime from ",
+  "23f83747b27b66c5": [
+    "Remove the downloaded ",
+    ["name"],
+    " runtime from ",
     ["environment"],
-    "? Google sign-in and thread history are kept."
+    "? Sign-in and thread history are kept."
   ],
   "f4bdaf05eef27e2a": "Removing runtime",
   "5238c68d252eb7bf": ["Install and manage ", ["name"], "."],
@@ -18180,6 +18216,7 @@
   "04cf1614c893d7bb": "Send from",
   "ae7e37053e62543c": "Link a machine from this home to share sign-ins with it.",
   "9cdb402ba1be5df7": "Only full-access links can receive sign-ins. Turning sharing off stops future copies. It leaves existing sign-ins in place.",
+  "823a2c8a6913d3d1": ["Checking provider setup on ", ["environment"], "."],
   "47707c446d5d4f6b": "Skip for now",
   "b745d481a18e6108": "Off",
   "66767f7dc1521327": "Read PRs",
@@ -21562,6 +21599,94 @@
     " min or ",
     ["idleMinutes"],
     " idle min"
+  ],
+  "b1353ebdb09783dd": [
+    "Run \"opencode auth login\" on ",
+    ["machine"],
+    " to sign in or switch accounts."
+  ],
+  "42bd608a1bedbe12": [
+    "Install OpenCode on ",
+    ["machine"],
+    " and run \"opencode auth login\" there."
+  ],
+  "7d35999ee77434eb": [
+    "Enter your OpenDesign Go API key under Runtime on ",
+    ["machine"],
+    ". OpenCode must also be installed there."
+  ],
+  "c221dc5422628ac1": [
+    "Run \"devin auth login\" on ",
+    ["machine"],
+    ", or add Devin API key below to switch accounts."
+  ],
+  "ce6a3eec8e1fa33d": [
+    "Install Devin CLI on ",
+    ["machine"],
+    ", then run \"devin auth login\" or add Devin API key below."
+  ],
+  "3367a7b49a959a05": ["Run \"muse login\" on ", ["machine"], " to sign in or switch accounts."],
+  "74b033f6fc4079bd": ["Install Muse Code on ", ["machine"], " and run \"muse login\" there."],
+  "826e89a36435c588": [
+    "Run \"pi\" on ",
+    ["machine"],
+    " and use /login to sign in or switch accounts."
+  ],
+  "788824e30e8b7fc1": ["Install Pi on ", ["machine"], ", then run \"pi\" and use /login there."],
+  "9073c98b30d7a964": ["Run \"fx login\" on ", ["machine"], " to sign in or switch accounts."],
+  "8bbc82a2b6dc7021": ["Install fx on ", ["machine"], " and run \"fx login\" there."],
+  "5067f46ac0617c06": [
+    "Run \"kiro-cli login\" on ",
+    ["machine"],
+    ", or add Kiro API key below to switch accounts."
+  ],
+  "69f8b8cea9350cde": [
+    "Install Kiro CLI on ",
+    ["machine"],
+    ", then run \"kiro-cli login\" or add Kiro API key below."
+  ],
+  "d19a1ece1cc97dba": [
+    "Sign in to Mistral Vibe on ",
+    ["machine"],
+    ", or add Mistral API key below."
+  ],
+  "ae66ba4400491085": [
+    "Install Mistral Vibe on ",
+    ["machine"],
+    ", then sign in there or add Mistral API key below."
+  ],
+  "4141c9b576c32bdc": [
+    "Sign in with Grok Build on ",
+    ["machine"],
+    ", or add Grok Build API key below."
+  ],
+  "fc87fec65582d80f": ["Run \"codex login\" on ", ["machine"], " to sign in or switch accounts."],
+  "115a3392725c9769": [
+    "Install Codex CLI on ",
+    ["machine"],
+    " and run \"codex login\" there, or update Tess to connect it here."
+  ],
+  "bdb1737ba1f166f2": [
+    "Run \"claude auth login\" on ",
+    ["machine"],
+    " to sign in or switch accounts."
+  ],
+  "2b75d4f5ae575873": [
+    "Install Claude Code on ",
+    ["machine"],
+    " and run \"claude auth login\" there, or update Tess to connect it here."
+  ],
+  "a50ccd6121c4a0f5": [
+    "Install the Antigravity runtime and sign in with Google on ",
+    ["machine"],
+    " in Settings."
+  ],
+  "df1f7cfedbd8be3d": [
+    "Finish signing in to ",
+    ["provider"],
+    " on ",
+    ["machine"],
+    " with its own setup steps, then refresh provider status."
   ],
   "d0e96f3fe761fab8": "Custom API endpoint",
   "8666717172688da8": "Checking provider status",

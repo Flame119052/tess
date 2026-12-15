@@ -1,6 +1,7 @@
 import {
   defaultInstanceIdForDriver,
   type EnvironmentId,
+  type ProviderCredentialSyncStatusItem,
   type ProviderDriverKind,
   type ProviderInstanceConfig,
   ProviderInstanceId,
@@ -14,6 +15,8 @@ import {
 import { openDesignNeedsKey } from "@t3tools/shared/usageLimitsCopy";
 
 import { providerClients } from "./providerDriverMeta";
+import type { ProviderSharingState } from "./providerSharing";
+import { resolveProviderSharing } from "./providerSharing";
 import { getProviderStatusKey } from "./providerStatus";
 
 export interface ProviderOverviewMachineInput {
@@ -22,6 +25,7 @@ export interface ProviderOverviewMachineInput {
   readonly connected: boolean;
   readonly providers: readonly ServerProvider[];
   readonly instances: Readonly<Record<string, ProviderInstanceConfig>>;
+  readonly credentialSync?: ReadonlyArray<ProviderCredentialSyncStatusItem>;
 }
 
 export type ProviderAccountState =
@@ -44,6 +48,10 @@ export interface ProviderOverviewAccount {
   readonly active: boolean;
   readonly message: string | undefined;
   readonly syncExcluded: boolean;
+  readonly sharing: ProviderSharingState;
+  readonly sharingReason: string | undefined;
+  readonly syncedFrom: string | undefined;
+  readonly syncedAt: string | undefined;
   readonly provider: ServerProvider | undefined;
 }
 
@@ -70,6 +78,17 @@ interface ProviderUsageWindow {
   readonly remainingPercent: number;
 }
 
+export interface ProviderOverviewSharing {
+  /** Machines with a signed-in account ready to send its sign-in elsewhere. */
+  readonly sources: readonly string[];
+  /** Machines that need a local sign-in before they can share. */
+  readonly signInNeeded: readonly string[];
+  /** Machines where the CLI still needs installing. */
+  readonly installNeeded: readonly string[];
+  /** Machines where copying to other machines is turned off. */
+  readonly localOnly: readonly string[];
+}
+
 export interface ProviderOverviewGroup {
   readonly key: string;
   readonly driver: ProviderDriverKind;
@@ -82,6 +101,7 @@ export interface ProviderOverviewGroup {
   readonly problem: ProviderOverviewProblem | null;
   readonly otherProblems: number;
   readonly usage: ProviderUsageWindow | null;
+  readonly sharing: ProviderOverviewSharing;
 }
 
 export interface UnusedProvider {
@@ -135,10 +155,14 @@ interface AccountSeed {
   readonly driver: ProviderDriverKind;
   readonly instance: ProviderInstanceConfig | undefined;
   readonly provider: ServerProvider | undefined;
+  readonly syncStatus: ProviderCredentialSyncStatusItem | undefined;
 }
 
 function machineSeeds(machine: ProviderOverviewMachineInput): AccountSeed[] {
   const seeds = new Map<string, AccountSeed>();
+  const syncByInstance = new Map(
+    (machine.credentialSync ?? []).map((item) => [String(item.instanceId), item]),
+  );
   for (const provider of machine.providers) {
     const instance = machine.instances[provider.instanceId];
     seeds.set(provider.instanceId, {
@@ -146,6 +170,7 @@ function machineSeeds(machine: ProviderOverviewMachineInput): AccountSeed[] {
       driver: provider.driver,
       instance: instance?.driver === provider.driver ? instance : undefined,
       provider,
+      syncStatus: syncByInstance.get(String(provider.instanceId)),
     });
   }
   for (const [rawId, instance] of Object.entries(machine.instances)) {
@@ -155,6 +180,7 @@ function machineSeeds(machine: ProviderOverviewMachineInput): AccountSeed[] {
       driver: instance.driver,
       instance,
       provider: undefined,
+      syncStatus: syncByInstance.get(rawId),
     });
   }
   return [...seeds.values()];
@@ -178,10 +204,15 @@ function toAccount(environmentId: EnvironmentId, seed: AccountSeed): ProviderOve
         ? driverLabel(seed.driver)
         : String(seed.instanceId));
   const label = providerOverviewLabel(rawName);
-  const state =
+  const state: ProviderAccountState =
     !seed.provider?.enabled && openDesignNeedsKey(seed.instance)
       ? "signedOut"
       : accountState(seed.provider, enabled);
+  const sharing = resolveProviderSharing({
+    state,
+    syncToLinkedMachines: seed.instance?.syncToLinkedMachines,
+    syncStatus: seed.syncStatus,
+  });
   return {
     environmentId,
     instanceId: seed.instanceId,
@@ -192,6 +223,10 @@ function toAccount(environmentId: EnvironmentId, seed: AccountSeed): ProviderOve
     active: state !== "disabled" && seedInUse(seed),
     message: seed.provider?.message,
     syncExcluded: seed.instance?.syncToLinkedMachines === false,
+    sharing: sharing.state,
+    sharingReason: sharing.reason,
+    syncedFrom: sharing.syncedFrom,
+    syncedAt: sharing.syncedAt,
     provider: seed.provider,
   };
 }
@@ -256,6 +291,12 @@ export function buildProviderOverview(input: {
       };
     });
     const problems: ProviderOverviewProblem[] = [];
+    const sharing: {
+      sources: string[];
+      signInNeeded: string[];
+      installNeeded: string[];
+      localOnly: string[];
+    } = { sources: [], signInNeeded: [], installNeeded: [], localOnly: [] };
     let activeMachines = 0;
     let readyMachines = 0;
     for (const machine of machines) {
@@ -274,6 +315,21 @@ export function buildProviderOverview(input: {
         continue;
       }
       if (active.some((account) => account.state === "ready")) readyMachines += 1;
+      const addMachine = (list: string[]) => {
+        if (!list.includes(machine.label)) list.push(machine.label);
+      };
+      if (active.some((account) => account.sharing === "readyToShare")) {
+        addMachine(sharing.sources);
+      }
+      if (active.some((account) => account.sharing === "needsSignIn")) {
+        addMachine(sharing.signInNeeded);
+      }
+      if (active.some((account) => account.sharing === "missingCli")) {
+        addMachine(sharing.installNeeded);
+      }
+      if (active.some((account) => account.sharing === "localOnly")) {
+        addMachine(sharing.localOnly);
+      }
       for (const account of active) {
         const kind = problemKind(account.state);
         if (kind === null) continue;
@@ -306,6 +362,7 @@ export function buildProviderOverview(input: {
       problem: problems[0] ?? null,
       otherProblems: Math.max(0, problems.length - 1),
       usage,
+      sharing,
     });
   }
   groups.sort(

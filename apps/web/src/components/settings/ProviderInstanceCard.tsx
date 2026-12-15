@@ -74,6 +74,7 @@ import { AcpSessionManagementSection } from "./AcpSessionManagementSection";
 import { FoldedSettingsSection } from "./FoldedSettingsSection";
 import { readCodexSetupMode } from "./CodexSetupSection.logic";
 import { providerOverviewLabel } from "./providerOverview.logic";
+import { resolveProviderSyncCopy } from "./providerSharing";
 import {
   type CustomModelSave,
   customModelsKey,
@@ -1022,12 +1023,20 @@ export function ProviderInstanceCard({
     if (enabled) onSyncToLinkedMachinesEnabled?.();
     return onUpdate({ ...instance, syncToLinkedMachines: enabled });
   };
+  const syncCopy = resolveProviderSyncCopy({
+    syncToLinkedMachines: instance.syncToLinkedMachines,
+    syncStatus: credentialSyncStatus,
+  });
   const syncDescription =
-    credentialSyncStatus?.support === "sign-in-here" && credentialSyncStatus.signInReason
-      ? credentialSyncStatus.signInReason
-      : credentialSyncStatus?.sourceLabel
-        ? gt`Sign-in last synced from ${{ machine: credentialSyncStatus.sourceLabel }}.`
-        : gt`Shares this sign-in only with machines you enable in Linked environments. Turn off to stop future syncs.`;
+    syncCopy.kind === "signInHere"
+      ? (syncCopy.reason ?? gt`Needs local sign-in on this machine.`)
+      : syncCopy.kind === "localOnly"
+        ? gt`Local only. Turn on syncing to copy this sign-in to linked machines.`
+        : syncCopy.kind === "noFullAccess"
+          ? gt`Local only. Give a linked machine full access to copy this sign-in.`
+          : syncCopy.kind === "syncedFrom"
+            ? gt`Synced from ${{ machine: syncCopy.sourceLabel }}. Changes here copy to machines you enable in Linked environments.`
+            : gt`Shares this sign-in only with machines you enable in Linked environments. Turn off to stop future syncs.`;
 
   const updateAccentColor = (value: string) => {
     const normalized = normalizeProviderAccentColor(value);

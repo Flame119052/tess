@@ -48,6 +48,12 @@ export const peerLinkListsAtom = environmentAtomList("peer-links:lists", (enviro
   peerLinkEnvironment.list({ environmentId, input: {} }),
 );
 
+/** Each environment's provider sign-in sharing status, in the order of the ids. */
+export const providerSyncStatusListsAtom = environmentAtomList(
+  "provider-sync:lists",
+  (environmentId) => peerLinkEnvironment.providerSyncStatus({ environmentId, input: {} }),
+);
+
 /** Whether `environmentId` offers links, so its threads may name another machine. */
 export const offersLinkedEnvironmentsAtom = Atom.family((environmentId: EnvironmentId) =>
   Atom.make((get) =>

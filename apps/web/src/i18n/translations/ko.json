@@ -17104,7 +17104,6 @@
   "effd613ec02d2f4c": "아래에 자격 증명을 입력하세요.",
   "0739a81c1e02a6b3": "로그인했습니다.",
   "87db335d17f1a59a": "로그인 방법 찾는 중…",
-  "706a381ab54273c1": "앱 내 로그인을 지원하지 않습니다. 제공자 문서에 따라 설정을 완료하세요.",
   "381447d7c9182f7e": ["모델을 불러오려면 ", ["environment"], "에 연결하세요."],
   "3447b7e316cd3161": [["environment"], "에서 로그인하세요."],
   "2ff57f87e8109ebd": "제공자 로그인에 실패했습니다. 다시 시도하세요.",
@@ -17181,7 +17180,14 @@
   "965f8441ae89f0ab": [["provider"], " 업데이트 명령을 복사했습니다"],
   "f8629709823c09c4": "업데이트할 준비가 되면 터미널에서 실행하세요.",
   "1dab73615bc88ab3": [["provider"], " 업데이트 명령을 복사할 수 없습니다"],
-  "ff7afc361cca444d": ["마지막 로그인 동기화 출처: ", ["machine"], "."],
+  "df277f5e18c2a3d7": "Needs local sign-in on this machine.",
+  "69106cb7dffaf7c7": "Local only. Turn on syncing to copy this sign-in to linked machines.",
+  "789b87d8385777e3": "Local only. Give a linked machine full access to copy this sign-in.",
+  "40ef92b924a6893b": [
+    "Synced from ",
+    ["machine"],
+    ". Changes here copy to machines you enable in Linked environments."
+  ],
   "ca8d27c23c244873": "이 로그인은 연결된 환경에서 사용 설정한 머신에만 공유됩니다. 향후 동기화를 중지하려면 끄세요.",
   "d756b352c0ab8b98": "호환되지 않음",
   "cefb1c0307768675": "지원되지 않음",
@@ -17279,7 +17285,33 @@
   "5d91deb6e6c5cb88": "Ready",
   "52458fddde851df6": ["준비됨: ", ["ready"], " / ", ["total"], "대"],
   "b7d2b3e87fd73e81": [["remaining"], "% 남음"],
-  "5bbf2eac46cb9e21": "동기화되지 않음",
+  "1de4de5947a025c6": [
+    "Install this provider on ",
+    ["machine"],
+    ", then sync the sign-in from ",
+    ["source"],
+    "."
+  ],
+  "611aad99cd47467d": ["Install this provider on ", ["machine"], " to get started."],
+  "cc944ca10d534f8a": [
+    ["machine"],
+    " needs sign-in. Sync it from ",
+    ["source"],
+    ", or sign in there."
+  ],
+  "701968566fe1c42c": ["Sign in on ", ["machine"], " to make this provider ready to share."],
+  "6933fc493ec269ff": [
+    ["machine"],
+    " is local only. Turn on syncing there to copy sign-ins from ",
+    ["source"],
+    "."
+  ],
+  "7e9756c206a36d27": "Local only",
+  "a98c6bc26476f8b2": "Needs local sign-in",
+  "72ddd441598fea78": "Missing CLI",
+  "1a72bbbe42a2aaa1": "Needs sign-in",
+  "d68914ee54054b6d": ["Synced from ", ["machine"]],
+  "9be1345b7ba1d646": "Ready to share",
   "5b8d2243b04e2763": "로그인 동기화",
   "5956e1dbe22d1cb1": "검색과 일치하는 공급자가 없습니다.",
   "2da10feda785e931": "로그인되지 않음",
@@ -17402,6 +17434,8 @@
   "1d487dc5b3bc2704": [["name"], " 사용"],
   "c5dc359ae97ce1e9": "설정을 사용할 수 없음",
   "a7480b33edca5a5a": "제공자 설정은 읽기 전용입니다.",
+  "599e567e4ceb4c7a": "Checking setup",
+  "35e65adf5823fbde": ["Waiting for ", ["environment"], " to report ", ["name"], "."],
   "4a5322248e3eb6a1": "업데이트 필요",
   "fb86ececef091faa": [["name"], "을(를) 관리하려면 이 환경을 업데이트하세요."],
   "4737b0dad5c901c7": [["name"], " 확인 중입니다."],
@@ -17414,9 +17448,12 @@
   "a910641d182b4244": "설치되지 않았습니다.",
   "cd5668bfc4cbc581": "제공자 설정에 실패했습니다. 다시 시도하세요.",
   "5eea4fa67809479c": "제공자 설정에 실패했습니다.",
-  "fb5a760be0ab6e2c": [
+  "23f83747b27b66c5": [
+    "Remove the downloaded ",
+    ["name"],
+    " runtime from ",
     ["environment"],
-    "에서 다운로드한 Antigravity 런타임을 제거할까요? Google 로그인과 스레드 기록은 유지됩니다."
+    "? Sign-in and thread history are kept."
   ],
   "f4bdaf05eef27e2a": "런타임 제거 중",
   "5238c68d252eb7bf": [["name"], "을(를) 설치하고 관리합니다."],
@@ -17450,6 +17487,7 @@
   "04cf1614c893d7bb": "보내는 컴퓨터",
   "ae7e37053e62543c": "이 홈 머신에서 컴퓨터에 링크하여 로그인을 공유하세요.",
   "9cdb402ba1be5df7": "전체 액세스 링크만 로그인을 받을 수 있습니다. 공유를 끄면 앞으로의 복사가 중지됩니다. 기존 로그인은 그대로 유지됩니다.",
+  "823a2c8a6913d3d1": ["Checking provider setup on ", ["environment"], "."],
   "47707c446d5d4f6b": "나중에 하기",
   "b745d481a18e6108": "끔",
   "66767f7dc1521327": "PR 읽기",
@@ -20775,6 +20813,94 @@
     "분 또는 유휴 ",
     ["idleMinutes"],
     "분 후 중지"
+  ],
+  "b1353ebdb09783dd": [
+    "Run \"opencode auth login\" on ",
+    ["machine"],
+    " to sign in or switch accounts."
+  ],
+  "42bd608a1bedbe12": [
+    "Install OpenCode on ",
+    ["machine"],
+    " and run \"opencode auth login\" there."
+  ],
+  "7d35999ee77434eb": [
+    "Enter your OpenDesign Go API key under Runtime on ",
+    ["machine"],
+    ". OpenCode must also be installed there."
+  ],
+  "c221dc5422628ac1": [
+    "Run \"devin auth login\" on ",
+    ["machine"],
+    ", or add Devin API key below to switch accounts."
+  ],
+  "ce6a3eec8e1fa33d": [
+    "Install Devin CLI on ",
+    ["machine"],
+    ", then run \"devin auth login\" or add Devin API key below."
+  ],
+  "3367a7b49a959a05": ["Run \"muse login\" on ", ["machine"], " to sign in or switch accounts."],
+  "74b033f6fc4079bd": ["Install Muse Code on ", ["machine"], " and run \"muse login\" there."],
+  "826e89a36435c588": [
+    "Run \"pi\" on ",
+    ["machine"],
+    " and use /login to sign in or switch accounts."
+  ],
+  "788824e30e8b7fc1": ["Install Pi on ", ["machine"], ", then run \"pi\" and use /login there."],
+  "9073c98b30d7a964": ["Run \"fx login\" on ", ["machine"], " to sign in or switch accounts."],
+  "8bbc82a2b6dc7021": ["Install fx on ", ["machine"], " and run \"fx login\" there."],
+  "5067f46ac0617c06": [
+    "Run \"kiro-cli login\" on ",
+    ["machine"],
+    ", or add Kiro API key below to switch accounts."
+  ],
+  "69f8b8cea9350cde": [
+    "Install Kiro CLI on ",
+    ["machine"],
+    ", then run \"kiro-cli login\" or add Kiro API key below."
+  ],
+  "d19a1ece1cc97dba": [
+    "Sign in to Mistral Vibe on ",
+    ["machine"],
+    ", or add Mistral API key below."
+  ],
+  "ae66ba4400491085": [
+    "Install Mistral Vibe on ",
+    ["machine"],
+    ", then sign in there or add Mistral API key below."
+  ],
+  "4141c9b576c32bdc": [
+    "Sign in with Grok Build on ",
+    ["machine"],
+    ", or add Grok Build API key below."
+  ],
+  "fc87fec65582d80f": ["Run \"codex login\" on ", ["machine"], " to sign in or switch accounts."],
+  "115a3392725c9769": [
+    "Install Codex CLI on ",
+    ["machine"],
+    " and run \"codex login\" there, or update Tess to connect it here."
+  ],
+  "bdb1737ba1f166f2": [
+    "Run \"claude auth login\" on ",
+    ["machine"],
+    " to sign in or switch accounts."
+  ],
+  "2b75d4f5ae575873": [
+    "Install Claude Code on ",
+    ["machine"],
+    " and run \"claude auth login\" there, or update Tess to connect it here."
+  ],
+  "a50ccd6121c4a0f5": [
+    "Install the Antigravity runtime and sign in with Google on ",
+    ["machine"],
+    " in Settings."
+  ],
+  "df1f7cfedbd8be3d": [
+    "Finish signing in to ",
+    ["provider"],
+    " on ",
+    ["machine"],
+    " with its own setup steps, then refresh provider status."
   ],
   "d0e96f3fe761fab8": "사용자 지정 엔드포인트",
   "8666717172688da8": "제공자 상태 확인 중",

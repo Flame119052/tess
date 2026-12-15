@@ -107,7 +107,11 @@ import {
 import { useSecretSources } from "./SecretSourceInput";
 import { TextGeneratorsSettings } from "./TextGeneratorsSettings";
 import { UsageProviderSettings } from "./UsageProviderSettings";
-import { ProviderSetupSection, readAntigravityAuthMethod } from "./ProviderSetupSection";
+import {
+  ProviderExternalSetupRow,
+  ProviderSetupSection,
+  readAntigravityAuthMethod,
+} from "./ProviderSetupSection";
 import { ProviderAuthenticationSection } from "./ProviderAuthenticationSection";
 import { CodexSetupSection, CodexManagedRuntimeFields } from "./CodexSetupSection";
 import { readCodexSetupMode } from "./CodexSetupSection.logic";
@@ -1535,6 +1539,14 @@ function ProviderInstanceRow({
           <SettingsRow
             title={gt`Grok Build account`}
             description={gt`Using CURSOR_API_KEY. Remove it from this provider's environment to use browser sign-in.`}
+          />
+        ) : mode === "editor" && !readOnly && liveProvider ? (
+          <ProviderExternalSetupRow
+            driver={liveProvider.driver}
+            providerName={liveProvider.displayName ?? driverOption?.label ?? String(driver)}
+            environmentLabel={environmentLabel}
+            installed={liveProvider.installed}
+            documentationUrl={liveProvider.setup?.documentationUrl}
           />
         ) : null
       }

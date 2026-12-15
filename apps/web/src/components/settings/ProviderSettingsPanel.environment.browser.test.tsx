@@ -397,6 +397,64 @@ describe("EnvironmentProviderSettings routing", () => {
       {},
     );
   });
+
+  it("explains how to sign in to a provider without in-app install or sign-in", async () => {
+    await setup();
+    const instanceId = ProviderInstanceId.make("opencode");
+    state.settings = {
+      ...DEFAULT_UNIFIED_SETTINGS,
+      providerInstances: {
+        [instanceId]: { driver: ProviderDriverKind.make("opencode"), enabled: true },
+      },
+    };
+    await setProviders([
+      {
+        ...provider(),
+        instanceId,
+        driver: ProviderDriverKind.make("opencode"),
+        installed: false,
+        auth: { status: "unauthenticated" },
+        setup: { canAuthenticate: false, canInstall: false },
+      },
+    ]);
+    await using _screen = await render(panel({ targetInstanceId: instanceId }));
+
+    await expect
+      .element(
+        page.getByText(/Install OpenCode on Remote device and run "opencode auth login" there\./),
+      )
+      .toBeVisible();
+    expect(page.getByRole("button", { name: "Sign in" }).elements()).toHaveLength(0);
+  });
+
+  it("names the OpenDesign API key field and machine for OpenDesign", async () => {
+    await setup();
+    const instanceId = ProviderInstanceId.make("opendesign");
+    state.settings = {
+      ...DEFAULT_UNIFIED_SETTINGS,
+      providerInstances: {
+        [instanceId]: { driver: ProviderDriverKind.make("opendesign"), enabled: true },
+      },
+    };
+    await setProviders([
+      {
+        ...provider(),
+        instanceId,
+        driver: ProviderDriverKind.make("opendesign"),
+        auth: { status: "unauthenticated" },
+        setup: { canAuthenticate: false, canInstall: false },
+      },
+    ]);
+    await using _screen = await render(panel({ targetInstanceId: instanceId }));
+
+    await expect
+      .element(
+        page.getByText(
+          /Enter your OpenDesign Go API key under Runtime on Remote device\. OpenCode must also be installed there\./,
+        ),
+      )
+      .toBeVisible();
+  });
 });
 
 describe("EnvironmentProviderSettings instance removal", () => {

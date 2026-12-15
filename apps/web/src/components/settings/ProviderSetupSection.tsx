@@ -24,6 +24,7 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { Button } from "../ui/button";
 import { SettingsRow } from "./settingsLayout";
 import { ProviderAuthenticationSection } from "./ProviderAuthenticationSection";
+import { providerSetupGuidance } from "./providerSetupGuidance";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
 interface ProviderSetupSectionProps {
@@ -80,7 +81,12 @@ export function ProviderSetupSection(props: ProviderSetupSectionProps) {
       />
       {props.readOnly ? (
         <SettingsRow title={gt`Setup unavailable`} description={gt`Provider setup is read-only.`} />
-      ) : props.provider?.setup === undefined ? (
+      ) : props.provider === undefined ? (
+        <SettingsRow
+          title={gt`Checking setup`}
+          description={gt`Waiting for ${{ environment: props.environmentLabel }} to report ${{ name }}.`}
+        />
+      ) : props.provider.setup === undefined ? (
         <SettingsRow
           title={gt`Update required`}
           description={gt`Update this environment to manage ${{ name }}.`}
@@ -100,6 +106,44 @@ export function ProviderSetupSection(props: ProviderSetupSectionProps) {
         />
       )}
     </section>
+  );
+}
+
+/** Honest next step for a provider with no in-app install or sign-in. */
+export function ProviderExternalSetupRow({
+  driver,
+  providerName,
+  environmentLabel,
+  installed,
+  documentationUrl,
+}: {
+  readonly driver: string;
+  readonly providerName: string;
+  readonly environmentLabel: string;
+  readonly installed: boolean;
+  readonly documentationUrl?: string | undefined;
+}) {
+  const gt = useGT();
+  const messages = useMessages();
+  return (
+    <SettingsRow
+      title={gt`Account`}
+      description={providerSetupGuidance(
+        { driver, providerName, machine: environmentLabel, installed },
+        messages,
+      )}
+      control={
+        documentationUrl ? (
+          <Button
+            size="sm"
+            variant="outline"
+            render={<a href={documentationUrl} target="_blank" rel="noreferrer" />}
+          >
+            <T>Open docs</T>
+          </Button>
+        ) : undefined
+      }
+    />
   );
 }
 
@@ -204,7 +248,7 @@ function ProviderSetupActions({
 
   async function removeRuntime() {
     const confirmed = await ensureLocalApi().dialogs.confirm(
-      gt`Remove the downloaded Antigravity runtime from ${{ environment: environmentLabel }}? Google sign-in and thread history are kept.`,
+      gt`Remove the downloaded ${{ name }} runtime from ${{ environment: environmentLabel }}? Sign-in and thread history are kept.`,
     );
     if (confirmed) {
       await runCommand(gt`Removing runtime`, () => removeInstall(target));

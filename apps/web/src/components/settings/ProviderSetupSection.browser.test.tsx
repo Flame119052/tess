@@ -111,9 +111,11 @@ function authState(patch: Partial<ProviderAuthState> = {}): ProviderAuthState {
 
 interface SectionOptions {
   readOnly?: boolean;
-  provider?: ServerProvider;
+  /** `null` renders the loading state before the server reports this provider. */
+  provider?: ServerProvider | null;
   enabled?: boolean;
   binaryPath?: string;
+  displayName?: string;
 }
 
 function section(options: SectionOptions = {}) {
@@ -122,12 +124,12 @@ function section(options: SectionOptions = {}) {
       environmentId={environmentId}
       environmentLabel="Remote Google device"
       instanceId={instanceId}
-      provider={options.provider ?? provider}
+      provider={options.provider === null ? undefined : (options.provider ?? provider)}
       binaryPath={options.binaryPath}
       enabled={options.enabled ?? true}
       readOnly={options.readOnly ?? false}
       onEnable={vi.fn()}
-      displayName="Antigravity"
+      displayName={options.displayName ?? "Antigravity"}
       managedRuntime
     />
   );
@@ -207,5 +209,69 @@ describe("Antigravity setup", () => {
       }),
     );
     expect(screen.occurrences("Signed in.")).toBe(1);
+  });
+
+  it("uses the provider name when confirming removal of a downloaded runtime", async () => {
+    resetSetup();
+    setup.auth = authState({ phase: "succeeded", authorizationUrl: null });
+    setup.installation = {
+      ...setup.installation!,
+      phase: "idle",
+      installedVersion: "1.2.3",
+      version: "1.2.3",
+      canRemove: true,
+    };
+    await using screen = await renderSetup({
+      provider: {
+        ...provider,
+        driver: ProviderDriverKind.make("claudeAgent"),
+        setup: { canAuthenticate: true, canInstall: true },
+      },
+      displayName: "Claude Code",
+    });
+    await screen.click("Remove downloaded runtime");
+
+    expect(setup.confirm).toHaveBeenCalledWith(
+      "Remove the downloaded Claude Code runtime from Remote Google device? Sign-in and thread history are kept.",
+    );
+  });
+
+  it("waits for provider status instead of claiming an update is required", async () => {
+    resetSetup();
+    await using screen = await renderSetup({ provider: null });
+
+    expect(screen.container.textContent).toContain("Checking setup");
+    expect(screen.container.textContent).not.toContain("Update required");
+  });
+
+  it("asks for a server update only when a reported provider lacks setup support", async () => {
+    resetSetup();
+    const { setup: _setup, ...reported } = provider;
+    await using screen = await renderSetup({ provider: reported });
+
+    expect(screen.container.textContent).toContain("Update required");
+  });
+
+  it("gives a machine-specific next step instead of a docs dead end", async () => {
+    resetSetup();
+    setup.auth = authState({
+      phase: "idle",
+      flowId: null,
+      authorizationUrl: null,
+      expiresAt: null,
+    });
+    await using screen = await renderSetup({
+      provider: {
+        ...provider,
+        driver: ProviderDriverKind.make("muse"),
+        setup: { canAuthenticate: false, canInstall: false },
+      },
+      displayName: "Muse Code",
+    });
+
+    expect(screen.container.textContent).toContain(
+      'Run "muse login" on Remote Google device to sign in or switch accounts.',
+    );
+    expect(screen.container.textContent).not.toContain("Follow the provider's docs");
   });
 });

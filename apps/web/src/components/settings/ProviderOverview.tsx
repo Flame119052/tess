@@ -17,6 +17,8 @@ import { useRef, useState } from "react";
 
 import { useClientSettings } from "../../hooks/useSettings";
 import { cn } from "../../lib/utils";
+import { environmentIdsKey } from "../../state/environmentAtomList";
+import { providerSyncStatusListsAtom } from "../../state/peerLinks";
 import { environmentPresentations } from "../../state/presentation";
 import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
 import { Badge } from "../ui/badge";
@@ -113,6 +115,18 @@ export function ProviderOverview({
   const m = useMessages();
   const presentations = useAtomValue(environmentPresentations.presentationsWithProvidersAtom);
   const showUsed = useClientSettings((settings) => settings.usageLimitsShowUsed);
+  const syncStatusLists = useAtomValue(
+    providerSyncStatusListsAtom(environmentIdsKey(environmentIds)),
+  );
+  const syncStatusByEnvironment = new Map(
+    environmentIds.map((environmentId, index) => {
+      const status = syncStatusLists[index];
+      return [
+        environmentId,
+        status?._tag === "Success" ? status.value.providers : ([] as const),
+      ] as const;
+    }),
+  );
   const [now] = useState(() => Date.now());
   const syncSignIn = useProviderSignInSync();
 
@@ -148,6 +162,7 @@ export function ProviderOverview({
         presentation.connection.phase === "connected" && presentation.serverConfig !== null,
       providers: presentation.serverConfig?.providers ?? [],
       instances: presentation.serverConfig?.settings.providerInstances ?? {},
+      credentialSync: syncStatusByEnvironment.get(environmentId) ?? [],
     })),
     usage,
   });
@@ -397,6 +412,7 @@ function ProviderOverviewRow({
       />
       <CollapsiblePanel animate={false}>
         <div className="space-y-2 pb-3 ps-9 pe-3 sm:pe-4">
+          <ProviderSharingGuidance group={group} />
           {group.machines.map((machine) => (
             <MachineDetails
               key={machine.environmentId}
@@ -413,6 +429,60 @@ function ProviderOverviewRow({
         </div>
       </CollapsiblePanel>
     </Collapsible>
+  );
+}
+
+function ProviderSharingGuidance({ group }: { readonly group: ProviderOverviewGroup }) {
+  const gt = useGT();
+  const { sources, signInNeeded, installNeeded, localOnly } = group.sharing;
+  const source = sources[0];
+  const install = installNeeded.find((label) => label !== source);
+  const signIn = signInNeeded.find((label) => label !== source);
+  const local = localOnly.find((label) => label !== source);
+  const message =
+    install !== undefined
+      ? source
+        ? gt`Install this provider on ${{ machine: install }}, then sync the sign-in from ${{ source }}.`
+        : gt`Install this provider on ${{ machine: install }} to get started.`
+      : signIn !== undefined
+        ? source
+          ? gt`${{ machine: signIn }} needs sign-in. Sync it from ${{ source }}, or sign in there.`
+          : gt`Sign in on ${{ machine: signIn }} to make this provider ready to share.`
+        : source !== undefined && local !== undefined
+          ? gt`${{ machine: local }} is local only. Turn on syncing there to copy sign-ins from ${{ source }}.`
+          : null;
+  if (message === null) return null;
+  return <p className="text-xs text-muted-foreground">{message}</p>;
+}
+
+function AccountSharingBadge({ account }: { readonly account: ProviderOverviewAccount }) {
+  const gt = useGT();
+  const label =
+    account.sharing === "localOnly"
+      ? gt`Local only`
+      : account.sharing === "signInHere"
+        ? gt`Needs local sign-in`
+        : account.sharing === "missingCli"
+          ? gt`Missing CLI`
+          : account.sharing === "needsSignIn"
+            ? gt`Needs sign-in`
+            : account.sharing === "error"
+              ? gt`Needs attention`
+              : account.sharing === "readyToShare"
+                ? account.syncedFrom
+                  ? gt`Synced from ${{ machine: account.syncedFrom }}`
+                  : gt`Ready to share`
+                : null;
+  if (label === null) return null;
+  const badge = (
+    <Badge variant="secondary" size="sm" className="shrink-0">
+      {label}
+    </Badge>
+  );
+  return account.sharingReason ? (
+    <SharedTooltipTrigger render={badge} label={account.sharingReason} />
+  ) : (
+    badge
   );
 }
 
@@ -498,11 +568,7 @@ function MachineDetails({
                   : getProviderSummary(account.provider, m).headline}
               </span>
             </button>
-            {account.syncExcluded ? (
-              <Badge variant="secondary" size="sm" className="shrink-0">
-                {gt`Not synced`}
-              </Badge>
-            ) : null}
+            <AccountSharingBadge account={account} />
             {canSync ? (
               <Button
                 type="button"

@@ -73,16 +73,18 @@ function Harness({
   onSelect = () => {},
   onAddProvider = () => {},
   onSyncSignIn = () => {},
+  overview: shownOverview = overview,
 }: {
   readonly onAddProvider?: (driver?: ProviderDriverKind) => void;
   readonly onSelect?: (environmentId: EnvironmentId, instanceId: ProviderInstanceId) => void;
   readonly onSyncSignIn?: (account: ProviderOverviewAccount) => void;
+  readonly overview?: ReturnType<typeof buildProviderOverview>;
 }) {
   const state = useProviderOverviewState();
   return (
     <ProviderOverviewList
       state={state}
-      overview={overview}
+      overview={shownOverview}
       fallbackEnvironmentId={mac}
       selected={{ environmentId: mac, instanceId: codexId }}
       onSelect={onSelect}
@@ -163,6 +165,100 @@ describe("ProviderOverviewList", () => {
     await userEvent.type(screen.getByRole("searchbox", { name: "Search providers" }), "OpenDesign");
     await userEvent.click(screen.getByRole("button", { name: /OpenDesign/ }));
     expect(onAddProvider).toHaveBeenCalledExactlyOnceWith("opendesign");
+  });
+
+  it("shows plain-English sharing status per machine and names which one needs action", async () => {
+    const macCodex = ProviderInstanceId.make("codex");
+    const macCodexSync = {
+      instanceId: macCodex,
+      driver: ProviderDriverKind.make("codex"),
+      syncEnabled: true,
+      support: "synced" as const,
+      fullAccessMachines: 1,
+    };
+    const sharingOverview = buildProviderOverview({
+      machines: [
+        {
+          environmentId: mac,
+          label: "Mac",
+          connected: true,
+          providers: [provider({})],
+          instances: {},
+          credentialSync: [macCodexSync],
+        },
+        {
+          environmentId: dell,
+          label: "Dell",
+          connected: true,
+          providers: [provider({ auth: { status: "unauthenticated" } })],
+          instances: {},
+          credentialSync: [macCodexSync],
+        },
+        {
+          environmentId: EnvironmentId.make("vps"),
+          label: "VPS",
+          connected: true,
+          providers: [provider({ installed: false, status: "error" })],
+          instances: { codex: { driver: ProviderDriverKind.make("codex") } },
+          credentialSync: [macCodexSync],
+        },
+      ],
+    });
+    await using screen = await render(<Harness overview={sharingOverview} />);
+
+    await expect.element(screen.getByText("Ready to share")).toBeVisible();
+    await expect.element(screen.getByText("Needs sign-in")).toBeVisible();
+    await expect.element(screen.getByText("Missing CLI")).toBeVisible();
+    await expect
+      .element(screen.getByText("Install this provider on VPS, then sync the sign-in from Mac."))
+      .toBeVisible();
+  });
+
+  it("keeps sign-in-here and local-only providers honest in their badges", async () => {
+    const driver = ProviderDriverKind.make("devin");
+    const instanceId = ProviderInstanceId.make("devin");
+    const sharingOverview = buildProviderOverview({
+      machines: [
+        {
+          environmentId: mac,
+          label: "Mac",
+          connected: true,
+          providers: [
+            provider({}),
+            provider({
+              instanceId,
+              driver,
+              enabled: true,
+              installed: true,
+              auth: { status: "authenticated" },
+            }),
+          ],
+          instances: { devin: { driver, enabled: true } },
+          credentialSync: [
+            {
+              instanceId: codexId,
+              driver: ProviderDriverKind.make("codex"),
+              syncEnabled: false,
+              support: "synced",
+              fullAccessMachines: 0,
+            },
+            {
+              instanceId,
+              driver,
+              syncEnabled: true,
+              support: "sign-in-here",
+              signInReason: "Devin keeps its login on this machine.",
+              fullAccessMachines: 0,
+            },
+          ],
+        },
+      ],
+    });
+    await using screen = await render(<Harness overview={sharingOverview} />);
+
+    await expect.element(screen.getByText("Local only")).toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: /Devin/ }));
+    await expect.element(screen.getByText("Needs local sign-in")).toBeVisible();
   });
 
   it("finds a provider nobody uses and adds it on the selected machine", async () => {
