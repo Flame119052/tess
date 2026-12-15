@@ -21,14 +21,25 @@ function migrationHistory(ref) {
   if (!git("ls-tree", ref, "--", registry)) return [];
   const source = git("show", ref + ":" + registry);
   const entries = source.split("const migrationEntries = [")[1]?.split("] as const;")[0];
+  if (!entries) throw new Error("Unknown migration registry format.");
+  const cleaned = entries.replace(/\/\/[^\n]*/g, "");
+  const entryPattern =
+    /\[\s*(\d+)\s*,\s*"(\w+)"\s*,\s*(?:Migration(\d+)|\(\)\s*=>\s*import\("\.\/Migrations\/(\d+)_(\w+)\.ts"\))\s*,?\s*\]\s*,?/g;
   const history = [];
-  for (const line of entries?.split("\n") ?? []) {
-    if (!line.trim() || line.trim().startsWith("//")) continue;
-    const row = /^\s*\[(\d+), "(\w+)", Migration(\d+)\],$/.exec(line);
-    if (!row || Number(row[1]) !== Number(row[3]) || Number(row[1]) <= (history.at(-1)?.id ?? 0))
+  let cursor = 0;
+  for (const row of cleaned.matchAll(entryPattern)) {
+    if (cleaned.slice(cursor, row.index).trim())
       throw new Error("Check migration order and registration before publishing.");
-    history.push({ id: Number(row[1]), name: row[2] });
+    cursor = row.index + row[0].length;
+    const id = Number(row[1]);
+    const name = row[2];
+    const targetId = Number(row[3] ?? row[4]);
+    if (id !== targetId || (row[5] && row[5] !== name) || id <= (history.at(-1)?.id ?? 0))
+      throw new Error("Check migration order and registration before publishing.");
+    history.push({ id, name });
   }
+  if (cleaned.slice(cursor).trim())
+    throw new Error("Check migration order and registration before publishing.");
   if (!history.length) throw new Error("Unknown migration registry format.");
   return history;
 }
@@ -116,11 +127,13 @@ if (incoming.has(registry)) {
   const merged = migrationHistory(tree);
   if (!NodeUtil.isDeepStrictEqual(merged, expected)) blocked.push(registry);
   for (const { from, to, id } of moves) {
-    const registration = `import Migration${String(id).padStart(4, "0")} from "./Migrations/${NodePath.basename(to)}";`;
+    const fileName = NodePath.basename(to);
+    const staticRegistration = `import Migration${String(id).padStart(4, "0")} from "./Migrations/${fileName}";`;
+    const lazyRegistration = `() => import("./Migrations/${fileName}")`;
+    const registrySource = git("show", tree + ":" + registry);
     if (
-      !git("show", tree + ":" + registry)
-        .split("\n")
-        .includes(registration) ||
+      (!registrySource.split("\n").includes(staticRegistration) &&
+        !registrySource.includes(lazyRegistration)) ||
       git("ls-tree", tree, "--", from) ||
       git("ls-tree", tree, "--", to) !== git("ls-tree", upstream, "--", from).replace(from, to)
     ) {
