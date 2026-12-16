@@ -18767,7 +18767,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const dispatchWithReceiptEffect: typeof dispatchCommandWithReceipt = (...args) => {
     const [command] = args;
     const dispatch = dispatchCommandWithReceipt(...args);
-    if (command.type !== "thread.stop") return dispatch;
+    if (
+      command.type !== "thread.stop" &&
+      !(command.type === "run.interrupt" && command.holdQueue === true)
+    ) {
+      return dispatch;
+    }
     return dispatch.pipe(
       Effect.tap((result) =>
         result.replayed ? Effect.void : worktreeSetupTracker.stopWorkspaceRetries(command.threadId),

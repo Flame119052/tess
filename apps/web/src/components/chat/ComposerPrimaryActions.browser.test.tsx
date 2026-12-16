@@ -186,3 +186,36 @@ it("swaps the collapsed composer's send button for Stop while a turn can be stop
   expect(onSend).toHaveBeenCalledTimes(1);
   expect(screen.getByRole("button", { name: "Send message" }).element()).toBe(send);
 });
+
+it("unlocks Stop immediately when the stop attempt fails so the user can retry", async () => {
+  const props = setup();
+  let resolveStop: (accepted: boolean) => void = () => {};
+  const onInterrupt = vi.fn(
+    () =>
+      new Promise<boolean>((resolve) => {
+        resolveStop = resolve;
+      }),
+  );
+  await using screen = await render(
+    <ComposerPrimaryActions {...props} runId="run-1" onInterrupt={onInterrupt} />,
+  );
+
+  await act(() =>
+    (
+      screen.getByRole("button", { name: "Stop generation" }).element() as HTMLButtonElement
+    ).click(),
+  );
+  expect(screen.getByRole("button", { name: "Stopping", exact: true }).element()).toBeDisabled();
+
+  await act(async () => {
+    resolveStop(false);
+    await Promise.resolve();
+  });
+
+  const retryButton = screen
+    .getByRole("button", { name: "Stop generation" })
+    .element() as HTMLButtonElement;
+  expect(retryButton).toBeEnabled();
+  await act(() => retryButton.click());
+  expect(onInterrupt).toHaveBeenCalledTimes(2);
+});

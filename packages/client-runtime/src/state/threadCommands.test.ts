@@ -24,6 +24,7 @@ import * as Queue from "effect/Queue";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
+import * as TestClock from "effect/testing/TestClock";
 import { Atom, AtomRegistry } from "effect/reactivity";
 
 import * as EnvironmentRegistry from "../connection/registry.ts";
@@ -332,6 +333,63 @@ describe("interrupt turn", () => {
       expect((yield* Fiber.join(result))._tag).toBe("Success");
       yield* Scope.close(threadScope, Exit.void);
     }),
+  );
+
+  it.effect(
+    "releases the serial thread lane after a prolonged outage Stop timeout so later actions succeed",
+    () =>
+      Effect.gen(function* () {
+        const h = yield* makeHarness({ connected: false });
+        yield* SubscriptionRef.set(h.connection, {
+          ...AVAILABLE_CONNECTION_STATE,
+          desired: true,
+          phase: "backoff" as const,
+        });
+
+        const timedOutStop = yield* Effect.forkChild(
+          Effect.exit(
+            h.commands.interruptTurn.run(h.registry, {
+              environmentId: ENVIRONMENT_ID,
+              input: {
+                commandId: CommandId.make("stop-serial-timeout"),
+                threadId: THREAD_ID,
+                runId: RunId.make("run-during-outage"),
+              },
+            }),
+          ),
+          { startImmediately: true },
+        );
+        // Queued behind Stop on the same per-thread serial lane.
+        const followUpStop = yield* Effect.forkChild(
+          Effect.exit(
+            h.commands.interruptTurn.run(h.registry, {
+              environmentId: ENVIRONMENT_ID,
+              input: {
+                commandId: CommandId.make("stop-serial-followup"),
+                threadId: THREAD_ID,
+                runId: RunId.make("run-after-reconnect"),
+              },
+            }),
+          ),
+          { startImmediately: true },
+        );
+
+        yield* TestClock.adjust("10 seconds");
+        const firstExit = yield* Fiber.join(timedOutStop);
+        expect(firstExit._tag).toBe("Failure");
+
+        // Reconnect lets only the follow-up action run; the timed-out Stop never fires in background.
+        yield* h.reconnect();
+        const request = yield* Queue.take(h.requests);
+        expect(request.command).toMatchObject({
+          type: "run.interrupt",
+          commandId: "stop-serial-followup",
+          threadId: THREAD_ID,
+          runId: "run-after-reconnect",
+        });
+        yield* Deferred.succeed(request.reply, { sequence: 1 });
+        expect((yield* Fiber.join(followUpStop))._tag).toBe("Success");
+      }),
   );
 });
 
