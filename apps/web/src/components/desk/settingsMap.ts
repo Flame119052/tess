@@ -1,4 +1,17 @@
+import type { EnvironmentId } from "@t3tools/contracts";
 import { msg } from "gt-react";
+
+// A connected host forwards to the current owner. Only fall back to the selected machine if there is no host connection.
+export function tessSettingsHost(
+  host: { prepared: { environmentId: EnvironmentId } | null; activeHost: { label: string } | null },
+  selected: EnvironmentId | undefined,
+  primary: EnvironmentId | null,
+) {
+  return {
+    environmentId: host.prepared?.environmentId ?? selected ?? primary,
+    owner: host.prepared ? host.activeHost?.label : undefined,
+  };
+}
 
 export const tessSections = [
   {

@@ -84,15 +84,19 @@ interface SettingsScopeMenuProps {
 }
 
 export function SettingsScopeSentence() {
-  const scope = useOptionalSettingsScope();
   const pathname = useRenderedSettingsPathname();
-  const { environments } = useEnvironments();
   if (
     (studio && (pathname === "/settings/tess" || pathname === "/settings/tess-machines")) ||
-    scope === null ||
     SETTINGS_DEVICE_ONLY_PATHS.has(pathname)
   )
     return null;
+  return <SettingsScopeControls />;
+}
+
+export function SettingsScopeControls() {
+  const scope = useOptionalSettingsScope();
+  const { environments } = useEnvironments();
+  if (scope === null) return null;
   const props: SettingsScopeMenuProps = {
     value: scope.search,
     singleEnvironment: scope.singleEnvironment,

@@ -30,7 +30,12 @@ it.each(studio ? [false, true] : [false])(
         },
       },
     ];
-    const status = { localHostId: "local", activeHostId: "local", pin: { hostId: null } };
+    const status = {
+      localHostId: "local",
+      activeHostId: "local",
+      pin: { hostId: null },
+      policy: { autoMoveEnabled: true, failoverHostId: studio ? "retired" : null },
+    };
     const requests: Array<{ path: string; body: unknown }> = [];
     const fetch = globalThis.fetch;
     using _network = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
@@ -77,15 +82,21 @@ it.each(studio ? [false, true] : [false])(
 
     await using screen = await render(<TessMachinesSettings />);
     const move = screen.getByRole("button", { name: "Move here", exact: true });
-    const automaticMove = screen.getByRole("checkbox", { name: /Move away from heavily loaded/ });
-    const failover = screen.getByRole("combobox", { name: "Always-on failover box" });
+    const automaticMove = screen.getByRole(studio ? "switch" : "checkbox", {
+      name: /Move away from heavily loaded/,
+    });
+    const failover = screen.getByRole("combobox", {
+      name: studio ? "Backup machine" : "Always-on failover box",
+    });
     const approve = screen.getByRole("button", { name: "Approve and set up" });
 
     if (studio) {
-      await expect.element(screen.getByText("Coming soon", { exact: true }).first()).toBeVisible();
-      await expect.element(move).not.toBeInTheDocument();
-      await expect.element(automaticMove).not.toBeInTheDocument();
-      await expect.element(failover).not.toBeInTheDocument();
+      const policy = screen
+        .getByText("Automatic moves and backup machine", { exact: false })
+        .first();
+      await expect.element(policy).toBeVisible();
+      expect(automaticMove.query()).toBeNull();
+      expect(failover.query()).toBeNull();
       await expect
         .element(screen.getByRole("heading", { name: "Machines Tess can use" }))
         .toBeVisible();
@@ -111,11 +122,29 @@ it.each(studio ? [false, true] : [false])(
       const shutdown = screen.getByRole("switch", { name: "Delay shutdown while Tess is active" });
       await expect.element(shutdown).toBeEnabled();
       await shutdown.click();
+      if (connected) {
+        document.getElementById("tess-machines-backup")?.focus();
+      } else {
+        await policy.click();
+      }
+      await expect.element(automaticMove).toBeEnabled();
+      await expect.element(automaticMove).toBeChecked();
+      await automaticMove.click();
+      await expect.element(failover).toBeEnabled();
+      await expect.element(failover).toHaveValue("retired");
+      await userEvent.selectOptions(failover, "");
+      await expect.element(approve).toBeEnabled();
+      await screen.getByText("Details", { exact: true }).last().click();
+      await expect.element(move).toBeEnabled();
+      await move.click();
       await expect.element(approve).toBeEnabled();
       await approve.click();
       await vi.waitFor(() =>
         expect(requests).toEqual([
           { path: "policy", body: { shutdownGuardEnabled: false } },
+          { path: "policy", body: { autoMoveEnabled: false } },
+          { path: "policy", body: { failoverHostId: null } },
+          { path: "move", body: { targetHostId: "remote" } },
           { path: "host/approve", body: { hostId: "local" } },
         ]),
       );

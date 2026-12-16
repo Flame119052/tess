@@ -18,7 +18,12 @@ import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Switch } from "../ui/switch";
 import { useStableCallback } from "../../hooks/useStableCallback";
-import { SettingsPageContainer, SettingsRow, SettingsSection } from "./settingsLayout";
+import {
+  SettingsPageContainer,
+  SettingsRow,
+  SettingsSection,
+  SettingsSearchTarget,
+} from "./settingsLayout";
 import { TessCallerDevicesSection } from "./TessCallerDevicesSection";
 
 const jsonHeaders = { "content-type": "application/json" };
@@ -70,7 +75,7 @@ export function TessMachinesSettings() {
   const [authNotice, setAuthNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const gt = useGT();
-  const notReadyYet = studio ? gt`Coming soon` : gt`Not ready yet`;
+  const notReadyYet = gt`Not ready yet`;
   const moveReadinessId = useId();
   const failoverReadinessId = useId();
 
@@ -418,25 +423,51 @@ export function TessMachinesSettings() {
             </label>
           </div>
         )}
-        {studio ? (
-          <p className="px-3 py-1 text-xs text-muted-foreground sm:px-4">
-            {gt`Moving Tess and setting a backup machine`} ·{" "}
-            <span id={moveReadinessId}>{notReadyYet}</span>
-          </p>
-        ) : (
-          <>
+        <SettingsSearchTarget
+          id="tess-machines-backup"
+          onFocus={(event) => {
+            if (event.target !== event.currentTarget) return;
+            const fold = event.currentTarget.querySelector("details");
+            if (fold) fold.open = true;
+          }}
+          className={studio ? "min-w-0 px-3 pb-2 sm:px-4" : undefined}
+        >
+          <SettingsDetails
+            label={
+              failoverHost
+                ? gt`Automatic moves and backup machine` + " · " + failoverHost.label
+                : gt`Automatic moves and backup machine`
+            }
+          >
+            {studio ? (
+              <SettingsRow
+                title={gt`Move away from heavily loaded machines automatically`}
+                control={
+                  <Switch
+                    checked={status?.policy?.autoMoveEnabled ?? true}
+                    disabled={busy || status === null}
+                    onCheckedChange={(autoMoveEnabled) =>
+                      void act(() => post("/api/tess/entity/policy", { autoMoveEnabled }))
+                    }
+                    aria-label={gt`Move away from heavily loaded machines automatically`}
+                  />
+                }
+              />
+            ) : null}
             <div className="mt-4 max-w-xl">
               <div className="flex flex-wrap items-center gap-2">
                 <label className="text-sm font-medium" htmlFor="tess-failover-box">
-                  <T>Always-on failover box</T>
+                  {studio ? gt`Backup machine` : gt`Always-on failover box`}
                 </label>
-                <Badge variant="warning" size="sm" id={failoverReadinessId}>
-                  {notReadyYet}
-                </Badge>
+                {studio ? null : (
+                  <Badge variant="warning" size="sm" id={failoverReadinessId}>
+                    {notReadyYet}
+                  </Badge>
+                )}
               </div>
               <select
                 id="tess-failover-box"
-                aria-describedby={failoverReadinessId}
+                aria-describedby={studio ? undefined : failoverReadinessId}
                 className="mt-1 w-full rounded-md border bg-background px-3 py-2 text-sm"
                 value={status?.policy?.failoverHostId ?? ""}
                 disabled={busy || status === null}
@@ -448,7 +479,13 @@ export function TessMachinesSettings() {
                   )
                 }
               >
-                <option value="">{gt`No dedicated failover box`}</option>
+                <option value="">{studio ? gt`None` : gt`No dedicated failover box`}</option>
+                {failoverHostId !== null &&
+                !failoverCandidates.some((host) => host.hostId === failoverHostId) ? (
+                  <option value={failoverHostId} disabled>
+                    {failoverHost?.label ?? failoverHostId} · {gt`Unavailable`}
+                  </option>
+                ) : null}
                 {failoverCandidates.map((host) => (
                   <option key={host.hostId} value={host.hostId}>
                     {host.label}
@@ -456,11 +493,13 @@ export function TessMachinesSettings() {
                 ))}
               </select>
               <p className="mt-1 text-xs text-muted-foreground">
-                {status?.leaseRule === "preferred"
-                  ? gt`With two voting machines, the always-on box can keep writing by itself. The other machine needs its vote to write.`
-                  : status?.leaseRule === "confirming_preferred"
-                    ? gt`Both machines must confirm the always-on box before it can write by itself.`
-                    : gt`A machine needs votes from a majority of the voting machines to write. The always-on box receives its copy first.`}
+                {studio && failoverHostId === null
+                  ? gt`Choose a machine that stays on. Tess sends it a copy of her state first.`
+                  : status?.leaseRule === "preferred"
+                    ? gt`With two voting machines, the always-on box can keep writing by itself. The other machine needs its vote to write.`
+                    : status?.leaseRule === "confirming_preferred"
+                      ? gt`Both machines must confirm the always-on box before it can write by itself.`
+                      : gt`A machine needs votes from a majority of the voting machines to write. The always-on box receives its copy first.`}
               </p>
               {failoverHost === undefined ? null : (
                 <p className="mt-1 text-xs text-muted-foreground">
@@ -473,18 +512,20 @@ export function TessMachinesSettings() {
             <p className="mt-2 text-xs text-muted-foreground">
               <T>Automatic moves never start while Tess is actively replying. Pins always win.</T>
             </p>
-            <p className="mt-1 text-xs text-muted-foreground">
-              <T>
-                Shutdown guarantees: macOS can delay termination and show the Tess handoff prompt,
-                but the user or OS can still force quit. Windows can be asked to wait at
-                query-session-end and shows Tess as the blocking app; Electron cannot provide Tess's
-                custom block reason, and Windows may force the session closed. Linux uses a
-                best-effort inhibitor where the desktop honors it. No operating system guarantees a
-                graceful handoff.
-              </T>
-            </p>
-          </>
-        )}
+            {studio ? null : (
+              <p className="mt-1 text-xs text-muted-foreground">
+                <T>
+                  Shutdown guarantees: macOS can delay termination and show the Tess handoff prompt,
+                  but the user or OS can still force quit. Windows can be asked to wait at
+                  query-session-end and shows Tess as the blocking app; Electron cannot provide
+                  Tess's custom block reason, and Windows may force the session closed. Linux uses a
+                  best-effort inhibitor where the desktop honors it. No operating system guarantees
+                  a graceful handoff.
+                </T>
+              </p>
+            )}
+          </SettingsDetails>
+        </SettingsSearchTarget>
       </SettingsSection>
 
       <SettingsSection
@@ -680,6 +721,32 @@ export function TessMachinesSettings() {
         <div className={studio ? "space-y-2 px-3 sm:px-4" : "space-y-2"}>
           {hosts.map((host) => {
             const active = status?.activeHostId === host.hostId;
+            const moveAction = (
+              <span className="flex items-center gap-2">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  aria-describedby={studio ? undefined : moveReadinessId}
+                  disabled={
+                    busy || active || !host.reachable || !tessEntityMachineReady(host.machineSetup)
+                  }
+                  onClick={() =>
+                    void act(() => post("/api/tess/entity/move", { targetHostId: host.hostId }))
+                  }
+                >
+                  {status?.localHostId === host.hostId ? (
+                    <T>Bring Tess back here</T>
+                  ) : (
+                    <T>Move here</T>
+                  )}
+                </Button>
+                {studio ? null : (
+                  <Badge variant="warning" size="sm" aria-hidden="true">
+                    {notReadyYet}
+                  </Badge>
+                )}
+              </span>
+            );
             const pinned = status?.pin.hostId === host.hostId;
             return (
               <div key={host.hostId} className="rounded-md border p-3">
@@ -710,36 +777,7 @@ export function TessMachinesSettings() {
                     )}
                   </span>
                   <span className="ms-auto flex flex-wrap items-center gap-2">
-                    {studio ? null : (
-                      <span className="flex items-center gap-2">
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          aria-describedby={moveReadinessId}
-                          disabled={
-                            studio ||
-                            busy ||
-                            active ||
-                            !host.reachable ||
-                            !tessEntityMachineReady(host.machineSetup)
-                          }
-                          onClick={() =>
-                            void act(() =>
-                              post("/api/tess/entity/move", { targetHostId: host.hostId }),
-                            )
-                          }
-                        >
-                          {status?.localHostId === host.hostId ? (
-                            <T>Bring Tess back here</T>
-                          ) : (
-                            <T>Move here</T>
-                          )}
-                        </Button>
-                        <Badge variant="warning" size="sm" aria-hidden="true">
-                          {notReadyYet}
-                        </Badge>
-                      </span>
-                    )}
+                    {studio ? null : moveAction}
                     {host.machineSetup?.approved === true ? (
                       <Button
                         size="sm"
@@ -818,6 +856,7 @@ export function TessMachinesSettings() {
                   </div>
                 ) : null}
                 <SettingsDetails label={gt`Details`}>
+                  {studio && !active ? moveAction : null}
                   <div className="mt-2 grid gap-1 text-xs text-muted-foreground md:grid-cols-3">
                     <span>
                       <T>CPU</T>:{" "}

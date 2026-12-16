@@ -53,6 +53,14 @@ it.runIf(studio)(
       disableGlobalCatchBoundary: true,
     });
     await using screen = await render(<RouterProvider router={router} />, { router: false });
+    if (studio) {
+      await expect
+        .element(screen.getByRole("button", { name: /^Space coordinators/ }))
+        .toBeDisabled();
+      await expect
+        .element(screen.getByRole("button", { name: /^Project instructions/ }))
+        .toBeDisabled();
+    }
     const memory = screen.getByRole("button", { name: /^Saved memories/ });
     const heading = screen.getByRole("heading", { name: "Saved memories", level: 1 });
     const back = screen.getByRole("button", { name: "Tess settings" });

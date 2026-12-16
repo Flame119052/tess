@@ -9,7 +9,8 @@ import {
   SlidersHorizontalIcon,
 } from "lucide-react";
 import { useTessEntityHost } from "~/state/tessEntity";
-import { usePrimaryEnvironmentId } from "~/state/environments";
+import { useOptionalSettingsScope } from "../settings/SettingsScopeContext";
+import { useEnvironment, usePrimaryEnvironmentId } from "~/state/environments";
 import { usePreparedConnection } from "~/state/session";
 import * as Option from "effect/Option";
 import { TessControlCenter } from "../TessControlCenter";
@@ -17,18 +18,32 @@ import { TessMindSettingsPanel } from "../settings/TessMindSettingsPanel";
 import { SettingsPageContainer, SettingsSection } from "../settings/settingsLayout";
 import { TessPrivacySettingsSection } from "../settings/TessPrivacySettingsSection";
 import { TessRuntimeSettingsSection } from "../settings/TessRuntimeSettingsSection";
-import { tessSections } from "./settingsMap";
+import { tessSections, tessSettingsHost } from "./settingsMap";
 import { useRenderedTessTarget } from "./useRenderedTessTarget";
 import { ProjectPreferences } from "./PreviewPreferences";
 
 function Operations({ section }: { section: "privacy" | "runtime" }) {
   const host = useTessEntityHost();
-  const local = Option.getOrNull(usePreparedConnection(usePrimaryEnvironmentId()));
-  const prepared = host.prepared ?? local;
-  return section === "privacy" ? (
-    <TessPrivacySettingsSection prepared={prepared} />
-  ) : (
-    <TessRuntimeSettingsSection prepared={prepared} />
+  const gt = useGT();
+  const scope = useOptionalSettingsScope();
+  const primary = usePrimaryEnvironmentId();
+  const { environmentId, owner } = tessSettingsHost(host, scope?.target?.environmentId, primary);
+  const environment = useEnvironment(environmentId);
+  const prepared = Option.getOrNull(usePreparedConnection(environmentId));
+  const machine = owner ?? environment?.label;
+  return (
+    <>
+      {machine && prepared ? (
+        <p className="px-3 text-sm text-muted-foreground sm:px-4">
+          {gt`Tess runs on ${{ machine }}`}
+        </p>
+      ) : null}
+      {section === "privacy" ? (
+        <TessPrivacySettingsSection key={prepared?.environmentId} prepared={prepared} />
+      ) : (
+        <TessRuntimeSettingsSection key={prepared?.environmentId} prepared={prepared} />
+      )}
+    </>
   );
 }
 
@@ -75,6 +90,7 @@ export function DeskSettings() {
                       type="button"
                       key={id}
                       data-tess-option={id}
+                      disabled={id === "personal" || id === "coordinators"}
                       onClick={() => {
                         void navigate({
                           to: "/settings/tess",
@@ -85,16 +101,17 @@ export function DeskSettings() {
                         });
                       }}
                       aria-description={m(detail)}
-                      className="group/option flex min-h-10 w-full cursor-pointer items-center gap-2 rounded-md px-2 py-2 text-start hover:bg-muted/60 focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
+                      className="group/option flex min-h-10 w-full cursor-pointer items-center gap-2 rounded-md px-2 py-2 text-start enabled:hover:bg-muted/60 disabled:cursor-default disabled:text-muted-foreground focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
                     >
                       <span className="min-w-0 flex-1 text-sm">{m(name)}</span>
                       {id === "personal" || id === "coordinators" ? (
                         <span className="text-xs text-muted-foreground">{gt`Coming soon`}</span>
-                      ) : null}
-                      <ChevronRightIcon
-                        aria-hidden
-                        className="size-3.5 shrink-0 text-muted-foreground/55 group-hover/option:text-foreground"
-                      />
+                      ) : (
+                        <ChevronRightIcon
+                          aria-hidden
+                          className="size-3.5 shrink-0 text-muted-foreground/55 group-hover/option:text-foreground"
+                        />
+                      )}
                     </button>
                   ))}
                 </section>

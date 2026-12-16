@@ -362,6 +362,12 @@ const STUDIO_SEARCH_ITEMS = studio
         searchTerms: [msg("automatic behavior shutdown guard quit handoff")],
       },
       {
+        id: "tess-machines-backup",
+        title: msg("Automatic moves and backup machine"),
+        to: "/settings/tess-machines",
+        searchTerms: [msg("failover")],
+      },
+      {
         id: "tess-machines-audit",
         title: msg("Pairing audit"),
         to: "/settings/tess-machines",

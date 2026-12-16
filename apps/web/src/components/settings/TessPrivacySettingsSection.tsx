@@ -1,3 +1,4 @@
+import { SettingsScopeControls } from "./SettingsScopeSentence";
 import { watchPrivacy } from "../desk/privacyRefresh";
 import { SettingsDetails } from "../desk/SettingsDetails";
 import { studio } from "../desk/experiment";
@@ -57,8 +58,10 @@ export function TessPrivacySettingsSection({
   const priority = settings.tessRuntime.turnQueuePriority;
   const ramCapMb = settings.tessRuntime.voiceRamCapMb;
   const storageCapMb = settings.tessRuntime.voiceStorageCapMb;
-  const [ramCapDraft, setRamCapDraft] = useState(String(ramCapMb));
-  const [storageCapDraft, setStorageCapDraft] = useState(String(storageCapMb));
+  const [ramDraft, setRamCapDraft] = useState<string | null>(null);
+  const ramCapDraft = ramDraft ?? String(ramCapMb);
+  const [diskDraft, setStorageCapDraft] = useState<string | null>(null);
+  const storageCapDraft = diskDraft ?? String(storageCapMb);
   const [notifications, setNotifications] = useState<TessNotificationQueueState | null>(null);
   const [queue, setQueue] = useState<TessTurnQueueState | null>(null);
   const [sessions, setSessions] = useState<readonly TessSessionArchiveSummary[]>([]);
@@ -203,11 +206,10 @@ export function TessPrivacySettingsSection({
   ) => {
     const next = Math.round(Number(draft));
     const current = key === "voiceRamCapMb" ? ramCapMb : storageCapMb;
-    if (!Number.isFinite(next) || next < bounds.min || next > bounds.max) {
-      if (key === "voiceRamCapMb") setRamCapDraft(String(current));
-      else setStorageCapDraft(String(current));
+    if (key === "voiceRamCapMb") setRamCapDraft(null);
+    else setStorageCapDraft(null);
+    if (!Number.isFinite(next) || next < bounds.min || next > bounds.max || current === next)
       return;
-    }
     updateSettings({ tessRuntime: { [key]: next } });
   };
 
@@ -253,236 +255,238 @@ export function TessPrivacySettingsSection({
       }
     />
   );
-  const messages = (
-    <>
-      <SettingsRow
-        title={studio ? gt`Message priority` : gt`Typed or voice first`}
-        description={
-          studio
-            ? gt`Tess handles one request at a time. Saved drafts wait until you send them.`
-            : gt`Tess still runs one turn at a time. Stashed typed messages wait behind voice until you send or unstash them.`
-        }
-        control={
-          <Select
-            value={priority}
-            onValueChange={(value) => {
-              if (value === "typed_first" || value === "voice_first") {
-                updateSettings({
-                  tessRuntime: { turnQueuePriority: value },
-                });
-              }
-            }}
-          >
-            <SelectTrigger size="sm" aria-label={gt`Turn priority`}>
-              <SelectValue>
-                {priority === "voice_first" ? gt`Voice first` : gt`Typed first`}
-              </SelectValue>
-            </SelectTrigger>
-            <SelectPopup>
-              <SelectItem value="typed_first">
-                <T>Typed first</T>
-              </SelectItem>
-              <SelectItem value="voice_first">
-                <T>Voice first</T>
-              </SelectItem>
-            </SelectPopup>
-          </Select>
-        }
-      >
+  const queueDetails = (
+    <SettingsDetails
+      label={
+        queue?.entries.length
+          ? gt`Manage message queue (${{ count: queue.entries.length }})`
+          : gt`Message queue`
+      }
+    >
+      <div className="mt-3 flex flex-col gap-2 sm:flex-row">
+        <Input
+          value={typedDraft}
+          onChange={(event) => setTypedDraft(event.target.value)}
+          placeholder={gt`Type a message for Tess`}
+          aria-label={gt`Typed Tess message`}
+        />
+        <div className="flex gap-2">
+          <Button type="button" size="sm" onClick={() => sendTyped(false)}>
+            <T>Send typed</T>
+          </Button>
+          <Button type="button" size="sm" variant="outline" onClick={() => sendTyped(true)}>
+            <T>Stash draft</T>
+          </Button>
+        </div>
+      </div>
+      {queue && queue.entries.length > 0 ? (
+        <div className="mt-3 space-y-2">
+          {queue.entries.map((entry) => (
+            <div
+              key={entry.queueId}
+              className="flex flex-wrap items-center gap-2 rounded-md border border-border px-3 py-2 text-sm"
+            >
+              <span className="font-medium capitalize">{entry.channel}</span>
+              <span className="min-w-0 flex-1 truncate text-muted-foreground">
+                {entry.inputPreview}
+              </span>
+              {entry.stashed ? (
+                <span className="text-xs text-muted-foreground">
+                  <T>stashed</T>
+                </span>
+              ) : null}
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() =>
+                  run(gt`Could not update the queue`, () =>
+                    actOnTessRuntimeTurnQueue(prepared, {
+                      queueId: entry.queueId,
+                      action: "send_now",
+                    }),
+                  )
+                }
+              >
+                <T>Send now</T>
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() =>
+                  run(gt`Could not update the queue`, () =>
+                    actOnTessRuntimeTurnQueue(prepared, {
+                      queueId: entry.queueId,
+                      action: entry.stashed ? "unstash" : "stash",
+                    }),
+                  )
+                }
+              >
+                {entry.stashed ? <T>Unstash</T> : <T>Stash</T>}
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() =>
+                  run(gt`Could not update the queue`, () =>
+                    actOnTessRuntimeTurnQueue(prepared, {
+                      queueId: entry.queueId,
+                      action: "move_up",
+                    }),
+                  )
+                }
+              >
+                <T>Up</T>
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() =>
+                  run(gt`Could not update the queue`, () =>
+                    actOnTessRuntimeTurnQueue(prepared, {
+                      queueId: entry.queueId,
+                      action: "move_down",
+                    }),
+                  )
+                }
+              >
+                <T>Down</T>
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="destructive"
+                onClick={() =>
+                  run(gt`Could not cancel the queued turn`, () =>
+                    actOnTessRuntimeTurnQueue(prepared, {
+                      queueId: entry.queueId,
+                      action: "cancel",
+                    }),
+                  )
+                }
+              >
+                <T>Cancel</T>
+              </Button>
+            </div>
+          ))}
+        </div>
+      ) : null}
+    </SettingsDetails>
+  );
+  const messagePriority = (
+    <SettingsRow
+      title={studio ? gt`Message priority` : gt`Typed or voice first`}
+      description={
+        studio
+          ? gt`Tess handles one request at a time. Saved drafts wait until you send them.`
+          : gt`Tess still runs one turn at a time. Stashed typed messages wait behind voice until you send or unstash them.`
+      }
+      control={
+        <Select
+          value={priority}
+          onValueChange={(value) => {
+            if (value === "typed_first" || value === "voice_first") {
+              updateSettings({
+                tessRuntime: { turnQueuePriority: value },
+              });
+            }
+          }}
+        >
+          <SelectTrigger size="sm" aria-label={gt`Turn priority`}>
+            <SelectValue>
+              {priority === "voice_first" ? gt`Voice first` : gt`Typed first`}
+            </SelectValue>
+          </SelectTrigger>
+          <SelectPopup>
+            <SelectItem value="typed_first">
+              <T>Typed first</T>
+            </SelectItem>
+            <SelectItem value="voice_first">
+              <T>Voice first</T>
+            </SelectItem>
+          </SelectPopup>
+        </Select>
+      }
+    >
+      {studio ? null : queueDetails}
+    </SettingsRow>
+  );
+  const alerts = (
+    <SettingsRow
+      title={studio ? gt`Mute agent notifications` : gt`Delegated-work notifications`}
+      description={
+        studio
+          ? gt`Quiet updates about completed, failed or blocked work. You can still review them here.`
+          : gt`Finished, failed, and blocked background work waits here until Tess can tell you without interrupting.`
+      }
+      control={
+        notifications ? (
+          <Switch
+            checked={notifications.muted}
+            onCheckedChange={(muted) =>
+              run(gt`Could not change notification mute`, () =>
+                setTessRuntimeNotificationsMuted(prepared, muted),
+              )
+            }
+            aria-label={gt`Mute Tess notifications`}
+          />
+        ) : null
+      }
+    >
+      {notifications ? (
         <SettingsDetails
           label={
-            queue?.entries.length
-              ? gt`Manage message queue (${{ count: queue.entries.length }})`
-              : gt`Message queue`
+            notifications.items.length
+              ? gt`Review notifications (${{ count: notifications.items.length }})`
+              : gt`Notification history`
           }
         >
-          <div className="mt-3 flex flex-col gap-2 sm:flex-row">
-            <Input
-              value={typedDraft}
-              onChange={(event) => setTypedDraft(event.target.value)}
-              placeholder={gt`Type a message for Tess`}
-              aria-label={gt`Typed Tess message`}
-            />
+          <div className="mt-3 space-y-2">
             <div className="flex gap-2">
-              <Button type="button" size="sm" onClick={() => sendTyped(false)}>
-                <T>Send typed</T>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() =>
+                  run(gt`Could not mark notifications read`, () =>
+                    markTessRuntimeNotificationsRead(prepared),
+                  )
+                }
+              >
+                <T>Mark read</T>
               </Button>
-              <Button type="button" size="sm" variant="outline" onClick={() => sendTyped(true)}>
-                <T>Stash draft</T>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() =>
+                  run(gt`Could not clear notifications`, () =>
+                    clearTessRuntimeNotifications(prepared),
+                  )
+                }
+              >
+                <T>Clear</T>
               </Button>
             </div>
-          </div>
-          {queue && queue.entries.length > 0 ? (
-            <div className="mt-3 space-y-2">
-              {queue.entries.map((entry) => (
-                <div
-                  key={entry.queueId}
-                  className="flex flex-wrap items-center gap-2 rounded-md border border-border px-3 py-2 text-sm"
-                >
-                  <span className="font-medium capitalize">{entry.channel}</span>
-                  <span className="min-w-0 flex-1 truncate text-muted-foreground">
-                    {entry.inputPreview}
-                  </span>
-                  {entry.stashed ? (
-                    <span className="text-xs text-muted-foreground">
-                      <T>stashed</T>
-                    </span>
-                  ) : null}
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    onClick={() =>
-                      run(gt`Could not update the queue`, () =>
-                        actOnTessRuntimeTurnQueue(prepared, {
-                          queueId: entry.queueId,
-                          action: "send_now",
-                        }),
-                      )
-                    }
-                  >
-                    <T>Send now</T>
-                  </Button>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    onClick={() =>
-                      run(gt`Could not update the queue`, () =>
-                        actOnTessRuntimeTurnQueue(prepared, {
-                          queueId: entry.queueId,
-                          action: entry.stashed ? "unstash" : "stash",
-                        }),
-                      )
-                    }
-                  >
-                    {entry.stashed ? <T>Unstash</T> : <T>Stash</T>}
-                  </Button>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    onClick={() =>
-                      run(gt`Could not update the queue`, () =>
-                        actOnTessRuntimeTurnQueue(prepared, {
-                          queueId: entry.queueId,
-                          action: "move_up",
-                        }),
-                      )
-                    }
-                  >
-                    <T>Up</T>
-                  </Button>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    onClick={() =>
-                      run(gt`Could not update the queue`, () =>
-                        actOnTessRuntimeTurnQueue(prepared, {
-                          queueId: entry.queueId,
-                          action: "move_down",
-                        }),
-                      )
-                    }
-                  >
-                    <T>Down</T>
-                  </Button>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="destructive"
-                    onClick={() =>
-                      run(gt`Could not cancel the queued turn`, () =>
-                        actOnTessRuntimeTurnQueue(prepared, {
-                          queueId: entry.queueId,
-                          action: "cancel",
-                        }),
-                      )
-                    }
-                  >
-                    <T>Cancel</T>
-                  </Button>
+            {notifications.items.length === 0 ? (
+              <p className="text-sm text-muted-foreground">
+                <T>No waiting notifications.</T>
+              </p>
+            ) : (
+              notifications.items.map((item) => (
+                <div key={item.id} className="rounded-md border border-border px-3 py-2 text-sm">
+                  <div className="font-medium capitalize">{item.kind.replaceAll("_", " ")}</div>
+                  <div className="text-muted-foreground">{item.summary}</div>
                 </div>
-              ))}
-            </div>
-          ) : null}
+              ))
+            )}
+          </div>
         </SettingsDetails>
-      </SettingsRow>
-
-      <SettingsRow
-        title={studio ? gt`Mute agent notifications` : gt`Delegated-work notifications`}
-        description={
-          studio
-            ? gt`Quiet updates about completed, failed or blocked work. You can still review them here.`
-            : gt`Finished, failed, and blocked background work waits here until Tess can tell you without interrupting.`
-        }
-        control={
-          notifications ? (
-            <Switch
-              checked={notifications.muted}
-              onCheckedChange={(muted) =>
-                run(gt`Could not change notification mute`, () =>
-                  setTessRuntimeNotificationsMuted(prepared, muted),
-                )
-              }
-              aria-label={gt`Mute Tess notifications`}
-            />
-          ) : null
-        }
-      >
-        {notifications ? (
-          <SettingsDetails
-            label={
-              notifications.items.length
-                ? gt`Review notifications (${{ count: notifications.items.length }})`
-                : gt`Notification history`
-            }
-          >
-            <div className="mt-3 space-y-2">
-              <div className="flex gap-2">
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  onClick={() =>
-                    run(gt`Could not mark notifications read`, () =>
-                      markTessRuntimeNotificationsRead(prepared),
-                    )
-                  }
-                >
-                  <T>Mark read</T>
-                </Button>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  onClick={() =>
-                    run(gt`Could not clear notifications`, () =>
-                      clearTessRuntimeNotifications(prepared),
-                    )
-                  }
-                >
-                  <T>Clear</T>
-                </Button>
-              </div>
-              {notifications.items.length === 0 ? (
-                <p className="text-sm text-muted-foreground">
-                  <T>No waiting notifications.</T>
-                </p>
-              ) : (
-                notifications.items.map((item) => (
-                  <div key={item.id} className="rounded-md border border-border px-3 py-2 text-sm">
-                    <div className="font-medium capitalize">{item.kind.replaceAll("_", " ")}</div>
-                    <div className="text-muted-foreground">{item.summary}</div>
-                  </div>
-                ))
-              )}
-            </div>
-          </SettingsDetails>
-        ) : null}
-      </SettingsRow>
-    </>
+      ) : null}
+    </SettingsRow>
   );
   const history = (
     <>
@@ -664,7 +668,8 @@ export function TessPrivacySettingsSection({
     return (
       <SettingsSection title={gt`Tess privacy and queues`}>
         {limits}
-        {messages}
+        {messagePriority}
+        {alerts}
         {history}
         {erase}
       </SettingsSection>
@@ -676,8 +681,15 @@ export function TessPrivacySettingsSection({
         {history}
         <SettingsDetails label={gt`Delete an incident`}>{erase}</SettingsDetails>
       </SettingsSection>
-      <SettingsSection title={gt`Interruptions`}>{messages}</SettingsSection>
-      <SettingsSection title={gt`On this machine`}>{limits}</SettingsSection>
+      <SettingsSection title={gt`Interruptions`}>
+        {alerts}
+        <div className="px-3 sm:px-4">{queueDetails}</div>
+      </SettingsSection>
+      <SettingsSection title={gt`Voice and message preferences`}>
+        <SettingsScopeControls />
+        {messagePriority}
+        {limits}
+      </SettingsSection>
     </>
   );
 }

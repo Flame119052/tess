@@ -70,9 +70,12 @@ type Prepared = PreparedConnection;
 /** Loads one server resource and runs actions that reload it; failures become toasts. */
 function useServerResource<A>(prepared: Prepared, load: (prepared: Prepared) => Promise<A>) {
   const [data, setData] = useState<A | null>(null);
+  const [failed, setFailed] = useState(false);
   const [busy, setBusy] = useState(false);
   const reload = useStableCallback(async (connection: Prepared) => {
+    setFailed(false);
     const next = await load(connection).catch((error: unknown) => {
+      setFailed(true);
       notifyFailure(error);
       return null;
     });
@@ -92,7 +95,7 @@ function useServerResource<A>(prepared: Prepared, load: (prepared: Prepared) => 
     await reload(prepared);
     return ok;
   };
-  return { data, busy, act, reload: () => reload(prepared) };
+  return { data, failed, busy, act, reload: () => reload(prepared) };
 }
 
 function notifyFailure(error: unknown) {
@@ -157,7 +160,7 @@ export function TessMindSettingsPanel({
       ) : tab === "models" ? (
         <ModelsTab prepared={prepared} />
       ) : tab === "improve" ? (
-        <ImproveTab prepared={prepared} />
+        <ImproveTab key={prepared.environmentId} prepared={prepared} />
       ) : tab === "home" ? (
         <HomeTab prepared={prepared} />
       ) : (
@@ -1215,7 +1218,22 @@ function ImproveTab({ prepared }: { readonly prepared: Prepared }) {
           />
         ))}
       </SettingsSection>
-      {studio && !rsi?.recentProposals.length ? null : (
+      {studio && (page.failed || rsi === null) ? (
+        <SettingsSection title={gt`Recent changes`}>
+          <SettingsRow
+            title={page.failed ? gt`Could not load recent changes.` : gt`Loading…`}
+            control={
+              page.failed ? (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => void page.reload()}
+                >{gt`Retry`}</Button>
+              ) : null
+            }
+          />
+        </SettingsSection>
+      ) : studio && rsi?.recentProposals.length === 0 ? null : (
         <SettingsSection title={gt`Recent changes`}>
           {rsi?.recentProposals.map((proposal) => (
             <SettingsRow

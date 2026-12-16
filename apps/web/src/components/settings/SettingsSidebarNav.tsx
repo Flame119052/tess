@@ -481,7 +481,7 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
                       <PickerRowContent
                         icon={<SettingsSectionIcon to={item.to} />}
                         title={
-                          <span className="truncate text-sm font-medium text-sidebar-foreground">
+                          <span className="line-clamp-2 text-sm leading-snug font-medium whitespace-normal [overflow-wrap:anywhere] text-sidebar-foreground">
                             {m(item.title)}
                           </span>
                         }

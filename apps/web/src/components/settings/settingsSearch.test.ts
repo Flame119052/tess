@@ -536,6 +536,8 @@ describe("everyday searches", () => {
       ["forget", "tess-memory"],
       ["tailscale", "tess-machines-tailscale"],
       ["passkey", "tess-machines-fallback"],
+      ["backup machine", "tess-machines-backup"],
+      ["failover", "tess-machines-backup"],
       ["account", "provider-accounts"],
       ["sign in", "provider-accounts"],
       ["login", "provider-accounts"],
