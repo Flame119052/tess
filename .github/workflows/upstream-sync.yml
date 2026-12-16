@@ -123,8 +123,11 @@ jobs:
           resolver_status=0
           node "$sync_dir/tools/run-with-deadline.mjs" 1440 bash "$sync_dir/tools/resolve.sh" "$sync_dir" || resolver_status=$?
           if [[ -f "$sync_dir/budget.json" ]]; then
-            spend="$(jq -r .spend "$sync_dir/budget.json")"
-            printf 'Estimated inference cost or reservation: $%.4f of %s\n' "$spend" "\$80." >> "$GITHUB_STEP_SUMMARY"
+            {
+              printf 'Estimated cost from reported token counts · $%.4f\n\n' "$(jq -r .estimated "$sync_dir/budget.json")"
+              printf 'Reserved for requests without usage data · up to $%.4f\n\n' "$(jq -r .reserved "$sync_dir/budget.json")"
+              printf 'Per-run cap · $%.2f. This run cannot see your API account balance.\n' "$(jq -r .cap "$sync_dir/budget.json")"
+            } >> "$GITHUB_STEP_SUMMARY"
           fi
           if [[ "$resolver_status" == 124 ]]; then
             echo "Conflict resolution exceeded the 24-minute timeout." > "$sync_dir/reason"

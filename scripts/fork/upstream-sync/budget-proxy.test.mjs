@@ -149,9 +149,13 @@ NodeTest.test(
       },
     });
     NodeAssert.equal((await request()).status, 200);
-    NodeAssert.match(await (await request()).text(), /per-run cap/);
+    const blocked = await (await request()).text();
+    NodeAssert.match(blocked, /next request.*per-run cap/i);
+    NodeAssert.match(blocked, /account balance.*unknown/i);
     NodeAssert.equal(calls, 1);
-    NodeAssert.equal(state.spend, 0.51);
+    NodeAssert.equal(state.estimated, 0.51);
+    NodeAssert.equal(state.reserved, 0);
+    NodeAssert.equal(state.cap, cap);
   },
 );
 
@@ -209,7 +213,8 @@ NodeTest.test(
     NodeAssert.match(message, /HTTP 400.*unsupported_value.*reasoning.effort/);
     NodeAssert.doesNotMatch(message, /private/);
     NodeAssert.equal(await (await request()).text(), message);
-    NodeAssert.equal(state.spend, upperBound(route));
+    NodeAssert.equal(state.reserved, upperBound(route));
+    NodeAssert.equal(state.estimated, 0);
     NodeAssert.equal(calls, 1);
   },
 );
@@ -230,7 +235,7 @@ NodeTest.test("unrecognized error codes and parameter names stay private", async
 });
 
 NodeTest.test(
-  "an unknown Gemini charge spends the reservation and stops further requests",
+  "an unknown Gemini charge keeps the reservation and stops further requests",
   async (t) => {
     const route = routeFor({ SYNC_PROVIDER: "gemini" });
     let calls = 0;
@@ -252,7 +257,8 @@ NodeTest.test(
     await (await request()).text();
     NodeAssert.match(await (await request()).text(), /token counts/);
     NodeAssert.equal(calls, 1);
-    NodeAssert.equal(state.spend, upperBound(route));
+    NodeAssert.equal(state.reserved, upperBound(route));
+    NodeAssert.equal(state.estimated, 0);
   },
 );
 
@@ -261,10 +267,13 @@ NodeTest.test("in-flight requests also count against the budget before forwardin
   const started = Promise.withResolvers();
   const complete = Promise.withResolvers();
   let calls = 0;
+  let state;
   const request = await harness(t, {
     route,
     cap: upperBound(route) * 1.5,
-    save: () => {},
+    save: (value) => {
+      state = { ...value };
+    },
     fetchUpstream: async () => {
       calls++;
       started.resolve();
@@ -277,10 +286,45 @@ NodeTest.test("in-flight requests also count against the budget before forwardin
   const first = request();
   await started.promise;
   try {
+    NodeAssert.equal(state.reserved, upperBound(route));
+    NodeAssert.equal(state.estimated, 0);
     NodeAssert.match(await (await request()).text(), /per-run cap/);
     NodeAssert.equal(calls, 1);
   } finally {
     complete.resolve();
     await (await first).text();
   }
+  NodeAssert.equal(state.reserved, 0);
+  NodeAssert.ok(state.estimated > 0);
+  NodeAssert.match(state.failure, /per-run cap/);
 });
+
+NodeTest.test(
+  "a quota error cannot establish a balance or carry over to the next run",
+  async (t) => {
+    const route = routeFor({});
+    let state;
+    const save = (value) => {
+      state = { ...value };
+    };
+    const request = await harness(t, {
+      route,
+      save,
+      fetchUpstream: async () =>
+        Response.json(
+          { error: { code: "insufficient_quota", message: "private billing details" } },
+          { status: 429 },
+        ),
+    });
+    const blocked = await (await request()).text();
+    NodeAssert.match(blocked, /HTTP 429.*insufficient_quota/);
+    NodeAssert.match(blocked, /account balance.*unknown/i);
+    NodeAssert.doesNotMatch(blocked, /private|out of credits|balance is zero/);
+    NodeAssert.equal(state.reserved, upperBound(route));
+    NodeAssert.equal(state.estimated, 0);
+    await harness(t, { route, save });
+    NodeAssert.equal(state.failure, null);
+    NodeAssert.equal(state.reserved, 0);
+    NodeAssert.equal(state.estimated, 0);
+  },
+);

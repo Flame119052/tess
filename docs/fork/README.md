@@ -473,7 +473,10 @@ the upstream commits that touched the unresolved paths in
 The default is OpenAI GPT-6.2 Sol using the existing `OPENAI_API_KEY` Actions secret. The
 resolver uses the Responses API with storage off. It passes encrypted reasoning between
 tool calls and counts input and output tokens from the completed response. If usage is missing
-or the provider rejects a request, it reserves the full cost and stops. Failure reports can
+or the provider rejects a request, it reserves the full cost and stops. The run summary
+separates the estimate from reported tokens and the maximum reserved for missing readings.
+The next request can exceed the run cap even when the account has credit. The sync cannot
+read the account balance. Failure reports can
 identify known error codes and fields but never copy the provider's message. To switch
 to Gemini, use the commands below and paste a Gemini API key from a Google Cloud project with
 active billing when `gh` prompts. Gemini defaults to Neon when `SYNC_MODEL` is unset.
