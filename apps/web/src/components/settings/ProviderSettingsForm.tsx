@@ -738,6 +738,10 @@ function ProviderSettingsTextInput({
   );
 }
 
+/** Keeps a small control such as a switch beside its label in narrow detail panes, where `SettingsRow` would stack it. */
+export const providerInlineControlRowClassName =
+  "[&>div:first-child]:flex-row [&>div:first-child]:items-center [&>div:first-child>div:last-child]:w-auto";
+
 function FieldFrame(props: {
   readonly variant: ProviderSettingsFormProps["variant"];
   readonly children: ReactNode;
@@ -857,6 +861,7 @@ function ProviderSettingsFieldRow({
 
     return (
       <SettingsRow
+        className={field.control === "switch" ? providerInlineControlRowClassName : undefined}
         title={
           field.control === "switch" ? field.label : <label htmlFor={inputId}>{field.label}</label>
         }

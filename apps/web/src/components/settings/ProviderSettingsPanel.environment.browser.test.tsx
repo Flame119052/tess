@@ -224,8 +224,6 @@ function panel(options?: {
   );
 }
 
-// The section header and the end of the provider list both offer Add provider.
-
 async function setup() {
   await page.viewport(1280, 900);
   state.settings = DEFAULT_UNIFIED_SETTINGS;
@@ -249,6 +247,15 @@ async function setup() {
 }
 
 describe("EnvironmentProviderSettings routing", () => {
+  it("offers a single Add provider action beside the list", async () => {
+    await setup();
+    await setProviders([provider()]);
+    await using screen = await render(panel());
+    await expect
+      .element(screen.getByRole("button", { name: "Add provider", exact: true }))
+      .toBeVisible();
+  });
+
   it("does not substitute another account when the requested instance was removed", async () => {
     await setup();
     await setProviders([provider()]);
@@ -282,6 +289,68 @@ describe("EnvironmentProviderSettings routing", () => {
       },
       {},
     );
+  });
+
+  it("turns the open provider off from its own settings", async () => {
+    await setup();
+    state.settings = {
+      ...DEFAULT_UNIFIED_SETTINGS,
+      providerInstances: {
+        [customId]: {
+          driver: ProviderDriverKind.make("codex"),
+          enabled: true,
+          displayName: "Work",
+        },
+      },
+    };
+    await using screen = await render(panel({ targetInstanceId: customId }));
+    await expect.element(page.getByRole("switch", { name: "Enable Work" }).first()).toBeVisible();
+    const detailSwitch = screen.container.querySelector<HTMLElement>(
+      '[data-provider-detail] [role="switch"][aria-label="Enable Work"]',
+    );
+    expect(detailSwitch).not.toBeNull();
+    await userEvent.click(detailSwitch!);
+
+    expect(state.mutateProviderInstance).toHaveBeenCalledWith(
+      {
+        operation: "upsert",
+        instanceId: customId,
+        instance: { driver: ProviderDriverKind.make("codex"), enabled: false, displayName: "Work" },
+      },
+      {},
+    );
+  });
+
+  it("offers the switch, not a second enable button, for a provider that installs itself", async () => {
+    await setup();
+    const instanceId = ProviderInstanceId.make("antigravity");
+    state.settings = {
+      ...DEFAULT_UNIFIED_SETTINGS,
+      providerInstances: {
+        [instanceId]: { driver: ProviderDriverKind.make("antigravity"), enabled: false },
+      },
+    };
+    await setProviders([
+      {
+        ...provider(),
+        instanceId,
+        driver: ProviderDriverKind.make("antigravity"),
+        enabled: false,
+        status: "disabled",
+        setup: { canAuthenticate: true, canInstall: true },
+      },
+    ]);
+    await using screen = await render(panel({ targetInstanceId: instanceId }));
+
+    await expect
+      .element(page.getByRole("region", { name: "Antigravity setup" }))
+      .toBeInTheDocument();
+    expect(
+      screen.container.querySelector(
+        '[data-provider-detail] [role="switch"][aria-label="Enable Antigravity"]',
+      ),
+    ).not.toBeNull();
+    expect(page.getByRole("button", { name: "Enable Antigravity" }).elements()).toHaveLength(0);
   });
 
   it("routes explicit ACP browser authentication consent to the selected environment", async () => {

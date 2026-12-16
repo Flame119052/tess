@@ -60,6 +60,7 @@ export function ProviderRowTrigger({
   dotClassName,
   detail,
   trailing,
+  direct,
 }: {
   readonly driver: ProviderDriverKind | undefined;
   readonly label: string;
@@ -68,16 +69,18 @@ export function ProviderRowTrigger({
   readonly dotClassName: string;
   readonly detail: ReactNode;
   readonly trailing?: ReactNode;
+  readonly direct?:
+    | {
+        readonly selected: boolean;
+        readonly selectedRef: (element: HTMLElement | null) => void;
+        readonly select: () => void;
+      }
+    | undefined;
 }) {
-  return (
-    <CollapsibleTrigger
-      data-provider-row-trigger
-      className="flex w-full min-w-0 items-center gap-3 px-3 py-2.5 text-left outline-none hover:bg-muted/25 focus-visible:bg-muted/25 sm:px-4"
-    >
-      <ChevronRightIcon
-        aria-hidden
-        className={cn("size-3.5 shrink-0 text-muted-foreground", open && "rotate-90")}
-      />
+  const className =
+    "flex w-full min-w-0 items-center gap-3 px-3 py-2.5 text-left outline-none hover:bg-muted/25 focus-visible:bg-muted/25 sm:px-4";
+  const content = (
+    <>
       {driver === undefined ? (
         <span className="size-5 shrink-0" aria-hidden />
       ) : (
@@ -89,7 +92,13 @@ export function ProviderRowTrigger({
           iconClassName="size-4 text-foreground/80"
         />
       )}
-      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+      <span
+        className={cn(
+          "flex min-w-0 flex-1 flex-col gap-0.5",
+          direct &&
+            "@min-[20rem]/providers:@max-[48rem]/providers:flex-row @min-[20rem]/providers:@max-[48rem]/providers:items-center @min-[20rem]/providers:@max-[48rem]/providers:justify-between @min-[20rem]/providers:@max-[48rem]/providers:gap-2",
+        )}
+      >
         <span className="flex min-w-0 items-center gap-2">
           <span className="truncate text-sm font-medium text-foreground">{label}</span>
           <span className={cn("size-1.5 shrink-0 rounded-full", dotClassName)} aria-hidden />
@@ -99,6 +108,30 @@ export function ProviderRowTrigger({
         </span>
       </span>
       {trailing}
+    </>
+  );
+  if (direct) {
+    return (
+      <button
+        type="button"
+        data-provider-row-trigger
+        data-provider-direct
+        className={className}
+        aria-current={direct.selected ? "true" : undefined}
+        ref={direct.selected ? direct.selectedRef : undefined}
+        onClick={direct.select}
+      >
+        {content}
+      </button>
+    );
+  }
+  return (
+    <CollapsibleTrigger data-provider-row-trigger className={className}>
+      <ChevronRightIcon
+        aria-hidden
+        className={cn("size-3.5 shrink-0 text-muted-foreground", open && "rotate-90")}
+      />
+      {content}
     </CollapsibleTrigger>
   );
 }
@@ -108,7 +141,7 @@ export function ProviderProblemText({
   kind,
   more,
 }: {
-  readonly machine: string;
+  readonly machine: string | null;
   readonly kind: ProviderProblemKind;
   readonly more: number;
 }) {
@@ -136,9 +169,11 @@ export function ProviderProblemText({
             : "text-warning-foreground",
       )}
     >
-      {more > 0
-        ? gt`${{ machine }}: ${{ problem: text }} · ${{ count: more }} more`
-        : gt`${{ machine }}: ${{ problem: text }}`}
+      {machine === null
+        ? text
+        : more > 0
+          ? gt`${{ machine }}: ${{ problem: text }} · ${{ count: more }} more`
+          : gt`${{ machine }}: ${{ problem: text }}`}
     </span>
   );
 }

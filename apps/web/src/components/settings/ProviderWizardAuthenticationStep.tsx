@@ -54,7 +54,6 @@ export function ProviderWizardAuthenticationStep({
               provider={provider}
               enabled={provider.enabled}
               readOnly={false}
-              onEnable={() => undefined}
               displayName={provider.displayName ?? provider.driver}
             />
           ) : provider && (canAuthenticate || signedIn) ? (

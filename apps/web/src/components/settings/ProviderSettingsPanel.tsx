@@ -230,7 +230,7 @@ const providerCardHeightClassName =
   "@min-[48rem]/providers:h-[min(44rem,calc(100dvh-11rem))] @min-[48rem]/providers:min-h-[32rem]";
 
 const providerCardColumnsClassName =
-  "overflow-hidden @min-[48rem]/providers:grid @min-[48rem]/providers:grid-cols-[19rem_minmax(0,1fr)]";
+  "overflow-hidden @min-[48rem]/providers:grid @min-[48rem]/providers:grid-cols-[clamp(16rem,32%,19rem)_minmax(0,1fr)]";
 
 /** What the cross-machine provider list needs from the machine whose settings are open. */
 interface ProviderNavigatorView {
@@ -255,7 +255,7 @@ function ProviderListColumn({ children }: { readonly children: ReactNode }) {
         chainVerticalScroll
         className={cn(
           "@min-[48rem]/providers:min-h-0 @min-[48rem]/providers:flex-1",
-          studio && "@max-[48rem]/providers:max-h-[min(32dvh,16rem)]",
+          studio && "@max-[48rem]/providers:max-h-[min(24dvh,13rem)]",
         )}
       >
         {children}
@@ -1106,23 +1106,10 @@ export function EnvironmentProviderSettings({
         variant="plain"
         titleAction={
           canAddProvider ? (
-            <SharedTooltipTrigger
-              render={
-                <Button
-                  size="icon-xs"
-                  variant="ghost-muted"
-                  onClick={() => setAddInstance({})}
-                  aria-label={gt`Add provider`}
-                >
-                  <PlusIcon />
-                </Button>
-              }
-              label={
-                <>
-                  <T>Add provider</T>
-                </>
-              }
-            />
+            <Button size="xs" variant="ghost-muted" onClick={() => setAddInstance({})}>
+              <PlusIcon />
+              <T>Add provider</T>
+            </Button>
           ) : null
         }
         headerAction={
@@ -1182,16 +1169,6 @@ export function EnvironmentProviderSettings({
             ) : (
               <div className="divide-y divide-border/50">
                 {rows.map((row) => renderProviderInstance(row, "list"))}
-                {canAddProvider ? (
-                  <button
-                    type="button"
-                    className="flex w-full cursor-pointer items-center gap-3 px-3 py-3 text-left text-sm text-muted-foreground transition-colors outline-none hover:bg-muted/25 hover:text-foreground focus-visible:bg-muted/25 focus-visible:text-foreground sm:px-4"
-                    onClick={() => setAddInstance({})}
-                  >
-                    <PlusIcon className="size-4 shrink-0" />
-                    <T>Add provider</T>
-                  </button>
-                ) : null}
               </div>
             )}
           </ProviderListColumn>
@@ -1488,6 +1465,7 @@ function ProviderInstanceRow({
             onEnable={() => actions.enableInstance(instanceId, { ...instance, enabled: true })}
             displayName={driverOption?.label ?? "Antigravity"}
             managedRuntime
+            showEnvironmentRow={false}
           />
         ) : mode === "editor" && codexSetupMode === "managed" ? (
           <CodexSetupSection
@@ -1522,6 +1500,7 @@ function ProviderInstanceRow({
             readOnly={readOnly}
             onEnable={() => actions.enableInstance(instanceId, { ...instance, enabled: true })}
             displayName={driverOption?.label ?? liveProvider.displayName ?? String(driver)}
+            showEnvironmentRow={false}
           />
         ) : mode === "editor" &&
           !readOnly &&
