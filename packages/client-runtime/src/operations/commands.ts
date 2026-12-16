@@ -1070,7 +1070,9 @@ const resendScopedStopAcrossReconnect = Effect.fn(
         Effect.fail(
           new EnvironmentRpcUnavailableError({
             environmentId: supervisor.target.environmentId,
-            message: `${supervisor.target.label} did not confirm Stop in time. Try again once reconnected.`,
+            ...translatableMessage(
+              msg`${{ host: supervisor.target.label }} did not confirm Stop in time. Try again after reconnecting.`,
+            ),
           }),
         ),
     }),

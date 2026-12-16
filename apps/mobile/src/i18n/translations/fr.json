@@ -2871,6 +2871,10 @@
   "c659e909c7ffdaed": "Your DNS or firewall may be blocking the connection. Try another network, such as a different Wi-Fi or mobile data.",
   "6fe2a1d2cdd2b639": "Il est peut-être surchargé, en veille ou hors réseau.",
   "94bf1f38fc8b649e": [["host"], " n’a pas confirmé le message dans les 60 secondes."],
+  "68f1d0b04342b1d7": [
+    ["host"],
+    " n’a pas confirmé l’arrêt à temps. Réessayez après la reconnexion."
+  ],
   "43f8b64a91308514": "URL Git",
   "6e7f53f8debf9323": "URL",
   "ea08b989910e23f7": "Saisissez le nom complet propriétaire/dépôt.",

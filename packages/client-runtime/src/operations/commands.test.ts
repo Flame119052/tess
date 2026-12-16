@@ -1458,6 +1458,7 @@ describe("V2 environment commands", () => {
         yield* TestClock.adjust("1 second");
         const error = yield* Fiber.join(timedOutStop);
         expect(error._tag).toBe("EnvironmentRpcUnavailableError");
+        expect(error).toHaveProperty("i18nMessage");
 
         // Reconnecting later must not replay the timed-out Stop in the background.
         yield* SubscriptionRef.set(supervisor.state, CONNECTED_STATE);
