@@ -7,10 +7,68 @@ vi.mock("./runEnvironmentSpeech", () => ({
 import { runEnvironmentSpeech } from "./runEnvironmentSpeech";
 import { TtsPlaybackController } from "./ttsPlayback";
 
+class FakeAudioContext {
+  static readonly instances: Array<FakeAudioContext> = [];
+  static autoEnd = true;
+  state: AudioContextState = "suspended";
+  readonly destination = {};
+  resumeCalls = 0;
+  suspendCalls = 0;
+  started = 0;
+  closed = false;
+
+  constructor() {
+    FakeAudioContext.instances.push(this);
+  }
+
+  resume(): Promise<void> {
+    this.resumeCalls += 1;
+    this.state = "running";
+    return Promise.resolve();
+  }
+
+  suspend(): Promise<void> {
+    this.suspendCalls += 1;
+    this.state = "suspended";
+    return Promise.resolve();
+  }
+
+  close(): Promise<void> {
+    this.closed = true;
+    this.state = "closed";
+    return Promise.resolve();
+  }
+
+  decodeAudioData(): Promise<AudioBuffer> {
+    return Promise.resolve({ duration: 0.1 } as AudioBuffer);
+  }
+
+  createBufferSource(): AudioBufferSourceNode {
+    const source = {
+      buffer: null as AudioBuffer | null,
+      onended: null as (() => void) | null,
+      connect: vi.fn(),
+      disconnect: vi.fn(),
+      start: vi.fn(() => {
+        this.started += 1;
+        if (FakeAudioContext.autoEnd) queueMicrotask(() => source.onended?.());
+      }),
+      stop: vi.fn(() => {
+        queueMicrotask(() => source.onended?.());
+      }),
+    };
+    return source as unknown as AudioBufferSourceNode;
+  }
+}
+
 describe("TtsPlaybackController", () => {
   afterEach(() => {
     vi.restoreAllMocks();
     vi.clearAllMocks();
+    vi.mocked(runEnvironmentSpeech).mockReset();
+    vi.unstubAllGlobals();
+    FakeAudioContext.instances.length = 0;
+    FakeAudioContext.autoEnd = true;
   });
 
   it("streams sentences sequentially and falls back to browser speechSynthesis when server TTS is unavailable", async () => {
@@ -132,5 +190,71 @@ describe("TtsPlaybackController", () => {
     expect(cancelSpy).toHaveBeenCalled();
     expect(controller.currentState.speaking).toBe(false);
     controller.dispose();
+  });
+
+  it("suspends its audio context when playback finishes and resumes before playing again", async () => {
+    vi.stubGlobal("AudioContext", FakeAudioContext);
+    vi.mocked(runEnvironmentSpeech).mockResolvedValue(new Uint8Array(64));
+    const controller = new TtsPlaybackController();
+    const fakeConnection = { environmentId: "env-1" } as never;
+
+    try {
+      await controller.speak("First sentence. Second sentence.", { prepared: fakeConnection });
+      const context = FakeAudioContext.instances[0]!;
+      expect(context.resumeCalls).toBe(2);
+      expect(context.started).toBe(2);
+      expect(context.suspendCalls).toBe(1);
+      expect(context.state).toBe("suspended");
+
+      await controller.speak("Third sentence.", { prepared: fakeConnection });
+      expect(context.resumeCalls).toBe(3);
+      expect(context.started).toBe(3);
+      expect(context.suspendCalls).toBe(3);
+      expect(context.state).toBe("suspended");
+    } finally {
+      controller.dispose();
+    }
+  });
+
+  it("suspends its audio context immediately on cancel", async () => {
+    vi.stubGlobal("AudioContext", FakeAudioContext);
+    FakeAudioContext.autoEnd = false;
+    vi.mocked(runEnvironmentSpeech).mockResolvedValue(new Uint8Array(64));
+    const controller = new TtsPlaybackController();
+    const fakeConnection = { environmentId: "env-1" } as never;
+
+    try {
+      const speaking = controller.speak("Long sentence.", { prepared: fakeConnection });
+      await vi.waitFor(() => expect(FakeAudioContext.instances[0]?.started).toBe(1));
+      const context = FakeAudioContext.instances[0]!;
+      expect(context.state).toBe("running");
+
+      controller.cancel();
+      await speaking;
+      expect(context.state).toBe("suspended");
+      expect(context.suspendCalls).toBeGreaterThanOrEqual(1);
+      expect(controller.currentState.speaking).toBe(false);
+    } finally {
+      controller.dispose();
+    }
+  });
+
+  it("suspends its audio context when a sentence stream finishes", async () => {
+    vi.stubGlobal("AudioContext", FakeAudioContext);
+    vi.mocked(runEnvironmentSpeech).mockResolvedValue(new Uint8Array(64));
+    const controller = new TtsPlaybackController();
+    const fakeConnection = { environmentId: "env-1" } as never;
+
+    try {
+      const stream = controller.openStream({ prepared: fakeConnection });
+      stream.push("Streamed sentence.");
+      await stream.finish();
+      const context = FakeAudioContext.instances[0]!;
+      expect(context.started).toBe(1);
+      expect(context.state).toBe("suspended");
+      expect(context.suspendCalls).toBe(1);
+    } finally {
+      controller.dispose();
+    }
   });
 });

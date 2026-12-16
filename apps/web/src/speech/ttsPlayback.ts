@@ -126,6 +126,12 @@ export class TtsPlaybackController {
     return this.audioContext;
   }
 
+  private suspendAudioContext(): void {
+    const context = this.audioContext;
+    if (!context || context.state === "closed") return;
+    void context.suspend().catch(() => undefined);
+  }
+
   /**
    * Immediately halts audio playback, aborts all in-flight TTS HTTP requests, and cancels Web Speech.
    */
@@ -152,6 +158,7 @@ export class TtsPlaybackController {
     if (this.state.speaking) {
       this.publish(IDLE_STATE);
     }
+    this.suspendAudioContext();
   }
 
   dispose(): void {
@@ -227,6 +234,7 @@ export class TtsPlaybackController {
       if (runId === this.generation) {
         if (this.activeAbort === controller) this.activeAbort = null;
         this.publish(IDLE_STATE);
+        this.suspendAudioContext();
       }
     }
   }
@@ -302,6 +310,7 @@ export class TtsPlaybackController {
           else if (live()) {
             if (this.activeAbort === controller) this.activeAbort = null;
             this.publish(IDLE_STATE);
+            this.suspendAudioContext();
           }
         }
       })();
@@ -336,7 +345,7 @@ export class TtsPlaybackController {
     const ctx = this.ensureAudioContext();
     if (!ctx) return false;
     try {
-      if (ctx.state === "suspended") await ctx.resume();
+      await ctx.resume();
       const copy = new ArrayBuffer(wavBytes.byteLength);
       new Uint8Array(copy).set(wavBytes);
       const audioBuffer = await ctx.decodeAudioData(copy);

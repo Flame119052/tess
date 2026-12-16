@@ -17,6 +17,7 @@ import { requestMicrophone } from "./requestMicrophone";
 import { runEnvironmentSpeech } from "./runEnvironmentSpeech";
 
 const SAMPLE_RATE = 16_000;
+const PAUSE_POLL_MS = 100;
 const SILENCE_HOLD_MS = 650;
 const MAX_UTTERANCE_SAMPLES = SAMPLE_RATE * 5;
 const MIN_UTTERANCE_SAMPLES = SAMPLE_RATE * 0.35;
@@ -41,10 +42,18 @@ export async function startUtteranceCapture(input: {
 
   const microphoneId = await chooseRecordingMicrophone();
   const stream = await requestMicrophone(microphoneId, signal);
-  const context = new AudioContext();
+  const context = (() => {
+    try {
+      return new AudioContext({ sampleRate: SAMPLE_RATE });
+    } catch {
+      return new AudioContext();
+    }
+  })();
   await context.audioWorklet.addModule(workletUrl);
 
   const node = new AudioWorkletNode(context, "t3-pcm-capture", { channelCount: 1 });
+  const gain = context.createGain();
+  gain.gain.value = 0;
   const preRoll: Float32Array[] = [];
   let utteranceChunks: Float32Array[] = [];
   let utteranceSamples = 0;
@@ -75,12 +84,33 @@ export async function startUtteranceCapture(input: {
     input.onUtterance(utterance);
   };
 
+  let paused = input.isPaused();
+  let stopped = false;
+  let transition = Promise.resolve();
+  const discardBufferedAudio = () => {
+    reset();
+    preRoll.length = 0;
+    input.onLevel(0);
+  };
+  const applyPause = (targetPaused: boolean) => {
+    if (stopped || signal.aborted) return Promise.resolve();
+    if (targetPaused) return context.state === "running" ? context.suspend() : Promise.resolve();
+    return context.state === "suspended" ? context.resume() : Promise.resolve();
+  };
+  const syncPaused = () => {
+    const nextPaused = input.isPaused();
+    if (nextPaused === paused) return;
+    paused = nextPaused;
+    if (paused) discardBufferedAudio();
+    transition = transition.then(() => applyPause(nextPaused)).catch(() => undefined);
+  };
+
   node.port.onmessage = ({
     data,
   }: MessageEvent<Float32Array<ArrayBuffer> | number | "stopped" | "limit">) => {
     if (signal.aborted) return;
+    syncPaused();
     if (typeof data === "number") {
-      const paused = input.isPaused();
       input.onLevel(paused ? 0 : data);
       if (paused) {
         reset();
@@ -102,7 +132,7 @@ export async function startUtteranceCapture(input: {
       return;
     }
     if (data instanceof Float32Array) {
-      if (input.isPaused()) return;
+      if (paused) return;
       input.onPcm?.(data);
       if (speaking) {
         utteranceChunks.push(data);
@@ -119,16 +149,29 @@ export async function startUtteranceCapture(input: {
     input.onError(m(msg("Wake word microphone listener failed.")));
   };
 
-  context.createMediaStreamSource(stream).connect(node);
-  node.connect(context.destination);
-  await context.resume();
+  const source = context.createMediaStreamSource(stream);
+  source.connect(node);
+  // Zero gain keeps the worklet clocked through destination without routing mic audio to speakers.
+  node.connect(gain);
+  gain.connect(context.destination);
+  if (paused) {
+    discardBufferedAudio();
+    if (context.state === "running") await context.suspend().catch(() => undefined);
+  } else {
+    await context.resume();
+  }
+  const pauseTimer = setInterval(syncPaused, PAUSE_POLL_MS);
   // oxlint-disable-next-line unicorn/require-post-message-target-origin -- AudioWorklet MessagePorts do not accept a target origin
   node.port.postMessage("start");
 
   return {
     stop: () => {
+      stopped = true;
+      clearInterval(pauseTimer);
       controller.abort();
+      source.disconnect();
       node.disconnect();
+      gain.disconnect();
       node.port.close();
       stream.getTracks().forEach((track) => track.stop());
       void context.close().catch(() => undefined);
