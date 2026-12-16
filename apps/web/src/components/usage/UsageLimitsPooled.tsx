@@ -840,7 +840,10 @@ export function UsageLimitsPooled({
   );
   return (
     <div className="flex flex-col gap-6">
-      {pools.length === 0 && externalLinks.length === 0 && quotaSources.length === 0 ? (
+      {pools.length === 0 &&
+      externalLinks.length === 0 &&
+      quotaSources.length === 0 &&
+      noticeEntries.length === 0 ? (
         <div className="flex flex-wrap items-center justify-between gap-2">
           <p className="text-sm text-muted-foreground">
             <T>No provider on the selected environments reports subscription limits.</T>
