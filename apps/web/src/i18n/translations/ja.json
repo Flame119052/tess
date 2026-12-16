@@ -2574,6 +2574,10 @@
   "c659e909c7ffdaed": "Your DNS or firewall may be blocking the connection. Try another network, such as a different Wi-Fi or mobile data.",
   "6fe2a1d2cdd2b639": "過負荷、スリープ中、またはネットワークから切断されている可能性があります。",
   "94bf1f38fc8b649e": [["host"], " は 60 秒以内にメッセージを確認しませんでした。"],
+  "68f1d0b04342b1d7": [
+    ["host"],
+    " から時間内に停止の確認が届きませんでした。再接続してからもう一度お試しください。"
+  ],
   "43f8b64a91308514": "Git URL",
   "6e7f53f8debf9323": "URL",
   "ea08b989910e23f7": "owner/repository の完全な名前を入力してください。",
@@ -11187,6 +11191,7 @@
   "fdf333d770d205eb": "この応答をフォークできませんでした。",
   "9c6f5ea8d239c0b5": "フォークは作成されましたが、スレッドのデータがこのクライアントに届きませんでした。再接続してから、サイドバーで開いてみてください。",
   "073385b60f0e5c2c": "このプロバイダーでは使用量の上限を利用できません",
+  "0e943684150dec45": "近日対応",
   "9bd2dafc1ab40aff": "メインのマシンに適用されます。",
   "e13b2fb4169b0d27": "自分のプロジェクトにコーディネーターを割り当てる · 近日対応",
   "d1d334ebf4d814a3": "まもなくここでプロジェクトの指示を編集できるようになります。現在もプロジェクトフォルダの AGENTS.md を編集できます。",
@@ -11194,15 +11199,15 @@
   "0053599f14248a5f": "個人プロフィール",
   "5e09f47694c6f67c": "名前と好み",
   "0c52d87d42370d18": "Tess 特性 個人 好み 設定",
+  "5d4875a5bd5902c7": "プライバシーと保存期間",
+  "ddc2f0a721170ca8": "音声履歴と通知",
+  "08ceb8ed19cb32c6": "Tess 消去 センサー マイク 通知 優先度 割り込み キュー 録音 ディスク 制限",
   "a471e52012f00986": "プロジェクトの指示",
   "8fa107c803f09f74": "スペースごとのルール",
   "d70376a8ad642efa": "Tess プロジェクト 指示 AGENTS.md 学習 訪問 静か サイドバー ロック 提案",
   "b92de7c20f92d773": "スペースのコーディネーター",
   "e89d0f07756f6d35": "各プロジェクトの担当者",
   "4b81ee7ccb36c3a8": "Tess 識別 名前 コーディネーター 引き継ぎ",
-  "5d4875a5bd5902c7": "プライバシーと保存期間",
-  "ddc2f0a721170ca8": "音声履歴と通知",
-  "08ceb8ed19cb32c6": "Tess 消去 センサー マイク 通知 優先度 割り込み キュー 録音 ディスク 制限",
   "df6ccb23714e9590": "コンピュータへのアクセス",
   "c8190ee307a3f9c5": "画面と入力",
   "c8ddf8140d107954": "Tess 操作 画面 デスクトップ タスク",
@@ -14666,6 +14671,7 @@
   "08fe32f007e788f1": "手動で構成",
   "bc6f486ec0d07be1": "Bearer トークン（任意）",
   "31effb8eda96d61c": "管理キー",
+  "d1cd061ebe429157": "既定ではエンドポイントのホスト名を使用",
   "3c5d56cf95f2d856": "デフォルトはハブのホスト名です",
   "0c026221dcd2820b": "HTTP クォータソースを追加",
   "e3548407052e9e12": "CLIProxyAPI ハブを追加",
@@ -15431,6 +15437,7 @@
   "8036e1a6d863435c": "すべてのルート",
   "32ba54fde0d97929": "マップ",
   "b11c890761d84354": "リスト",
+  "593abd9b1add352b": "ルートを表示",
   "c5e679aeacc3d7f1": "コンピュータ共有",
   "a4ae801090688519": "アプリのサーバーがホームマシンの一覧を読み込むのを待っています。",
   "cd3f032604a7f431": "先にホームマシンを保存してください",
@@ -15843,10 +15850,9 @@
     ]
   ],
   "80eea8bf570080ab": "確認",
-  "fb2f047c93fbdd05": [
-    "「",
+  "ab9ee42f39129fce": [
     ["machines"],
-    "」が保持するリンクは表示されません。このアプリは現在それらを一覧できないため、行がないことはリンクがない証拠にはなりません。"
+    " からリンクを読み取れないため、一部のリンクが表示されていない可能性があります。"
   ],
   "fa2853e5d0acea89": [
     [
@@ -16136,8 +16142,7 @@
       "days",
       "plural",
       {
-        "one": [0, " day left"],
-        "other": [0, " days left"]
+        "other": ["残り ", 0, " 日"]
       }
     ]
   ],
@@ -16182,18 +16187,17 @@
   "0fe287ef0e9482b7": "アップデートが必要",
   "61f6d6b3d5470ca7": "オフ",
   "54749e4dbf685fcb": "再接続しています…",
-  "d69597ff35d360a1": "Loading links",
-  "be53870e49aa9544": "Links failed",
-  "294cc8b30ad4f20f": "Links off",
-  "46b4b3c2966ce844": "Links hidden",
+  "d69597ff35d360a1": "リンクを読み込み中",
+  "be53870e49aa9544": "リンクの読み込みに失敗",
+  "294cc8b30ad4f20f": "リンクはオフ",
+  "46b4b3c2966ce844": "リンクは非表示",
   "65b590a26fda723c": [
     [
       "count",
       "plural",
       {
-        "=0": "No links",
-        "one": [0, " link"],
-        "other": [0, " links"]
+        "=0": "リンクなし",
+        "other": ["リンク ", 0, " 件"]
       }
     ]
   ],
@@ -16271,7 +16275,7 @@
     ]
   ],
   "f9e672cf5df2d078": "未接続のため、リンクは表示されません。",
-  "24a55cd14f407625": "Open Labs settings",
+  "24a55cd14f407625": "「試験的機能」の設定を開く",
   "a5a81207a4c4b080": [
     [
       "count",
@@ -16627,41 +16631,41 @@
   "0d1271defa812dae": "keybindings.json を開く",
   "ba861fd9cbf4595e": "キーボードショートカットを変更するには環境に接続してください。",
   "d2579ef5c9a5da83": "この接続ではキーボードショートカットを表示できますが、変更はできません。",
-  "a95bda5fce4a6b27": "In terminal",
-  "2047eb2b4362a0c7": "Terminal open",
-  "8f0ffa2dd7dd7ddc": "Preview open",
-  "8537cef6f165538c": "In preview",
-  "157867a223186ea1": "In chat",
-  "e1b6c08852e34aff": "Chat composer empty",
-  "86ba5375f04e8bb4": "In a text field",
-  "29d19f5f0e37ec0c": "On a new thread",
-  "d7698af3cd05519c": "Turn running",
-  "b59e9cd754a94b46": "Model picker open",
-  "578f74123fa95b07": "Side panel open",
-  "3c3747522054bf39": "On usage page",
-  "ee893804e4c27af9": "On a Mac",
-  "26cac44d83ee8dec": "In browser",
+  "a95bda5fce4a6b27": "ターミナルにフォーカスあり",
+  "2047eb2b4362a0c7": "ターミナルが開いている",
+  "8f0ffa2dd7dd7ddc": "プレビューが開いている",
+  "8537cef6f165538c": "プレビューにフォーカスあり",
+  "157867a223186ea1": "チャット入力欄にフォーカスあり",
+  "e1b6c08852e34aff": "チャット入力欄が空",
+  "86ba5375f04e8bb4": "テキスト欄にフォーカスあり",
+  "29d19f5f0e37ec0c": "新しいスレッドを表示中",
+  "d7698af3cd05519c": "ターンを実行中",
+  "b59e9cd754a94b46": "モデル選択メニューが開いている",
+  "578f74123fa95b07": "サイドパネルが開いている",
+  "3c3747522054bf39": "使用量ページを表示中",
+  "ee893804e4c27af9": "Mac を使用中",
+  "26cac44d83ee8dec": "ブラウザーを使用中",
   "bd552766bcbbe3b3": "デスクトップアプリ",
   "f9f3f5a213e56730": "しない",
-  "673a4f34d53977c9": ["Not (", ["condition"], ")"],
-  "b0e94f2e0dc679e1": [["left"], " and ", ["right"]],
-  "ff4d6a1e0c884eb3": [["left"], " or ", ["right"]],
-  "f2928bd5238763ac": "Outside terminal",
-  "88cfbc015b5fd1d2": "Preview closed",
-  "2a75ef7077d3910b": "Outside preview",
-  "beac0fe3ce5a1afd": "Outside chat",
-  "cc063fa6ca8d51e0": "Chat composer has text",
-  "958e1d9d1789514b": "Not in a text field",
-  "404441b3a286b4b0": "Not on a new thread",
-  "b378f1d4049e4dcb": "No turn running",
-  "e48029dd5c50c2f5": "Model picker closed",
-  "6231adf8e3d98702": "Side panel closed",
-  "a0c9f7adfa74cd10": "Not on usage page",
-  "5bdf8183f5583dd7": "Not on a Mac",
-  "828a57a948aa8875": "Not in browser",
-  "b3dd19261676f4aa": "Not in desktop app",
-  "71382985875629f4": ["Not ", ["condition"]],
-  "dcafc1f4f66a7364": ["(", ["condition"], ")"],
+  "673a4f34d53977c9": ["（", ["condition"], "）に該当しない"],
+  "b0e94f2e0dc679e1": [["left"], " かつ ", ["right"]],
+  "ff4d6a1e0c884eb3": [["left"], " または ", ["right"]],
+  "f2928bd5238763ac": "ターミナルにフォーカスなし",
+  "88cfbc015b5fd1d2": "プレビューが閉じている",
+  "2a75ef7077d3910b": "プレビューにフォーカスなし",
+  "beac0fe3ce5a1afd": "チャット入力欄にフォーカスなし",
+  "cc063fa6ca8d51e0": "チャット入力欄にテキストあり",
+  "958e1d9d1789514b": "テキスト欄にフォーカスなし",
+  "404441b3a286b4b0": "新しいスレッドを表示していない",
+  "b378f1d4049e4dcb": "実行中のターンなし",
+  "e48029dd5c50c2f5": "モデル選択メニューが閉じている",
+  "6231adf8e3d98702": "サイドパネルが閉じている",
+  "a0c9f7adfa74cd10": "使用量ページを表示していない",
+  "5bdf8183f5583dd7": "Mac 以外を使用中",
+  "828a57a948aa8875": "ブラウザーを使用していない",
+  "b3dd19261676f4aa": "デスクトップアプリを使用していない",
+  "71382985875629f4": [["condition"], " に該当しない"],
+  "dcafc1f4f66a7364": ["（", ["condition"], "）"],
   "45ee0114fd8ffd9a": "Tess はこの条件をまだ認識していません。保存はできますが、ランタイムが提供しない限り一致しない可能性があります。",
   "be1f3ea0fa490562": "両方の条件が当てはまる場合は、最後に一致した割り当てが優先されます。",
   "bc73d7a0c9ccc021": "ビジュアル編集を続けるには、上の式を修正してください。",
@@ -17359,27 +17363,28 @@
   "965f8441ae89f0ab": [["provider"], " の更新コマンドをコピーしました"],
   "f8629709823c09c4": "更新する準備ができたらターミナルで実行してください。",
   "1dab73615bc88ab3": [["provider"], " の更新コマンドをコピーできませんでした"],
-  "df277f5e18c2a3d7": "Needs local sign-in on this machine.",
-  "69106cb7dffaf7c7": "Local only. Turn on syncing to copy this sign-in to linked machines.",
-  "789b87d8385777e3": "Local only. Give a linked machine full access to copy this sign-in.",
+  "df277f5e18c2a3d7": "このマシンで直接サインインする必要があります。",
+  "69106cb7dffaf7c7": "ローカルのみです。リンクされたマシンにこのサインイン情報をコピーするには、同期をオンにしてください。",
+  "be895bdb7f554c6b": "フルアクセス権を持つリンク済みのマシンがないため、このサインイン情報はここにのみ保存されます。",
   "40ef92b924a6893b": [
-    "Synced from ",
     ["machine"],
-    ". Changes here copy to machines you enable in Linked environments."
+    " から同期しました。ここでの変更は「リンクされた環境」で有効にしたマシンにコピーされます。"
   ],
   "ca8d27c23c244873": "このサインインは、リンク済み環境で有効にしたマシンにのみ共有されます。今後の同期を止めるにはオフにしてください。",
   "d756b352c0ab8b98": "互換性なし",
   "cefb1c0307768675": "未対応",
   "bd07ccc79ad985fc": "限定的なサポート",
+  "2b2a670d42a82cb0": "オフ",
+  "2da10feda785e931": "サインインしていません",
+  "5d91deb6e6c5cb88": "Ready",
   "99bf362c59c64097": [["status"], "、詳細を表示"],
-  "2e8d6bb7d3ab294e": [["provider"], " を選択"],
-  "18e3d04a9ccf0009": ["更新中 · ", ["progress"]],
   "c8dd07c646952679": [["provider"], " の有効化をデフォルトにリセット"],
   "0cd107bb75be1dc8": "デバイスの設定にリセット",
   "46d65943e4f39c17": [["provider"], " を有効にする"],
+  "2e8d6bb7d3ab294e": [["provider"], " を選択"],
+  "18e3d04a9ccf0009": ["更新中 · ", ["progress"]],
   "edf15df3ca3a5494": ["インスタンス ", ["instanceId"], " を削除"],
   "6b841ed86e53896b": "ドライバー",
-  "2ae162803828606a": "ステータス",
   "c2beebce85252a36": "表示名",
   "502e1de56ce98af5": "インスタンスのラベル",
   "9cd256a649ccf009": "使用状況へのアクセス",
@@ -17389,7 +17394,7 @@
   "5be14c08b04fdf50": "ほかのマシン上のコピー",
   "36fcf318490b1769": "このプロバイダーのコピー済みサインインを、リンク済みマシンから削除します。",
   "25ca4e4d477b4957": "ほかのマシンから削除",
-  "35ec87449559ba42": "セットアップ",
+  "4684d41a42f29f8e": "環境変数",
   "245c4473a9c5c88f": "モデル",
   "e141c49816ed7a1f": "このプロジェクトで上書きされています",
   "efdd729d1ffcfa07": [
@@ -17415,7 +17420,6 @@
     },
     " を使用していますが、このビルドでは利用できません。設定は保持されます。"
   ],
-  "b534d4cd528ede39": "モデルの設定とカスタムモデルは選択した環境に保存され、接続されているデバイス間で共有されます。",
   "7a011c17a2c1423b": "高速モード",
   "5d6fbee1bb17357c": "推論なし",
   "b04661ee57be5a4b": "モデルのスラッグを入力してください。",
@@ -17460,40 +17464,40 @@
   "b6ad307ba765d6f4": "名前とオプションを編集",
   "082c6baa31baf1c7": "カスタムモデルを削除",
   "42ac48c51a4858ff": "プロバイダーを検索",
-  "2b2a670d42a82cb0": "オフ",
-  "5d91deb6e6c5cb88": "Ready",
   "52458fddde851df6": ["準備完了: ", ["ready"], " / ", ["total"], " 台"],
   "b7d2b3e87fd73e81": ["残り ", ["remaining"], "%"],
   "1de4de5947a025c6": [
-    "Install this provider on ",
     ["machine"],
-    ", then sync the sign-in from ",
+    " にこのプロバイダーをインストールしてから、",
     ["source"],
-    "."
+    " からサインイン情報を同期してください。"
   ],
-  "611aad99cd47467d": ["Install this provider on ", ["machine"], " to get started."],
+  "611aad99cd47467d": ["まず ", ["machine"], " にこのプロバイダーをインストールしてください。"],
   "cc944ca10d534f8a": [
     ["machine"],
-    " needs sign-in. Sync it from ",
+    " でサインインが必要です。",
     ["source"],
-    ", or sign in there."
+    " からサインイン情報を同期するか、対象のマシンで直接サインインしてください。"
   ],
-  "701968566fe1c42c": ["Sign in on ", ["machine"], " to make this provider ready to share."],
+  "701968566fe1c42c": [
+    "このプロバイダーを共有できるようにするには、",
+    ["machine"],
+    " でサインインしてください。"
+  ],
   "6933fc493ec269ff": [
     ["machine"],
-    " is local only. Turn on syncing there to copy sign-ins from ",
+    " はローカル専用です。",
     ["source"],
-    "."
+    " からサインイン情報をコピーするには、コピー先で同期をオンにしてください。"
   ],
-  "7e9756c206a36d27": "Local only",
-  "a98c6bc26476f8b2": "Needs local sign-in",
-  "72ddd441598fea78": "Missing CLI",
-  "1a72bbbe42a2aaa1": "Needs sign-in",
-  "d68914ee54054b6d": ["Synced from ", ["machine"]],
-  "9be1345b7ba1d646": "Ready to share",
+  "7e9756c206a36d27": "ローカルのみ",
+  "a98c6bc26476f8b2": "ローカルでのサインインが必要",
+  "72ddd441598fea78": "CLI 未インストール",
+  "1a72bbbe42a2aaa1": "サインインが必要",
+  "d68914ee54054b6d": [["machine"], " から同期済み"],
+  "9be1345b7ba1d646": "共有可能",
   "5b8d2243b04e2763": "サインインを同期",
   "5956e1dbe22d1cb1": "検索に一致するプロバイダーはありません。",
-  "2da10feda785e931": "サインインしていません",
   "85697da1df22eb98": [["machine"], "：", ["problem"], " · ", ["count"], " 件"],
   "1c55b477b4cf399a": [["machine"], "：", ["problem"]],
   "6dd647ab5f06aad0": "起動引数",
@@ -17613,8 +17617,8 @@
   "1d487dc5b3bc2704": [["name"], " を有効にする"],
   "c5dc359ae97ce1e9": "セットアップを利用できません",
   "a7480b33edca5a5a": "プロバイダーのセットアップは読み取り専用です。",
-  "599e567e4ceb4c7a": "Checking setup",
-  "35e65adf5823fbde": ["Waiting for ", ["environment"], " to report ", ["name"], "."],
+  "599e567e4ceb4c7a": "セットアップを確認中",
+  "35e65adf5823fbde": [["environment"], " から ", ["name"], " の情報が届くのを待っています。"],
   "4a5322248e3eb6a1": "更新が必要です",
   "fb86ececef091faa": [["name"], " を管理するには、この環境を更新してください。"],
   "4737b0dad5c901c7": [["name"], " を確認しています。"],
@@ -17628,11 +17632,11 @@
   "cd5668bfc4cbc581": "プロバイダーのセットアップに失敗しました。もう一度お試しください。",
   "5eea4fa67809479c": "プロバイダーのセットアップに失敗しました。",
   "23f83747b27b66c5": [
-    "Remove the downloaded ",
+    "ダウンロードした ",
     ["name"],
-    " runtime from ",
+    " ランタイムを ",
     ["environment"],
-    "? Sign-in and thread history are kept."
+    " から削除しますか？サインイン情報とスレッド履歴は保持されます。"
   ],
   "f4bdaf05eef27e2a": "ランタイムを削除しています",
   "5238c68d252eb7bf": [["name"], " をインストールして管理します。"],
@@ -17669,7 +17673,7 @@
   "04cf1614c893d7bb": "送信元",
   "ae7e37053e62543c": "このホームからコンピュータにリンクして、サインインを共有してください。",
   "9cdb402ba1be5df7": "フルアクセスのリンクのみがサインインを受け取れます。共有をオフにすると、今後のコピーは停止します。既存のサインインはそのまま残ります。",
-  "823a2c8a6913d3d1": ["Checking provider setup on ", ["environment"], "."],
+  "823a2c8a6913d3d1": [["environment"], " のプロバイダー設定を確認しています。"],
   "47707c446d5d4f6b": "今はスキップ",
   "b745d481a18e6108": "オフ",
   "66767f7dc1521327": "PR の読み取り",
@@ -17991,7 +17995,7 @@
   ],
   "e3f32bcf2e8f7f4e": "操作別の論理バイト数",
   "d569919e62b36eb2": "ネイティブカウンターは、どのプロセスが読み書きしているかを特定します。これらのアプリケーションレベルのカウンターは既知の Tess の操作を特定するため、プロセスの急増を特定の永続化やログの処理と関連付けられます。",
-  "3f685f69394e717e": "Share my provider logins with this sandbox",
+  "3f685f69394e717e": "このサンドボックスとプロバイダーのサインイン情報を共有",
   "268b4fd0dd3f2125": "このブラウザーは安全なリクエスト ID を生成できないため、このサンドボックスをここで作成できません。HTTPS または localhost で Tess を開いて、再試行してください。",
   "e3c808821e71e186": ["サンドボックスを作成して接続しました: ", ["name"]],
   "16754985ae4cb8ee": "このコンピューターはサンドボックスに作業を送信できるようになりました。",
@@ -18005,27 +18009,23 @@
     " アカウントから削除されました。"
   ],
   "d6021e1720bd32aa": ["サンドボックスを接続しました: ", ["name"]],
-  "fb0cd497b8fcc88e": "This computer can now send work to the sandbox. Provider logins you chose to share are available there.",
+  "fb0cd497b8fcc88e": "このコンピューターからサンドボックスに作業を送信できるようになりました。共有を選んだプロバイダーのサインイン情報もサンドボックスで使えます。",
   "5145e5e40cd72aa7": "セットアップが完了しませんでした。リストを更新してから「接続」を再試行してください。新しいサンドボックスは作成されません。",
-  "1fb4dbf86421c9f7": ["Shared provider logins with ", ["name"]],
-  "ecfcb7bc365e51f5": "Agents here can now delegate work and use the provider logins you shared with this sandbox.",
-  "6209ce273c2802b5": "Setup didn't finish. Refresh the list, then try again. No new sandbox is created.",
+  "1fb4dbf86421c9f7": [["name"], " とプロバイダーのサインイン情報を共有しました"],
+  "ecfcb7bc365e51f5": "ここのエージェントは、作業を委任し、このサンドボックスと共有したプロバイダーのサインイン情報を使えるようになりました。",
+  "6209ce273c2802b5": "セットアップが完了しませんでした。一覧を更新してからもう一度お試しください。新しいサンドボックスは作成されません。",
   "33e2284c513933cb": "サンドボックスの接続を解除しました",
   "0217fb920c36d185": "スレッドと履歴は残ります。",
   "5b132854834064d3": "サンドボックス",
   "9c691d87cb2c8b46": "クラウドサンドボックス",
   "1f5c65362aa7f960": "このデバイスではプライマリ環境を利用できません。",
-  "6c491fc39d182225": [
-    "このマシンでは ",
-    ["provider"],
-    " 経由のクラウドサンドボックスを利用できます。このセクションを開くまで何も読み込まれません。"
-  ],
+  "c8a89dc6dfbc02df": ["このマシンで ", ["provider"], " からサンドボックスを読み込みます。"],
   "dcf2cc19288227d6": "プライマリ環境がありません",
   "386c2b4abcfea62d": "サンドボックスはこのマシンのプライマリ環境で管理されますが、現在利用できません。",
   "c5521296f423d4c2": ["このマシンの ", ["provider"], " アカウント"],
   "e62fb6eedf958262": "プライマリ環境のサンドボックス。ここで利用可能にしたい場合は、実行中のものを Tess に接続してください。",
-  "b0a015d6a32fedc2": "How sandbox setup works",
-  "923171d2a494795a": "Create a sandbox, then choose Set up Tess on this sandbox or Connect to Tess to run Tess there. Pick what agents on this computer may do in the sandbox. Turn on provider login sharing only for a sandbox you trust; it requires Full access.",
+  "b0a015d6a32fedc2": "サンドボックスのセットアップ方法",
+  "923171d2a494795a": "サンドボックスを作成し、「このサンドボックスに Tess をセットアップ」または「Tess に接続」を選んで、そこで Tess を実行します。このコンピューターのエージェントにサンドボックスで許可する操作を選んでください。プロバイダーのサインイン情報の共有には「フルアクセス」が必要です。信頼できるサンドボックスでのみ共有をオンにしてください。",
   "1444c1110ac1412d": "このリストには同じサンドボックスが重複しています",
   "96644d5347e58c75": "新しいリストで各サンドボックスが 1 回ずつ表示されるまで、削除はオフです。",
   "a1ab6178d9e02a79": "サンドボックスを読み込めませんでした",
@@ -18041,14 +18041,20 @@
     " · ",
     ["boxId"]
   ],
-  "0bb0338c45899612": [["access"], " · Provider logins shared with this sandbox."],
-  "b486497eb9966017": [["access"], " · Provider logins stay on this computer."],
-  "3eb4ea11c854e239": "Sharing provider logins and enabling delegation…",
-  "76381deeaaa08824": "Provider logins aren't shared with this sandbox yet.",
-  "465907468a072392": "Agents in this sandbox may not have the provider logins or full delegation you expect.",
+  "0bb0338c45899612": [
+    ["access"],
+    " · プロバイダーのサインイン情報をこのサンドボックスと共有しています。"
+  ],
+  "b486497eb9966017": [
+    ["access"],
+    " · プロバイダーのサインイン情報はこのコンピューターにのみ保存されます。"
+  ],
+  "3eb4ea11c854e239": "プロバイダーのサインイン情報を共有し、作業の委任を有効にしています…",
+  "76381deeaaa08824": "プロバイダーのサインイン情報はまだこのサンドボックスと共有されていません。",
+  "465907468a072392": "このサンドボックスのエージェントは、プロバイダーのサインイン情報を利用できないか、作業の委任に制限がある可能性があります。",
   "89c29a35f0f9c44f": "Tess に接続",
-  "9bb4e26ba2a170a7": "Sharing…",
-  "e0db524e66fda98b": "Share logins & enable delegation",
+  "9bb4e26ba2a170a7": "共有中…",
+  "e0db524e66fda98b": "サインイン情報を共有して委任を有効にする",
   "795f6b613f378165": "削除",
   "55ad47be63919acd": ["見つからないサンドボックス ", ["boxId"]],
   "2f6c59ccc0b0b5fc": [
@@ -18094,7 +18100,7 @@
   "de5dbbd16dbe2c49": "このサンドボックスはもうInstaboxアカウントにありません。一覧を更新してください。",
   "36181a414580aead": "このサンドボックスは実行中ではありません。一覧を更新し、起動するのを待ってから、接続を再試行してください。",
   "4a4f16a5a6276953": "サインイン中のInstaboxアカウントがこのサンドボックスと一致しません。アカウントを確認し、一覧を更新してから再試行してください。",
-  "3cbf01b6c9651198": "Only a home machine can connect to a sandbox. If you're already on your home machine, check that Linked environments is on in Settings → Labs, then try again.",
+  "3cbf01b6c9651198": "サンドボックスに接続できるのはホームマシンだけです。すでにホームマシンをお使いの場合は、「設定」→「試験的機能」で「リンクされた環境」がオンになっていることを確認し、もう一度お試しください。",
   "877345b4b69f3b8b": "接続を確認できませんでした。一覧を更新してください。この行に接続済みと表示されれば完了です。そうでなければ接続を再試行してください。",
   "97c7f9743b461317": "Instaboxアカウントはまだ有効化されていません。有効化してから、この同じサンドボックスで接続を再試行してください。",
   "d2b99b5351dc6d4e": "このサンドボックスへの接続は拒否されました。一覧を更新してから、接続を再試行してください。",
@@ -18134,13 +18140,13 @@
   "5f8e8db2645b36d6": "このサンドボックスはもう一覧にありません。一覧を更新してください。スレッドと履歴はそのまま残ります。",
   "f3073d372f61204c": "この接続を解除できませんでした。一覧を更新してから再試行してください。スレッドと履歴はそのまま残ります。",
   "921e608e5fef7ef6": "エラー",
-  "7d8cdb685a64475b": "What agents here may do in this sandbox",
-  "a92fa71535bac9f6": "An agent never gets more access there than its own mode on this computer. Below Full access, it can change only threads this link started.",
-  "225aed3f1281bb28": "InstaADE and other agents use this Tess connection to send work to the sandbox. Choose what agents on this computer may do there, then decide whether Tess should share your saved provider logins with the sandbox.",
-  "e4247294154482e1": "Share my provider logins with this sandbox.",
-  "986b1509bccabc92": "Choose Full access above to share provider logins with this sandbox.",
-  "b787f853a08c30fb": "Agents in this sandbox can use your saved provider logins. Tess keeps supported sign-ins in sync while sharing is on. Only turn this on for a sandbox you trust.",
-  "2c6e03bce554b236": "Provider logins stay on this computer and are not sent to the sandbox. Only turn this on for a sandbox you trust.",
+  "7d8cdb685a64475b": "このコンピューターのエージェントにサンドボックスで許可する操作",
+  "a92fa71535bac9f6": "サンドボックスでのエージェントの権限は、このコンピューターでの動作モードが許可する範囲を超えません。「フルアクセス」未満では、このリンク経由で開始したスレッドのみ変更できます。",
+  "225aed3f1281bb28": "InstaADE などのエージェントは、この Tess 接続を使ってサンドボックスに作業を送信します。このコンピューターのエージェントにサンドボックスで許可する操作を選び、保存済みのプロバイダーのサインイン情報を Tess がサンドボックスと共有するかどうかを決めてください。",
+  "e4247294154482e1": "このサンドボックスとプロバイダーのサインイン情報を共有します。",
+  "986b1509bccabc92": "このサンドボックスとプロバイダーのサインイン情報を共有するには、上で「フルアクセス」を選んでください。",
+  "b787f853a08c30fb": "このサンドボックスのエージェントは、保存済みのプロバイダーのサインイン情報を使えます。共有がオンの間、Tess は対応するサインイン情報を同期します。信頼できるサンドボックスでのみ共有をオンにしてください。",
+  "2c6e03bce554b236": "プロバイダーのサインイン情報はこのコンピューターに残り、サンドボックスには送信されません。信頼できるサンドボックスでのみ共有をオンにしてください。",
   "605ed96ad765e74e": "サンドボックスを表示",
   "23a98d3f9b9adcd8": "サンドボックスを非表示",
   "40d89cca524849fa": "サンドボックスを作成",
@@ -18165,9 +18171,9 @@
   "057dda76737185f4": "1 から 64 文字を使用し、先頭は英字または数字、その後に英字、数字、スペース、ピリオド、ハイフン、アンダースコアを使用できます。",
   "12e594dba901825b": "このサンドボックスの作成に費用がかかる場合があることを理解しています。",
   "f2f6913a1be49873": "このサンドボックスに Tess をセットアップします。",
-  "6fa2054f99ebf60b": "Tess will install and start on the sandbox at a public HTTPS address protected by Tess sign-in. This computer can send work to the sandbox.",
+  "6fa2054f99ebf60b": "サンドボックスに Tess をインストールし、Tess へのサインインが必要な公開 HTTPS アドレスで起動します。このコンピューターからサンドボックスに作業を送信できます。",
   "509cfed476ae41ab": "あなたの接続にはここでサンドボックスを作成する権限がありません。",
-  "ebdc2477235b4229": "Tess will install and start on this existing sandbox at a public HTTPS address protected by Tess sign-in. No new purchase is made. This computer can send work to the sandbox.",
+  "ebdc2477235b4229": "既存のこのサンドボックスに Tess をインストールし、Tess へのサインインが必要な公開 HTTPS アドレスで起動します。新たな購入は発生しません。このコンピューターからサンドボックスに作業を送信できます。",
   "c7dac84ac28e6935": "このサンドボックスを削除しますか？",
   "1e6c774705ab6378": "確認のためサンドボックス名を入力してください",
   "af9f00402557d9ed": "このサンドボックスの接続を解除しますか？",
@@ -19875,7 +19881,6 @@
   "f491a9828a5586a7": "別のマシンがこのコンピューターのデバイスを使用できるようにするには、まず上でペアリングしてください。",
   "de0df35e0128c140": "このコンピューターには貸し出せる画面、ブラウザー、所有者確認がありません。",
   "d298ff8a0424837b": "すべて取り消す",
-  "0e943684150dec45": "近日対応",
   "e070b380f01195ec": "準備中",
   "fb997c000d74333e": "Fallback password saved on Tess's active machine.",
   "6eb52112838bb49e": "Passkey registered for this tailnet. Test passkey is ready.",
@@ -19898,6 +19903,8 @@
   "eb9ee0b0fbe72b2b": "コンピュータをペアリング",
   "f90ec78659bf0c6a": "Tailscale",
   "b755b94fc0dfe47d": "接続を確認中…",
+  "139e25b4c2b03043": "コンピューターを非表示",
+  "22f76320e7953af3": ["コンピューターを表示（", ["count"], "）"],
   "83b10211094416f4": "online",
   "73d0719e1212b4d0": "no tailnet address",
   "83564dfdf2a6f672": "コードでペアリング",
@@ -19909,6 +19916,7 @@
   ],
   "77afc05c7c68ffbc": "もう一方のコンピュータで「設定」→「環境」を開くか、tess pair を実行し、表示されたペアリングコードをここに入力します。両方のコンピュータでペアリングを確認します。",
   "ef5f6d0da4c40623": "Pairing code from the other machine",
+  "52b258f7cad441ac": "検出されたコンピューターはすべてペアリング済みです。",
   "871c19880335ded6": "このテールネットに他のコンピュータはありません。",
   "4e23a8b5356e78e5": "Tess が使えるマシン",
   "f3af0c5029b7f123": "unknown",
@@ -20582,6 +20590,7 @@
   "93bcc448d9f131d0": "サイドバーのコントロール",
   "5351d8c32e601f49": "サイドバーの選択",
   "4206a8260db40259": "ターミナルの背景",
+  "2ae162803828606a": "ステータス",
   "f9dacebb4b0c056b": [
     "「",
     ["label"],
@@ -20928,10 +20937,12 @@
     },
     " に切り替え"
   ],
+  "b0dde1ea94a3ce0c": "これらのソースのアカウントは「使用量の上限」に表示されます。",
   "72c93eccca3a0af2": "使用量ソースが設定されていません。",
   "2a942f0bc16dcc63": "HTTP クォータソース",
   "d0c48c036ea14b08": [["name"], " · 無効"],
   "c792e744936dbe1b": "HTTP ソースを追加",
+  "86a4e877f8290009": "CLIProxyAPI ハブまたは HTTP エンドポイントから使用量の上限を追加できます。上限を自動で報告するアカウントは、ここで設定する必要はありません。",
   "4032a03ee5301037": "保存済みの接続とその認証情報がこの環境から削除されます。",
   "d4d5c3f7ad6081dc": "自動",
   "48127190ce8060ad": "タップで切り替え、長押しで話す",
@@ -21138,92 +21149,102 @@
     " 分で停止"
   ],
   "b1353ebdb09783dd": [
-    "Run \"opencode auth login\" on ",
+    "サインインまたはアカウントの切り替えを行うには、",
     ["machine"],
-    " to sign in or switch accounts."
+    " で「opencode auth login」を実行してください。"
   ],
   "42bd608a1bedbe12": [
-    "Install OpenCode on ",
     ["machine"],
-    " and run \"opencode auth login\" there."
+    " に OpenCode をインストールし、そこで「opencode auth login」を実行してください。"
   ],
   "7d35999ee77434eb": [
-    "Enter your OpenDesign Go API key under Runtime on ",
     ["machine"],
-    ". OpenCode must also be installed there."
+    " の「ランタイム」で OpenDesign Go の API キーを入力してください。そのマシンには OpenCode もインストールされている必要があります。"
   ],
   "c221dc5422628ac1": [
-    "Run \"devin auth login\" on ",
+    "アカウントを切り替えるには、",
     ["machine"],
-    ", or add Devin API key below to switch accounts."
+    " で「devin auth login」を実行するか、下に Devin の API キーを追加してください。"
   ],
   "ce6a3eec8e1fa33d": [
-    "Install Devin CLI on ",
     ["machine"],
-    ", then run \"devin auth login\" or add Devin API key below."
+    " に Devin CLI をインストールしてから、「devin auth login」を実行するか、下に Devin の API キーを追加してください。"
   ],
-  "3367a7b49a959a05": ["Run \"muse login\" on ", ["machine"], " to sign in or switch accounts."],
-  "74b033f6fc4079bd": ["Install Muse Code on ", ["machine"], " and run \"muse login\" there."],
+  "3367a7b49a959a05": [
+    "サインインまたはアカウントの切り替えを行うには、",
+    ["machine"],
+    " で「muse login」を実行してください。"
+  ],
+  "74b033f6fc4079bd": [
+    ["machine"],
+    " に Muse Code をインストールし、そこで「muse login」を実行してください。"
+  ],
   "826e89a36435c588": [
-    "Run \"pi\" on ",
     ["machine"],
-    " and use /login to sign in or switch accounts."
+    " で「pi」を実行し、/login でサインインまたはアカウントの切り替えを行ってください。"
   ],
-  "788824e30e8b7fc1": ["Install Pi on ", ["machine"], ", then run \"pi\" and use /login there."],
-  "9073c98b30d7a964": ["Run \"fx login\" on ", ["machine"], " to sign in or switch accounts."],
-  "8bbc82a2b6dc7021": ["Install fx on ", ["machine"], " and run \"fx login\" there."],
-  "5067f46ac0617c06": [
-    "Run \"kiro-cli login\" on ",
+  "788824e30e8b7fc1": [
     ["machine"],
-    ", or add Kiro API key below to switch accounts."
+    " に Pi をインストールしてから、そこで「pi」を実行し、/login を使ってください。"
+  ],
+  "9073c98b30d7a964": [
+    "サインインまたはアカウントの切り替えを行うには、",
+    ["machine"],
+    " で「fx login」を実行してください。"
+  ],
+  "8bbc82a2b6dc7021": [
+    ["machine"],
+    " に fx をインストールし、そこで「fx login」を実行してください。"
+  ],
+  "5067f46ac0617c06": [
+    "アカウントを切り替えるには、",
+    ["machine"],
+    " で「kiro-cli login」を実行するか、下に Kiro の API キーを追加してください。"
   ],
   "69f8b8cea9350cde": [
-    "Install Kiro CLI on ",
     ["machine"],
-    ", then run \"kiro-cli login\" or add Kiro API key below."
+    " に Kiro CLI をインストールしてから、「kiro-cli login」を実行するか、下に Kiro の API キーを追加してください。"
   ],
   "d19a1ece1cc97dba": [
-    "Sign in to Mistral Vibe on ",
     ["machine"],
-    ", or add Mistral API key below."
+    " で Mistral Vibe にサインインするか、下に Mistral の API キーを追加してください。"
   ],
   "ae66ba4400491085": [
-    "Install Mistral Vibe on ",
     ["machine"],
-    ", then sign in there or add Mistral API key below."
+    " に Mistral Vibe をインストールしてから、そこでサインインするか、下に Mistral の API キーを追加してください。"
   ],
   "4141c9b576c32bdc": [
-    "Sign in with Grok Build on ",
     ["machine"],
-    ", or add Grok Build API key below."
+    " で Grok Build を使ってサインインするか、下に Grok Build の API キーを追加してください。"
   ],
-  "fc87fec65582d80f": ["Run \"codex login\" on ", ["machine"], " to sign in or switch accounts."],
-  "115a3392725c9769": [
-    "Install Codex CLI on ",
+  "fc87fec65582d80f": [
+    "サインインまたはアカウントの切り替えを行うには、",
     ["machine"],
-    " and run \"codex login\" there, or update Tess to connect it here."
+    " で「codex login」を実行してください。"
+  ],
+  "115a3392725c9769": [
+    ["machine"],
+    " に Codex CLI をインストールし、そこで「codex login」を実行してください。ここから接続するには Tess を更新してください。"
   ],
   "bdb1737ba1f166f2": [
-    "Run \"claude auth login\" on ",
+    "サインインまたはアカウントの切り替えを行うには、",
     ["machine"],
-    " to sign in or switch accounts."
+    " で「claude auth login」を実行してください。"
   ],
   "2b75d4f5ae575873": [
-    "Install Claude Code on ",
     ["machine"],
-    " and run \"claude auth login\" there, or update Tess to connect it here."
+    " に Claude Code をインストールし、そこで「claude auth login」を実行してください。ここから接続するには Tess を更新してください。"
   ],
   "a50ccd6121c4a0f5": [
-    "Install the Antigravity runtime and sign in with Google on ",
+    "「設定」で ",
     ["machine"],
-    " in Settings."
+    " に Antigravity ランタイムをインストールし、そのマシンで Google アカウントを使ってサインインしてください。"
   ],
   "df1f7cfedbd8be3d": [
-    "Finish signing in to ",
-    ["provider"],
-    " on ",
     ["machine"],
-    " with its own setup steps, then refresh provider status."
+    " で ",
+    ["provider"],
+    " のセットアップ手順に従ってサインインを完了し、プロバイダーの状態を更新してください。"
   ],
   "d0e96f3fe761fab8": "カスタム API エンドポイント",
   "8666717172688da8": "プロバイダーのステータスを確認しています",
@@ -21320,9 +21341,9 @@
   "f8353db907ea4fb3": "Tess machines",
   "b9bb3d505fb6423f": "ソース管理と Issue",
   "b5833e5aa46f8faa": "共有とアクセス",
+  "b35682794f0edef1": "接続",
   "aba29d437ae25c42": "環境設定",
   "6eefc4a4a2fea182": "コード",
-  "b35682794f0edef1": "接続",
   "b9ffed6cd6a28aed": [["label"], " のアカウントとトークン"],
   "867dca6444e71536": [["label"], " の認証情報"],
   "812f3b47c2328f46": "自分について 名前 別名 言わない 推論 推測",
@@ -21507,8 +21528,9 @@
   "6cd876a197a18762": "キャプチャの点滅",
   "5984818f07f6decd": "キャプチャのアニメーション",
   "7d8c4fc69eb08bd8": "エージェント CLI Codex Claude Cursor Grok fx Kiro OpenCode Antigravity Google サインイン サインアウト インストール サブスクリプション インスタンス 認証 API キー モデル 構成 バイナリ パス 構成ディレクトリ CODEX_HOME シャドウホーム エンドポイント 引数 環境変数 表示名 アクセントカラー カスタム お気に入り 非表示 自動圧縮 ネイティブセッション インポート 再開 agents",
+  "404a6c4e68cd616d": "使用量の外部データソース",
   "c7d523a8080278d1": "使用量のプロバイダー",
-  "5adabd515ad931c3": "使用量 ソース CLIProxyAPI CLI プロキシ ハブ クォータ サブスクリプション 上限 管理キー 追加 削除 usage sources",
+  "a7682332300035cf": "使用量 プロバイダー データソース CLIProxyAPI CLI プロキシ ハブ HTTP 割り当て サブスクリプション 上限 管理キー 追加 削除",
   "9064800223f7e641": "テキスト生成",
   "4789486105d5b4aa": "モデル API APIキー OpenAI OpenRouter Anthropic Ollama LM Studio カスタム エンドポイント ベース URL スレッドタイトル コミットメッセージ model api",
   "ba742ef27be1950e": "ヘルスチェックの間隔",
@@ -22302,8 +22324,10 @@
   ],
   "9de56438b790ea40": "プロバイダー設定",
   "41f3328940bf1211": ["アカウント ", ["initials"]],
+  "97c571f70aed6998": "前回の報告値",
   "bd285e910d8d3f7c": "上限",
   "0325345a208bc875": "アクティブ",
+  "944e31a920ab7f14": "確認日時",
   "21fbd82ecb2862c7": "プラン",
   "4941607c9e4776ab": "ホスト",
   "542b6cc324265cb6": "経由",
@@ -22318,11 +22342,10 @@
   "1d276746d73a51bd": "リセットクレジットを使用しています…",
   "aaece382549a115a": [["name"], ": ", ["used"], "% 使用済み"],
   "06ec0d8964fa64d8": [["name"], ": 残り ", ["remaining"], "%"],
-  "a8a79aa2f38c0d46": "セグメント",
-  "6bbf019322d4310a": "上限 $0",
   "809a44f7d19a7a67": "使用量を管理",
-  "0f8bf9c96f5dc5c4": [["count"], " アクティブ"],
   "0f2b6eaef80ed06f": [["count"], " 上限"],
+  "6bbf019322d4310a": "上限 $0",
+  "c2dcac8da2821728": "すべての上限を表示",
   "3463b74d903987e8": [
     ["label"],
     " · ",
@@ -22373,6 +22396,7 @@
   ],
   "ff5469abf73a623c": "Tess では ChatGPT 接続の上限を表示できません。使用量は ChatGPT で確認するか、Codex CLI のサブスクリプションログインを使用するとここに上限が表示されます。",
   "e5f9778c421fe9ef": "プール",
+  "75fc89ab7d56d197": "制限中",
   "8bd6f07136317c8f": "選択した環境には、サブスクリプションの上限を報告するプロバイダーがありません。",
   "d57eef71f53204b9": "コスト",
   "794c799ae95f95cd": "価格不明",
@@ -22404,6 +22428,7 @@
   "8751a5e7387b6e20": "使用量の指標",
   "5261e23d30fab800": "上限を更新",
   "956bbf714c7aa12a": "使用量を更新",
+  "e60b39024810f245": "設定に戻る",
   "d2da9b34a4ad54f6": "上限を表示するには環境に接続してください。",
   "7c77c69eb7aa0d05": "使用量を表示するには環境に接続してください。",
   "748868c96e771b99": "上限を表示するには環境を選択してください。",

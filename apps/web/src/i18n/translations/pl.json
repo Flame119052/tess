@@ -3488,6 +3488,10 @@
   "c659e909c7ffdaed": "Your DNS or firewall may be blocking the connection. Try another network, such as a different Wi-Fi or mobile data.",
   "6fe2a1d2cdd2b639": "Może być przeciążony, uśpiony lub poza siecią.",
   "94bf1f38fc8b649e": [["host"], " nie potwierdził wiadomości w ciągu 60 sekund."],
+  "68f1d0b04342b1d7": [
+    ["host"],
+    " nie potwierdził na czas polecenia „Zatrzymaj”. Spróbuj ponownie po przywróceniu połączenia."
+  ],
   "43f8b64a91308514": "Adres URL gita",
   "6e7f53f8debf9323": "URL",
   "ea08b989910e23f7": "Wpisz pełną nazwę właściciel/repozytorium.",
@@ -12756,6 +12760,7 @@
   "fdf333d770d205eb": "Nie udało się sforkować tej odpowiedzi.",
   "9c6f5ea8d239c0b5": "Fork został utworzony, ale jego dane wątku nie dotarły do tego klienta. Połącz się ponownie i spróbuj otworzyć go z paska bocznego.",
   "073385b60f0e5c2c": "Limity użycia są niedostępne dla tego dostawcy",
+  "0e943684150dec45": "Wkrótce",
   "9bd2dafc1ab40aff": "Dotyczy głównego komputera.",
   "e13b2fb4169b0d27": "Przypisywanie koordynatora do własnych projektów · Wkrótce",
   "d1d334ebf4d814a3": "Wkrótce będzie można tutaj edytować instrukcje projektu. Nadal możesz edytować plik AGENTS.md w folderze projektu.",
@@ -12763,15 +12768,15 @@
   "0053599f14248a5f": "Profil osobisty",
   "5e09f47694c6f67c": "Imiona i preferencje",
   "0c52d87d42370d18": "Tess cechy osobiste preferencje",
+  "5d4875a5bd5902c7": "Prywatność i przechowywanie",
+  "ddc2f0a721170ca8": "Historia głosu i alerty",
+  "08ceb8ed19cb32c6": "Tess usuń czujnik mikrofon powiadomienia priorytet przerwy kolejki nagrania dysk limity",
   "a471e52012f00986": "Instrukcje projektu",
   "8fa107c803f09f74": "Reguły każdej przestrzeni",
   "d70376a8ad642efa": "Tess projekt instrukcje AGENTS.md nauka wizyty cisza pasek boczny zablokowane sugestie",
   "b92de7c20f92d773": "Koordynatorzy przestrzeni",
   "e89d0f07756f6d35": "Kto prowadzi poszczególne projekty",
   "4b81ee7ccb36c3a8": "Tess tożsamość nazwy koordynator przekazanie",
-  "5d4875a5bd5902c7": "Prywatność i przechowywanie",
-  "ddc2f0a721170ca8": "Historia głosu i alerty",
-  "08ceb8ed19cb32c6": "Tess usuń czujnik mikrofon powiadomienia priorytet przerwy kolejki nagrania dysk limity",
   "df6ccb23714e9590": "Dostęp do komputera",
   "c8190ee307a3f9c5": "Ekran i urządzenia wejściowe",
   "c8ddf8140d107954": "Tess sterowanie ekran pulpit zadanie",
@@ -16786,6 +16791,7 @@
   "08fe32f007e788f1": "Skonfiguruj ręcznie",
   "bc6f486ec0d07be1": "Token Bearer (opcjonalnie)",
   "31effb8eda96d61c": "Klucz zarządzania",
+  "d1cd061ebe429157": "Domyślnie używana jest nazwa hosta punktu końcowego",
   "3c5d56cf95f2d856": "Domyślnie nazwa hosta huba",
   "0c026221dcd2820b": "Dodaj źródło limitów HTTP",
   "e3548407052e9e12": "Dodaj hub CLIProxyAPI",
@@ -17614,6 +17620,7 @@
   "8036e1a6d863435c": "Wszystkie trasy",
   "32ba54fde0d97929": "Mapa",
   "b11c890761d84354": "Lista",
+  "593abd9b1add352b": "Pokaż trasę",
   "c5e679aeacc3d7f1": "Udostępnianie komputerów",
   "a4ae801090688519": "Oczekiwanie na wczytanie listy maszyn głównych przez serwer aplikacji.",
   "cd3f032604a7f431": "Najpierw zapisz maszyny główne",
@@ -18036,10 +18043,10 @@
     ]
   ],
   "80eea8bf570080ab": "Przejrzyj",
-  "fb2f047c93fbdd05": [
-    "Łącza utrzymywane przez ",
+  "ab9ee42f39129fce": [
+    "Niektóre powiązania mogą być ukryte. Nie można odczytać powiązań z następujących komputerów: ",
     ["machines"],
-    " nie są pokazywane: ta aplikacja nie może ich teraz wymienić, więc brak wiersza nie dowodzi braku łącza."
+    "."
   ],
   "fa2853e5d0acea89": [
     [
@@ -18385,8 +18392,10 @@
       "days",
       "plural",
       {
-        "one": [0, " day left"],
-        "other": [0, " days left"]
+        "one": [0, " dzień do końca"],
+        "few": [0, " dni do końca"],
+        "many": [0, " dni do końca"],
+        "other": [0, " dnia do końca"]
       }
     ]
   ],
@@ -18435,18 +18444,20 @@
   "0fe287ef0e9482b7": "Wymagają aktualizacji",
   "61f6d6b3d5470ca7": "Wyłączona",
   "54749e4dbf685fcb": "Ponowne łączenie…",
-  "d69597ff35d360a1": "Loading links",
-  "be53870e49aa9544": "Links failed",
-  "294cc8b30ad4f20f": "Links off",
-  "46b4b3c2966ce844": "Links hidden",
+  "d69597ff35d360a1": "Wczytywanie powiązań",
+  "be53870e49aa9544": "Błąd wczytywania powiązań",
+  "294cc8b30ad4f20f": "Powiązania wyłączone",
+  "46b4b3c2966ce844": "Powiązania ukryte",
   "65b590a26fda723c": [
     [
       "count",
       "plural",
       {
-        "=0": "No links",
-        "one": [0, " link"],
-        "other": [0, " links"]
+        "=0": "Brak powiązań",
+        "one": [0, " powiązanie"],
+        "few": [0, " powiązania"],
+        "many": [0, " powiązań"],
+        "other": [0, " powiązania"]
       }
     ]
   ],
@@ -18542,7 +18553,7 @@
     ]
   ],
   "f9e672cf5df2d078": "Nie jest połączony, więc jego powiązania nie są pokazane.",
-  "24a55cd14f407625": "Open Labs settings",
+  "24a55cd14f407625": "Otwórz ustawienia Laboratorium",
   "a5a81207a4c4b080": [
     [
       "count",
@@ -18895,40 +18906,40 @@
   "0d1271defa812dae": "Otwórz keybindings.json",
   "ba861fd9cbf4595e": "Połącz środowisko, aby zmieniać skróty klawiszowe.",
   "d2579ef5c9a5da83": "To połączenie może wyświetlać skróty klawiszowe, ale nie może ich zmieniać.",
-  "a95bda5fce4a6b27": "In terminal",
-  "2047eb2b4362a0c7": "Terminal open",
-  "8f0ffa2dd7dd7ddc": "Preview open",
-  "8537cef6f165538c": "In preview",
-  "157867a223186ea1": "In chat",
-  "e1b6c08852e34aff": "Chat composer empty",
-  "86ba5375f04e8bb4": "In a text field",
-  "29d19f5f0e37ec0c": "On a new thread",
-  "d7698af3cd05519c": "Turn running",
-  "b59e9cd754a94b46": "Model picker open",
-  "578f74123fa95b07": "Side panel open",
-  "3c3747522054bf39": "On usage page",
-  "ee893804e4c27af9": "On a Mac",
-  "26cac44d83ee8dec": "In browser",
+  "a95bda5fce4a6b27": "W terminalu",
+  "2047eb2b4362a0c7": "Terminal otwarty",
+  "8f0ffa2dd7dd7ddc": "Podgląd otwarty",
+  "8537cef6f165538c": "W podglądzie",
+  "157867a223186ea1": "Na czacie",
+  "e1b6c08852e34aff": "Pole wiadomości na czacie jest puste",
+  "86ba5375f04e8bb4": "W polu tekstowym",
+  "29d19f5f0e37ec0c": "W nowym wątku",
+  "d7698af3cd05519c": "Trwa tura",
+  "b59e9cd754a94b46": "Lista modeli otwarta",
+  "578f74123fa95b07": "Panel boczny otwarty",
+  "3c3747522054bf39": "Na stronie „Użycie”",
+  "ee893804e4c27af9": "Na Macu",
+  "26cac44d83ee8dec": "W przeglądarce",
   "bd552766bcbbe3b3": "Aplikacja desktopowa",
   "f9f3f5a213e56730": "Nigdy",
-  "673a4f34d53977c9": ["Not (", ["condition"], ")"],
-  "b0e94f2e0dc679e1": [["left"], " and ", ["right"]],
-  "ff4d6a1e0c884eb3": [["left"], " or ", ["right"]],
-  "f2928bd5238763ac": "Outside terminal",
-  "88cfbc015b5fd1d2": "Preview closed",
-  "2a75ef7077d3910b": "Outside preview",
-  "beac0fe3ce5a1afd": "Outside chat",
-  "cc063fa6ca8d51e0": "Chat composer has text",
-  "958e1d9d1789514b": "Not in a text field",
-  "404441b3a286b4b0": "Not on a new thread",
-  "b378f1d4049e4dcb": "No turn running",
-  "e48029dd5c50c2f5": "Model picker closed",
-  "6231adf8e3d98702": "Side panel closed",
-  "a0c9f7adfa74cd10": "Not on usage page",
-  "5bdf8183f5583dd7": "Not on a Mac",
-  "828a57a948aa8875": "Not in browser",
-  "b3dd19261676f4aa": "Not in desktop app",
-  "71382985875629f4": ["Not ", ["condition"]],
+  "673a4f34d53977c9": ["Nie (", ["condition"], ")"],
+  "b0e94f2e0dc679e1": [["left"], " i ", ["right"]],
+  "ff4d6a1e0c884eb3": [["left"], " lub ", ["right"]],
+  "f2928bd5238763ac": "Poza terminalem",
+  "88cfbc015b5fd1d2": "Podgląd zamknięty",
+  "2a75ef7077d3910b": "Poza podglądem",
+  "beac0fe3ce5a1afd": "Poza czatem",
+  "cc063fa6ca8d51e0": "Pole wiadomości na czacie zawiera tekst",
+  "958e1d9d1789514b": "Poza polem tekstowym",
+  "404441b3a286b4b0": "Poza nowym wątkiem",
+  "b378f1d4049e4dcb": "Nie trwa żadna tura",
+  "e48029dd5c50c2f5": "Lista modeli zamknięta",
+  "6231adf8e3d98702": "Panel boczny zamknięty",
+  "a0c9f7adfa74cd10": "Poza stroną „Użycie”",
+  "5bdf8183f5583dd7": "Na komputerze innym niż Mac",
+  "828a57a948aa8875": "Poza przeglądarką",
+  "b3dd19261676f4aa": "Poza aplikacją desktopową",
+  "71382985875629f4": ["Nie ", ["condition"]],
   "dcafc1f4f66a7364": ["(", ["condition"], ")"],
   "45ee0114fd8ffd9a": "Tess does not recognize this condition yet. It can still be saved, but it may not match unless the runtime provides it.",
   "be1f3ea0fa490562": "Gdy oba warunki mogą wystąpić, wygrywa najnowszy pasujący skrót.",
@@ -19647,27 +19658,29 @@
   "965f8441ae89f0ab": ["Skopiowano polecenie aktualizacji ", ["provider"]],
   "f8629709823c09c4": "Uruchom je w terminalu, gdy będziesz gotowy do aktualizacji.",
   "1dab73615bc88ab3": ["Nie udało się skopiować polecenia aktualizacji ", ["provider"]],
-  "df277f5e18c2a3d7": "Needs local sign-in on this machine.",
-  "69106cb7dffaf7c7": "Local only. Turn on syncing to copy this sign-in to linked machines.",
-  "789b87d8385777e3": "Local only. Give a linked machine full access to copy this sign-in.",
+  "df277f5e18c2a3d7": "Na tym komputerze wymagane jest logowanie lokalne.",
+  "69106cb7dffaf7c7": "Tylko lokalnie. Włącz synchronizację, aby skopiować te dane logowania na powiązane komputery.",
+  "be895bdb7f554c6b": "Żaden powiązany komputer nie ma pełnego dostępu. Te dane logowania pozostaną na tym komputerze.",
   "40ef92b924a6893b": [
-    "Synced from ",
+    "Zsynchronizowano z komputera ",
     ["machine"],
-    ". Changes here copy to machines you enable in Linked environments."
+    ". Wprowadzone tu zmiany są kopiowane na komputery włączone w sekcji „Powiązane środowiska”."
   ],
   "ca8d27c23c244873": "Udostępnia dane logowania tylko komputerom włączonym w połączonych środowiskach. Wyłącz, aby zatrzymać synchronizację.",
   "d756b352c0ab8b98": "Niekompatybilny",
   "cefb1c0307768675": "Nieobsługiwany",
   "bd07ccc79ad985fc": "Ograniczona obsługa",
+  "2b2a670d42a82cb0": "Wyłączone",
+  "2da10feda785e931": "Nie zalogowano",
+  "5d91deb6e6c5cb88": "Ready",
   "99bf362c59c64097": [["status"], ", zobacz szczegóły"],
-  "2e8d6bb7d3ab294e": ["Wybierz ", ["provider"]],
-  "18e3d04a9ccf0009": ["Aktualizowanie · ", ["progress"]],
   "c8dd07c646952679": ["Przywróć domyślny stan włączenia ", ["provider"]],
   "0cd107bb75be1dc8": "Przywróć ustawienie urządzenia",
   "46d65943e4f39c17": ["Włącz ", ["provider"]],
+  "2e8d6bb7d3ab294e": ["Wybierz ", ["provider"]],
+  "18e3d04a9ccf0009": ["Aktualizowanie · ", ["progress"]],
   "edf15df3ca3a5494": ["Usuń instancję ", ["instanceId"]],
   "6b841ed86e53896b": "Sterownik",
-  "2ae162803828606a": "Status",
   "c2beebce85252a36": "Nazwa wyświetlana",
   "502e1de56ce98af5": "Etykieta instancji",
   "9cd256a649ccf009": "Dostęp do użycia",
@@ -19677,7 +19690,7 @@
   "5be14c08b04fdf50": "Kopie na innych maszynach",
   "36fcf318490b1769": "Usuń skopiowane logowanie tego dostawcy z połączonych maszyn.",
   "25ca4e4d477b4957": "Usuń z innych maszyn",
-  "35ec87449559ba42": "Konfiguracja",
+  "4684d41a42f29f8e": "Zmienne środowiskowe",
   "245c4473a9c5c88f": "Modele",
   "e141c49816ed7a1f": "Nadpisane dla tego projektu",
   "efdd729d1ffcfa07": [
@@ -19703,7 +19716,6 @@
     },
     ", który nie jest dostępny w tym wydaniu. Jego konfiguracja zostaje zachowana."
   ],
-  "b534d4cd528ede39": "Preferencje modeli i modele niestandardowe są zapisywane na wybranym środowisku i współdzielone między połączonymi urządzeniami.",
   "7a011c17a2c1423b": "Tryb szybki",
   "5d6fbee1bb17357c": "Bez rozumowania",
   "b04661ee57be5a4b": "Wpisz slug modelu.",
@@ -19753,40 +19765,41 @@
   "b6ad307ba765d6f4": "Edytuj nazwę i opcje",
   "082c6baa31baf1c7": "Usuń model niestandardowy",
   "42ac48c51a4858ff": "Szukaj dostawców",
-  "2b2a670d42a82cb0": "Wyłączone",
-  "5d91deb6e6c5cb88": "Ready",
   "52458fddde851df6": ["Gotowe na ", ["ready"], " z ", ["total"], " komputerów"],
   "b7d2b3e87fd73e81": ["Zostało ", ["remaining"], "%"],
   "1de4de5947a025c6": [
-    "Install this provider on ",
+    "Zainstaluj tego dostawcę na komputerze ",
     ["machine"],
-    ", then sync the sign-in from ",
+    ", a następnie zsynchronizuj dane logowania z komputera ",
     ["source"],
     "."
   ],
-  "611aad99cd47467d": ["Install this provider on ", ["machine"], " to get started."],
+  "611aad99cd47467d": ["Aby rozpocząć, zainstaluj tego dostawcę na komputerze ", ["machine"], "."],
   "cc944ca10d534f8a": [
     ["machine"],
-    " needs sign-in. Sync it from ",
+    " wymaga logowania. Zsynchronizuj dane logowania z komputera ",
     ["source"],
-    ", or sign in there."
+    " lub zaloguj się bezpośrednio na komputerze docelowym."
   ],
-  "701968566fe1c42c": ["Sign in on ", ["machine"], " to make this provider ready to share."],
+  "701968566fe1c42c": [
+    "Zaloguj się na komputerze ",
+    ["machine"],
+    ", aby móc udostępnić tego dostawcę."
+  ],
   "6933fc493ec269ff": [
     ["machine"],
-    " is local only. Turn on syncing there to copy sign-ins from ",
+    " korzysta tylko z logowań lokalnych. Włącz tam synchronizację, aby skopiować dane logowania z komputera ",
     ["source"],
     "."
   ],
-  "7e9756c206a36d27": "Local only",
-  "a98c6bc26476f8b2": "Needs local sign-in",
-  "72ddd441598fea78": "Missing CLI",
-  "1a72bbbe42a2aaa1": "Needs sign-in",
-  "d68914ee54054b6d": ["Synced from ", ["machine"]],
-  "9be1345b7ba1d646": "Ready to share",
+  "7e9756c206a36d27": "Tylko lokalnie",
+  "a98c6bc26476f8b2": "Wymaga logowania lokalnego",
+  "72ddd441598fea78": "Brak CLI",
+  "1a72bbbe42a2aaa1": "Wymaga logowania",
+  "d68914ee54054b6d": ["Zsynchronizowano z komputera ", ["machine"]],
+  "9be1345b7ba1d646": "Gotowe do udostępnienia",
   "5b8d2243b04e2763": "Synchronizuj logowanie",
   "5956e1dbe22d1cb1": "Żaden dostawca nie pasuje do wyszukiwania.",
-  "2da10feda785e931": "Nie zalogowano",
   "85697da1df22eb98": [["machine"], ": ", ["problem"], " · ", ["count"], " więcej"],
   "1c55b477b4cf399a": [["machine"], ": ", ["problem"]],
   "6dd647ab5f06aad0": "Argumenty uruchamiania",
@@ -19906,8 +19919,14 @@
   "1d487dc5b3bc2704": ["Włącz ", ["name"]],
   "c5dc359ae97ce1e9": "Konfiguracja niedostępna",
   "a7480b33edca5a5a": "Konfiguracja dostawcy jest tylko do odczytu.",
-  "599e567e4ceb4c7a": "Checking setup",
-  "35e65adf5823fbde": ["Waiting for ", ["environment"], " to report ", ["name"], "."],
+  "599e567e4ceb4c7a": "Sprawdzanie konfiguracji",
+  "35e65adf5823fbde": [
+    "Oczekiwanie, aż środowisko ",
+    ["environment"],
+    " zgłosi stan dostawcy ",
+    ["name"],
+    "."
+  ],
   "4a5322248e3eb6a1": "Wymagana aktualizacja",
   "fb86ececef091faa": ["Zaktualizuj to środowisko, aby zarządzać ", ["name"], "."],
   "4737b0dad5c901c7": ["Sprawdzanie ", ["name"], "."],
@@ -19921,11 +19940,11 @@
   "cd5668bfc4cbc581": "Konfiguracja dostawcy nie powiodła się. Spróbuj ponownie.",
   "5eea4fa67809479c": "Konfiguracja dostawcy nie powiodła się.",
   "23f83747b27b66c5": [
-    "Remove the downloaded ",
+    "Usunąć pobrane środowisko uruchomieniowe dostawcy ",
     ["name"],
-    " runtime from ",
+    " z ",
     ["environment"],
-    "? Sign-in and thread history are kept."
+    "? Dane logowania i historia wątków zostaną zachowane."
   ],
   "f4bdaf05eef27e2a": "Usuwanie środowiska uruchomieniowego",
   "5238c68d252eb7bf": ["Instaluj i zarządzaj ", ["name"], "."],
@@ -19963,7 +19982,7 @@
   "04cf1614c893d7bb": "Wyślij z",
   "ae7e37053e62543c": "Połącz komputer z tej maszyny głównej, aby udostępniać mu logowania.",
   "9cdb402ba1be5df7": "Tylko łącza z pełnym dostępem mogą otrzymywać logowania. Wyłączenie udostępniania zatrzymuje przyszłe kopie. Pozostawia istniejące logowania bez zmian.",
-  "823a2c8a6913d3d1": ["Checking provider setup on ", ["environment"], "."],
+  "823a2c8a6913d3d1": ["Sprawdzanie konfiguracji dostawcy w środowisku ", ["environment"], "."],
   "47707c446d5d4f6b": "Pomiń na razie",
   "b745d481a18e6108": "Wył.",
   "66767f7dc1521327": "Odczyt pull requestów",
@@ -20319,7 +20338,7 @@
   ],
   "e3f32bcf2e8f7f4e": "Bajty logiczne według operacji",
   "d569919e62b36eb2": "Native counters identify which process is reading or writing. These application-level counters identify known Tess operations so process spikes can be correlated with specific persistence and logging paths.",
-  "3f685f69394e717e": "Share my provider logins with this sandbox",
+  "3f685f69394e717e": "Udostępnij tej piaskownicy moje dane logowania u dostawców",
   "268b4fd0dd3f2125": "Tej piaskownicy nie można utworzyć tutaj, ponieważ ta przeglądarka nie może wygenerować bezpiecznego identyfikatora żądania. Otwórz Tess przez HTTPS lub localhost i spróbuj ponownie.",
   "e3c808821e71e186": ["Utworzono i połączono piaskownicę ", ["name"]],
   "16754985ae4cb8ee": "Ten komputer może teraz wysyłać pracę do piaskownicy.",
@@ -20329,27 +20348,23 @@
   "9b93487f59e33bf5": ["Usunięto piaskownicę ", ["name"]],
   "27a9f94aa03e7d1d": ["Piaskownica została usunięta z konta ", ["provider"], "."],
   "d6021e1720bd32aa": ["Połączono piaskownicę ", ["name"]],
-  "fb0cd497b8fcc88e": "This computer can now send work to the sandbox. Provider logins you chose to share are available there.",
+  "fb0cd497b8fcc88e": "Ten komputer może teraz wysyłać zadania do piaskownicy. Są w niej dostępne wybrane przez Ciebie dane logowania u dostawców.",
   "5145e5e40cd72aa7": "Konfiguracja nie została ukończona. Odśwież listę i spróbuj Połącz ponownie. Nie zostanie utworzona nowa piaskownica.",
-  "1fb4dbf86421c9f7": ["Shared provider logins with ", ["name"]],
-  "ecfcb7bc365e51f5": "Agents here can now delegate work and use the provider logins you shared with this sandbox.",
-  "6209ce273c2802b5": "Setup didn't finish. Refresh the list, then try again. No new sandbox is created.",
+  "1fb4dbf86421c9f7": ["Dane logowania u dostawców udostępniono piaskownicy ", ["name"]],
+  "ecfcb7bc365e51f5": "Agenci na tym komputerze mogą teraz delegować zadania i korzystać z danych logowania u dostawców udostępnionych tej piaskownicy.",
+  "6209ce273c2802b5": "Nie udało się ukończyć konfiguracji. Odśwież listę i spróbuj ponownie. Nowa piaskownica nie zostanie utworzona.",
   "33e2284c513933cb": "Wycofano połączenie z piaskownicą",
   "0217fb920c36d185": "Twoje wątki i historia pozostaną.",
   "5b132854834064d3": "Piaskownice",
   "9c691d87cb2c8b46": "Piaskownice w chmurze",
   "1f5c65362aa7f960": "Na tym urządzeniu nie ma dostępnego głównego środowiska.",
-  "6c491fc39d182225": [
-    "Piaskownice w chmurze przez ",
-    ["provider"],
-    " na tym komputerze. Nic nie jest ładowane, dopóki nie otworzysz tej sekcji."
-  ],
+  "c8a89dc6dfbc02df": ["Wczytaj na tym komputerze piaskownice od dostawcy ", ["provider"], "."],
   "dcf2cc19288227d6": "Brak głównego środowiska",
   "386c2b4abcfea62d": "Piaskownice są zarządzane w głównym środowisku tego komputera, które obecnie nie jest dostępne.",
   "c5521296f423d4c2": ["Konto ", ["provider"], " na tym komputerze"],
   "e62fb6eedf958262": "Piaskownice w środowisku głównym. Połącz działającą z Tess, gdy chcesz, aby była tu dostępna.",
-  "b0a015d6a32fedc2": "How sandbox setup works",
-  "923171d2a494795a": "Create a sandbox, then choose Set up Tess on this sandbox or Connect to Tess to run Tess there. Pick what agents on this computer may do in the sandbox. Turn on provider login sharing only for a sandbox you trust; it requires Full access.",
+  "b0a015d6a32fedc2": "Jak skonfigurować piaskownicę",
+  "923171d2a494795a": "Utwórz piaskownicę, a następnie wybierz „Skonfiguruj Tess w tej piaskownicy” lub „Połącz z Tess”, aby uruchomić w niej Tess. Określ, co agenci na tym komputerze mogą robić w piaskownicy. Dane logowania u dostawców udostępniaj tylko zaufanej piaskownicy. Wymaga to opcji „Pełny dostęp”.",
   "1444c1110ac1412d": "Ta lista powtarza piaskownicę",
   "96644d5347e58c75": "Usuwanie jest wyłączone, dopóki nowa lista nie pokaże każdej piaskownicy raz.",
   "a1ab6178d9e02a79": "Nie udało się załadować piaskownic",
@@ -20365,14 +20380,17 @@
     " · ",
     ["boxId"]
   ],
-  "0bb0338c45899612": [["access"], " · Provider logins shared with this sandbox."],
-  "b486497eb9966017": [["access"], " · Provider logins stay on this computer."],
-  "3eb4ea11c854e239": "Sharing provider logins and enabling delegation…",
-  "76381deeaaa08824": "Provider logins aren't shared with this sandbox yet.",
-  "465907468a072392": "Agents in this sandbox may not have the provider logins or full delegation you expect.",
+  "0bb0338c45899612": [
+    ["access"],
+    " · Dane logowania u dostawców są udostępniane tej piaskownicy."
+  ],
+  "b486497eb9966017": [["access"], " · Dane logowania u dostawców pozostają na tym komputerze."],
+  "3eb4ea11c854e239": "Udostępnianie danych logowania u dostawców i włączanie delegowania zadań…",
+  "76381deeaaa08824": "Dane logowania u dostawców nie są jeszcze udostępniane tej piaskownicy.",
+  "465907468a072392": "Agenci w tej piaskownicy mogą nie mieć oczekiwanych danych logowania u dostawców lub pełnych uprawnień do delegowania zadań.",
   "89c29a35f0f9c44f": "Połącz z Tess",
-  "9bb4e26ba2a170a7": "Sharing…",
-  "e0db524e66fda98b": "Share logins & enable delegation",
+  "9bb4e26ba2a170a7": "Udostępnianie…",
+  "e0db524e66fda98b": "Udostępnij dane logowania i włącz delegowanie",
   "795f6b613f378165": "Remove",
   "55ad47be63919acd": ["Brakująca piaskownica ", ["boxId"]],
   "2f6c59ccc0b0b5fc": [
@@ -20418,7 +20436,7 @@
   "de5dbbd16dbe2c49": "Tego środowiska sandbox nie ma już na Twoim koncie Instabox. Odśwież listę.",
   "36181a414580aead": "To środowisko sandbox nie działa. Odśwież listę, poczekaj, aż zacznie działać, a potem spróbuj ponownie użyć Połącz.",
   "4a4f16a5a6276953": "Zalogowane konto Instabox nie pasuje do tego środowiska sandbox. Sprawdź konto, odśwież listę i spróbuj ponownie.",
-  "3cbf01b6c9651198": "Only a home machine can connect to a sandbox. If you're already on your home machine, check that Linked environments is on in Settings → Labs, then try again.",
+  "3cbf01b6c9651198": "Tylko maszyna główna może połączyć się z piaskownicą. Jeśli już z niej korzystasz, sprawdź, czy w sekcji Ustawienia → Laboratorium jest włączona opcja „Powiązane środowiska”, i spróbuj ponownie.",
   "877345b4b69f3b8b": "Nie udało się potwierdzić Połącz. Odśwież listę — jeśli w tym wierszu widnieje Połączono, wszystko gotowe. W przeciwnym razie spróbuj ponownie użyć Połącz.",
   "97c7f9743b461317": "Twoje konto Instabox nie zostało jeszcze aktywowane. Aktywuj je, a potem spróbuj ponownie użyć Połącz dla tego samego środowiska sandbox.",
   "d2b99b5351dc6d4e": "Połącz zostało odrzucone dla tego środowiska sandbox. Odśwież listę i spróbuj ponownie użyć Połącz.",
@@ -20459,13 +20477,13 @@
   "5f8e8db2645b36d6": "Tego środowiska sandbox nie ma już na liście. Odśwież listę. Twoje wątki i historia pozostaną.",
   "f3073d372f61204c": "Nie mogliśmy wycofać tego połączenia. Odśwież listę i spróbuj ponownie. Twoje wątki i historia pozostaną.",
   "921e608e5fef7ef6": "Błąd",
-  "7d8cdb685a64475b": "What agents here may do in this sandbox",
-  "a92fa71535bac9f6": "An agent never gets more access there than its own mode on this computer. Below Full access, it can change only threads this link started.",
-  "225aed3f1281bb28": "InstaADE and other agents use this Tess connection to send work to the sandbox. Choose what agents on this computer may do there, then decide whether Tess should share your saved provider logins with the sandbox.",
-  "e4247294154482e1": "Share my provider logins with this sandbox.",
-  "986b1509bccabc92": "Choose Full access above to share provider logins with this sandbox.",
-  "b787f853a08c30fb": "Agents in this sandbox can use your saved provider logins. Tess keeps supported sign-ins in sync while sharing is on. Only turn this on for a sandbox you trust.",
-  "2c6e03bce554b236": "Provider logins stay on this computer and are not sent to the sandbox. Only turn this on for a sandbox you trust.",
+  "7d8cdb685a64475b": "Co agenci z tego komputera mogą robić w tej piaskownicy",
+  "a92fa71535bac9f6": "Agent nigdy nie otrzyma tam większych uprawnień, niż pozwala na to jego tryb na tym komputerze. Bez opcji „Pełny dostęp” może zmieniać tylko wątki rozpoczęte za pośrednictwem tego powiązania.",
+  "225aed3f1281bb28": "InstaADE i inni agenci używają tego połączenia z Tess do wysyłania zadań do piaskownicy. Określ, co agenci na tym komputerze mogą tam robić. Następnie zdecyduj, czy Tess ma udostępniać piaskownicy Twoje zapisane dane logowania u dostawców.",
+  "e4247294154482e1": "Udostępnij tej piaskownicy moje dane logowania u dostawców.",
+  "986b1509bccabc92": "Wybierz powyżej „Pełny dostęp”, aby udostępnić tej piaskownicy dane logowania u dostawców.",
+  "b787f853a08c30fb": "Agenci w tej piaskownicy mogą korzystać z Twoich zapisanych danych logowania u dostawców. Gdy udostępnianie jest włączone, Tess synchronizuje obsługiwane dane logowania. Włączaj tę opcję tylko dla zaufanej piaskownicy.",
+  "2c6e03bce554b236": "Dane logowania u dostawców pozostają na tym komputerze i nie są wysyłane do piaskownicy. Włączaj udostępnianie tylko dla zaufanej piaskownicy.",
   "605ed96ad765e74e": "Pokaż piaskownice",
   "23a98d3f9b9adcd8": "Ukryj piaskownice",
   "40d89cca524849fa": "Utwórz piaskownicę",
@@ -20490,9 +20508,9 @@
   "057dda76737185f4": "Użyj od 1 do 64 znaków, zaczynając od litery lub cyfry, a następnie liter, cyfr, spacji, kropek, myślników lub podkreśleń.",
   "12e594dba901825b": "Rozumiem, że utworzenie tej piaskownicy może wiązać się z kosztami.",
   "f2f6913a1be49873": "Skonfiguruj Tess w tej piaskownicy.",
-  "6fa2054f99ebf60b": "Tess will install and start on the sandbox at a public HTTPS address protected by Tess sign-in. This computer can send work to the sandbox.",
+  "6fa2054f99ebf60b": "Tess zainstaluje się i uruchomi w piaskownicy pod publicznym adresem HTTPS. Dostęp wymaga zalogowania się do Tess. Ten komputer może wysyłać zadania do piaskownicy.",
   "509cfed476ae41ab": "Twoje połączenie nie ma uprawnień do tworzenia piaskownic tutaj.",
-  "ebdc2477235b4229": "Tess will install and start on this existing sandbox at a public HTTPS address protected by Tess sign-in. No new purchase is made. This computer can send work to the sandbox.",
+  "ebdc2477235b4229": "Tess zainstaluje się i uruchomi w tej istniejącej piaskownicy pod publicznym adresem HTTPS. Dostęp wymaga zalogowania się do Tess. Nie wiąże się to z nowym zakupem. Ten komputer może wysyłać zadania do piaskownicy.",
   "c7dac84ac28e6935": "Usunąć tę piaskownicę?",
   "1e6c774705ab6378": "Wpisz nazwę piaskownicy, aby potwierdzić",
   "af9f00402557d9ed": "Wycofać połączenie z tą piaskownicą?",
@@ -22267,7 +22285,6 @@
   "f491a9828a5586a7": "Pair another machine above before it can use this computer's devices.",
   "de0df35e0128c140": "This computer has no screen, browser, or owner check to lend.",
   "d298ff8a0424837b": "Revoke all",
-  "0e943684150dec45": "Wkrótce",
   "e070b380f01195ec": "Jeszcze niegotowe",
   "fb997c000d74333e": "Fallback password saved on Tess's active machine.",
   "6eb52112838bb49e": "Passkey registered for this tailnet. Test passkey is ready.",
@@ -22293,6 +22310,8 @@
   "eb9ee0b0fbe72b2b": "Sparuj komputer",
   "f90ec78659bf0c6a": "Tailscale",
   "b755b94fc0dfe47d": "Sprawdzanie połączenia…",
+  "139e25b4c2b03043": "Ukryj komputery",
+  "22f76320e7953af3": ["Pokaż komputery (", ["count"], ")"],
   "83b10211094416f4": "online",
   "73d0719e1212b4d0": "no tailnet address",
   "83564dfdf2a6f672": "Sparuj za pomocą kodu",
@@ -22304,6 +22323,7 @@
   ],
   "77afc05c7c68ffbc": "Na drugim komputerze otwórz Ustawienia → Środowiska lub uruchom tess pair, a następnie wpisz tutaj jego kod parowania. Oba komputery potwierdzą parowanie.",
   "ef5f6d0da4c40623": "Pairing code from the other machine",
+  "52b258f7cad441ac": "Wszystkie wykryte komputery są sparowane.",
   "871c19880335ded6": "W Twojej sieci Tailscale nie ma innych komputerów.",
   "4e23a8b5356e78e5": "Komputery dostępne dla Tess",
   "f3af0c5029b7f123": "unknown",
@@ -23013,6 +23033,7 @@
   "93bcc448d9f131d0": "Kontrolki paska bocznego",
   "5351d8c32e601f49": "Zaznaczenie paska bocznego",
   "4206a8260db40259": "Tło terminala",
+  "2ae162803828606a": "Status",
   "f9dacebb4b0c056b": [
     "„",
     ["label"],
@@ -23346,10 +23367,12 @@
       "v": "v"
     }
   ],
+  "b0dde1ea94a3ce0c": "Konta z tych źródeł pojawią się w sekcji „Limity użycia”.",
   "72c93eccca3a0af2": "Nie skonfigurowano żadnych źródeł użycia.",
   "2a942f0bc16dcc63": "Źródło limitów HTTP",
   "d0c48c036ea14b08": [["name"], " · Wyłączony"],
   "c792e744936dbe1b": "Dodaj źródło HTTP",
+  "86a4e877f8290009": "Dodaj limity z centrum CLIProxyAPI lub z punktu końcowego HTTP. Konta, które same zgłaszają swoje limity, nie wymagają tu konfiguracji.",
   "4032a03ee5301037": "Zapisane połączenie i jego dane uwierzytelniające zostaną usunięte z tego środowiska.",
   "d4d5c3f7ad6081dc": "Auto",
   "48127190ce8060ad": "Dotknij, aby przełączyć; przytrzymaj, aby mówić",
@@ -23562,92 +23585,112 @@
     " min bezczynności"
   ],
   "b1353ebdb09783dd": [
-    "Run \"opencode auth login\" on ",
+    "Uruchom „opencode auth login” na komputerze ",
     ["machine"],
-    " to sign in or switch accounts."
+    ", aby się zalogować lub zmienić konto."
   ],
   "42bd608a1bedbe12": [
-    "Install OpenCode on ",
+    "Zainstaluj OpenCode na komputerze ",
     ["machine"],
-    " and run \"opencode auth login\" there."
+    " i uruchom tam „opencode auth login”."
   ],
   "7d35999ee77434eb": [
-    "Enter your OpenDesign Go API key under Runtime on ",
+    "Wpisz klucz API OpenDesign Go w sekcji „Runtime” na komputerze ",
     ["machine"],
-    ". OpenCode must also be installed there."
+    ". Musi tam też być zainstalowany OpenCode."
   ],
   "c221dc5422628ac1": [
-    "Run \"devin auth login\" on ",
+    "Aby zmienić konto, uruchom „devin auth login” na komputerze ",
     ["machine"],
-    ", or add Devin API key below to switch accounts."
+    " lub dodaj poniżej klucz API Devin."
   ],
   "ce6a3eec8e1fa33d": [
-    "Install Devin CLI on ",
+    "Zainstaluj Devin CLI na komputerze ",
     ["machine"],
-    ", then run \"devin auth login\" or add Devin API key below."
+    ", a następnie uruchom „devin auth login” lub dodaj poniżej klucz API Devin."
   ],
-  "3367a7b49a959a05": ["Run \"muse login\" on ", ["machine"], " to sign in or switch accounts."],
-  "74b033f6fc4079bd": ["Install Muse Code on ", ["machine"], " and run \"muse login\" there."],
+  "3367a7b49a959a05": [
+    "Uruchom „muse login” na komputerze ",
+    ["machine"],
+    ", aby się zalogować lub zmienić konto."
+  ],
+  "74b033f6fc4079bd": [
+    "Zainstaluj Muse Code na komputerze ",
+    ["machine"],
+    " i uruchom tam „muse login”."
+  ],
   "826e89a36435c588": [
-    "Run \"pi\" on ",
+    "Uruchom „pi” na komputerze ",
     ["machine"],
-    " and use /login to sign in or switch accounts."
+    " i użyj polecenia /login, aby się zalogować lub zmienić konto."
   ],
-  "788824e30e8b7fc1": ["Install Pi on ", ["machine"], ", then run \"pi\" and use /login there."],
-  "9073c98b30d7a964": ["Run \"fx login\" on ", ["machine"], " to sign in or switch accounts."],
-  "8bbc82a2b6dc7021": ["Install fx on ", ["machine"], " and run \"fx login\" there."],
-  "5067f46ac0617c06": [
-    "Run \"kiro-cli login\" on ",
+  "788824e30e8b7fc1": [
+    "Zainstaluj Pi na komputerze ",
     ["machine"],
-    ", or add Kiro API key below to switch accounts."
+    ", a następnie uruchom tam „pi” i użyj polecenia /login."
+  ],
+  "9073c98b30d7a964": [
+    "Uruchom „fx login” na komputerze ",
+    ["machine"],
+    ", aby się zalogować lub zmienić konto."
+  ],
+  "8bbc82a2b6dc7021": ["Zainstaluj fx na komputerze ", ["machine"], " i uruchom tam „fx login”."],
+  "5067f46ac0617c06": [
+    "Aby zmienić konto, uruchom „kiro-cli login” na komputerze ",
+    ["machine"],
+    " lub dodaj poniżej klucz API Kiro."
   ],
   "69f8b8cea9350cde": [
-    "Install Kiro CLI on ",
+    "Zainstaluj Kiro CLI na komputerze ",
     ["machine"],
-    ", then run \"kiro-cli login\" or add Kiro API key below."
+    ", a następnie uruchom „kiro-cli login” lub dodaj poniżej klucz API Kiro."
   ],
   "d19a1ece1cc97dba": [
-    "Sign in to Mistral Vibe on ",
+    "Zaloguj się do Mistral Vibe na komputerze ",
     ["machine"],
-    ", or add Mistral API key below."
+    " lub dodaj poniżej klucz API Mistral."
   ],
   "ae66ba4400491085": [
-    "Install Mistral Vibe on ",
+    "Zainstaluj Mistral Vibe na komputerze ",
     ["machine"],
-    ", then sign in there or add Mistral API key below."
+    ", a następnie zaloguj się tam lub dodaj poniżej klucz API Mistral."
   ],
   "4141c9b576c32bdc": [
-    "Sign in with Grok Build on ",
+    "Zaloguj się przez Grok Build na komputerze ",
     ["machine"],
-    ", or add Grok Build API key below."
+    " lub dodaj poniżej klucz API Grok Build."
   ],
-  "fc87fec65582d80f": ["Run \"codex login\" on ", ["machine"], " to sign in or switch accounts."],
-  "115a3392725c9769": [
-    "Install Codex CLI on ",
+  "fc87fec65582d80f": [
+    "Uruchom „codex login” na komputerze ",
     ["machine"],
-    " and run \"codex login\" there, or update Tess to connect it here."
+    ", aby się zalogować lub zmienić konto."
+  ],
+  "115a3392725c9769": [
+    "Zainstaluj Codex CLI na komputerze ",
+    ["machine"],
+    " i uruchom tam „codex login” albo zaktualizuj Tess, aby połączyć Codex CLI tutaj."
   ],
   "bdb1737ba1f166f2": [
-    "Run \"claude auth login\" on ",
+    "Uruchom „claude auth login” na komputerze ",
     ["machine"],
-    " to sign in or switch accounts."
+    ", aby się zalogować lub zmienić konto."
   ],
   "2b75d4f5ae575873": [
-    "Install Claude Code on ",
+    "Zainstaluj Claude Code na komputerze ",
     ["machine"],
-    " and run \"claude auth login\" there, or update Tess to connect it here."
+    " i uruchom tam „claude auth login” albo zaktualizuj Tess, aby połączyć Claude Code tutaj."
   ],
   "a50ccd6121c4a0f5": [
-    "Install the Antigravity runtime and sign in with Google on ",
+    "W ustawieniach na komputerze ",
     ["machine"],
-    " in Settings."
+    " zainstaluj środowisko uruchomieniowe Antigravity i zaloguj się przez Google."
   ],
   "df1f7cfedbd8be3d": [
-    "Finish signing in to ",
+    "Dokończ logowanie u dostawcy ",
     ["provider"],
-    " on ",
+    " na komputerze ",
     ["machine"],
-    " with its own setup steps, then refresh provider status."
+    " zgodnie z jego instrukcjami, a następnie odśwież status dostawcy."
   ],
   "d0e96f3fe761fab8": "Niestandardowy punkt końcowy API",
   "8666717172688da8": "Sprawdzanie statusu dostawcy",
@@ -23744,9 +23787,9 @@
   "f8353db907ea4fb3": "Tess machines",
   "b9bb3d505fb6423f": "Kontrola wersji i zgłoszenia",
   "b5833e5aa46f8faa": "Udostępnianie i dostęp",
+  "b35682794f0edef1": "Połączenia",
   "aba29d437ae25c42": "Preferencje",
   "6eefc4a4a2fea182": "Kod",
-  "b35682794f0edef1": "Połączenia",
   "b9ffed6cd6a28aed": ["Konta i token ", ["label"]],
   "867dca6444e71536": ["Dane logowania ", ["label"]],
   "812f3b47c2328f46": "o mnie moje imię aliasy nigdy nie mów wnioski założenia",
@@ -23931,8 +23974,9 @@
   "6cd876a197a18762": "Błysk przy przechwytywaniu",
   "5984818f07f6decd": "Animacje przechwytywania",
   "7d8c4fc69eb08bd8": "agenci cli codex claude cursor grok fx kiro opencode antigravity google zaloguj się wyloguj się instalacja subskrypcja instancje uwierzytelnianie klucz api modele konfiguracja ścieżka binarna katalog konfiguracji codex_home shadow home punkt końcowy argumenty zmienne środowiskowe nazwa wyświetlana kolor akcentu własne ulubione ukryte auto compact natywne sesje import wznów",
+  "404a6c4e68cd616d": "Zewnętrzne źródła danych o użyciu",
   "c7d523a8080278d1": "Dostawcy użycia",
-  "5adabd515ad931c3": "użycie źródła CLIProxyAPI CLI proxy hub limit subskrypcja limity zarządzanie klucz dodaj usuń",
+  "a7682332300035cf": "użycie dostawcy źródła CLIProxyAPI CLI proxy hub HTTP przydział subskrypcja limity zarządzanie klucz dodaj usuń",
   "9064800223f7e641": "Generatory tekstu",
   "4789486105d5b4aa": "model api klucz api openai openrouter anthropic ollama lm studio własny punkt końcowy bazowy url tytuły wątków komunikaty commitów",
   "ba742ef27be1950e": "Interwał sprawdzania stanu",
@@ -24917,8 +24961,10 @@
   ],
   "9de56438b790ea40": "Ustawienia dostawcy",
   "41f3328940bf1211": ["Konto ", ["initials"]],
+  "97c571f70aed6998": "Ostatnio zgłoszone",
   "bd285e910d8d3f7c": "Ograniczone",
   "0325345a208bc875": "Aktywny",
+  "944e31a920ab7f14": "Sprawdzono",
   "21fbd82ecb2862c7": "Plan",
   "4941607c9e4776ab": "Host",
   "542b6cc324265cb6": "Przez",
@@ -24933,11 +24979,10 @@
   "1d276746d73a51bd": "Wykorzystywanie kredytu resetu…",
   "aaece382549a115a": [["name"], ": wykorzystano ", ["used"], "%"],
   "06ec0d8964fa64d8": [["name"], ": zostało ", ["remaining"], "%"],
-  "a8a79aa2f38c0d46": "Segment",
-  "6bbf019322d4310a": "Limit $0",
   "809a44f7d19a7a67": "Zarządzaj użyciem",
-  "0f8bf9c96f5dc5c4": [["count"], " aktywne"],
   "0f2b6eaef80ed06f": [["count"], " ograniczone"],
+  "6bbf019322d4310a": "Limit $0",
+  "c2dcac8da2821728": "Pokaż wszystkie limity",
   "3463b74d903987e8": [
     ["label"],
     " · ",
@@ -24990,6 +25035,7 @@
   ],
   "ff5469abf73a623c": "Tess nie może pokazać limitów dla połączeń ChatGPT. Sprawdź użycie w ChatGPT albo użyj logowania subskrypcją Codex CLI, aby zobaczyć limity tutaj.",
   "e5f9778c421fe9ef": "Połączone",
+  "75fc89ab7d56d197": "Limit osiągnięty",
   "8bd6f07136317c8f": "Żaden dostawca w wybranych środowiskach nie raportuje limitów subskrypcji.",
   "d57eef71f53204b9": "Koszt",
   "794c799ae95f95cd": "Bez ceny",
@@ -25021,6 +25067,7 @@
   "8751a5e7387b6e20": "Metryka użycia",
   "5261e23d30fab800": "Odśwież limity",
   "956bbf714c7aa12a": "Odśwież użycie",
+  "e60b39024810f245": "Wróć do ustawień",
   "d2da9b34a4ad54f6": "Połącz środowisko, aby zobaczyć limity.",
   "7c77c69eb7aa0d05": "Połącz środowisko, aby zobaczyć użycie.",
   "748868c96e771b99": "Wybierz środowisko, aby zobaczyć limity.",

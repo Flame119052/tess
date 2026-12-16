@@ -2512,6 +2512,11 @@
   "c659e909c7ffdaed": "Your DNS or firewall may be blocking the connection. Try another network, such as a different Wi-Fi or mobile data.",
   "6fe2a1d2cdd2b639": "과부하 상태이거나, 절전 중이거나, 네트워크에 연결되어 있지 않을 수 있습니다.",
   "94bf1f38fc8b649e": [["host"], "이(가) 60초 안에 메시지를 확인하지 않았습니다."],
+  "68f1d0b04342b1d7": [
+    "제한 시간 내에 ",
+    ["host"],
+    "에서 중지 확인 응답을 받지 못했습니다. 재연결 후 다시 시도하세요."
+  ],
   "43f8b64a91308514": "Git URL",
   "6e7f53f8debf9323": "URL",
   "ea08b989910e23f7": "owner/repository 전체 이름을 입력하세요.",
@@ -11061,6 +11066,7 @@
   "fdf333d770d205eb": "이 응답을 포크하지 못했습니다.",
   "9c6f5ea8d239c0b5": "포크가 생성되었지만 스레드 데이터가 이 클라이언트에 도달하지 않았습니다. 다시 연결한 후 사이드바에서 열어 보세요.",
   "073385b60f0e5c2c": "이 제공자는 사용량 한도를 사용할 수 없습니다",
+  "0e943684150dec45": "곧 제공 예정",
   "9bd2dafc1ab40aff": "기본 컴퓨터에 적용됩니다.",
   "e13b2fb4169b0d27": "내 프로젝트에 코디네이터 배정 · 곧 제공 예정",
   "d1d334ebf4d814a3": "곧 여기에서 프로젝트 지침을 편집할 수 있습니다. 지금도 프로젝트 폴더의 AGENTS.md를 편집할 수 있습니다.",
@@ -11068,15 +11074,15 @@
   "0053599f14248a5f": "개인 프로필",
   "5e09f47694c6f67c": "이름 및 선호 사항",
   "0c52d87d42370d18": "Tess 성향 개인 선호 설정",
+  "5d4875a5bd5902c7": "개인정보 및 보관",
+  "ddc2f0a721170ca8": "음성 기록 및 알림",
+  "08ceb8ed19cb32c6": "Tess 삭제 센서 마이크 알림 우선순위 끼어들기 대기열 녹음 디스크 제한",
   "a471e52012f00986": "프로젝트 지침",
   "8fa107c803f09f74": "공간별 규칙",
   "d70376a8ad642efa": "Tess 프로젝트 지침 AGENTS.md 학습 방문 조용히 사이드바 잠금 제안",
   "b92de7c20f92d773": "공간 코디네이터",
   "e89d0f07756f6d35": "각 프로젝트 담당자",
   "4b81ee7ccb36c3a8": "Tess 신원 이름 코디네이터 인계",
-  "5d4875a5bd5902c7": "개인정보 및 보관",
-  "ddc2f0a721170ca8": "음성 기록 및 알림",
-  "08ceb8ed19cb32c6": "Tess 삭제 센서 마이크 알림 우선순위 끼어들기 대기열 녹음 디스크 제한",
   "df6ccb23714e9590": "컴퓨터 접근",
   "c8190ee307a3f9c5": "화면 및 입력",
   "c8ddf8140d107954": "Tess 제어 화면 데스크톱 작업",
@@ -14607,6 +14613,7 @@
   "08fe32f007e788f1": "직접 구성",
   "bc6f486ec0d07be1": "Bearer 토큰(선택 사항)",
   "31effb8eda96d61c": "관리 키",
+  "d1cd061ebe429157": "기본값은 엔드포인트의 호스트 이름입니다",
   "3c5d56cf95f2d856": "기본값은 허브의 호스트 이름",
   "0c026221dcd2820b": "HTTP 할당량 소스 추가",
   "e3548407052e9e12": "CLIProxyAPI 허브 추가",
@@ -15364,6 +15371,7 @@
   "8036e1a6d863435c": "모든 경로",
   "32ba54fde0d97929": "지도",
   "b11c890761d84354": "목록",
+  "593abd9b1add352b": "경로 보기",
   "c5e679aeacc3d7f1": "컴퓨터 공유",
   "a4ae801090688519": "이 앱의 서버에서 홈 머신 목록을 불러올 때까지 기다리는 중입니다.",
   "cd3f032604a7f431": "먼저 홈 머신을 저장하세요",
@@ -15766,10 +15774,9 @@
     ]
   ],
   "80eea8bf570080ab": "검토",
-  "fb2f047c93fbdd05": [
-    "「",
+  "ab9ee42f39129fce": [
     ["machines"],
-    "」에서 보유한 링크는 표시되지 않습니다. 이 앱은 지금 해당 링크를 나열할 수 없으므로, 줄이 없다고 해서 링크가 없다는 증거는 아닙니다."
+    "에서 링크를 읽을 수 없어 일부 링크가 표시되지 않을 수 있습니다."
   ],
   "fa2853e5d0acea89": [
     [
@@ -16058,8 +16065,7 @@
       "days",
       "plural",
       {
-        "one": [0, " day left"],
-        "other": [0, " days left"]
+        "other": [0, "일 남음"]
       }
     ]
   ],
@@ -16104,18 +16110,17 @@
   "0fe287ef0e9482b7": "업데이트 필요",
   "61f6d6b3d5470ca7": "꺼짐",
   "54749e4dbf685fcb": "다시 연결하는 중…",
-  "d69597ff35d360a1": "Loading links",
-  "be53870e49aa9544": "Links failed",
-  "294cc8b30ad4f20f": "Links off",
-  "46b4b3c2966ce844": "Links hidden",
+  "d69597ff35d360a1": "링크 불러오는 중",
+  "be53870e49aa9544": "링크 불러오기 실패",
+  "294cc8b30ad4f20f": "링크 꺼짐",
+  "46b4b3c2966ce844": "링크 숨김",
   "65b590a26fda723c": [
     [
       "count",
       "plural",
       {
-        "=0": "No links",
-        "one": [0, " link"],
-        "other": [0, " links"]
+        "=0": "링크 없음",
+        "other": ["링크 ", 0, "개"]
       }
     ]
   ],
@@ -16193,7 +16198,7 @@
     ]
   ],
   "f9e672cf5df2d078": "연결되지 않아 링크가 표시되지 않습니다.",
-  "24a55cd14f407625": "Open Labs settings",
+  "24a55cd14f407625": "실험 기능 설정 열기",
   "a5a81207a4c4b080": [
     [
       "count",
@@ -16543,40 +16548,40 @@
   "0d1271defa812dae": "keybindings.json 열기",
   "ba861fd9cbf4595e": "단축키를 변경하려면 환경을 연결하세요.",
   "d2579ef5c9a5da83": "이 연결로는 단축키를 볼 수 있지만 변경할 수는 없습니다.",
-  "a95bda5fce4a6b27": "In terminal",
-  "2047eb2b4362a0c7": "Terminal open",
-  "8f0ffa2dd7dd7ddc": "Preview open",
-  "8537cef6f165538c": "In preview",
-  "157867a223186ea1": "In chat",
-  "e1b6c08852e34aff": "Chat composer empty",
-  "86ba5375f04e8bb4": "In a text field",
-  "29d19f5f0e37ec0c": "On a new thread",
-  "d7698af3cd05519c": "Turn running",
-  "b59e9cd754a94b46": "Model picker open",
-  "578f74123fa95b07": "Side panel open",
-  "3c3747522054bf39": "On usage page",
-  "ee893804e4c27af9": "On a Mac",
-  "26cac44d83ee8dec": "In browser",
+  "a95bda5fce4a6b27": "터미널에 포커스 있음",
+  "2047eb2b4362a0c7": "터미널 열림",
+  "8f0ffa2dd7dd7ddc": "미리 보기 열림",
+  "8537cef6f165538c": "미리 보기에 포커스 있음",
+  "157867a223186ea1": "채팅 입력창에 포커스 있음",
+  "e1b6c08852e34aff": "채팅 입력창이 비어 있음",
+  "86ba5375f04e8bb4": "텍스트 입력란에 포커스 있음",
+  "29d19f5f0e37ec0c": "새 스레드 표시 중",
+  "d7698af3cd05519c": "턴 실행 중",
+  "b59e9cd754a94b46": "모델 선택 메뉴 열림",
+  "578f74123fa95b07": "사이드 패널 열림",
+  "3c3747522054bf39": "사용량 페이지 표시 중",
+  "ee893804e4c27af9": "Mac 사용 중",
+  "26cac44d83ee8dec": "브라우저 사용 중",
   "bd552766bcbbe3b3": "데스크톱 앱",
   "f9f3f5a213e56730": "사용 안 함",
-  "673a4f34d53977c9": ["Not (", ["condition"], ")"],
-  "b0e94f2e0dc679e1": [["left"], " and ", ["right"]],
-  "ff4d6a1e0c884eb3": [["left"], " or ", ["right"]],
-  "f2928bd5238763ac": "Outside terminal",
-  "88cfbc015b5fd1d2": "Preview closed",
-  "2a75ef7077d3910b": "Outside preview",
-  "beac0fe3ce5a1afd": "Outside chat",
-  "cc063fa6ca8d51e0": "Chat composer has text",
-  "958e1d9d1789514b": "Not in a text field",
-  "404441b3a286b4b0": "Not on a new thread",
-  "b378f1d4049e4dcb": "No turn running",
-  "e48029dd5c50c2f5": "Model picker closed",
-  "6231adf8e3d98702": "Side panel closed",
-  "a0c9f7adfa74cd10": "Not on usage page",
-  "5bdf8183f5583dd7": "Not on a Mac",
-  "828a57a948aa8875": "Not in browser",
-  "b3dd19261676f4aa": "Not in desktop app",
-  "71382985875629f4": ["Not ", ["condition"]],
+  "673a4f34d53977c9": ["(", ["condition"], ") 아님"],
+  "b0e94f2e0dc679e1": [["left"], " 및 ", ["right"]],
+  "ff4d6a1e0c884eb3": [["left"], " 또는 ", ["right"]],
+  "f2928bd5238763ac": "터미널에 포커스 없음",
+  "88cfbc015b5fd1d2": "미리 보기 닫힘",
+  "2a75ef7077d3910b": "미리 보기에 포커스 없음",
+  "beac0fe3ce5a1afd": "채팅 입력창에 포커스 없음",
+  "cc063fa6ca8d51e0": "채팅 입력창에 텍스트 있음",
+  "958e1d9d1789514b": "텍스트 입력란에 포커스 없음",
+  "404441b3a286b4b0": "새 스레드를 보고 있지 않음",
+  "b378f1d4049e4dcb": "실행 중인 턴 없음",
+  "e48029dd5c50c2f5": "모델 선택 메뉴 닫힘",
+  "6231adf8e3d98702": "사이드 패널 닫힘",
+  "a0c9f7adfa74cd10": "사용량 페이지를 보고 있지 않음",
+  "5bdf8183f5583dd7": "Mac이 아님",
+  "828a57a948aa8875": "브라우저가 아님",
+  "b3dd19261676f4aa": "데스크톱 앱이 아님",
+  "71382985875629f4": [["condition"], " 아님"],
   "dcafc1f4f66a7364": ["(", ["condition"], ")"],
   "45ee0114fd8ffd9a": "Tess가 아직 이 조건을 인식하지 못합니다. 저장할 수는 있지만 런타임이 제공하지 않으면 일치하지 않을 수 있습니다.",
   "be1f3ea0fa490562": "두 조건이 모두 적용될 수 있으면 가장 최근에 일치한 바인딩이 우선합니다.",
@@ -17270,27 +17275,28 @@
   "965f8441ae89f0ab": [["provider"], " 업데이트 명령을 복사했습니다"],
   "f8629709823c09c4": "업데이트할 준비가 되면 터미널에서 실행하세요.",
   "1dab73615bc88ab3": [["provider"], " 업데이트 명령을 복사할 수 없습니다"],
-  "df277f5e18c2a3d7": "Needs local sign-in on this machine.",
-  "69106cb7dffaf7c7": "Local only. Turn on syncing to copy this sign-in to linked machines.",
-  "789b87d8385777e3": "Local only. Give a linked machine full access to copy this sign-in.",
+  "df277f5e18c2a3d7": "이 머신에서 직접 로그인해야 합니다.",
+  "69106cb7dffaf7c7": "로컬에서만 사용 중입니다. 연결된 머신에 이 로그인 정보를 복사하려면 동기화를 켜세요.",
+  "be895bdb7f554c6b": "연결된 머신 중 전체 액세스 권한이 있는 머신이 없습니다. 이 로그인 정보는 여기에만 저장됩니다.",
   "40ef92b924a6893b": [
-    "Synced from ",
     ["machine"],
-    ". Changes here copy to machines you enable in Linked environments."
+    "에서 동기화했습니다. 여기서 변경한 내용은 ‘연결된 환경’에서 활성화한 머신에 복사됩니다."
   ],
   "ca8d27c23c244873": "이 로그인은 연결된 환경에서 사용 설정한 머신에만 공유됩니다. 향후 동기화를 중지하려면 끄세요.",
   "d756b352c0ab8b98": "호환되지 않음",
   "cefb1c0307768675": "지원되지 않음",
   "bd07ccc79ad985fc": "제한적 지원",
+  "2b2a670d42a82cb0": "꺼짐",
+  "2da10feda785e931": "로그인되지 않음",
+  "5d91deb6e6c5cb88": "Ready",
   "99bf362c59c64097": [["status"], ", 세부 정보 보기"],
-  "2e8d6bb7d3ab294e": [["provider"], " 선택"],
-  "18e3d04a9ccf0009": ["업데이트 중 · ", ["progress"]],
   "c8dd07c646952679": [["provider"], " 사용 여부 기본값으로 재설정"],
   "0cd107bb75be1dc8": "기기 설정으로 재설정",
   "46d65943e4f39c17": [["provider"], " 사용"],
+  "2e8d6bb7d3ab294e": [["provider"], " 선택"],
+  "18e3d04a9ccf0009": ["업데이트 중 · ", ["progress"]],
   "edf15df3ca3a5494": ["인스턴스 ", ["instanceId"], " 삭제"],
   "6b841ed86e53896b": "드라이버",
-  "2ae162803828606a": "상태",
   "c2beebce85252a36": "표시 이름",
   "502e1de56ce98af5": "인스턴스 레이블",
   "9cd256a649ccf009": "사용량 접근",
@@ -17300,7 +17306,7 @@
   "5be14c08b04fdf50": "다른 머신의 사본",
   "36fcf318490b1769": "연결된 머신에서 이 공급자의 복사된 로그인을 제거합니다.",
   "25ca4e4d477b4957": "다른 머신에서 제거",
-  "35ec87449559ba42": "설정",
+  "4684d41a42f29f8e": "환경 변수",
   "245c4473a9c5c88f": "모델",
   "e141c49816ed7a1f": "이 프로젝트에서 재정의됨",
   "efdd729d1ffcfa07": [
@@ -17326,7 +17332,6 @@
     },
     "을(를) 사용하지만 이 빌드에서는 사용할 수 없습니다. 구성은 보존됩니다."
   ],
-  "b534d4cd528ede39": "모델 기본 설정과 사용자 지정 모델은 선택한 환경에 저장되며 연결된 기기 간에 공유됩니다.",
   "7a011c17a2c1423b": "빠른 모드",
   "5d6fbee1bb17357c": "추론 없음",
   "b04661ee57be5a4b": "모델 슬러그를 입력하세요.",
@@ -17371,40 +17376,36 @@
   "b6ad307ba765d6f4": "이름 및 옵션 편집",
   "082c6baa31baf1c7": "사용자 지정 모델 제거",
   "42ac48c51a4858ff": "공급자 검색",
-  "2b2a670d42a82cb0": "꺼짐",
-  "5d91deb6e6c5cb88": "Ready",
   "52458fddde851df6": ["준비됨: ", ["ready"], " / ", ["total"], "대"],
   "b7d2b3e87fd73e81": [["remaining"], "% 남음"],
   "1de4de5947a025c6": [
-    "Install this provider on ",
     ["machine"],
-    ", then sync the sign-in from ",
+    "에 이 제공자를 설치한 후 ",
     ["source"],
-    "."
+    "에서 로그인 정보를 동기화하세요."
   ],
-  "611aad99cd47467d": ["Install this provider on ", ["machine"], " to get started."],
+  "611aad99cd47467d": ["먼저 ", ["machine"], "에 이 제공자를 설치하세요."],
   "cc944ca10d534f8a": [
     ["machine"],
-    " needs sign-in. Sync it from ",
+    "에서 로그인이 필요합니다. ",
     ["source"],
-    ", or sign in there."
+    "에서 로그인 정보를 동기화하거나 대상 머신에서 직접 로그인하세요."
   ],
-  "701968566fe1c42c": ["Sign in on ", ["machine"], " to make this provider ready to share."],
+  "701968566fe1c42c": ["이 제공자를 공유할 수 있도록 ", ["machine"], "에서 로그인하세요."],
   "6933fc493ec269ff": [
     ["machine"],
-    " is local only. Turn on syncing there to copy sign-ins from ",
+    "에서 로컬 전용 모드를 사용 중입니다. ",
     ["source"],
-    "."
+    "에서 로그인 정보를 복사하려면 대상 머신에서 동기화를 켜세요."
   ],
-  "7e9756c206a36d27": "Local only",
-  "a98c6bc26476f8b2": "Needs local sign-in",
-  "72ddd441598fea78": "Missing CLI",
-  "1a72bbbe42a2aaa1": "Needs sign-in",
-  "d68914ee54054b6d": ["Synced from ", ["machine"]],
-  "9be1345b7ba1d646": "Ready to share",
+  "7e9756c206a36d27": "로컬 전용",
+  "a98c6bc26476f8b2": "로컬 로그인 필요",
+  "72ddd441598fea78": "CLI 미설치",
+  "1a72bbbe42a2aaa1": "로그인 필요",
+  "d68914ee54054b6d": [["machine"], "에서 동기화됨"],
+  "9be1345b7ba1d646": "공유 가능",
   "5b8d2243b04e2763": "로그인 동기화",
   "5956e1dbe22d1cb1": "검색과 일치하는 공급자가 없습니다.",
-  "2da10feda785e931": "로그인되지 않음",
   "85697da1df22eb98": [["machine"], ": ", ["problem"], " · ", ["count"], "개 더"],
   "1c55b477b4cf399a": [["machine"], ": ", ["problem"]],
   "6dd647ab5f06aad0": "실행 인수",
@@ -17524,8 +17525,8 @@
   "1d487dc5b3bc2704": [["name"], " 사용"],
   "c5dc359ae97ce1e9": "설정을 사용할 수 없음",
   "a7480b33edca5a5a": "제공자 설정은 읽기 전용입니다.",
-  "599e567e4ceb4c7a": "Checking setup",
-  "35e65adf5823fbde": ["Waiting for ", ["environment"], " to report ", ["name"], "."],
+  "599e567e4ceb4c7a": "설정 확인 중",
+  "35e65adf5823fbde": [["environment"], "에서 보내는 ", ["name"], " 정보를 기다리는 중입니다."],
   "4a5322248e3eb6a1": "업데이트 필요",
   "fb86ececef091faa": [["name"], "을(를) 관리하려면 이 환경을 업데이트하세요."],
   "4737b0dad5c901c7": [["name"], " 확인 중입니다."],
@@ -17539,11 +17540,10 @@
   "cd5668bfc4cbc581": "제공자 설정에 실패했습니다. 다시 시도하세요.",
   "5eea4fa67809479c": "제공자 설정에 실패했습니다.",
   "23f83747b27b66c5": [
-    "Remove the downloaded ",
-    ["name"],
-    " runtime from ",
     ["environment"],
-    "? Sign-in and thread history are kept."
+    "에서 다운로드한 ",
+    ["name"],
+    " 런타임을 제거할까요? 로그인 정보와 스레드 기록은 유지됩니다."
   ],
   "f4bdaf05eef27e2a": "런타임 제거 중",
   "5238c68d252eb7bf": [["name"], "을(를) 설치하고 관리합니다."],
@@ -17577,7 +17577,7 @@
   "04cf1614c893d7bb": "보내는 컴퓨터",
   "ae7e37053e62543c": "이 홈 머신에서 컴퓨터에 링크하여 로그인을 공유하세요.",
   "9cdb402ba1be5df7": "전체 액세스 링크만 로그인을 받을 수 있습니다. 공유를 끄면 앞으로의 복사가 중지됩니다. 기존 로그인은 그대로 유지됩니다.",
-  "823a2c8a6913d3d1": ["Checking provider setup on ", ["environment"], "."],
+  "823a2c8a6913d3d1": [["environment"], "에서 제공자 설정을 확인하고 있습니다."],
   "47707c446d5d4f6b": "나중에 하기",
   "b745d481a18e6108": "끔",
   "66767f7dc1521327": "PR 읽기",
@@ -17895,7 +17895,7 @@
   ],
   "e3f32bcf2e8f7f4e": "작업별 논리 바이트",
   "d569919e62b36eb2": "네이티브 카운터는 어떤 프로세스가 읽거나 쓰는지 식별합니다. 이 애플리케이션 수준 카운터는 알려진 Tess 작업을 식별하므로 프로세스 급증을 특정 저장 및 로깅 경로와 연관 지을 수 있습니다.",
-  "3f685f69394e717e": "Share my provider logins with this sandbox",
+  "3f685f69394e717e": "이 샌드박스와 내 제공자 로그인 정보 공유",
   "268b4fd0dd3f2125": "이 브라우저는 보안 요청 ID를 생성할 수 없어 여기서 샌드박스를 만들 수 없습니다. HTTPS 또는 localhost로 Tess를 열고 다시 시도하세요.",
   "e3c808821e71e186": ["샌드박스를 만들고 연결했습니다: ", ["name"]],
   "16754985ae4cb8ee": "이 컴퓨터는 이제 샌드박스로 작업을 보낼 수 있습니다.",
@@ -17905,27 +17905,23 @@
   "9b93487f59e33bf5": ["샌드박스를 제거했습니다: ", ["name"]],
   "27a9f94aa03e7d1d": ["샌드박스가 ", ["provider"], " 계정에서 제거되었습니다."],
   "d6021e1720bd32aa": ["샌드박스를 연결했습니다: ", ["name"]],
-  "fb0cd497b8fcc88e": "This computer can now send work to the sandbox. Provider logins you chose to share are available there.",
+  "fb0cd497b8fcc88e": "이제 이 컴퓨터에서 샌드박스로 작업을 보낼 수 있습니다. 공유하기로 선택한 제공자 로그인 정보도 샌드박스에서 사용할 수 있습니다.",
   "5145e5e40cd72aa7": "설정이 끝나지 않았습니다. 목록을 새로 고친 뒤 연결을 다시 시도하세요. 새 샌드박스는 생성되지 않습니다.",
-  "1fb4dbf86421c9f7": ["Shared provider logins with ", ["name"]],
-  "ecfcb7bc365e51f5": "Agents here can now delegate work and use the provider logins you shared with this sandbox.",
-  "6209ce273c2802b5": "Setup didn't finish. Refresh the list, then try again. No new sandbox is created.",
+  "1fb4dbf86421c9f7": [["name"], "에 제공자 로그인 정보를 공유했습니다"],
+  "ecfcb7bc365e51f5": "이제 이 컴퓨터의 에이전트는 작업을 위임하고 이 샌드박스와 공유한 제공자 로그인 정보를 사용할 수 있습니다.",
+  "6209ce273c2802b5": "설정이 완료되지 않았습니다. 목록을 새로 고친 후 다시 시도하세요. 새 샌드박스는 생성되지 않습니다.",
   "33e2284c513933cb": "샌드박스 연결을 해제했습니다",
   "0217fb920c36d185": "스레드와 기록은 유지됩니다.",
   "5b132854834064d3": "샌드박스",
   "9c691d87cb2c8b46": "클라우드 샌드박스",
   "1f5c65362aa7f960": "이 기기에서 기본 환경을 사용할 수 없습니다.",
-  "6c491fc39d182225": [
-    "이 머신의 클라우드 샌드박스는 ",
-    ["provider"],
-    "을(를) 통해 제공됩니다. 이 섹션을 열기 전까지 아무것도 로드되지 않습니다."
-  ],
+  "c8a89dc6dfbc02df": ["이 머신에서 ", ["provider"], "의 샌드박스를 불러옵니다."],
   "dcf2cc19288227d6": "기본 환경 없음",
   "386c2b4abcfea62d": "샌드박스는 이 머신의 기본 환경에서 관리되며, 현재 사용할 수 없습니다.",
   "c5521296f423d4c2": ["이 머신의 ", ["provider"], " 계정"],
   "e62fb6eedf958262": "기본 환경의 샌드박스입니다. 여기서 사용하려면 실행 중인 샌드박스를 Tess에 연결하세요.",
-  "b0a015d6a32fedc2": "How sandbox setup works",
-  "923171d2a494795a": "Create a sandbox, then choose Set up Tess on this sandbox or Connect to Tess to run Tess there. Pick what agents on this computer may do in the sandbox. Turn on provider login sharing only for a sandbox you trust; it requires Full access.",
+  "b0a015d6a32fedc2": "샌드박스 설정 방법",
+  "923171d2a494795a": "샌드박스를 만든 후 ‘이 샌드박스에 Tess 설정’ 또는 ‘Tess에 연결’을 선택해 샌드박스에서 Tess를 실행하세요. 이 컴퓨터의 에이전트가 샌드박스에서 할 수 있는 작업을 선택하세요. 제공자 로그인 정보를 공유하려면 ‘전체 액세스’가 필요합니다. 신뢰하는 샌드박스에만 공유를 켜세요.",
   "1444c1110ac1412d": "이 목록에 샌드박스가 중복되어 있습니다",
   "96644d5347e58c75": "새 목록에서 각 샌드박스가 한 번씩 표시될 때까지 제거가 꺼져 있습니다.",
   "a1ab6178d9e02a79": "샌드박스를 불러올 수 없습니다",
@@ -17933,14 +17929,14 @@
   "36f0c55356c9bb2c": "샌드박스 없음",
   "e433c6a579414fb3": ["이 ", ["provider"], " 계정에는 샌드박스가 없습니다."],
   "ab33356c8b1c56de": [["state"], " · ", ["provider"], " · 계정 ", ["accountId"], " · ", ["boxId"]],
-  "0bb0338c45899612": [["access"], " · Provider logins shared with this sandbox."],
-  "b486497eb9966017": [["access"], " · Provider logins stay on this computer."],
-  "3eb4ea11c854e239": "Sharing provider logins and enabling delegation…",
-  "76381deeaaa08824": "Provider logins aren't shared with this sandbox yet.",
-  "465907468a072392": "Agents in this sandbox may not have the provider logins or full delegation you expect.",
+  "0bb0338c45899612": [["access"], " · 이 샌드박스와 제공자 로그인 정보를 공유하고 있습니다."],
+  "b486497eb9966017": [["access"], " · 제공자 로그인 정보는 이 컴퓨터에만 저장됩니다."],
+  "3eb4ea11c854e239": "제공자 로그인 정보를 공유하고 작업 위임을 활성화하는 중…",
+  "76381deeaaa08824": "아직 이 샌드박스와 제공자 로그인 정보를 공유하지 않았습니다.",
+  "465907468a072392": "이 샌드박스의 에이전트는 필요한 제공자 로그인 정보를 사용할 수 없거나 작업 위임에 제한이 있을 수 있습니다.",
   "89c29a35f0f9c44f": "Tess에 연결",
-  "9bb4e26ba2a170a7": "Sharing…",
-  "e0db524e66fda98b": "Share logins & enable delegation",
+  "9bb4e26ba2a170a7": "공유 중…",
+  "e0db524e66fda98b": "로그인 정보 공유 및 작업 위임 활성화",
   "795f6b613f378165": "제거",
   "55ad47be63919acd": ["누락된 샌드박스 ", ["boxId"]],
   "2f6c59ccc0b0b5fc": [
@@ -17986,7 +17982,7 @@
   "de5dbbd16dbe2c49": "이 샌드박스는 더 이상 Instabox 계정에 없습니다. 목록을 새로고침하세요.",
   "36181a414580aead": "이 샌드박스가 실행 중이 아닙니다. 목록을 새로고침하고 실행될 때까지 기다린 후 연결를 다시 시도하세요.",
   "4a4f16a5a6276953": "로그인된 Instabox 계정이 이 샌드박스와 일치하지 않습니다. 계정을 확인하고 목록을 새로고침한 후 다시 시도하세요.",
-  "3cbf01b6c9651198": "Only a home machine can connect to a sandbox. If you're already on your home machine, check that Linked environments is on in Settings → Labs, then try again.",
+  "3cbf01b6c9651198": "홈 머신에서만 샌드박스에 연결할 수 있습니다. 이미 홈 머신을 사용 중이라면 설정 → 실험 기능에서 ‘연결된 환경’이 켜져 있는지 확인한 후 다시 시도하세요.",
   "877345b4b69f3b8b": "연결를 확인하지 못했습니다. 목록을 새로고침하세요. 이 행에 연결됨라고 표시되면 완료입니다. 그렇지 않으면 연결를 다시 시도하세요.",
   "97c7f9743b461317": "Instabox 계정이 아직 활성화되지 않았습니다. 활성화한 후 이 동일한 샌드박스에서 연결를 다시 시도하세요.",
   "d2b99b5351dc6d4e": "이 샌드박스에 대한 연결가 거부되었습니다. 목록을 새로고침한 후 연결를 다시 시도하세요.",
@@ -18026,13 +18022,13 @@
   "5f8e8db2645b36d6": "이 샌드박스는 더 이상 목록에 없습니다. 목록을 새로고침하세요. 스레드와 기록은 그대로 유지됩니다.",
   "f3073d372f61204c": "이 연결을 해제할 수 없습니다. 목록을 새로고침한 후 다시 시도하세요. 스레드와 기록은 그대로 유지됩니다.",
   "921e608e5fef7ef6": "오류",
-  "7d8cdb685a64475b": "What agents here may do in this sandbox",
-  "a92fa71535bac9f6": "An agent never gets more access there than its own mode on this computer. Below Full access, it can change only threads this link started.",
-  "225aed3f1281bb28": "InstaADE and other agents use this Tess connection to send work to the sandbox. Choose what agents on this computer may do there, then decide whether Tess should share your saved provider logins with the sandbox.",
-  "e4247294154482e1": "Share my provider logins with this sandbox.",
-  "986b1509bccabc92": "Choose Full access above to share provider logins with this sandbox.",
-  "b787f853a08c30fb": "Agents in this sandbox can use your saved provider logins. Tess keeps supported sign-ins in sync while sharing is on. Only turn this on for a sandbox you trust.",
-  "2c6e03bce554b236": "Provider logins stay on this computer and are not sent to the sandbox. Only turn this on for a sandbox you trust.",
+  "7d8cdb685a64475b": "이 컴퓨터의 에이전트가 이 샌드박스에서 수행할 수 있는 작업",
+  "a92fa71535bac9f6": "샌드박스에서 에이전트의 권한은 이 컴퓨터에서 해당 에이전트의 모드가 허용하는 범위를 넘지 않습니다. ‘전체 액세스’보다 낮은 권한으로는 이 링크를 통해 시작한 스레드만 변경할 수 있습니다.",
+  "225aed3f1281bb28": "InstaADE 등의 에이전트는 이 Tess 연결을 통해 샌드박스로 작업을 보냅니다. 이 컴퓨터의 에이전트가 샌드박스에서 할 수 있는 작업을 선택한 후, Tess가 저장된 제공자 로그인 정보를 샌드박스와 공유할지 결정하세요.",
+  "e4247294154482e1": "이 샌드박스와 내 제공자 로그인 정보를 공유합니다.",
+  "986b1509bccabc92": "이 샌드박스와 제공자 로그인 정보를 공유하려면 위에서 ‘전체 액세스’를 선택하세요.",
+  "b787f853a08c30fb": "이 샌드박스의 에이전트는 저장된 제공자 로그인 정보를 사용할 수 있습니다. 공유가 켜져 있는 동안 Tess는 지원되는 로그인 정보를 동기화합니다. 신뢰하는 샌드박스에만 공유를 켜세요.",
+  "2c6e03bce554b236": "제공자 로그인 정보는 이 컴퓨터에 보관되며 샌드박스로 전송되지 않습니다. 신뢰하는 샌드박스에만 공유를 켜세요.",
   "605ed96ad765e74e": "샌드박스 표시",
   "23a98d3f9b9adcd8": "샌드박스 숨기기",
   "40d89cca524849fa": "샌드박스 만들기",
@@ -18057,9 +18053,9 @@
   "057dda76737185f4": "1~64자를 사용하고, 영문자 또는 숫자로 시작한 뒤 영문자, 숫자, 공백, 마침표, 하이픈 또는 밑줄을 사용하세요.",
   "12e594dba901825b": "이 샌드박스를 만들면 비용이 발생할 수 있음을 이해합니다.",
   "f2f6913a1be49873": "이 샌드박스에 Tess를 설정합니다.",
-  "6fa2054f99ebf60b": "Tess will install and start on the sandbox at a public HTTPS address protected by Tess sign-in. This computer can send work to the sandbox.",
+  "6fa2054f99ebf60b": "샌드박스에 Tess를 설치하고 Tess 로그인이 필요한 공개 HTTPS 주소에서 실행합니다. 이 컴퓨터에서 샌드박스로 작업을 보낼 수 있습니다.",
   "509cfed476ae41ab": "연결에 이곳에서 샌드박스를 만들 권한이 없습니다.",
-  "ebdc2477235b4229": "Tess will install and start on this existing sandbox at a public HTTPS address protected by Tess sign-in. No new purchase is made. This computer can send work to the sandbox.",
+  "ebdc2477235b4229": "기존 샌드박스에 Tess를 설치하고 Tess 로그인이 필요한 공개 HTTPS 주소에서 실행합니다. 새로 구매하는 항목은 없습니다. 이 컴퓨터에서 샌드박스로 작업을 보낼 수 있습니다.",
   "c7dac84ac28e6935": "이 샌드박스를 제거할까요?",
   "1e6c774705ab6378": "확인하려면 샌드박스 이름을 입력하세요",
   "af9f00402557d9ed": "이 샌드박스 연결을 해제할까요?",
@@ -19749,7 +19745,6 @@
   "f491a9828a5586a7": "다른 머신이 이 컴퓨터의 기기를 사용하려면 먼저 위에서 페어링하세요.",
   "de0df35e0128c140": "이 컴퓨터에는 빌려줄 화면, 브라우저 또는 소유자 확인이 없습니다.",
   "d298ff8a0424837b": "모두 해제",
-  "0e943684150dec45": "곧 제공 예정",
   "e070b380f01195ec": "아직 준비되지 않음",
   "fb997c000d74333e": "Fallback password saved on Tess's active machine.",
   "6eb52112838bb49e": "Passkey registered for this tailnet. Test passkey is ready.",
@@ -19772,6 +19767,8 @@
   "eb9ee0b0fbe72b2b": "컴퓨터 페어링",
   "f90ec78659bf0c6a": "Tailscale",
   "b755b94fc0dfe47d": "연결 확인 중…",
+  "139e25b4c2b03043": "컴퓨터 숨기기",
+  "22f76320e7953af3": ["컴퓨터 표시(", ["count"], "대)"],
   "83b10211094416f4": "online",
   "73d0719e1212b4d0": "no tailnet address",
   "83564dfdf2a6f672": "코드로 페어링",
@@ -19783,6 +19780,7 @@
   ],
   "77afc05c7c68ffbc": "다른 컴퓨터에서 설정 → 환경을 열거나 tess pair를 실행한 뒤 페어링 코드를 여기에 입력하세요. 양쪽 컴퓨터에서 페어링을 확인합니다.",
   "ef5f6d0da4c40623": "Pairing code from the other machine",
+  "52b258f7cad441ac": "발견된 컴퓨터가 모두 페어링되었습니다.",
   "871c19880335ded6": "테일넷에 다른 컴퓨터가 없습니다.",
   "4e23a8b5356e78e5": "Tess가 사용할 수 있는 컴퓨터",
   "f3af0c5029b7f123": "unknown",
@@ -20456,6 +20454,7 @@
   "93bcc448d9f131d0": "사이드바 컨트롤",
   "5351d8c32e601f49": "사이드바 선택 항목",
   "4206a8260db40259": "터미널 배경",
+  "2ae162803828606a": "상태",
   "f9dacebb4b0c056b": [
     "“",
     ["label"],
@@ -20792,10 +20791,12 @@
     },
     "(으)로 전환"
   ],
+  "b0dde1ea94a3ce0c": "이 소스의 계정은 ‘사용량 한도’에 표시됩니다.",
   "72c93eccca3a0af2": "구성된 사용량 소스가 없습니다.",
   "2a942f0bc16dcc63": "HTTP 할당량 소스",
   "d0c48c036ea14b08": [["name"], " · 사용 안 함"],
   "c792e744936dbe1b": "HTTP 소스 추가",
+  "86a4e877f8290009": "CLIProxyAPI 허브 또는 HTTP 엔드포인트에서 사용량 한도를 추가하세요. 한도를 직접 보고하는 계정은 여기에서 설정할 필요가 없습니다.",
   "4032a03ee5301037": "저장된 연결과 인증 정보가 이 환경에서 삭제됩니다.",
   "d4d5c3f7ad6081dc": "자동",
   "48127190ce8060ad": "탭하면 전환, 길게 누르면 말하기",
@@ -20996,92 +20997,99 @@
     "분 후 중지"
   ],
   "b1353ebdb09783dd": [
-    "Run \"opencode auth login\" on ",
+    "로그인하거나 계정을 전환하려면 ",
     ["machine"],
-    " to sign in or switch accounts."
+    "에서 \"opencode auth login\"을 실행하세요."
   ],
   "42bd608a1bedbe12": [
-    "Install OpenCode on ",
     ["machine"],
-    " and run \"opencode auth login\" there."
+    "에 OpenCode를 설치한 후 해당 머신에서 \"opencode auth login\"을 실행하세요."
   ],
   "7d35999ee77434eb": [
-    "Enter your OpenDesign Go API key under Runtime on ",
     ["machine"],
-    ". OpenCode must also be installed there."
+    "의 ‘런타임’에서 OpenDesign Go API 키를 입력하세요. 해당 머신에 OpenCode도 설치되어 있어야 합니다."
   ],
   "c221dc5422628ac1": [
-    "Run \"devin auth login\" on ",
+    "계정을 전환하려면 ",
     ["machine"],
-    ", or add Devin API key below to switch accounts."
+    "에서 \"devin auth login\"을 실행하거나 아래에 Devin API 키를 추가하세요."
   ],
   "ce6a3eec8e1fa33d": [
-    "Install Devin CLI on ",
     ["machine"],
-    ", then run \"devin auth login\" or add Devin API key below."
+    "에 Devin CLI를 설치한 후 \"devin auth login\"을 실행하거나 아래에 Devin API 키를 추가하세요."
   ],
-  "3367a7b49a959a05": ["Run \"muse login\" on ", ["machine"], " to sign in or switch accounts."],
-  "74b033f6fc4079bd": ["Install Muse Code on ", ["machine"], " and run \"muse login\" there."],
+  "3367a7b49a959a05": [
+    "로그인하거나 계정을 전환하려면 ",
+    ["machine"],
+    "에서 \"muse login\"을 실행하세요."
+  ],
+  "74b033f6fc4079bd": [
+    ["machine"],
+    "에 Muse Code를 설치한 후 해당 머신에서 \"muse login\"을 실행하세요."
+  ],
   "826e89a36435c588": [
-    "Run \"pi\" on ",
     ["machine"],
-    " and use /login to sign in or switch accounts."
+    "에서 \"pi\"를 실행한 후 /login 명령으로 로그인하거나 계정을 전환하세요."
   ],
-  "788824e30e8b7fc1": ["Install Pi on ", ["machine"], ", then run \"pi\" and use /login there."],
-  "9073c98b30d7a964": ["Run \"fx login\" on ", ["machine"], " to sign in or switch accounts."],
-  "8bbc82a2b6dc7021": ["Install fx on ", ["machine"], " and run \"fx login\" there."],
-  "5067f46ac0617c06": [
-    "Run \"kiro-cli login\" on ",
+  "788824e30e8b7fc1": [
     ["machine"],
-    ", or add Kiro API key below to switch accounts."
+    "에 Pi를 설치한 후 해당 머신에서 \"pi\"를 실행하고 /login 명령을 사용하세요."
+  ],
+  "9073c98b30d7a964": [
+    "로그인하거나 계정을 전환하려면 ",
+    ["machine"],
+    "에서 \"fx login\"을 실행하세요."
+  ],
+  "8bbc82a2b6dc7021": [["machine"], "에 fx를 설치한 후 해당 머신에서 \"fx login\"을 실행하세요."],
+  "5067f46ac0617c06": [
+    "계정을 전환하려면 ",
+    ["machine"],
+    "에서 \"kiro-cli login\"을 실행하거나 아래에 Kiro API 키를 추가하세요."
   ],
   "69f8b8cea9350cde": [
-    "Install Kiro CLI on ",
     ["machine"],
-    ", then run \"kiro-cli login\" or add Kiro API key below."
+    "에 Kiro CLI를 설치한 후 \"kiro-cli login\"을 실행하거나 아래에 Kiro API 키를 추가하세요."
   ],
   "d19a1ece1cc97dba": [
-    "Sign in to Mistral Vibe on ",
     ["machine"],
-    ", or add Mistral API key below."
+    "에서 Mistral Vibe에 로그인하거나 아래에 Mistral API 키를 추가하세요."
   ],
   "ae66ba4400491085": [
-    "Install Mistral Vibe on ",
     ["machine"],
-    ", then sign in there or add Mistral API key below."
+    "에 Mistral Vibe를 설치한 후 해당 머신에서 로그인하거나 아래에 Mistral API 키를 추가하세요."
   ],
   "4141c9b576c32bdc": [
-    "Sign in with Grok Build on ",
     ["machine"],
-    ", or add Grok Build API key below."
+    "에서 Grok Build로 로그인하거나 아래에 Grok Build API 키를 추가하세요."
   ],
-  "fc87fec65582d80f": ["Run \"codex login\" on ", ["machine"], " to sign in or switch accounts."],
-  "115a3392725c9769": [
-    "Install Codex CLI on ",
+  "fc87fec65582d80f": [
+    "로그인하거나 계정을 전환하려면 ",
     ["machine"],
-    " and run \"codex login\" there, or update Tess to connect it here."
+    "에서 \"codex login\"을 실행하세요."
+  ],
+  "115a3392725c9769": [
+    ["machine"],
+    "에 Codex CLI를 설치한 후 해당 머신에서 \"codex login\"을 실행하세요. 여기에서 연결하려면 Tess를 업데이트하세요."
   ],
   "bdb1737ba1f166f2": [
-    "Run \"claude auth login\" on ",
+    "로그인하거나 계정을 전환하려면 ",
     ["machine"],
-    " to sign in or switch accounts."
+    "에서 \"claude auth login\"을 실행하세요."
   ],
   "2b75d4f5ae575873": [
-    "Install Claude Code on ",
     ["machine"],
-    " and run \"claude auth login\" there, or update Tess to connect it here."
+    "에 Claude Code를 설치한 후 해당 머신에서 \"claude auth login\"을 실행하세요. 여기에서 연결하려면 Tess를 업데이트하세요."
   ],
   "a50ccd6121c4a0f5": [
-    "Install the Antigravity runtime and sign in with Google on ",
+    "설정에서 ",
     ["machine"],
-    " in Settings."
+    "에 Antigravity 런타임을 설치하고 해당 머신에서 Google 계정으로 로그인하세요."
   ],
   "df1f7cfedbd8be3d": [
-    "Finish signing in to ",
-    ["provider"],
-    " on ",
     ["machine"],
-    " with its own setup steps, then refresh provider status."
+    "에서 ",
+    ["provider"],
+    "의 설정 절차에 따라 로그인을 완료한 후 제공자 상태를 새로 고치세요."
   ],
   "d0e96f3fe761fab8": "사용자 지정 엔드포인트",
   "8666717172688da8": "제공자 상태 확인 중",
@@ -21178,9 +21186,9 @@
   "f8353db907ea4fb3": "Tess machines",
   "b9bb3d505fb6423f": "소스 제어 및 이슈",
   "b5833e5aa46f8faa": "공유 및 액세스",
+  "b35682794f0edef1": "연결",
   "aba29d437ae25c42": "환경설정",
   "6eefc4a4a2fea182": "코드",
-  "b35682794f0edef1": "연결",
   "b9ffed6cd6a28aed": [["label"], " 계정 및 토큰"],
   "867dca6444e71536": [["label"], " 자격 증명"],
   "812f3b47c2328f46": "내 정보 이름 별명 금지 표현 추론 추정",
@@ -21365,8 +21373,9 @@
   "6cd876a197a18762": "캡처 깜박임",
   "5984818f07f6decd": "캡처 애니메이션",
   "7d8c4fc69eb08bd8": "에이전트 CLI Codex Claude Cursor Grok fx Kiro OpenCode Antigravity Google 로그인 로그아웃 설치 구독 인스턴스 인증 API 키 모델 구성 바이너리 경로 구성 디렉터리 codex_home 섀도 홈 엔드포인트 인수 환경 변수 표시 이름 강조 색상 사용자 지정 즐겨찾기 숨김 자동 압축 네이티브 세션 가져오기 재개",
+  "404a6c4e68cd616d": "외부 사용량 데이터 소스",
   "c7d523a8080278d1": "사용량 제공자",
-  "5adabd515ad931c3": "사용량 소스 CLIProxyAPI CLI 프록시 허브 할당량 구독 한도 관리 키 추가 제거",
+  "a7682332300035cf": "사용량 제공자 데이터 소스 CLIProxyAPI CLI 프록시 허브 HTTP 할당량 구독 한도 관리 키 추가 제거",
   "9064800223f7e641": "텍스트 생성기",
   "4789486105d5b4aa": "모델 API API 키 OpenAI OpenRouter Anthropic Ollama LM Studio 사용자 지정 엔드포인트 기본 URL 스레드 제목 커밋 메시지",
   "ba742ef27be1950e": "상태 확인 간격",
@@ -22146,8 +22155,10 @@
   ],
   "9de56438b790ea40": "공급자 설정",
   "41f3328940bf1211": ["계정 ", ["initials"]],
+  "97c571f70aed6998": "마지막 보고 값",
   "bd285e910d8d3f7c": "한도 도달",
   "0325345a208bc875": "활성",
+  "944e31a920ab7f14": "확인 시각",
   "21fbd82ecb2862c7": "요금제",
   "4941607c9e4776ab": "호스트",
   "542b6cc324265cb6": "경유",
@@ -22162,11 +22173,10 @@
   "1d276746d73a51bd": "초기화 크레딧 사용 중…",
   "aaece382549a115a": [["name"], ": ", ["used"], "% 사용"],
   "06ec0d8964fa64d8": [["name"], ": ", ["remaining"], "% 남음"],
-  "a8a79aa2f38c0d46": "구간",
-  "6bbf019322d4310a": "$0 한도",
   "809a44f7d19a7a67": "사용량 관리",
-  "0f8bf9c96f5dc5c4": [["count"], " 활성"],
   "0f2b6eaef80ed06f": [["count"], " 한도 도달"],
+  "6bbf019322d4310a": "$0 한도",
+  "c2dcac8da2821728": "모든 한도 표시",
   "3463b74d903987e8": [
     ["label"],
     " · ",
@@ -22217,6 +22227,7 @@
   ],
   "ff5469abf73a623c": "Tess에서는 ChatGPT 연결의 한도를 표시할 수 없습니다. ChatGPT에서 사용량을 확인하거나, Codex CLI 구독 로그인을 사용하면 여기에서 한도를 볼 수 있습니다.",
   "e5f9778c421fe9ef": "통합",
+  "75fc89ab7d56d197": "제한됨",
   "8bd6f07136317c8f": "선택한 환경에 구독 한도를 보고하는 제공자가 없습니다.",
   "d57eef71f53204b9": "비용",
   "794c799ae95f95cd": "가격 없음",
@@ -22248,6 +22259,7 @@
   "8751a5e7387b6e20": "사용량 지표",
   "5261e23d30fab800": "한도 새로 고침",
   "956bbf714c7aa12a": "사용량 새로 고침",
+  "e60b39024810f245": "설정으로 돌아가기",
   "d2da9b34a4ad54f6": "한도를 보려면 환경을 연결하세요.",
   "7c77c69eb7aa0d05": "사용량을 보려면 환경을 연결하세요.",
   "748868c96e771b99": "한도를 보려면 환경을 선택하세요.",

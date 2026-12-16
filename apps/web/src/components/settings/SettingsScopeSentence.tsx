@@ -111,7 +111,9 @@ export function SettingsScopeSentence() {
       {onEnvironment && hasCheckouts ? (
         <T context="settings scope sentence; each variable is a menu">
           <span className="flex min-w-0 flex-wrap items-center gap-1.5">
-            <span className="shrink-0">Applying settings for</span>
+            <span className={studio ? "shrink-0 max-lg:sr-only" : "shrink-0"}>
+              Applying settings for
+            </span>
             <Var>{project}</Var>
           </span>
           <span className="flex min-w-0 flex-wrap items-center gap-1.5">
@@ -126,7 +128,9 @@ export function SettingsScopeSentence() {
       ) : onEnvironment ? (
         <T context="settings scope sentence; each variable is a menu">
           <span className="flex min-w-0 flex-wrap items-center gap-1.5">
-            <span className="shrink-0">Applying settings for</span>
+            <span className={studio ? "shrink-0 max-lg:sr-only" : "shrink-0"}>
+              Applying settings for
+            </span>
             <Var>{project}</Var>
           </span>
           <span className="flex min-w-0 flex-wrap items-center gap-1.5">
@@ -137,7 +141,9 @@ export function SettingsScopeSentence() {
       ) : hasCheckouts ? (
         <T context="settings scope sentence; each variable is a menu">
           <span className="flex min-w-0 flex-wrap items-center gap-1.5">
-            <span className="shrink-0">Applying settings for</span>
+            <span className={studio ? "shrink-0 max-lg:sr-only" : "shrink-0"}>
+              Applying settings for
+            </span>
             <Var>{project}</Var>
           </span>
           <span className="flex min-w-0 flex-wrap items-center gap-1.5">
@@ -152,7 +158,9 @@ export function SettingsScopeSentence() {
       ) : (
         <T context="settings scope sentence; each variable is a menu">
           <span className="flex min-w-0 flex-wrap items-center gap-1.5">
-            <span className="shrink-0">Applying settings for</span>
+            <span className={studio ? "shrink-0 max-lg:sr-only" : "shrink-0"}>
+              Applying settings for
+            </span>
             <Var>{project}</Var>
           </span>
           <span className="flex min-w-0 flex-wrap items-center gap-1.5">

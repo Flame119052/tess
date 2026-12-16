@@ -2872,6 +2872,10 @@
   "c659e909c7ffdaed": "Your DNS or firewall may be blocking the connection. Try another network, such as a different Wi-Fi or mobile data.",
   "6fe2a1d2cdd2b639": "Er ist möglicherweise überlastet, im Ruhezustand oder nicht im Netzwerk.",
   "94bf1f38fc8b649e": [["host"], " hat die Nachricht nicht innerhalb von 60 Sekunden bestätigt."],
+  "68f1d0b04342b1d7": [
+    ["host"],
+    " hat „Stoppen“ nicht rechtzeitig bestätigt. Versuch es nach dem erneuten Verbinden noch einmal."
+  ],
   "43f8b64a91308514": "Git-URL",
   "6e7f53f8debf9323": "URL",
   "ea08b989910e23f7": "Gib den vollständigen Namen im Format Besitzer/Repository ein.",
@@ -11815,6 +11819,7 @@
   "fdf333d770d205eb": "Diese Antwort konnte nicht geforkt werden.",
   "9c6f5ea8d239c0b5": "Der Fork wurde erstellt, aber seine Thread-Daten haben diesen Client nicht erreicht. Verbinde dich neu und versuche, ihn über die Seitenleiste zu öffnen.",
   "073385b60f0e5c2c": "Nutzungslimits sind für diesen Anbieter nicht verfügbar",
+  "0e943684150dec45": "Demnächst",
   "9bd2dafc1ab40aff": "Gilt für den Hauptcomputer.",
   "e13b2fb4169b0d27": "Deinen Projekten einen Koordinator zuweisen · Demnächst",
   "d1d334ebf4d814a3": "Bald kannst du Projektanweisungen hier bearbeiten. Bis dahin kannst du AGENTS.md im Projektordner ändern.",
@@ -11822,15 +11827,15 @@
   "0053599f14248a5f": "Persönliches Profil",
   "5e09f47694c6f67c": "Namen und Vorlieben",
   "0c52d87d42370d18": "Tess Eigenschaften persönliche Vorlieben Einstellungen",
+  "5d4875a5bd5902c7": "Datenschutz und Aufbewahrung",
+  "ddc2f0a721170ca8": "Sprachverlauf und Hinweise",
+  "08ceb8ed19cb32c6": "Tess löschen Sensor Mikrofon Benachrichtigungen Priorität Unterbrechungen Warteschlangen Aufnahmen Speicher Limits",
   "a471e52012f00986": "Projektanweisungen",
   "8fa107c803f09f74": "Regeln für jeden Space",
   "d70376a8ad642efa": "Tess Anweisungen Projekt AGENTS.md lernen Besuche ruhig Seitenleiste gesperrt Vorschläge",
   "b92de7c20f92d773": "Space-Koordinatoren",
   "e89d0f07756f6d35": "Wer welches Projekt leitet",
   "4b81ee7ccb36c3a8": "Tess Identitäten Namen Koordinator Übergabe",
-  "5d4875a5bd5902c7": "Datenschutz und Aufbewahrung",
-  "ddc2f0a721170ca8": "Sprachverlauf und Hinweise",
-  "08ceb8ed19cb32c6": "Tess löschen Sensor Mikrofon Benachrichtigungen Priorität Unterbrechungen Warteschlangen Aufnahmen Speicher Limits",
   "df6ccb23714e9590": "Computerzugriff",
   "c8190ee307a3f9c5": "Bildschirm und Eingabe",
   "c8ddf8140d107954": "Tess Steuerung Bildschirm Desktop Aufgabe",
@@ -15485,6 +15490,7 @@
   "08fe32f007e788f1": "Manuell konfigurieren",
   "bc6f486ec0d07be1": "Bearer-Token (optional)",
   "31effb8eda96d61c": "Verwaltungsschlüssel",
+  "d1cd061ebe429157": "Standardmäßig wird der Hostname des Endpunkts verwendet",
   "3c5d56cf95f2d856": "Standardmäßig der Hostname des Hubs",
   "0c026221dcd2820b": "HTTP-Kontingentquelle hinzufügen",
   "e3548407052e9e12": "CLIProxyAPI-Hub hinzufügen",
@@ -16283,6 +16289,7 @@
   "8036e1a6d863435c": "Alle Routen",
   "32ba54fde0d97929": "Karte",
   "b11c890761d84354": "Liste",
+  "593abd9b1add352b": "Route anzeigen",
   "c5e679aeacc3d7f1": "Computer-Freigabe",
   "a4ae801090688519": "Die App wartet auf die Liste der Hauptcomputer vom Server.",
   "cd3f032604a7f431": "Zuerst Hauptcomputer speichern",
@@ -16710,10 +16717,10 @@
     ]
   ],
   "80eea8bf570080ab": "Prüfen",
-  "fb2f047c93fbdd05": [
-    "Die von ",
+  "ab9ee42f39129fce": [
+    "Einige Verknüpfungen sind möglicherweise ausgeblendet. Verknüpfungen von ",
     ["machines"],
-    " gehaltenen Verbindungen werden nicht angezeigt: Diese App kann sie derzeit nicht auflisten, sodass eine fehlende Zeile dort kein Beweis für das Fehlen einer Verbindung ist."
+    " konnten nicht gelesen werden."
   ],
   "fa2853e5d0acea89": [
     [
@@ -17036,8 +17043,8 @@
       "days",
       "plural",
       {
-        "one": [0, " day left"],
-        "other": [0, " days left"]
+        "one": [0, " Tag übrig"],
+        "other": [0, " Tage übrig"]
       }
     ]
   ],
@@ -17084,18 +17091,18 @@
   "0fe287ef0e9482b7": "Update nötig",
   "61f6d6b3d5470ca7": "Aus",
   "54749e4dbf685fcb": "Verbinde neu…",
-  "d69597ff35d360a1": "Loading links",
-  "be53870e49aa9544": "Links failed",
-  "294cc8b30ad4f20f": "Links off",
-  "46b4b3c2966ce844": "Links hidden",
+  "d69597ff35d360a1": "Verknüpfungen werden geladen",
+  "be53870e49aa9544": "Fehler beim Laden der Verknüpfungen",
+  "294cc8b30ad4f20f": "Verknüpfungen deaktiviert",
+  "46b4b3c2966ce844": "Verknüpfungen ausgeblendet",
   "65b590a26fda723c": [
     [
       "count",
       "plural",
       {
-        "=0": "No links",
-        "one": [0, " link"],
-        "other": [0, " links"]
+        "=0": "Keine Verknüpfungen",
+        "one": [0, " Verknüpfung"],
+        "other": [0, " Verknüpfungen"]
       }
     ]
   ],
@@ -17179,7 +17186,7 @@
     ]
   ],
   "f9e672cf5df2d078": "Nicht verbunden, daher werden die Verknüpfungen nicht angezeigt.",
-  "24a55cd14f407625": "Open Labs settings",
+  "24a55cd14f407625": "Labs-Einstellungen öffnen",
   "a5a81207a4c4b080": [
     [
       "count",
@@ -17533,40 +17540,40 @@
   "0d1271defa812dae": "keybindings.json öffnen",
   "ba861fd9cbf4595e": "Verbinde eine Umgebung, um Tastenkürzel zu ändern.",
   "d2579ef5c9a5da83": "Diese Verbindung kann Tastenkürzel anzeigen, aber nicht ändern.",
-  "a95bda5fce4a6b27": "In terminal",
-  "2047eb2b4362a0c7": "Terminal open",
-  "8f0ffa2dd7dd7ddc": "Preview open",
-  "8537cef6f165538c": "In preview",
-  "157867a223186ea1": "In chat",
-  "e1b6c08852e34aff": "Chat composer empty",
-  "86ba5375f04e8bb4": "In a text field",
-  "29d19f5f0e37ec0c": "On a new thread",
-  "d7698af3cd05519c": "Turn running",
-  "b59e9cd754a94b46": "Model picker open",
-  "578f74123fa95b07": "Side panel open",
-  "3c3747522054bf39": "On usage page",
-  "ee893804e4c27af9": "On a Mac",
-  "26cac44d83ee8dec": "In browser",
+  "a95bda5fce4a6b27": "Im Terminal",
+  "2047eb2b4362a0c7": "Terminal geöffnet",
+  "8f0ffa2dd7dd7ddc": "Vorschau geöffnet",
+  "8537cef6f165538c": "In der Vorschau",
+  "157867a223186ea1": "Im Chat",
+  "e1b6c08852e34aff": "Chat-Eingabefeld leer",
+  "86ba5375f04e8bb4": "In einem Textfeld",
+  "29d19f5f0e37ec0c": "In einem neuen Thread",
+  "d7698af3cd05519c": "Runde läuft",
+  "b59e9cd754a94b46": "Modellauswahl geöffnet",
+  "578f74123fa95b07": "Seitenleiste geöffnet",
+  "3c3747522054bf39": "Auf der Seite „Nutzung“",
+  "ee893804e4c27af9": "Auf einem Mac",
+  "26cac44d83ee8dec": "Im Browser",
   "bd552766bcbbe3b3": "Desktop-App",
   "f9f3f5a213e56730": "Nie",
-  "673a4f34d53977c9": ["Not (", ["condition"], ")"],
-  "b0e94f2e0dc679e1": [["left"], " and ", ["right"]],
-  "ff4d6a1e0c884eb3": [["left"], " or ", ["right"]],
-  "f2928bd5238763ac": "Outside terminal",
-  "88cfbc015b5fd1d2": "Preview closed",
-  "2a75ef7077d3910b": "Outside preview",
-  "beac0fe3ce5a1afd": "Outside chat",
-  "cc063fa6ca8d51e0": "Chat composer has text",
-  "958e1d9d1789514b": "Not in a text field",
-  "404441b3a286b4b0": "Not on a new thread",
-  "b378f1d4049e4dcb": "No turn running",
-  "e48029dd5c50c2f5": "Model picker closed",
-  "6231adf8e3d98702": "Side panel closed",
-  "a0c9f7adfa74cd10": "Not on usage page",
-  "5bdf8183f5583dd7": "Not on a Mac",
-  "828a57a948aa8875": "Not in browser",
-  "b3dd19261676f4aa": "Not in desktop app",
-  "71382985875629f4": ["Not ", ["condition"]],
+  "673a4f34d53977c9": ["Nicht (", ["condition"], ")"],
+  "b0e94f2e0dc679e1": [["left"], " und ", ["right"]],
+  "ff4d6a1e0c884eb3": [["left"], " oder ", ["right"]],
+  "f2928bd5238763ac": "Außerhalb des Terminals",
+  "88cfbc015b5fd1d2": "Vorschau geschlossen",
+  "2a75ef7077d3910b": "Außerhalb der Vorschau",
+  "beac0fe3ce5a1afd": "Außerhalb des Chats",
+  "cc063fa6ca8d51e0": "Chat-Eingabefeld enthält Text",
+  "958e1d9d1789514b": "Nicht in einem Textfeld",
+  "404441b3a286b4b0": "Nicht in einem neuen Thread",
+  "b378f1d4049e4dcb": "Keine laufende Runde",
+  "e48029dd5c50c2f5": "Modellauswahl geschlossen",
+  "6231adf8e3d98702": "Seitenleiste geschlossen",
+  "a0c9f7adfa74cd10": "Nicht auf der Seite „Nutzung“",
+  "5bdf8183f5583dd7": "Nicht auf einem Mac",
+  "828a57a948aa8875": "Nicht im Browser",
+  "b3dd19261676f4aa": "Nicht in der Desktop-App",
+  "71382985875629f4": ["Nicht ", ["condition"]],
   "dcafc1f4f66a7364": ["(", ["condition"], ")"],
   "45ee0114fd8ffd9a": "Tess erkennt diese Bedingung noch nicht. Sie kann trotzdem gespeichert werden, greift aber möglicherweise nicht, sofern die Laufzeit sie nicht bereitstellt.",
   "be1f3ea0fa490562": "Wenn beide Bedingungen zutreffen können, gewinnt die zuletzt passende Zuweisung.",
@@ -18282,27 +18289,29 @@
   "965f8441ae89f0ab": ["Update-Befehl für ", ["provider"], " kopiert"],
   "f8629709823c09c4": "Führe ihn in einem Terminal aus, wenn du bereit für das Update bist.",
   "1dab73615bc88ab3": ["Update-Befehl für ", ["provider"], " konnte nicht kopiert werden"],
-  "df277f5e18c2a3d7": "Needs local sign-in on this machine.",
-  "69106cb7dffaf7c7": "Local only. Turn on syncing to copy this sign-in to linked machines.",
-  "789b87d8385777e3": "Local only. Give a linked machine full access to copy this sign-in.",
+  "df277f5e18c2a3d7": "Auf diesem Rechner ist eine lokale Anmeldung erforderlich.",
+  "69106cb7dffaf7c7": "Nur lokal. Aktiviere die Synchronisierung, um diese Anmeldung auf verknüpfte Rechner zu kopieren.",
+  "be895bdb7f554c6b": "Kein verknüpfter Rechner hat Vollzugriff. Diese Anmeldung bleibt auf diesem Rechner.",
   "40ef92b924a6893b": [
-    "Synced from ",
+    "Von ",
     ["machine"],
-    ". Changes here copy to machines you enable in Linked environments."
+    " synchronisiert. Änderungen hier werden auf die Rechner kopiert, die du unter „Verknüpfte Umgebungen“ aktivierst."
   ],
   "ca8d27c23c244873": "Teilt diese Anmeldung nur mit Computern, die du unter „Verknüpfte Umgebungen“ aktivierst. Deaktiviere die Option, um die Synchronisierung zu beenden.",
   "d756b352c0ab8b98": "Inkompatibel",
   "cefb1c0307768675": "Nicht unterstützt",
   "bd07ccc79ad985fc": "Eingeschränkt unterstützt",
+  "2b2a670d42a82cb0": "Ausgeschaltet",
+  "2da10feda785e931": "Nicht angemeldet",
+  "5d91deb6e6c5cb88": "Ready",
   "99bf362c59c64097": [["status"], ", Details anzeigen"],
-  "2e8d6bb7d3ab294e": [["provider"], " auswählen"],
-  "18e3d04a9ccf0009": ["Wird aktualisiert · ", ["progress"]],
   "c8dd07c646952679": ["Aktivierung von ", ["provider"], " auf Standard zurücksetzen"],
   "0cd107bb75be1dc8": "Auf die Geräteeinstellung zurücksetzen",
   "46d65943e4f39c17": [["provider"], " aktivieren"],
+  "2e8d6bb7d3ab294e": [["provider"], " auswählen"],
+  "18e3d04a9ccf0009": ["Wird aktualisiert · ", ["progress"]],
   "edf15df3ca3a5494": ["Instanz ", ["instanceId"], " löschen"],
   "6b841ed86e53896b": "Treiber",
-  "2ae162803828606a": "Status",
   "c2beebce85252a36": "Anzeigename",
   "502e1de56ce98af5": "Instanzbezeichnung",
   "9cd256a649ccf009": "Nutzungszugriff",
@@ -18316,7 +18325,7 @@
   "5be14c08b04fdf50": "Kopien auf anderen Maschinen",
   "36fcf318490b1769": "Entferne die kopierte Anmeldung dieses Anbieters von deinen verknüpften Maschinen.",
   "25ca4e4d477b4957": "Von anderen Maschinen entfernen",
-  "35ec87449559ba42": "Einrichtung",
+  "4684d41a42f29f8e": "Umgebungsvariablen",
   "245c4473a9c5c88f": "Modelle",
   "e141c49816ed7a1f": "Für dieses Projekt überschrieben",
   "efdd729d1ffcfa07": [
@@ -18342,7 +18351,6 @@
     },
     ", das in diesem Build nicht verfügbar ist. Die Konfiguration bleibt erhalten."
   ],
-  "b534d4cd528ede39": "Modelleinstellungen und benutzerdefinierte Modelle werden in der ausgewählten Umgebung gespeichert und mit verbundenen Geräten geteilt.",
   "7a011c17a2c1423b": "Schnellmodus",
   "5d6fbee1bb17357c": "Kein Reasoning",
   "b04661ee57be5a4b": "Gib einen Modell-Slug ein.",
@@ -18389,40 +18397,41 @@
   "b6ad307ba765d6f4": "Name und Optionen bearbeiten",
   "082c6baa31baf1c7": "Benutzerdefiniertes Modell entfernen",
   "42ac48c51a4858ff": "Anbieter suchen",
-  "2b2a670d42a82cb0": "Ausgeschaltet",
-  "5d91deb6e6c5cb88": "Ready",
   "52458fddde851df6": ["Bereit auf ", ["ready"], " von ", ["total"], " Computern"],
   "b7d2b3e87fd73e81": [["remaining"], " % übrig"],
   "1de4de5947a025c6": [
-    "Install this provider on ",
+    "Installiere diesen Anbieter auf ",
     ["machine"],
-    ", then sync the sign-in from ",
+    " und synchronisiere dann die Anmeldung von ",
     ["source"],
     "."
   ],
-  "611aad99cd47467d": ["Install this provider on ", ["machine"], " to get started."],
+  "611aad99cd47467d": ["Installiere zuerst diesen Anbieter auf ", ["machine"], "."],
   "cc944ca10d534f8a": [
     ["machine"],
-    " needs sign-in. Sync it from ",
+    " erfordert eine Anmeldung. Synchronisiere die Anmeldung von ",
     ["source"],
-    ", or sign in there."
+    " oder melde dich direkt auf dem Zielrechner an."
   ],
-  "701968566fe1c42c": ["Sign in on ", ["machine"], " to make this provider ready to share."],
+  "701968566fe1c42c": [
+    "Melde dich auf ",
+    ["machine"],
+    " an, um diesen Anbieter freigeben zu können."
+  ],
   "6933fc493ec269ff": [
     ["machine"],
-    " is local only. Turn on syncing there to copy sign-ins from ",
+    " nutzt nur lokale Anmeldungen. Aktiviere dort die Synchronisierung, um Anmeldungen von ",
     ["source"],
-    "."
+    " zu kopieren."
   ],
-  "7e9756c206a36d27": "Local only",
-  "a98c6bc26476f8b2": "Needs local sign-in",
-  "72ddd441598fea78": "Missing CLI",
-  "1a72bbbe42a2aaa1": "Needs sign-in",
-  "d68914ee54054b6d": ["Synced from ", ["machine"]],
-  "9be1345b7ba1d646": "Ready to share",
+  "7e9756c206a36d27": "Nur lokal",
+  "a98c6bc26476f8b2": "Lokale Anmeldung erforderlich",
+  "72ddd441598fea78": "CLI fehlt",
+  "1a72bbbe42a2aaa1": "Anmeldung erforderlich",
+  "d68914ee54054b6d": ["Synchronisiert von ", ["machine"]],
+  "9be1345b7ba1d646": "Bereit zur Freigabe",
   "5b8d2243b04e2763": "Anmeldung synchronisieren",
   "5956e1dbe22d1cb1": "Keine Anbieter passen zu Ihrer Suche.",
-  "2da10feda785e931": "Nicht angemeldet",
   "85697da1df22eb98": [["machine"], ": ", ["problem"], " · ", ["count"], " weitere"],
   "1c55b477b4cf399a": [["machine"], ": ", ["problem"]],
   "6dd647ab5f06aad0": "Startargumente",
@@ -18542,8 +18551,8 @@
   "1d487dc5b3bc2704": [["name"], " aktivieren"],
   "c5dc359ae97ce1e9": "Einrichtung nicht verfügbar",
   "a7480b33edca5a5a": "Anbietereinrichtung ist schreibgeschützt.",
-  "599e567e4ceb4c7a": "Checking setup",
-  "35e65adf5823fbde": ["Waiting for ", ["environment"], " to report ", ["name"], "."],
+  "599e567e4ceb4c7a": "Einrichtung wird geprüft",
+  "35e65adf5823fbde": ["Warte, bis ", ["environment"], " den Status von ", ["name"], " meldet."],
   "4a5322248e3eb6a1": "Update erforderlich",
   "fb86ececef091faa": ["Aktualisiere diese Umgebung, um ", ["name"], " zu verwalten."],
   "4737b0dad5c901c7": [["name"], " wird geprüft."],
@@ -18557,11 +18566,11 @@
   "cd5668bfc4cbc581": "Anbietereinrichtung fehlgeschlagen. Versuch es erneut.",
   "5eea4fa67809479c": "Anbietereinrichtung fehlgeschlagen.",
   "23f83747b27b66c5": [
-    "Remove the downloaded ",
+    "Die heruntergeladene Laufzeitumgebung für ",
     ["name"],
-    " runtime from ",
+    " von ",
     ["environment"],
-    "? Sign-in and thread history are kept."
+    " entfernen? Anmeldung und Threadverlauf bleiben erhalten."
   ],
   "f4bdaf05eef27e2a": "Laufzeit wird entfernt",
   "5238c68d252eb7bf": [["name"], " installieren und verwalten."],
@@ -18599,7 +18608,7 @@
   "04cf1614c893d7bb": "Senden von",
   "ae7e37053e62543c": "Verknüpfe einen Computer von diesem Hauptcomputer aus, um Anmeldungen mit ihm zu teilen.",
   "9cdb402ba1be5df7": "Nur Links mit Vollzugriff können Anmeldungen bei Anbietern erhalten. Das Ausschalten der Freigabe stoppt künftige Kopien. Es lässt bestehende Anmeldungen unverändert.",
-  "823a2c8a6913d3d1": ["Checking provider setup on ", ["environment"], "."],
+  "823a2c8a6913d3d1": ["Anbietereinrichtung auf ", ["environment"], " wird geprüft."],
   "47707c446d5d4f6b": "Vorerst überspringen",
   "b745d481a18e6108": "Aus",
   "66767f7dc1521327": "PRs lesen",
@@ -18932,7 +18941,7 @@
   ],
   "e3f32bcf2e8f7f4e": "Logische Bytes nach Vorgang",
   "d569919e62b36eb2": "Native Zähler zeigen, welcher Prozess liest oder schreibt. Diese Zähler auf Anwendungsebene identifizieren bekannte T3-Vorgänge, sodass sich Prozessspitzen bestimmten Persistenz- und Logging-Pfaden zuordnen lassen.",
-  "3f685f69394e717e": "Share my provider logins with this sandbox",
+  "3f685f69394e717e": "Meine Anmeldungen bei Anbietern für diese Sandbox freigeben",
   "268b4fd0dd3f2125": "Diese Sandbox kann hier nicht erstellt werden, weil dieser Browser keine sichere Anfrage-ID erzeugen kann. Öffnen Sie Tess über HTTPS oder localhost und versuchen Sie es erneut.",
   "e3c808821e71e186": ["Sandbox erstellt und verbunden: ", ["name"]],
   "16754985ae4cb8ee": "Dieser Computer kann jetzt Arbeit an die Sandbox senden.",
@@ -18942,27 +18951,23 @@
   "9b93487f59e33bf5": ["Sandbox entfernt: ", ["name"]],
   "27a9f94aa03e7d1d": ["Die Sandbox wurde von Ihrem ", ["provider"], " Konto entfernt."],
   "d6021e1720bd32aa": ["Sandbox verbunden: ", ["name"]],
-  "fb0cd497b8fcc88e": "This computer can now send work to the sandbox. Provider logins you chose to share are available there.",
+  "fb0cd497b8fcc88e": "Dieser Computer kann jetzt Aufgaben an die Sandbox senden. Die freigegebenen Anmeldungen bei Anbietern sind dort verfügbar.",
   "5145e5e40cd72aa7": "Einrichtung nicht abgeschlossen. Aktualisieren Sie die Liste und versuchen Sie Verbinden erneut. Es wird keine neue Sandbox erstellt.",
-  "1fb4dbf86421c9f7": ["Shared provider logins with ", ["name"]],
-  "ecfcb7bc365e51f5": "Agents here can now delegate work and use the provider logins you shared with this sandbox.",
-  "6209ce273c2802b5": "Setup didn't finish. Refresh the list, then try again. No new sandbox is created.",
+  "1fb4dbf86421c9f7": ["Anmeldungen bei Anbietern freigegeben für ", ["name"]],
+  "ecfcb7bc365e51f5": "Agenten auf diesem Computer können jetzt Aufgaben delegieren und die Anmeldungen bei Anbietern nutzen, die du für diese Sandbox freigegeben hast.",
+  "6209ce273c2802b5": "Die Einrichtung wurde nicht abgeschlossen. Aktualisiere die Liste und versuch es noch einmal. Dabei wird keine neue Sandbox erstellt.",
   "33e2284c513933cb": "Sandbox-Verbindung zurückgezogen",
   "0217fb920c36d185": "Deine Threads und dein Verlauf bleiben erhalten.",
   "5b132854834064d3": "Sandboxes",
   "9c691d87cb2c8b46": "Cloud-Sandboxes",
   "1f5c65362aa7f960": "Auf diesem Gerät ist keine primäre Umgebung verfügbar.",
-  "6c491fc39d182225": [
-    "Cloud-Sandboxes über ",
-    ["provider"],
-    " auf diesem Computer. Nichts wird geladen, bis Sie diesen Bereich öffnen."
-  ],
+  "c8a89dc6dfbc02df": ["Sandboxes von ", ["provider"], " auf diesem Rechner laden."],
   "dcf2cc19288227d6": "Keine primäre Umgebung",
   "386c2b4abcfea62d": "Sandboxes werden in der primären Umgebung dieses Computers verwaltet, die derzeit nicht verfügbar ist.",
   "c5521296f423d4c2": ["Konto bei ", ["provider"], " auf diesem Computer"],
   "e62fb6eedf958262": "Sandboxes in der primären Umgebung. Verbinden Sie eine laufende mit Tess, wenn sie hier verfügbar sein soll.",
-  "b0a015d6a32fedc2": "How sandbox setup works",
-  "923171d2a494795a": "Create a sandbox, then choose Set up Tess on this sandbox or Connect to Tess to run Tess there. Pick what agents on this computer may do in the sandbox. Turn on provider login sharing only for a sandbox you trust; it requires Full access.",
+  "b0a015d6a32fedc2": "So richtest du eine Sandbox ein",
+  "923171d2a494795a": "Erstelle eine Sandbox und wähle „Tess auf dieser Sandbox einrichten“ oder „Mit Tess verbinden“, um Tess dort zu starten. Lege fest, was Agenten auf diesem Computer in der Sandbox tun dürfen. Gib deine Anmeldungen bei Anbietern nur für eine Sandbox frei, der du vertraust. Dafür ist „Vollzugriff“ erforderlich.",
   "1444c1110ac1412d": "Diese Liste wiederholt eine Sandbox",
   "96644d5347e58c75": "Das Entfernen ist deaktiviert, bis eine neue Liste jede Sandbox einmal zeigt.",
   "a1ab6178d9e02a79": "Sandboxes konnten nicht geladen werden",
@@ -18978,14 +18983,17 @@
     " · ",
     ["boxId"]
   ],
-  "0bb0338c45899612": [["access"], " · Provider logins shared with this sandbox."],
-  "b486497eb9966017": [["access"], " · Provider logins stay on this computer."],
-  "3eb4ea11c854e239": "Sharing provider logins and enabling delegation…",
-  "76381deeaaa08824": "Provider logins aren't shared with this sandbox yet.",
-  "465907468a072392": "Agents in this sandbox may not have the provider logins or full delegation you expect.",
+  "0bb0338c45899612": [
+    ["access"],
+    " · Anmeldungen bei Anbietern sind für diese Sandbox freigegeben."
+  ],
+  "b486497eb9966017": [["access"], " · Anmeldungen bei Anbietern bleiben auf diesem Computer."],
+  "3eb4ea11c854e239": "Anmeldungen bei Anbietern werden freigegeben und Delegierung wird aktiviert…",
+  "76381deeaaa08824": "Anmeldungen bei Anbietern sind für diese Sandbox noch nicht freigegeben.",
+  "465907468a072392": "Agenten in dieser Sandbox haben möglicherweise nicht die erwarteten Anmeldungen bei Anbietern oder können Aufgaben nur eingeschränkt delegieren.",
   "89c29a35f0f9c44f": "Mit Tess verbinden",
-  "9bb4e26ba2a170a7": "Sharing…",
-  "e0db524e66fda98b": "Share logins & enable delegation",
+  "9bb4e26ba2a170a7": "Wird freigegeben…",
+  "e0db524e66fda98b": "Anmeldungen freigeben und Delegierung aktivieren",
   "795f6b613f378165": "Entfernen",
   "55ad47be63919acd": ["Fehlende Sandbox ", ["boxId"]],
   "2f6c59ccc0b0b5fc": [
@@ -19031,7 +19039,7 @@
   "de5dbbd16dbe2c49": "Diese Sandbox ist nicht mehr in deinem Instabox-Konto. Aktualisiere die Liste.",
   "36181a414580aead": "Diese Sandbox läuft nicht. Aktualisiere die Liste, warte, bis sie läuft, und versuche es dann erneut mit Verbinden.",
   "4a4f16a5a6276953": "Das angemeldete Instabox-Konto stimmt nicht mit dieser Sandbox überein. Prüfe das Konto, aktualisiere die Liste und versuche es erneut.",
-  "3cbf01b6c9651198": "Only a home machine can connect to a sandbox. If you're already on your home machine, check that Linked environments is on in Settings → Labs, then try again.",
+  "3cbf01b6c9651198": "Nur ein Hauptcomputer kann sich mit einer Sandbox verbinden. Falls du bereits am Hauptcomputer bist, prüfe unter Einstellungen → Labs, ob „Verknüpfte Umgebungen“ aktiviert ist, und versuch es erneut.",
   "877345b4b69f3b8b": "Verbinden konnte nicht bestätigt werden. Aktualisiere die Liste – wenn in dieser Zeile Verbunden steht, bist du fertig. Andernfalls versuche es erneut mit Verbinden.",
   "97c7f9743b461317": "Dein Instabox-Konto ist noch nicht aktiviert. Aktiviere es und versuche es dann erneut mit Verbinden für dieselbe Sandbox.",
   "d2b99b5351dc6d4e": "Verbinden wurde für diese Sandbox abgelehnt. Aktualisiere die Liste und versuche es dann erneut mit Verbinden.",
@@ -19072,13 +19080,13 @@
   "5f8e8db2645b36d6": "Diese Sandbox wird nicht mehr aufgeführt. Aktualisiere die Liste. Deine Threads und dein Verlauf bleiben erhalten.",
   "f3073d372f61204c": "Wir konnten diese Verbindung nicht außer Betrieb nehmen. Aktualisiere die Liste und versuche es dann erneut. Deine Threads und dein Verlauf bleiben erhalten.",
   "921e608e5fef7ef6": "Fehler",
-  "7d8cdb685a64475b": "What agents here may do in this sandbox",
-  "a92fa71535bac9f6": "An agent never gets more access there than its own mode on this computer. Below Full access, it can change only threads this link started.",
-  "225aed3f1281bb28": "InstaADE and other agents use this Tess connection to send work to the sandbox. Choose what agents on this computer may do there, then decide whether Tess should share your saved provider logins with the sandbox.",
-  "e4247294154482e1": "Share my provider logins with this sandbox.",
-  "986b1509bccabc92": "Choose Full access above to share provider logins with this sandbox.",
-  "b787f853a08c30fb": "Agents in this sandbox can use your saved provider logins. Tess keeps supported sign-ins in sync while sharing is on. Only turn this on for a sandbox you trust.",
-  "2c6e03bce554b236": "Provider logins stay on this computer and are not sent to the sandbox. Only turn this on for a sandbox you trust.",
+  "7d8cdb685a64475b": "Was Agenten auf diesem Computer in der Sandbox tun dürfen",
+  "a92fa71535bac9f6": "Ein Agent hat dort höchstens die Rechte, die sein Modus auf diesem Computer zulässt. Ohne „Vollzugriff“ kann er nur Threads ändern, die über diese Verknüpfung gestartet wurden.",
+  "225aed3f1281bb28": "InstaADE und andere Agenten senden über diese Tess-Verbindung Aufgaben an die Sandbox. Lege fest, was Agenten auf diesem Computer dort tun dürfen. Entscheide dann, ob Tess deine gespeicherten Anmeldungen bei Anbietern für die Sandbox freigeben soll.",
+  "e4247294154482e1": "Meine Anmeldungen bei Anbietern für diese Sandbox freigeben.",
+  "986b1509bccabc92": "Wähle oben „Vollzugriff“, um Anmeldungen bei Anbietern für diese Sandbox freizugeben.",
+  "b787f853a08c30fb": "Agenten in dieser Sandbox können deine gespeicherten Anmeldungen bei Anbietern nutzen. Solange die Freigabe aktiv ist, hält Tess die unterstützten Anmeldungen synchron. Aktiviere die Freigabe nur für eine Sandbox, der du vertraust.",
+  "2c6e03bce554b236": "Anmeldungen bei Anbietern bleiben auf diesem Computer und werden nicht an die Sandbox gesendet. Aktiviere die Freigabe nur für eine Sandbox, der du vertraust.",
   "605ed96ad765e74e": "Sandboxes anzeigen",
   "23a98d3f9b9adcd8": "Sandboxes ausblenden",
   "40d89cca524849fa": "Sandbox erstellen",
@@ -19103,9 +19111,9 @@
   "057dda76737185f4": "Verwenden Sie 1 bis 64 Zeichen, beginnend mit einem Buchstaben oder einer Zahl, danach Buchstaben, Zahlen, Leerzeichen, Punkte, Bindestriche oder Unterstriche.",
   "12e594dba901825b": "Ich verstehe, dass das Erstellen dieser Sandbox Kosten verursachen kann.",
   "f2f6913a1be49873": "Tess auf dieser Sandbox einrichten.",
-  "6fa2054f99ebf60b": "Tess will install and start on the sandbox at a public HTTPS address protected by Tess sign-in. This computer can send work to the sandbox.",
+  "6fa2054f99ebf60b": "Tess wird auf der Sandbox installiert und unter einer öffentlichen HTTPS-Adresse gestartet. Der Zugriff erfordert eine Anmeldung bei Tess. Dieser Computer kann Aufgaben an die Sandbox senden.",
   "509cfed476ae41ab": "Ihre Verbindung hat keine Berechtigung, hier Sandboxes zu erstellen.",
-  "ebdc2477235b4229": "Tess will install and start on this existing sandbox at a public HTTPS address protected by Tess sign-in. No new purchase is made. This computer can send work to the sandbox.",
+  "ebdc2477235b4229": "Tess wird auf dieser vorhandenen Sandbox installiert und unter einer öffentlichen HTTPS-Adresse gestartet. Der Zugriff erfordert eine Anmeldung bei Tess. Es erfolgt kein neuer Kauf. Dieser Computer kann Aufgaben an die Sandbox senden.",
   "c7dac84ac28e6935": "Diese Sandbox entfernen?",
   "1e6c774705ab6378": "Geben Sie den Sandbox-Namen zur Bestätigung ein",
   "af9f00402557d9ed": "Diese Sandbox-Verbindung zurückziehen?",
@@ -20841,7 +20849,6 @@
   "f491a9828a5586a7": "Kopple oben einen anderen Rechner, bevor er die Geräte dieses Computers nutzen kann.",
   "de0df35e0128c140": "Dieser Computer hat keinen Bildschirm, Browser oder Besitzerprüfung zum Verleihen.",
   "d298ff8a0424837b": "Alle widerrufen",
-  "0e943684150dec45": "Demnächst",
   "e070b380f01195ec": "Noch nicht bereit",
   "fb997c000d74333e": "Fallback password saved on Tess's active machine.",
   "6eb52112838bb49e": "Passkey registered for this tailnet. Test passkey is ready.",
@@ -20867,6 +20874,8 @@
   "eb9ee0b0fbe72b2b": "Computer koppeln",
   "f90ec78659bf0c6a": "Tailscale",
   "b755b94fc0dfe47d": "Verbindung wird geprüft…",
+  "139e25b4c2b03043": "Computer ausblenden",
+  "22f76320e7953af3": ["Computer anzeigen (", ["count"], ")"],
   "83b10211094416f4": "online",
   "73d0719e1212b4d0": "no tailnet address",
   "83564dfdf2a6f672": "Mit Code koppeln",
@@ -20878,6 +20887,7 @@
   ],
   "77afc05c7c68ffbc": "Öffne auf dem anderen Computer Einstellungen → Umgebungen oder führe tess pair aus. Gib den Kopplungscode hier ein. Beide Computer bestätigen die Kopplung.",
   "ef5f6d0da4c40623": "Pairing code from the other machine",
+  "52b258f7cad441ac": "Alle gefundenen Computer sind gekoppelt.",
   "871c19880335ded6": "In deinem Tailnet gibt es keine weiteren Computer.",
   "4e23a8b5356e78e5": "Computer, die Tess nutzen kann",
   "f3af0c5029b7f123": "unknown",
@@ -21566,6 +21576,7 @@
   "93bcc448d9f131d0": "Bedienelemente der Seitenleiste",
   "5351d8c32e601f49": "Auswahl in der Seitenleiste",
   "4206a8260db40259": "Terminal-Hintergrund",
+  "2ae162803828606a": "Status",
   "f9dacebb4b0c056b": [
     "„",
     ["label"],
@@ -21902,10 +21913,12 @@
     },
     " wechseln"
   ],
+  "b0dde1ea94a3ce0c": "Konten aus diesen Quellen werden unter „Nutzungslimits“ angezeigt.",
   "72c93eccca3a0af2": "Keine Nutzungsquellen konfiguriert.",
   "2a942f0bc16dcc63": "HTTP-Kontingentquelle",
   "d0c48c036ea14b08": [["name"], " · Deaktiviert"],
   "c792e744936dbe1b": "HTTP-Quelle hinzufügen",
+  "86a4e877f8290009": "Füge Limits von einem CLIProxyAPI-Hub oder einem HTTP-Endpunkt hinzu. Konten, die ihre Limits selbst melden, musst du hier nicht einrichten.",
   "4032a03ee5301037": "Die gespeicherte Verbindung und ihre Zugangsdaten werden aus dieser Umgebung entfernt.",
   "d4d5c3f7ad6081dc": "Automatisch",
   "48127190ce8060ad": "Tippen zum Umschalten, halten zum Sprechen",
@@ -22108,92 +22121,112 @@
     " Min. Leerlauf"
   ],
   "b1353ebdb09783dd": [
-    "Run \"opencode auth login\" on ",
+    "Führe „opencode auth login“ auf ",
     ["machine"],
-    " to sign in or switch accounts."
+    " aus, um dich anzumelden oder das Konto zu wechseln."
   ],
   "42bd608a1bedbe12": [
-    "Install OpenCode on ",
+    "Installiere OpenCode auf ",
     ["machine"],
-    " and run \"opencode auth login\" there."
+    " und führe dort „opencode auth login“ aus."
   ],
   "7d35999ee77434eb": [
-    "Enter your OpenDesign Go API key under Runtime on ",
+    "Gib deinen API-Schlüssel für OpenDesign Go auf ",
     ["machine"],
-    ". OpenCode must also be installed there."
+    " unter „Laufzeit“ ein. Dort muss auch OpenCode installiert sein."
   ],
   "c221dc5422628ac1": [
-    "Run \"devin auth login\" on ",
+    "Führe „devin auth login“ auf ",
     ["machine"],
-    ", or add Devin API key below to switch accounts."
+    " aus oder gib unten einen API-Schlüssel für Devin ein, um das Konto zu wechseln."
   ],
   "ce6a3eec8e1fa33d": [
-    "Install Devin CLI on ",
+    "Installiere Devin CLI auf ",
     ["machine"],
-    ", then run \"devin auth login\" or add Devin API key below."
+    ". Führe dann „devin auth login“ aus oder gib unten einen API-Schlüssel für Devin ein."
   ],
-  "3367a7b49a959a05": ["Run \"muse login\" on ", ["machine"], " to sign in or switch accounts."],
-  "74b033f6fc4079bd": ["Install Muse Code on ", ["machine"], " and run \"muse login\" there."],
+  "3367a7b49a959a05": [
+    "Führe „muse login“ auf ",
+    ["machine"],
+    " aus, um dich anzumelden oder das Konto zu wechseln."
+  ],
+  "74b033f6fc4079bd": [
+    "Installiere Muse Code auf ",
+    ["machine"],
+    " und führe dort „muse login“ aus."
+  ],
   "826e89a36435c588": [
-    "Run \"pi\" on ",
+    "Starte „pi“ auf ",
     ["machine"],
-    " and use /login to sign in or switch accounts."
+    " und verwende /login, um dich anzumelden oder das Konto zu wechseln."
   ],
-  "788824e30e8b7fc1": ["Install Pi on ", ["machine"], ", then run \"pi\" and use /login there."],
-  "9073c98b30d7a964": ["Run \"fx login\" on ", ["machine"], " to sign in or switch accounts."],
-  "8bbc82a2b6dc7021": ["Install fx on ", ["machine"], " and run \"fx login\" there."],
-  "5067f46ac0617c06": [
-    "Run \"kiro-cli login\" on ",
+  "788824e30e8b7fc1": [
+    "Installiere Pi auf ",
     ["machine"],
-    ", or add Kiro API key below to switch accounts."
+    ". Starte dort „pi“ und verwende /login."
+  ],
+  "9073c98b30d7a964": [
+    "Führe „fx login“ auf ",
+    ["machine"],
+    " aus, um dich anzumelden oder das Konto zu wechseln."
+  ],
+  "8bbc82a2b6dc7021": ["Installiere fx auf ", ["machine"], " und führe dort „fx login“ aus."],
+  "5067f46ac0617c06": [
+    "Führe „kiro-cli login“ auf ",
+    ["machine"],
+    " aus oder gib unten einen API-Schlüssel für Kiro ein, um das Konto zu wechseln."
   ],
   "69f8b8cea9350cde": [
-    "Install Kiro CLI on ",
+    "Installiere Kiro CLI auf ",
     ["machine"],
-    ", then run \"kiro-cli login\" or add Kiro API key below."
+    ". Führe dann „kiro-cli login“ aus oder gib unten einen API-Schlüssel für Kiro ein."
   ],
   "d19a1ece1cc97dba": [
-    "Sign in to Mistral Vibe on ",
+    "Melde dich auf ",
     ["machine"],
-    ", or add Mistral API key below."
+    " bei Mistral Vibe an oder gib unten einen API-Schlüssel für Mistral ein."
   ],
   "ae66ba4400491085": [
-    "Install Mistral Vibe on ",
+    "Installiere Mistral Vibe auf ",
     ["machine"],
-    ", then sign in there or add Mistral API key below."
+    ". Melde dich dann dort an oder gib unten einen API-Schlüssel für Mistral ein."
   ],
   "4141c9b576c32bdc": [
-    "Sign in with Grok Build on ",
+    "Melde dich auf ",
     ["machine"],
-    ", or add Grok Build API key below."
+    " mit Grok Build an oder gib unten einen API-Schlüssel für Grok Build ein."
   ],
-  "fc87fec65582d80f": ["Run \"codex login\" on ", ["machine"], " to sign in or switch accounts."],
-  "115a3392725c9769": [
-    "Install Codex CLI on ",
+  "fc87fec65582d80f": [
+    "Führe „codex login“ auf ",
     ["machine"],
-    " and run \"codex login\" there, or update Tess to connect it here."
+    " aus, um dich anzumelden oder das Konto zu wechseln."
+  ],
+  "115a3392725c9769": [
+    "Installiere Codex CLI auf ",
+    ["machine"],
+    " und führe dort „codex login“ aus oder aktualisiere Tess, um Codex CLI hier zu verbinden."
   ],
   "bdb1737ba1f166f2": [
-    "Run \"claude auth login\" on ",
+    "Führe „claude auth login“ auf ",
     ["machine"],
-    " to sign in or switch accounts."
+    " aus, um dich anzumelden oder das Konto zu wechseln."
   ],
   "2b75d4f5ae575873": [
-    "Install Claude Code on ",
+    "Installiere Claude Code auf ",
     ["machine"],
-    " and run \"claude auth login\" there, or update Tess to connect it here."
+    " und führe dort „claude auth login“ aus oder aktualisiere Tess, um Claude Code hier zu verbinden."
   ],
   "a50ccd6121c4a0f5": [
-    "Install the Antigravity runtime and sign in with Google on ",
+    "Installiere in den Einstellungen auf ",
     ["machine"],
-    " in Settings."
+    " die Laufzeitumgebung für Antigravity und melde dich mit Google an."
   ],
   "df1f7cfedbd8be3d": [
-    "Finish signing in to ",
+    "Schließe die Anmeldung bei ",
     ["provider"],
-    " on ",
+    " auf ",
     ["machine"],
-    " with its own setup steps, then refresh provider status."
+    " gemäß der Anleitung des Anbieters ab. Aktualisiere dann den Anbieterstatus."
   ],
   "d0e96f3fe761fab8": "Eigener API-Endpunkt",
   "8666717172688da8": "Anbieterstatus wird geprüft",
@@ -22290,9 +22323,9 @@
   "f8353db907ea4fb3": "Tess machines",
   "b9bb3d505fb6423f": "Versionskontrolle & Issues",
   "b5833e5aa46f8faa": "Freigabe & Zugriff",
+  "b35682794f0edef1": "Verbindungen",
   "aba29d437ae25c42": "Präferenzen",
   "6eefc4a4a2fea182": "Code",
-  "b35682794f0edef1": "Verbindungen",
   "b9ffed6cd6a28aed": [["label"], "-Konten und -Token"],
   "867dca6444e71536": [["label"], "-Anmeldedaten"],
   "812f3b47c2328f46": "über mich mein Name Aliase nie sagen Rückschlüsse Annahmen",
@@ -22477,8 +22510,9 @@
   "6cd876a197a18762": "Aufblitzen bei Aufnahme",
   "5984818f07f6decd": "Aufnahmeanimationen",
   "7d8c4fc69eb08bd8": "agenten cli codex claude cursor grok fx kiro opencode antigravity google anmelden abmelden installieren abonnement instanzen authentifizierung api-schlüssel modelle konfiguration binärdatei pfad konfigurationsverzeichnis codex_home shadow home endpunkt argumente umgebungsvariablen anzeigename akzentfarbe benutzerdefiniert favorit ausgeblendet automatisch komprimieren native sitzungen import fortsetzen",
+  "404a6c4e68cd616d": "Externe Quellen für Nutzungsdaten",
   "c7d523a8080278d1": "Nutzungsanbieter",
-  "5adabd515ad931c3": "nutzungsquellen CLIProxyAPI cli proxy hub kontingent abonnement limits verwaltung schlüssel hinzufügen entfernen",
+  "a7682332300035cf": "Nutzung Anbieter Quellen CLIProxyAPI CLI Proxy Hub HTTP Kontingent Abo Abonnement Limits Verwaltung Schlüssel hinzufügen entfernen",
   "9064800223f7e641": "Textgeneratoren",
   "4789486105d5b4aa": "modell api api-schlüssel openai openrouter anthropic ollama lm studio eigener endpunkt basis-url thread-titel commit-nachrichten",
   "ba742ef27be1950e": "Intervall der Zustandsprüfung",
@@ -23338,8 +23372,10 @@
   ],
   "9de56438b790ea40": "Anbietereinstellungen",
   "41f3328940bf1211": ["Konto ", ["initials"]],
+  "97c571f70aed6998": "Zuletzt gemeldet",
   "bd285e910d8d3f7c": "Limitiert",
   "0325345a208bc875": "Aktiv",
+  "944e31a920ab7f14": "Geprüft",
   "21fbd82ecb2862c7": "Tarif",
   "4941607c9e4776ab": "Host",
   "542b6cc324265cb6": "Über",
@@ -23354,11 +23390,10 @@
   "1d276746d73a51bd": "Reset-Guthaben wird verwendet…",
   "aaece382549a115a": [["name"], ": ", ["used"], " % verbraucht"],
   "06ec0d8964fa64d8": [["name"], ": ", ["remaining"], " % übrig"],
-  "a8a79aa2f38c0d46": "Segment",
-  "6bbf019322d4310a": "0-$-Limit",
   "809a44f7d19a7a67": "Nutzung verwalten",
-  "0f8bf9c96f5dc5c4": [["count"], " aktiv"],
   "0f2b6eaef80ed06f": [["count"], " limitiert"],
+  "6bbf019322d4310a": "0-$-Limit",
+  "c2dcac8da2821728": "Alle Limits anzeigen",
   "3463b74d903987e8": [
     ["label"],
     " · ",
@@ -23410,6 +23445,7 @@
   ],
   "ff5469abf73a623c": "Tess kann für ChatGPT-Verbindungen keine Limits anzeigen. Sieh dir deine Nutzung in ChatGPT an oder verwende ein Codex-CLI-Abo-Login, um die Limits hier zu sehen.",
   "e5f9778c421fe9ef": "Gepoolt",
+  "75fc89ab7d56d197": "Limit erreicht",
   "8bd6f07136317c8f": "Kein Anbieter in den ausgewählten Umgebungen meldet Abo-Limits.",
   "d57eef71f53204b9": "Kosten",
   "794c799ae95f95cd": "Ohne Preis",
@@ -23450,6 +23486,7 @@
   "8751a5e7387b6e20": "Nutzungsmetrik",
   "5261e23d30fab800": "Limits aktualisieren",
   "956bbf714c7aa12a": "Nutzung aktualisieren",
+  "e60b39024810f245": "Zurück zu den Einstellungen",
   "d2da9b34a4ad54f6": "Verbinde eine Umgebung, um Limits zu sehen.",
   "7c77c69eb7aa0d05": "Verbinde eine Umgebung, um die Nutzung zu sehen.",
   "748868c96e771b99": "Wähle eine Umgebung, um Limits zu sehen.",

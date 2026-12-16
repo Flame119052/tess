@@ -11,6 +11,14 @@ export const tessSections = [
         msg("Tess traits personal preferences"),
       ],
       [
+        "privacy",
+        msg("Privacy and retention"),
+        msg("Voice history and alerts"),
+        msg(
+          "Tess erase sensor microphone notifications priority interruptions queues recordings disk limits",
+        ),
+      ],
+      [
         "personal",
         msg("Project instructions"),
         msg("Rules for each Space"),
@@ -21,14 +29,6 @@ export const tessSections = [
         msg("Space coordinators"),
         msg("Who leads each project"),
         msg("Tess identities names coordinator handoff"),
-      ],
-      [
-        "privacy",
-        msg("Privacy and retention"),
-        msg("Voice history and alerts"),
-        msg(
-          "Tess erase sensor microphone notifications priority interruptions queues recordings disk limits",
-        ),
       ],
     ],
   },

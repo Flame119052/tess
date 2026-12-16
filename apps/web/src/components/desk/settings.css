@@ -17,10 +17,23 @@
   overflow-wrap: anywhere;
   white-space: normal;
 }
+@container settings-row (width < 32rem) {
+  [data-studio-settings]
+    [data-slot="settings-row"]
+    > div:first-child:has(> div:nth-child(2) [data-slot="switch"]) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+  }
+}
 @container settings-row (width < 37rem) {
   [data-studio-settings]
     [data-slot="settings-row"]
-    > div:first-child:has(input, [data-slot="select-trigger"], [role="combobox"]) {
+    > div:first-child:has(
+      input:not([type="hidden"], [type="checkbox"], [type="radio"]),
+      [data-slot="select-trigger"],
+      [role="combobox"]
+    ) {
     display: flex;
     flex-direction: column;
     align-items: stretch;
