@@ -247,7 +247,7 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
   const handleSearchResultClick = (item: SettingsSearchResult) => {
     setCompactSearchOpen(false);
     if (item.to === "/usage") {
-      void navigate({ to: item.to, hash: "limits" });
+      void navigate({ to: item.to, hash: "limits", state: { fromUsageSettings: true } });
       return;
     }
     if (item.page) {
@@ -416,6 +416,7 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
       }}
       className={cn(
         "flex w-60 shrink-0 flex-col border-e bg-sidebar text-sidebar-foreground max-md:w-14",
+        studio && "md:max-lg:w-52",
         compactSearchOpen &&
           "max-md:absolute max-md:inset-y-0 max-md:start-0 max-md:z-10 max-md:w-full",
       )}
@@ -596,6 +597,27 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
                               </SidebarMenuItem>
                             );
                           })}
+                          {studio && group.paths.includes("/settings/providers") ? (
+                            <SidebarMenuItem>
+                              <SidebarMenuButton
+                                data-studio-nav=""
+                                data-settings-section="/usage"
+                                onClick={() => {
+                                  setCompactSearchOpen(false);
+                                  void navigate({
+                                    to: "/usage",
+                                    hash: "limits",
+                                    state: { fromUsageSettings: true },
+                                  });
+                                }}
+                              >
+                                <ChartNoAxesColumnIcon />
+                                <span
+                                  className={cn("truncate", !compactSearchOpen && "max-md:sr-only")}
+                                >{gt`Usage limits`}</span>
+                              </SidebarMenuButton>
+                            </SidebarMenuItem>
+                          ) : null}
                         </SidebarMenu>
                       </div>
                     </div>

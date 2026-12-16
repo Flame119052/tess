@@ -151,7 +151,16 @@ const ALL_SETTINGS_NAV_GROUPS: ReadonlyArray<SettingsNavGroup> = [
         {
           heading: msg("Tess"),
           headingHidden: true,
-          paths: ["/settings/tess", "/settings/voice", "/settings/tess-machines"],
+          paths: ["/settings/tess", "/settings/voice", "/settings/providers"],
+        } as const,
+        {
+          heading: msg("Connections"),
+          paths: [
+            "/settings/connections",
+            "/settings/tess-machines",
+            "/settings/access",
+            "/settings/secrets",
+          ],
         } as const,
       ]
     : []),
@@ -173,7 +182,7 @@ const ALL_SETTINGS_NAV_GROUPS: ReadonlyArray<SettingsNavGroup> = [
   {
     heading: msg("Agents"),
     paths: [
-      "/settings/providers",
+      ...(studio ? [] : (["/settings/providers"] as const)),
       "/settings/tools",
       "/settings/threads",
       "/settings/browser",
@@ -185,10 +194,14 @@ const ALL_SETTINGS_NAV_GROUPS: ReadonlyArray<SettingsNavGroup> = [
     heading: msg("Code"),
     paths: ["/settings/projects", "/settings/source-control", "/settings/worktrees"],
   },
-  {
-    heading: msg("Connections"),
-    paths: ["/settings/connections", "/settings/access", "/settings/secrets"],
-  },
+  ...(studio
+    ? []
+    : [
+        {
+          heading: msg("Connections"),
+          paths: ["/settings/connections", "/settings/access", "/settings/secrets"],
+        } as const,
+      ]),
   {
     heading: msg("More"),
     headingHidden: true,
@@ -1432,11 +1445,11 @@ export const SETTINGS_SEARCH_ITEMS = [
   },
   {
     id: "usage-providers",
-    title: msg("Usage providers"),
+    title: studio ? msg("External usage sources") : msg("Usage providers"),
     to: "/settings/providers",
     searchTerms: [
       msg(
-        "usage sources CLIProxyAPI CLI proxy hub quota subscription limits management key add remove",
+        "usage providers sources CLIProxyAPI CLI proxy hub HTTP quota subscription limits management key add remove",
       ),
     ],
     providerSettingsOnly: true,

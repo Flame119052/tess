@@ -33,6 +33,10 @@ Usage aggregates history across Codex, Claude Code, Grok Build, OpenCode, Antigr
 
 Open **Usage → Limits** for provider quotas across environments and configured hubs. Tess counts a recognized account once even when signed in on several hosts.
 
+On web and desktop, **Settings → Usage limits** opens this view directly. Use **Back to settings** to return to the page you were editing.
+
+Check the account and each time window before switching machines. A fresh session allowance can sit alongside an exhausted weekly allowance. Select a limit to see its reset time and account details. **Last reported** means the reading predates a reset. Refresh to check the current allowance.
+
 - **In chat**: Run `/usage-limits` in the composer to view the current model's snapshot without running the agent, or enable **Settings → Appearance → Thread details → Usage limits** (web/desktop). Drag the grip at an item's left edge to move it on the thread details card.
 - **Reset credits**: Click an account segment/row to inspect plan details and redeem banked Codex/Claude reset credits via **Use reset** (Claude resets unavailable on macOS Keychain logins).
 - **Provider notes**:
@@ -45,11 +49,11 @@ Open **Usage → Limits** for provider quotas across environments and configured
 
 ## Connect a CLIProxyAPI hub
 
-Choose **Add hub** under **Settings → Providers → Usage providers**, then enter its URL and management key for the selected environment. **Usage → Limits** pools its Codex, Claude, and Grok accounts and can offer **Use reset** for Codex. Set the same URL on the provider so a thread can show the hub's limits.
+Choose **Add hub** under **Settings → Providers → External usage sources**, then enter its URL and management key for the selected environment. **Usage → Limits** shows its Codex, Claude, and Grok accounts and can offer **Use reset** for Codex. Set the same URL on the provider so a thread can show the hub's limits.
 
 ## Connect an HTTP quota source
 
-Use **Add HTTP source** under **Settings → Providers → Usage providers** and supply a GET endpoint and optional bearer token. The endpoint returns a versioned payload like this.
+Use **Add HTTP source** under **Settings → Providers → External usage sources** and supply a GET endpoint and optional bearer token. The endpoint returns a versioned payload like this.
 
 ```json
 {

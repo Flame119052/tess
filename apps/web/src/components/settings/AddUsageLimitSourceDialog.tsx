@@ -122,7 +122,7 @@ export function AddUsageLimitSourceDialog({
               </Label>
               <Input
                 id="usage-source-url"
-                placeholder="https://hub.example.ts.net:8318"
+                placeholder={http ? "https://example.com/usage" : "https://hub.example.ts.net:8318"}
                 value={url}
                 onChange={(event) => setUrl(event.target.value)}
                 autoFocus
@@ -150,7 +150,11 @@ export function AddUsageLimitSourceDialog({
               <Input
                 id="usage-source-label"
                 dir="auto"
-                placeholder={gt`Defaults to the hub's host name`}
+                placeholder={
+                  http
+                    ? gt`Defaults to the endpoint’s host name`
+                    : gt`Defaults to the hub's host name`
+                }
                 value={label}
                 onChange={(event) => setLabel(event.target.value)}
               />

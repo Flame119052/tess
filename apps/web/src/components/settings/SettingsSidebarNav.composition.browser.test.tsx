@@ -219,6 +219,35 @@ it.runIf(studio)("opens a Tess page from search through its landing hash", async
   expect(screen.router?.state.location.hash).toBe("tess-memory");
 });
 
+it.runIf(studio)(
+  "keeps provider setup, limits and connections together above the fold",
+  async () => {
+    await using _viewport = await setup(SETTINGS_SEARCH_ITEMS, 768);
+    await using screen = await render(
+      <SidebarProvider defaultOpen>
+        <div className="flex h-96">
+          <SettingsSidebarNav pathname="/settings/general" />
+        </div>
+      </SidebarProvider>,
+      { router: "/settings/general" },
+    );
+    const providers = page.getByRole("button", { name: "Providers", exact: true });
+    const usage = page.getByRole("button", { name: "Usage limits", exact: true });
+    const machines = page.getByRole("button", { name: "Environments", exact: true });
+    for (const item of [providers, usage, machines]) {
+      await expect.element(item).toBeVisible();
+      expect(item.element().getBoundingClientRect().bottom).toBeLessThan(384);
+    }
+    (providers.element() as HTMLButtonElement).focus();
+    await userEvent.keyboard("{ArrowDown}");
+    await expect.element(usage).toHaveFocus();
+    await userEvent.keyboard("{Enter}");
+    await vi.waitFor(() => expect(screen.router?.state.location.pathname).toBe("/usage"));
+    expect(screen.router?.state.location.hash).toBe("limits");
+    expect(screen.router?.state.location.state.fromUsageSettings).toBe(true);
+  },
+);
+
 it.runIf(studio)("goes straight from a limits search to the usage report", async () => {
   await using _viewport = await setup(SETTINGS_SEARCH_ITEMS);
   await using screen = await render(
@@ -232,6 +261,7 @@ it.runIf(studio)("goes straight from a limits search to the usage report", async
   await userEvent.keyboard("{Enter}");
   await vi.waitFor(() => expect(screen.router?.state.location.pathname).toBe("/usage"));
   expect(screen.router?.state.location.hash).toBe("limits");
+  expect(screen.router?.state.location.state.fromUsageSettings).toBe(true);
 });
 
 it.runIf(studio)("pins Settings search while browsing the bottom of the list", async () => {
