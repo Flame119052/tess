@@ -2093,6 +2093,134 @@ it.layer(layer)("handing a thread's git work to another checkout", (it) => {
     ),
   );
 
+  it.effect("carries the missing commits when the only remote branch moved back", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const path = yield* Path.Path;
+        const handoff = yield* HandoffGit.HandoffGit;
+        const { root, laptop, box, outDir } = yield* repos;
+        const base = yield* sh(box, ["rev-parse", "HEAD"]);
+        yield* sh(laptop, ["commit", "-qm", "work", "--allow-empty"]);
+        yield* sh(laptop, ["push", "--quiet", "origin", "main"]);
+        yield* sh(box, ["push", "--quiet", "--force", "origin", "main"]);
+        const tip = yield* sh(laptop, ["rev-parse", "origin/main"]);
+        const packed = yield* handoff.packCommit({ cwd: laptop, name: "rewound", outDir });
+        const worktreePath = path.join(root, "rewound");
+        yield* handoff.applyCommit({
+          repoRoot: box,
+          worktreePath,
+          branch: "compute/rewound",
+          bundlePath: packed.bundlePath,
+          tip,
+        });
+        assert.equal(yield* sh(worktreePath, ["rev-parse", "HEAD"]), tip);
+        assert.equal(yield* sh(worktreePath, ["rev-parse", "HEAD^"]), base);
+      }),
+    ),
+  );
+
+  it.effect(
+    "a deleted remote branch with a stale tracking ref still carries the missing commits",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const path = yield* Path.Path;
+          const handoff = yield* HandoffGit.HandoffGit;
+          const { root, laptop, box, outDir } = yield* repos;
+          const base = yield* sh(laptop, ["rev-parse", "HEAD"]);
+          yield* sh(laptop, ["checkout", "--quiet", "-b", "temporary"]);
+          yield* sh(laptop, ["commit", "-qm", "first", "--allow-empty"]);
+          yield* sh(laptop, ["commit", "-qm", "second", "--allow-empty"]);
+          yield* sh(laptop, ["push", "--quiet", "origin", "temporary"]);
+          yield* sh(box, ["push", "--quiet", "origin", ":temporary"]);
+          const tip = yield* sh(laptop, ["rev-parse", "origin/temporary"]);
+          const packed = yield* handoff.packCommit({ cwd: laptop, name: "stale", outDir });
+          const worktreePath = path.join(root, "stale");
+          yield* handoff.applyCommit({
+            repoRoot: box,
+            worktreePath,
+            branch: "compute/stale",
+            bundlePath: packed.bundlePath,
+            tip,
+          });
+          assert.equal(yield* sh(worktreePath, ["rev-parse", "HEAD"]), tip);
+          assert.equal(yield* sh(worktreePath, ["rev-parse", "HEAD~2"]), base);
+          assert.equal(yield* sh(laptop, ["rev-parse", "origin/temporary"]), tip);
+        }),
+      ),
+  );
+
+  it.effect(
+    "a shared compute tip sends no Git objects and fetches a missing base only from origin",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const handoff = yield* HandoffGit.HandoffGit;
+          const { root, laptop, box, outDir } = yield* repos;
+          yield* fs.writeFileString(
+            path.join(laptop, "history.txt"),
+            Array.from({ length: 8000 }, (_, i) => `record ${i}\n`).join(""),
+          );
+          yield* sh(laptop, ["add", "history.txt"]);
+          yield* sh(laptop, ["commit", "-qm", "already pushed"]);
+          yield* sh(laptop, ["push", "--quiet", "origin", "main"]);
+          const packed = yield* handoff.packCommit({ cwd: laptop, name: "shared", outDir });
+          const bytes = yield* fs.readFile(packed.bundlePath);
+          const header = new TextDecoder().decode(bytes);
+          assert.include(header, `-${packed.tip} `);
+          assert.include(header, `${packed.tip} HEAD\n\nPACK`);
+          assert.equal(
+            new DataView(bytes.buffer, bytes.byteOffset).getUint32(header.indexOf("PACK") + 8),
+            0,
+          );
+          assert.isBelow(packed.bundleBytes, 256);
+          const branch = "compute/shared";
+          const worktreePath = path.join(root, "shared");
+          const request = {
+            repoRoot: box,
+            worktreePath,
+            branch,
+            bundlePath: packed.bundlePath,
+            tip: packed.tip,
+          };
+          const elsewhere = path.join(root, "elsewhere");
+          yield* sh(root, ["init", "--quiet", "--initial-branch=main", elsewhere]);
+          const missing = yield* handoff
+            .applyCommit({ ...request, repoRoot: elsewhere })
+            .pipe(Effect.result);
+          assert.equal(
+            missing._tag === "Failure" && missing.failure._tag,
+            "HandoffMissingBaseError",
+          );
+          assert.isFalse(yield* fs.exists(worktreePath));
+          assert.equal(yield* sh(elsewhere, ["for-each-ref", "refs/t3code", "refs/heads"]), "");
+          assert.notEqual(yield* sh(box, ["rev-parse", "HEAD"]), packed.tip);
+          yield* handoff.applyCommit(request);
+          assert.equal(yield* sh(worktreePath, ["rev-parse", "HEAD"]), packed.tip);
+          assert.deepEqual(yield* status(worktreePath), []);
+          assert.equal(yield* sh(box, ["for-each-ref", "refs/t3code"]), "");
+          assert.equal(
+            yield* sh(box, ["for-each-ref", "--format=%(refname:short)", "refs/heads/compute"]),
+            branch,
+          );
+          yield* sh(laptop, ["commit", "-qm", "local", "--allow-empty"]);
+          const next = yield* handoff.packCommit({ cwd: laptop, name: "ahead", outDir });
+          assert.isBelow(next.bundleBytes, 1024);
+          const ahead = path.join(root, "ahead");
+          yield* handoff.applyCommit({
+            repoRoot: box,
+            worktreePath: ahead,
+            branch: "compute/ahead",
+            bundlePath: next.bundlePath,
+            tip: next.tip,
+          });
+          assert.equal(yield* sh(ahead, ["rev-parse", "HEAD"]), next.tip);
+        }),
+      ),
+  );
+
   it.effect("forks exactly one commit into a new worktree on a new branch", () =>
     Effect.scoped(
       Effect.gen(function* () {
@@ -2125,8 +2253,8 @@ it.layer(layer)("handing a thread's git work to another checkout", (it) => {
         assert.deepEqual(yield* status(worktree), []);
         assert.equal(yield* sh(box, ["for-each-ref", "refs/t3code"]), "");
 
-        // A commit already on the remote this side has still forks: the bundle
-        // carries it alone when nothing is unpushed.
+        // A shared commit can also be forked without network access.
+        yield* sh(box, ["remote", "remove", "origin"]);
         yield* sh(laptop, ["checkout", "--quiet", "--force", "main"]);
         const pushed = yield* handoff.packCommit({ cwd: laptop, name: "c2", outDir });
         const pushedWorktree = path.join(root, "compute-wt-2");
