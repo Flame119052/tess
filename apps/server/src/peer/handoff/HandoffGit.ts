@@ -205,9 +205,8 @@ export class HandoffGit extends Context.Service<
     >;
     /**
      * Packages exactly one commit (no working-tree snapshot): the commit a
-     * compute task forks from. Commits no remote has go in the bundle; a
-     * commit already on a remote still bundles alone, so a peer that lacks it
-     * fetches it from the bundle instead of the remote.
+     * compute task forks from. A tip known to origin is a prerequisite so
+     * the receiving checkout can reuse it or fetch it before applying.
      */
     readonly packCommit: (input: {
       readonly cwd: string;
@@ -468,6 +467,7 @@ const make = Effect.gen(function* () {
     options: {
       readonly env?: NodeJS.ProcessEnv;
       readonly allowNonZeroExit?: boolean;
+      readonly stdin?: string;
       readonly onStdoutChunk?: (chunk: Uint8Array) => void;
       readonly timeoutMs?: number;
       readonly outputMode?: "error" | "truncate";
@@ -481,6 +481,7 @@ const make = Effect.gen(function* () {
         args,
         timeoutMs: options.timeoutMs ?? 120_000,
         ...(options.env === undefined ? {} : { env: options.env }),
+        ...(options.stdin === undefined ? {} : { stdin: options.stdin }),
         ...(options.onStdoutChunk === undefined ? {} : { onStdoutChunk: options.onStdoutChunk }),
         ...(options.outputMode === undefined ? {} : { outputMode: options.outputMode }),
         ...(options.allowNonZeroExit === undefined
@@ -2409,6 +2410,51 @@ const make = Effect.gen(function* () {
     );
   });
 
+  // Deleted and rewound branches leave tracking refs behind. Only widen a shared
+  // tip into a patch if origin confirms another base we can still build on.
+  const advertisedBase = Effect.fn("HandoffGit.advertisedBase")(function* (
+    cwd: string,
+    tip: string,
+  ) {
+    const heads = yield* git(cwd, ["ls-remote", "--heads", "origin"], {
+      env: NON_INTERACTIVE_ENV,
+      timeoutMs: 5_000,
+      allowNonZeroExit: true,
+      outputMode: "error",
+    }).pipe(Effect.option);
+    if (Option.isNone(heads) || heads.value.exitCode !== 0) return null;
+    const advertised = new Set(
+      heads.value.stdout
+        .split("\n")
+        .map((line) => line.split("\t")[0])
+        .filter((oid): oid is string => oid?.length === tip.length && /^[0-9a-f]+$/.test(oid)),
+    );
+    if (advertised.has(tip)) return tip;
+    if (advertised.size === 0) return null;
+    // A rewind can leave no matching tracking ref, even though the old base is local.
+    const local = yield* git(cwd, ["cat-file", "--batch-check=%(objectname) %(objecttype)"], {
+      stdin: `${[...advertised].join("\n")}\n`,
+      env: { GIT_NO_LAZY_FETCH: "1" },
+      outputMode: "error",
+    }).pipe(Effect.option);
+    if (Option.isNone(local)) return null;
+    const confirmed = local.value.stdout
+      .split("\n")
+      .filter((line) => line.endsWith(" commit"))
+      .map((line) => line.slice(0, tip.length));
+    // Limit each argument list for Windows without excluding later branches.
+    for (let offset = 0; offset < confirmed.length; offset += 250) {
+      const candidates = confirmed.slice(offset, offset + 250);
+      const base = yield* git(cwd, ["merge-base", tip, ...candidates], {
+        allowNonZeroExit: true,
+        env: { GIT_NO_LAZY_FETCH: "1" },
+      });
+      const oid = base.stdout.trim();
+      if (base.exitCode === 0 && oid.length === tip.length && /^[0-9a-f]+$/.test(oid)) return oid;
+    }
+    return null;
+  });
+
   const packCommit: HandoffGit["Service"]["packCommit"] = Effect.fn("HandoffGit.packCommit")(
     function* (input) {
       if (!(yield* ok(input.cwd, ["rev-parse", "--verify", "HEAD"]))) {
@@ -2421,15 +2467,44 @@ const make = Effect.gen(function* () {
       });
       const branch = branchName.exitCode === 0 ? branchNameFromHeadRef(branchName.stdout) : null;
       const bundlePath = path.join(input.outDir, `${input.name}.bundle`);
-      // HEAD, not the sha: a bundle created from a raw sha comes out empty.
-      const excluded = yield* git(
-        topLevel,
-        ["bundle", "create", bundlePath, "HEAD", "--not", "--remotes=origin"],
-        { allowNonZeroExit: true },
-      );
-      if (excluded.exitCode !== 0) {
-        yield* fileSystem.remove(bundlePath, { force: true }).pipe(Effect.ignore);
-        yield* git(topLevel, ["bundle", "create", bundlePath, "HEAD"]);
+      const remote = yield* git(topLevel, ["remote", "get-url", "origin"], {
+        allowNonZeroExit: true,
+      });
+      const origin =
+        remote.exitCode === 0 && remote.stdout.trim() !== "" ? remote.stdout.trim() : null;
+      let exclusions = origin === null ? [] : ["--not", "--remotes=origin"];
+      const shared =
+        origin !== null && (yield* out(topLevel, ["rev-list", "-1", tip, ...exclusions])) === "";
+      const base = shared ? yield* advertisedBase(topLevel, tip) : null;
+      if (shared && (base === null || base === tip)) {
+        // git bundle create refuses an empty range. Advertise the tip as its own
+        // prerequisite and let Git produce a valid zero-object pack for this repository.
+        const version =
+          tip.length === 64 ? "# v3 git bundle\n@object-format=sha256" : "# v2 git bundle";
+        const chunks: Uint8Array[] = [
+          new TextEncoder().encode(`${version}\n-${tip} base\n${tip} HEAD\n\n`),
+        ];
+        yield* git(topLevel, ["pack-objects", "--stdout"], {
+          stdin: "",
+          onStdoutChunk: (chunk) => {
+            chunks.push(chunk);
+          },
+        });
+        yield* fileSystem
+          .writeFile(bundlePath, Buffer.concat(chunks))
+          .pipe(Effect.mapError((cause) => new HandoffGitStepError({ step: "bundle", cause })));
+      } else {
+        // Git needs a named ref to advertise. A packing error must not widen the range.
+        if (base !== null) exclusions = ["--not", base];
+        yield* git(topLevel, ["bundle", "create", bundlePath, "HEAD", ...exclusions]);
+        if (
+          (yield* out(topLevel, ["bundle", "list-heads", bundlePath, "HEAD"])) !== `${tip} HEAD`
+        ) {
+          return yield* new HandoffGitStepError({
+            step: "bundle",
+            detail: "The checked-out commit changed during handoff. Try again.",
+          });
+        }
       }
       const bundleBytes = Number(
         (yield* fileSystem.stat(bundlePath).pipe(
@@ -2447,16 +2522,12 @@ const make = Effect.gen(function* () {
         yield* fileSystem.remove(bundlePath, { force: true }).pipe(Effect.ignore);
         return yield* new HandoffTooLargeError({ bundleBytes });
       }
-      const remote = yield* git(topLevel, ["remote", "get-url", "origin"], {
-        allowNonZeroExit: true,
-      });
       return {
         bundlePath,
         bundleBytes,
         branch,
         tip,
-        baseRemoteUrl:
-          remote.exitCode === 0 && remote.stdout.trim() !== "" ? remote.stdout.trim() : null,
+        baseRemoteUrl: origin,
       };
     },
   );

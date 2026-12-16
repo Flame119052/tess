@@ -1,4 +1,6 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Fresh processes exercise both ESM initialization orders.
+import * as NodeChildProcess from "node:child_process";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { ORCHESTRATION_PROTOCOL_VERSION } from "@t3tools/contracts";
 import { expect, it } from "@effect/vitest";
@@ -16,6 +18,18 @@ import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as ServerEnvironment from "./ServerEnvironment.ts";
+
+it("loads environment and settings in either initialization order", () => {
+  const environment = new URL("./ServerEnvironment.ts", import.meta.url).href;
+  const settings = new URL("../serverSettings.ts", import.meta.url).href;
+  for (const first of [environment, settings]) {
+    NodeChildProcess.execFileSync(process.execPath, [
+      "--input-type=module",
+      "-e",
+      `await import(${JSON.stringify(first)})`,
+    ]);
+  }
+});
 
 const layerServerEnvironment = (baseDir: string) =>
   ServerEnvironment.layer.pipe(

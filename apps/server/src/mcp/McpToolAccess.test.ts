@@ -22,6 +22,7 @@ import * as McpHttpServer from "./McpHttpServer.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 import * as McpToolAccess from "./McpToolAccess.ts";
 import { liveThreadShell } from "./McpToolAccess.testkit.ts";
+import { loadCaller } from "./threadAccess.ts";
 
 const supervisedThreadId = ThreadId.make("thread:supervised");
 const planThreadId = ThreadId.make("thread:plan");
@@ -540,4 +541,76 @@ it.effect("refuses to build a thread-bound tool that outside clients would be of
       "reads_as_caller acts as its calling thread",
     );
   }),
+);
+
+it.effect("reuses the request caller inside a writes handler", () =>
+  Effect.gen(function* () {
+    let shellReads = 0;
+    const threads = Layer.mock(ThreadManagement.ThreadManagementService)({
+      getThreadShell: (threadId) =>
+        Effect.sync(() => {
+          shellReads += 1;
+          return shells.get(threadId) ?? null;
+        }),
+    });
+    const PreloadToolkit = Toolkit.make(Tool.make("writes", probe));
+    const built = yield* PreloadToolkit.pipe(
+      Effect.provide(
+        McpToolAccess.HandlersLayer.layer(
+          McpToolAccess.toLayer(PreloadToolkit, {
+            writes: McpToolAccess.writes(() => loadCaller().pipe(Effect.as({ ran: "ran" }))),
+          }),
+        ).pipe(Layer.provide(threads)),
+      ),
+    );
+    const { result } = yield* built
+      .handle("writes", {})
+      .pipe(
+        Stream.unwrap,
+        Stream.run(Sink.last()),
+        Effect.flatMap(Effect.fromOption),
+        Effect.provide(threads),
+      );
+    expect(result).toEqual({ ran: "ran" });
+    expect(shellReads).toBe(1);
+  }).pipe(Effect.provideService(McpInvocationContext.McpInvocationContext, fullAccess)),
+);
+
+it.effect("writesEnvironment rechecks the caller fresh after waits", () =>
+  Effect.gen(function* () {
+    let shellReads = 0;
+    const threads = Layer.mock(ThreadManagement.ThreadManagementService)({
+      getThreadShell: (threadId) =>
+        Effect.sync(() => {
+          shellReads += 1;
+          return shells.get(threadId) ?? null;
+        }),
+    });
+    const FreshToolkit = Toolkit.make(Tool.make("writes_environment", probe));
+    const built = yield* FreshToolkit.pipe(
+      Effect.provide(
+        McpToolAccess.HandlersLayer.layer(
+          McpToolAccess.toLayer(FreshToolkit, {
+            writes_environment: McpToolAccess.writesEnvironment((_, check) =>
+              Effect.gen(function* () {
+                yield* loadCaller();
+                yield* check;
+                return { ran: "ran" };
+              }),
+            ),
+          }),
+        ).pipe(Layer.provide(threads)),
+      ),
+    );
+    const { result } = yield* built
+      .handle("writes_environment", {})
+      .pipe(
+        Stream.unwrap,
+        Stream.run(Sink.last()),
+        Effect.flatMap(Effect.fromOption),
+        Effect.provide(threads),
+      );
+    expect(result).toEqual({ ran: "ran" });
+    expect(shellReads).toBe(2);
+  }).pipe(Effect.provideService(McpInvocationContext.McpInvocationContext, fullAccess)),
 );

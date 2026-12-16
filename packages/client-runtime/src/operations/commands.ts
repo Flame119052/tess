@@ -44,6 +44,7 @@ import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 
+import type { SupervisorConnectionPhase } from "../connection/model.ts";
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import {
   currentSession,
@@ -1009,6 +1010,75 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
   );
 });
 
+// Stop must never block the per-thread serial command lane indefinitely during an outage.
+const STOP_RECONNECT_TIMEOUT = "10 seconds";
+
+const isStopReconnectStoppedPhase = (phase: SupervisorConnectionPhase) =>
+  phase === "available" || phase === "blocked" || phase === "offline";
+
+const waitForStopReplacementSession = Effect.fnUntraced(function* (
+  previousSession: Option.Option<RpcSession>,
+) {
+  const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
+  if (isStopReconnectStoppedPhase((yield* SubscriptionRef.get(supervisor.state)).phase)) {
+    return false;
+  }
+  const replacement = yield* Effect.raceFirst(
+    SubscriptionRef.changes(supervisor.session).pipe(
+      Stream.filter(
+        (session) =>
+          Option.isSome(session) &&
+          !(Option.isSome(previousSession) && session.value === previousSession.value),
+      ),
+      Stream.runHead,
+    ),
+    SubscriptionRef.changes(supervisor.state).pipe(
+      Stream.filter((state) => isStopReconnectStoppedPhase(state.phase)),
+      Stream.runHead,
+      Effect.as(Option.none()),
+    ),
+  );
+  return Option.isSome(replacement);
+});
+
+// Only safe for Stop commands scoped to a known run or subagent ID: unscoped thread.stop
+// cannot safely wait or resend across reconnect without risking interrupting a newer run.
+const resendScopedStopAcrossReconnect = Effect.fn(
+  "EnvironmentCommands.resendScopedStopAcrossReconnect",
+)(function* <A, E, R>(attempt: Effect.Effect<A, E, R>) {
+  const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
+  const run = Effect.gen(function* () {
+    if (Option.isNone(yield* SubscriptionRef.get(supervisor.session))) {
+      yield* waitForStopReplacementSession(Option.none());
+    }
+    for (let resends = 0; ; resends += 1) {
+      const attemptSession = yield* SubscriptionRef.get(supervisor.session);
+      const exit = yield* Effect.exit(attempt);
+      if (Exit.isSuccess(exit)) return exit.value;
+      if (!isLostTransportCause(exit.cause) || resends >= MAX_LOST_TRANSPORT_RESENDS) {
+        return yield* exit;
+      }
+      if (!(yield* waitForStopReplacementSession(attemptSession))) {
+        return yield* exit;
+      }
+    }
+  });
+  return yield* run.pipe(
+    Effect.timeoutOrElse({
+      duration: STOP_RECONNECT_TIMEOUT,
+      orElse: () =>
+        Effect.fail(
+          new EnvironmentRpcUnavailableError({
+            environmentId: supervisor.target.environmentId,
+            ...translatableMessage(
+              msg`${{ host: supervisor.target.label }} did not confirm Stop in time. Try again after reconnecting.`,
+            ),
+          }),
+        ),
+    }),
+  );
+});
+
 export const interruptThreadTurn = Effect.fn("EnvironmentCommands.interruptThreadTurn")(function* (
   input: InterruptThreadTurnInput,
 ) {
@@ -1023,83 +1093,96 @@ export const interruptThreadTurn = Effect.fn("EnvironmentCommands.interruptThrea
       // The parent ends the task even when its child lost track of it. Older
       // servers reject this for app-owned tasks, so the child stop below still runs.
       if (subagent.runId !== null) {
-        yield* dispatch({
-          type: "subagent.stop",
-          commandId: yield* allocateCommandId({}),
-          threadId: input.threadId,
-          runId: subagent.runId,
-          subagentId: subagent.id,
-        }).pipe(Effect.ignore);
+        const parentStopCommandId = yield* allocateCommandId({});
+        yield* resendScopedStopAcrossReconnect(
+          dispatch({
+            type: "subagent.stop",
+            commandId: parentStopCommandId,
+            threadId: input.threadId,
+            runId: subagent.runId,
+            subagentId: subagent.id,
+          }),
+        ).pipe(Effect.ignore);
       }
       threadId = subagent.childThreadId;
     } else {
       if (subagent?.runId == null) return { sequence: 0 };
-      return yield* dispatch({
-        type: "subagent.stop",
-        commandId: yield* allocateCommandId(input),
-        threadId: input.threadId,
-        runId: subagent.runId,
-        subagentId: subagent.id,
-      });
+      const commandId = yield* allocateCommandId(input);
+      return yield* resendScopedStopAcrossReconnect(
+        dispatch({
+          type: "subagent.stop",
+          commandId,
+          threadId: input.threadId,
+          runId: subagent.runId,
+          subagentId: subagent.id,
+        }),
+      );
     }
   }
   // A run named by the caller belongs to the parent, not the rerouted child.
-  let runId =
+  const explicitRunId =
     threadId === input.threadId ? (input.runId ?? (input.turnId as RunId | undefined)) : undefined;
-  if (runId === undefined) {
-    const config = yield* getInitialServerConfig();
-    if (config.environment.capabilities.threadStop === true) {
-      // A paginated projection can omit commands still running from earlier turns.
-      return yield* dispatch({
-        type: "thread.stop",
-        commandId: yield* allocateCommandId(input),
+  if (explicitRunId !== undefined) {
+    const commandId = yield* allocateCommandId(input);
+    return yield* resendScopedStopAcrossReconnect(
+      dispatch({
+        type: "run.interrupt",
+        commandId,
         threadId,
+        runId: explicitRunId,
+        holdQueue: true,
+      }),
+    );
+  }
+  const config = yield* getInitialServerConfig();
+  if (config.environment.capabilities.threadStop === true) {
+    // A paginated projection can omit commands still running from earlier turns.
+    return yield* dispatch({
+      type: "thread.stop",
+      commandId: yield* allocateCommandId(input),
+      threadId,
+    });
+  }
+  const projection = yield* getProjection(threadId, {
+    fields: ["runs", "providerThreads", "turnItems"],
+  });
+  let runId = projection.runs.findLast(
+    (run) =>
+      run.status === "preparing" ||
+      run.status === "starting" ||
+      run.status === "running" ||
+      run.status === "waiting",
+  )?.id;
+  if (runId === undefined) {
+    const latestRun = projection.runs.at(-1);
+    if (
+      derivePendingBackgroundWork({
+        latestRun,
+        providerThreads: projection.providerThreads,
+        turnItems: projection.turnItems,
+        activeProviderThreadId: projection.thread.activeProviderThreadId,
+        runs: projection.runs,
+      }).length > 0
+    ) {
+      runId = latestRun?.id;
+    }
+  }
+  if (runId === undefined) {
+    let result = { sequence: 0 };
+    for (const link of visibleThreadPullRequests(projection.thread.pullRequests ?? [])) {
+      if (link.watch === undefined) continue;
+      result = yield* dispatch({
+        type: "thread.pull-request.watch",
+        commandId: yield* allocateCommandId(result.sequence === 0 ? input : {}),
+        threadId,
+        host: link.host,
+        repository: link.repository,
+        number: link.number,
+        watching: false,
       });
     }
+    return result;
   }
-  if (runId === undefined) {
-    const projection = yield* getProjection(threadId, {
-      fields: ["runs", "providerThreads", "turnItems"],
-    });
-    runId = projection.runs.findLast(
-      (run) =>
-        run.status === "preparing" ||
-        run.status === "starting" ||
-        run.status === "running" ||
-        run.status === "waiting",
-    )?.id;
-    if (runId === undefined) {
-      const latestRun = projection.runs.at(-1);
-      if (
-        derivePendingBackgroundWork({
-          latestRun,
-          providerThreads: projection.providerThreads,
-          turnItems: projection.turnItems,
-          activeProviderThreadId: projection.thread.activeProviderThreadId,
-          runs: projection.runs,
-        }).length > 0
-      ) {
-        runId = latestRun?.id;
-      }
-    }
-    if (runId === undefined) {
-      let result = { sequence: 0 };
-      for (const link of visibleThreadPullRequests(projection.thread.pullRequests ?? [])) {
-        if (link.watch === undefined) continue;
-        result = yield* dispatch({
-          type: "thread.pull-request.watch",
-          commandId: yield* allocateCommandId(result.sequence === 0 ? input : {}),
-          threadId,
-          host: link.host,
-          repository: link.repository,
-          number: link.number,
-          watching: false,
-        });
-      }
-      return result;
-    }
-  }
-  if (runId === undefined) return { sequence: 0 };
   return yield* dispatch({
     type: "run.interrupt",
     commandId: yield* allocateCommandId(input),

@@ -440,10 +440,26 @@ export const make = Effect.gen(function* () {
           )
           .map((message) => message.id),
       );
-      // A saved user message the provider never accepted stays available through the held queue.
-      const retryableRuns = unstartedRuns.filter((run) =>
-        retryableMessageIds.has(run.userMessageId),
-      );
+      // A saved user message the provider never accepted stays available through the held queue
+      // unless the user explicitly requested Stop before the restart.
+      const retryableRuns: Array<OrchestrationV2ThreadProjection["runs"][number]> = [];
+      for (const run of unstartedRuns) {
+        if (!retryableMessageIds.has(run.userMessageId)) continue;
+        if (
+          yield* restartStopRequested(projections.getThreadRecords, projection.thread, run).pipe(
+            Effect.mapError(
+              (cause) =>
+                new ProviderRuntimeRecoveryError({
+                  operation: "read-projections",
+                  threadId: projection.thread.id,
+                  cause,
+                }),
+            ),
+          )
+        )
+          continue;
+        retryableRuns.push(run);
+      }
       // Nobody reviews a delegated, agent-sent or scheduled prompt, so it is sent again instead.
       const unattendedRuns = continueAfterRestart
         ? unstartedRuns.filter((run) =>

@@ -319,16 +319,69 @@ const layerBase: Layer.Layer<
     const publishLiveEvents =
       /* This helper runs for individual orchestration events; the enclosing operation owns the span. */
       Effect.fnUntraced(function* (events: ReadonlyArray<OrchestrationV2StoredEvent>) {
+        if (events.length === 0) return;
+        const first = events[0]!;
+        if (events.length === 1) {
+          yield* PubSub.publish(liveEvents, first);
+          const byType = liveEventsByType.get(first.event.type);
+          if (byType !== undefined) yield* PubSub.publish(byType, first);
+          const channel = yield* RcMap.getOption(liveEventsByThread, first.event.threadId);
+          if (Option.isSome(channel)) yield* PubSub.publish(channel.value, first);
+          return;
+        }
+
         yield* PubSub.publishAll(liveEvents, events);
-        for (const [type, pubsub] of liveEventsByType) {
-          yield* PubSub.publishAll(
-            pubsub,
-            events.filter((stored) => stored.event.type === type),
-          );
+        if (liveEventsByType.size > 0) {
+          const type = first.event.type;
+          let sameType = true;
+          for (let index = 1; index < events.length; index += 1) {
+            if (events[index]!.event.type !== type) {
+              sameType = false;
+              break;
+            }
+          }
+          if (sameType) {
+            const pubsub = liveEventsByType.get(type);
+            if (pubsub !== undefined) yield* PubSub.publishAll(pubsub, events);
+          } else {
+            const batches = new Map<
+              OrchestrationV2DomainEvent["type"],
+              Array<OrchestrationV2StoredEvent>
+            >();
+            for (const stored of events) {
+              if (!liveEventsByType.has(stored.event.type)) continue;
+              const batch = batches.get(stored.event.type);
+              if (batch === undefined) {
+                batches.set(stored.event.type, [stored]);
+              } else {
+                batch.push(stored);
+              }
+            }
+            for (const [batchType, batch] of batches) {
+              yield* PubSub.publishAll(liveEventsByType.get(batchType)!, batch);
+            }
+          }
+        }
+
+        const threadId = first.event.threadId;
+        let sameThread = true;
+        for (let index = 1; index < events.length; index += 1) {
+          if (events[index]!.event.threadId !== threadId) {
+            sameThread = false;
+            break;
+          }
+        }
+        if (sameThread) {
+          const channel = yield* RcMap.getOption(liveEventsByThread, threadId);
+          if (Option.isSome(channel)) yield* PubSub.publishAll(channel.value, events);
+          return;
         }
         // Only subscribers create a channel. Borrow it for this publication if it exists.
-        for (const [threadId, batch] of Map.groupBy(events, (stored) => stored.event.threadId)) {
-          const channel = yield* RcMap.getOption(liveEventsByThread, threadId);
+        for (const [batchThreadId, batch] of Map.groupBy(
+          events,
+          (stored) => stored.event.threadId,
+        )) {
+          const channel = yield* RcMap.getOption(liveEventsByThread, batchThreadId);
           if (Option.isSome(channel)) yield* PubSub.publishAll(channel.value, batch);
         }
       }, Effect.scoped);

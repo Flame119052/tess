@@ -196,4 +196,94 @@ it("fits the linked-only worker and shows alternate routes on demand", async () 
   await expect
     .poll(() => scene.querySelectorAll("path[stroke=transparent]").length)
     .toBeGreaterThan(2);
+  await expect.element(page.getByText("Sign-in refused")).toBeVisible();
+});
+
+describe("EnvironmentsMap narrow labels", () => {
+  it("keeps machine link status and the browser label whole at 768px", async () => {
+    await page.viewport(768, 800);
+    const graph = buildFleetGraph({
+      clientLabel: "This browser",
+      now: linkedAt,
+      environments: [
+        {
+          ...hub,
+          label: "Desk",
+          outgoing: { state: "off" },
+        },
+      ],
+    });
+    await using screen = await render(
+      <div style={{ width: 480, maxWidth: "100%" }}>
+        <FleetCanvas
+          graph={graph}
+          stacks={[]}
+          environments={[]}
+          selection={null}
+          selected={new Set()}
+          onSelect={vi.fn()}
+          onTick={vi.fn()}
+          onLink={vi.fn()}
+          onToggleStack={vi.fn()}
+          onClearTicked={vi.fn()}
+          onLinkSeveral={vi.fn()}
+          dropped={null}
+          onLinkOne={vi.fn()}
+          onDismissDropped={vi.fn()}
+          onFind={vi.fn()}
+        />
+      </div>,
+    );
+
+    const clientLabel = screen.getByText("This browser");
+    await expect.element(clientLabel).toBeVisible();
+    expect(clientLabel.element().scrollWidth).toBeLessThanOrEqual(
+      clientLabel.element().clientWidth,
+    );
+
+    const status = screen.getByText("Links off");
+    await expect.element(status).toBeVisible();
+    expect(status.element().scrollWidth).toBeLessThanOrEqual(status.element().clientWidth);
+  });
+
+  it("links the unlinked-machine Labs guidance to the machine's Labs settings", async () => {
+    const graph = buildFleetGraph({
+      clientLabel: "This browser",
+      now: linkedAt,
+      environments: [
+        {
+          ...hub,
+          label: "Desk",
+          outgoing: { state: "off" },
+        },
+      ],
+    });
+    await using screen = await render(
+      <FleetDetails
+        graph={graph}
+        stacks={fleetStacks(graph, new Set())}
+        environments={[]}
+        selection={{ kind: "node", id: fleetEnvironmentNodeId(EnvironmentId.make("hub")) }}
+        found={null}
+        onSelect={() => {}}
+        onLinkFrom={() => {}}
+        onLinkBack={() => {}}
+        onToggleStack={() => {}}
+        renderSavedEnvironment={() => null}
+        onAddEnvironment={() => {}}
+      />,
+    );
+
+    await expect
+      .element(
+        screen.getByText("To link from Desk, turn on Linked environments in its Labs settings."),
+      )
+      .toBeVisible();
+    const link = screen.getByRole("link", { name: "Open Labs settings" });
+    await expect.element(link).toBeVisible();
+    const href = link.element().getAttribute("href") ?? "";
+    expect(href).toContain("/settings/labs");
+    expect(href).toContain("machine=hub");
+    expect(href).toContain("#linked-environments-beta");
+  });
 });

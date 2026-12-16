@@ -27,6 +27,8 @@ const T0 = "2026-12-12T00:00:00.000Z";
 const T1 = "2026-12-12T00:01:00.000Z";
 const T2 = "2026-12-12T00:02:00.000Z";
 const T3 = "2026-12-12T00:03:00.000Z";
+const LINKED_AT = "2026-12-12T00:00:30.000Z";
+const LINKED_LATER = "2026-12-12T00:04:00.000Z";
 
 const makeLifecycleHarness = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
@@ -198,12 +200,13 @@ describe("SandboxLifecycleStore", () => {
     expect(self.reason).toBe("environment-mismatch");
   });
 
-  it("claims one target environment for only one non-forgotten box", () => {
+  it("keeps a retired target claimed until its link is removed", () => {
     const store = new SandboxLifecycleStore();
     store.adopt({
       box: box(),
       managerEnvironmentId: MANAGER,
       targetEnvironmentId: TARGET,
+      targetLinkedAt: LINKED_AT,
       now: T0,
     });
     const duplicate = store.adopt({
@@ -229,7 +232,51 @@ describe("SandboxLifecycleStore", () => {
       targetEnvironmentId: TARGET,
       now: T2,
     });
-    expect(reused.ok).toBe(true);
+    expect(reused.ok).toBe(false);
+    if (reused.ok) return;
+    expect(reused.reason).toBe("already-managed");
+
+    store.confirmLinkCleanup({
+      accountId: "4207",
+      boxId: "box-1",
+      managerEnvironmentId: MANAGER,
+    });
+    expect(
+      store.adopt({
+        box: box({ boxId: "box-2" }),
+        managerEnvironmentId: MANAGER,
+        targetEnvironmentId: TARGET,
+        now: T3,
+      }).ok,
+    ).toBe(true);
+  });
+
+  it("drops a remembered link identity when a reconnect cannot prove it", () => {
+    const store = new SandboxLifecycleStore();
+    store.adopt({
+      box: box(),
+      managerEnvironmentId: MANAGER,
+      targetEnvironmentId: TARGET,
+      targetLinkedAt: LINKED_AT,
+      now: T0,
+    });
+    // A replacement appeared, so this flow reuses the address without proof of its link.
+    const reused = store.adopt({
+      box: box(),
+      managerEnvironmentId: MANAGER,
+      targetEnvironmentId: TARGET,
+      now: T1,
+    });
+    expect(reused.ok && reused.idempotent).toBe(false);
+    store.confirmForget({
+      accountId: "4207",
+      boxId: "box-1",
+      managerEnvironmentId: MANAGER,
+      activeBoxIds: [],
+      now: T2,
+    });
+    // Without a remembered identity, cleanup must leave the replacement for its owner.
+    expect(store.pendingLinkCleanups(MANAGER)).toEqual([]);
   });
 
   it("lets separate managers manage the same box and target", () => {
@@ -712,6 +759,134 @@ it.effect("persists records, request ids and pending forgets across a restart", 
     }),
   ).pipe(Effect.provide(NodeServices.layer)),
 );
+
+it.effect("keeps a retired link's cleanup pending across a restart until confirmed", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const harness = yield* makeLifecycleHarness;
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const service = yield* harness.open();
+          yield* service.adopt({
+            box: box(),
+            managerEnvironmentId: MANAGER,
+            targetEnvironmentId: TARGET,
+            targetLinkedAt: LINKED_AT,
+            now: T0,
+          });
+          yield* service.confirmForget({
+            accountId: "4207",
+            boxId: "box-1",
+            managerEnvironmentId: MANAGER,
+            activeBoxIds: [],
+            now: T1,
+          });
+          expect(yield* service.pendingLinkCleanups(MANAGER)).toEqual([
+            {
+              accountId: "4207",
+              boxId: "box-1",
+              targetEnvironmentId: TARGET,
+              linkedAt: LINKED_AT,
+            },
+          ]);
+        }),
+      );
+
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const service = yield* harness.open();
+          expect(yield* service.pendingLinkCleanups(MANAGER)).toHaveLength(1);
+          yield* service.confirmLinkCleanup({
+            accountId: "4207",
+            boxId: "box-1",
+            managerEnvironmentId: MANAGER,
+          });
+          expect(yield* service.pendingLinkCleanups(MANAGER)).toHaveLength(0);
+        }),
+      );
+
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const service = yield* harness.open();
+          expect(yield* service.pendingLinkCleanups(MANAGER)).toHaveLength(0);
+        }),
+      );
+    }),
+  ).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect("leaves a link an older build retired to the owner's own repair", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const harness = yield* makeLifecycleHarness;
+      yield* harness.fs.writeFileString(
+        harness.statePath,
+        JSON.stringify({
+          version: 1,
+          records: [
+            {
+              provider: "instabox",
+              accountId: "4207",
+              boxId: "box-1",
+              environmentId: MANAGER,
+              targetEnvironmentId: TARGET,
+              origin: "created",
+              state: "forgotten",
+              revision: 3,
+              createdAt: T0,
+              absenceStreak: 0,
+              pendingForget: false,
+            },
+          ],
+        }),
+      );
+      const service = yield* harness.open();
+      // No remembered `linkedAt`: nothing proves the target link is this box's own.
+      expect(yield* service.pendingLinkCleanups(MANAGER)).toEqual([]);
+      expect(yield* service.list(MANAGER)).toEqual([]);
+    }),
+  ).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it("keeps a retired link's cleanup pending only while no live record claims the target", () => {
+  const store = new SandboxLifecycleStore([
+    {
+      link: {
+        provider: "instabox",
+        accountId: "4207",
+        boxId: "box-1",
+        environmentId: MANAGER,
+        targetEnvironmentId: TARGET,
+        targetLinkedAt: LINKED_AT,
+        origin: "created",
+        state: "forgotten",
+        revision: 3,
+      },
+      createdAt: T0,
+      absenceStreak: 0,
+      pendingForget: false,
+      linkCleanupPending: true,
+    },
+    {
+      link: {
+        provider: "instabox",
+        accountId: "4207",
+        boxId: "box-2",
+        environmentId: MANAGER,
+        targetEnvironmentId: TARGET,
+        targetLinkedAt: LINKED_LATER,
+        origin: "manual",
+        state: "active",
+        revision: 1,
+      },
+      createdAt: T2,
+      absenceStreak: 0,
+      pendingForget: false,
+      linkCleanupPending: false,
+    },
+  ]);
+  expect(store.pendingLinkCleanups(MANAGER)).toEqual([]);
+});
 
 it.effect("keeps absence evidence across a restart", () =>
   Effect.scoped(

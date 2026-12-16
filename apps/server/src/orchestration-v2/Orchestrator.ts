@@ -9080,6 +9080,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         command.createdBy === "agent" &&
         command.creationSource === "provider" &&
         !(yield* stopReachedRun(command, command.threadId, activeRun.id));
+      // A held queue waits for the user to review it. An explicit agent send runs after the
+      // stop settles without releasing the user's held messages or waiting forever behind them.
+      const agentSendSkipsHold =
+        !worktreeSetupUnresolved &&
+        queueIsHeld &&
+        command.createdBy === "agent" &&
+        command.creationSource === "mcp";
       let steerFollowUpQueuePosition: number | undefined;
       if (command.steerFollowUpAfterRunOrdinal !== undefined) {
         const afterRunOrdinal = command.steerFollowUpAfterRunOrdinal;
@@ -9125,6 +9132,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         (heldRunsToRelease.length === 0 &&
           queueIsHeld &&
           !wakeSkipsHold &&
+          !agentSendSkipsHold &&
           queuedRunStop?.skipsHeldQueue !== true)
           ? { queueHeld: true }
           : {}),
@@ -18759,7 +18767,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const dispatchWithReceiptEffect: typeof dispatchCommandWithReceipt = (...args) => {
     const [command] = args;
     const dispatch = dispatchCommandWithReceipt(...args);
-    if (command.type !== "thread.stop") return dispatch;
+    if (
+      command.type !== "thread.stop" &&
+      !(command.type === "run.interrupt" && command.holdQueue === true)
+    ) {
+      return dispatch;
+    }
     return dispatch.pipe(
       Effect.tap((result) =>
         result.replayed ? Effect.void : worktreeSetupTracker.stopWorkspaceRetries(command.threadId),

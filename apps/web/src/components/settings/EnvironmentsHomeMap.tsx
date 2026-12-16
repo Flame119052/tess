@@ -63,6 +63,7 @@ import {
   type HomeMapModel,
   homeConnectionOf,
   homeLinkUsable,
+  homeMapFirstAttention,
   homeMapMayLinkBack,
   homeMapMayLinkFrom,
   homeMapNeighborhood,
@@ -642,6 +643,8 @@ export function HomeMapCanvas({
   const card = (machine: HomeMachine, stacked: boolean) => {
     const via = machine.node?.kind === "target" ? directPairingVia(model, machine.id) : null;
     const connect = connectStates.get(machine.id) ?? null;
+    const target = machine.node?.kind === "target";
+    const unreachable = connect?.phase === "unreachable";
     return (
       <MachineCard
         machine={machine}
@@ -656,11 +659,9 @@ export function HomeMapCanvas({
         }
         onHover={(hovering) => setHover(hovering ? { kind: "node", id: machine.id } : null)}
         onKeyDown={keyDown(machine.id)}
-        onConnect={
-          machine.node?.kind === "target" && via !== null ? () => onConnect(machine) : null
-        }
+        onConnect={target && via !== null && !unreachable ? () => onConnect(machine) : null}
         onAddWithCode={
-          machine.node?.kind === "target" && via === null ? () => onAddWithCode(machine) : null
+          target && (via === null || unreachable) ? () => onAddWithCode(machine) : null
         }
       />
     );
@@ -795,11 +796,13 @@ function HomeMapStatus({
 }) {
   const gt = useGT();
   const summary = homeMapSummary(model);
+  const attention = summary.attention;
+  const firstAttention = homeMapFirstAttention(model);
   const labelOf = (id: string) => model.byId.get(id)?.label ?? "";
   const linkable = model.gaps.filter((gap) => gap.reason === "ready");
   const firstGap = linkable[0];
   return (
-    <div className="space-y-1 border-b border-border/60 px-3 py-2 text-xs sm:px-4">
+    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-b border-border/60 px-3 py-3 text-xs leading-5 sm:px-4">
       <p className="text-foreground">
         {gt`${plural(
           { homes: summary.homes },
@@ -820,11 +823,31 @@ function HomeMapStatus({
             : ""}
         </span>
       </p>
+      {attention > 0 && firstAttention !== null ? (
+        <p className="flex items-center gap-2 font-medium text-warning">
+          {gt({
+            context: "after a count of links: how many of those links have a problem",
+          })`${plural(
+            { count: attention },
+            {
+              one: part`${n} needs attention`,
+              other: part`${n} need attention`,
+            },
+          )}`}{" "}
+          <Button
+            size="xs"
+            variant="link"
+            onClick={() => onFocus({ kind: "connection", id: firstAttention.id })}
+          >
+            {gt`Review`}
+          </Button>
+        </p>
+      ) : null}
       {summary.unknownLinks.length > 0 ? (
-        <p className="text-muted-foreground">
-          {gt`Links held by ${{
+        <p className="order-last w-full break-words text-muted-foreground">
+          {gt`Some links may be hidden. Can’t read links from ${{
             machines: summary.unknownLinks.map(labelOf).join(", "),
-          }} are not shown: this app cannot list them right now, so a missing line there is not proof of no link.`}
+          }}.`}
         </p>
       ) : null}
       {summary.missingHomes.length > 0 ? (
@@ -898,9 +921,25 @@ function HomeMapLegend() {
       </li>
       <li className="flex items-center gap-1.5 text-destructive">
         {swatch(
-          <path d="M0 4H28" stroke="currentColor" strokeWidth={1.5} strokeDasharray="8 3 1 3" />,
+          <path
+            d="M0 4H28"
+            stroke="currentColor"
+            strokeWidth={1.5}
+            strokeDasharray={healthDash({ kind: "failing", detail: "" })}
+          />,
         )}
-        {gt`Failing or expired`}
+        {healthLabel({ kind: "failing", detail: "" }, gt)}
+      </li>
+      <li className="flex items-center gap-1.5 text-destructive">
+        {swatch(
+          <path
+            d="M0 4H28"
+            stroke="currentColor"
+            strokeWidth={1.5}
+            strokeDasharray={healthDash({ kind: "expired" })}
+          />,
+        )}
+        {healthLabel({ kind: "expired" }, gt)}
       </li>
       <li className="flex items-center gap-1.5">
         {swatch(<path d="M0 4H28" stroke="currentColor" strokeWidth={1.5} strokeDasharray="5 4" />)}
@@ -1035,6 +1074,7 @@ function MachineInspector({
   onLink,
   onSetHome,
   onConnect,
+  onAddWithCode,
 }: {
   readonly machine: HomeMachine;
   readonly model: HomeMapModel;
@@ -1042,6 +1082,7 @@ function MachineInspector({
   readonly onLink: (from: string, to: string) => void;
   readonly onSetHome: ((environmentId: EnvironmentId, home: boolean) => void) | null;
   readonly onConnect: (machine: HomeMachine) => void;
+  readonly onAddWithCode: (machine: HomeMachine) => void;
 }) {
   const gt = useGT();
   const labelOf = (id: string) => model.byId.get(id)?.label ?? "";
@@ -1056,6 +1097,11 @@ function MachineInspector({
           {machine.role === "home" ? <HouseIcon aria-hidden className="size-3" /> : null}
           {roleText(machine, gt)}
         </Badge>
+        {machine.thisDevice ? (
+          <Badge size="sm" variant="secondary">
+            {gt`This device`}
+          </Badge>
+        ) : null}
         {onSetHome !== null ? (
           <Button
             size="xs"
@@ -1081,7 +1127,7 @@ function MachineInspector({
           {gt`This app's connection works. The saved routes are listed below.`} {fallbacks}
         </p>
       ) : null}
-      {machine.node?.kind === "target" ? (
+      {machine.node?.kind === "target" && connect?.phase !== "unreachable" ? (
         <p className="text-muted-foreground">
           {via !== null
             ? gt`Connect pairs this app with ${{ label: machine.label }} through ${{ via: via.viaLabel }}'s full-access link, after checking it answers as that machine. Nothing changes on the link itself.`
@@ -1099,8 +1145,14 @@ function MachineInspector({
         </p>
       ) : null}
       {connect?.phase === "unreachable" ? (
-        <p role="status" className="text-warning">
-          {gt`This device could not reach ${{ label: connect.label }} at its linked addresses. Add it with a pairing code at an address this device can reach.`}
+        <p role="status" className="flex flex-wrap items-center gap-2 text-warning">
+          <span>
+            {gt`This device could not reach ${{ label: connect.label }} at its linked addresses. Add it with a pairing code at an address this device can reach.`}
+          </span>
+          <Button size="xs" variant="outline" onClick={() => onAddWithCode(machine)}>
+            <PlusIcon aria-hidden className="size-3" />
+            {gt({ context: "button: add a machine to this app with a pairing code" })`Add…`}
+          </Button>
         </p>
       ) : null}
       {machine.role === "home" && machine.links !== "loaded" && machine.node !== null ? (
@@ -1374,6 +1426,12 @@ export function EnvironmentsHomeMap(
   };
   const focusMachine = present?.kind === "node" ? model.byId.get(present.id) : undefined;
   const allWorkers = model.workers.map((worker) => worker.id);
+  const addWithCode = (machine: HomeMachine) =>
+    props.onAddEnvironment({
+      environmentId: machine.environmentId,
+      label: machine.label,
+      host: machine.node?.kind === "target" ? machine.node.address : null,
+    });
   return (
     <>
       <div role="group" aria-label={gt`Home map`} className="text-xs">
@@ -1387,15 +1445,9 @@ export function EnvironmentsHomeMap(
           onConnect={(machine) =>
             void connect(machine, directPairingVia(model, machine.id)?.viaEnvironmentId ?? null)
           }
-          onAddWithCode={(machine) =>
-            props.onAddEnvironment({
-              environmentId: machine.environmentId,
-              label: machine.label,
-              host: machine.node?.kind === "target" ? machine.node.address : null,
-            })
-          }
+          onAddWithCode={addWithCode}
         />
-        <HomeMapLegend />
+        {model.connections.length > 0 ? <HomeMapLegend /> : null}
       </div>
       <SettingsSearchTarget id={props.footerId}>
         {present !== null ? (
@@ -1417,6 +1469,7 @@ export function EnvironmentsHomeMap(
                     directPairingVia(model, machine.id)?.viaEnvironmentId ?? null,
                   )
                 }
+                onAddWithCode={addWithCode}
               />
             ) : connection !== null ? (
               <ConnectionInspector
@@ -1461,7 +1514,8 @@ export function EnvironmentsHomeMap(
               const machine = model.byId.get(node.id);
               if (machine === undefined) return null;
               const via = directPairingVia(model, node.id);
-              return via === null ? (
+              const unreachable = states.get(node.id)?.phase === "unreachable";
+              return via === null || unreachable ? (
                 <Button
                   size="xs"
                   variant="outline"

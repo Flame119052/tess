@@ -120,6 +120,38 @@ it("shows compatibility in the version popover even when the installed version i
   });
 });
 
+it("shows a configured updater error even when the provider version is current or unknown", () => {
+  const compatibility = {
+    status: "supported" as const,
+    latestVersionStatus: "supported" as const,
+    message: null,
+    recommendedRange: null,
+    recommendedVersion: null,
+  };
+  for (const status of ["current", "unknown"] as const) {
+    expect(
+      getProviderVersionAdvisoryPresentation(
+        {
+          status,
+          currentVersion: status === "unknown" ? null : "2.0.0",
+          latestVersion: status === "unknown" ? null : "2.0.0",
+          updateCommand: "npm install -g fixture@latest",
+          canUpdate: false,
+          checkedAt: provider.checkedAt,
+          message: "TESS_PROVIDER_UPDATE_COMMAND cannot use shell syntax.",
+        },
+        compatibility,
+      ),
+    ).toEqual({
+      title: "Needs attention",
+      detail: "TESS_PROVIDER_UPDATE_COMMAND cannot use shell syntax.",
+      updateCommand: "npm install -g fixture@latest",
+      emphasis: "strong",
+      targetVersion: null,
+    });
+  }
+});
+
 it("offers a reinstall only for an install that lost its platform package", () => {
   const broken: ServerProvider = {
     ...provider,

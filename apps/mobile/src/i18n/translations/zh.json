@@ -2457,6 +2457,7 @@
   "c659e909c7ffdaed": "Your DNS or firewall may be blocking the connection. Try another network, such as a different Wi-Fi or mobile data.",
   "6fe2a1d2cdd2b639": "它可能负载过高、处于睡眠状态或已断网。",
   "94bf1f38fc8b649e": [["host"], " 在 60 秒内未确认该消息。"],
+  "68f1d0b04342b1d7": [["host"], " 未在规定时间内确认停止。请重新连接后再试。"],
   "43f8b64a91308514": "Git URL",
   "6e7f53f8debf9323": "URL",
   "ea08b989910e23f7": "请输入完整的所有者/仓库名称。",

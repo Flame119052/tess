@@ -50,8 +50,10 @@ const DEVIN_PROVIDER = ProviderDriverKind.make("devin");
 const isAcpRequestError = Schema.is(EffectAcpErrors.AcpRequestError);
 
 export interface DevinAdapterV2LiveHooks {
+  readonly beginSession: () => string;
   readonly onSessionConfigurationUpdate?: (
     configuration: DevinLiveConfiguration,
+    session: string,
   ) => Effect.Effect<void>;
 }
 
@@ -66,6 +68,22 @@ export interface DevinAdapterV2Options {
   readonly assertComplete?: Effect.Effect<void, EffectAcpErrors.AcpError>;
   readonly testHooks?: Parameters<typeof makeAcpAdapterV2>[0]["testHooks"];
   readonly liveHooks?: DevinAdapterV2LiveHooks;
+}
+
+export function makeDevinSessionConfigurationPublisher(
+  liveHooks: DevinAdapterV2LiveHooks | undefined,
+): NonNullable<AcpAdapterV2Flavor["onSessionConfigurationUpdate"]> {
+  return (configOptions, modeState, modelState, state) => {
+    if (liveHooks?.onSessionConfigurationUpdate === undefined || state?.sessionKey === undefined)
+      return Effect.void;
+    const session = state.sessionKey;
+    return liveHooks
+      .onSessionConfigurationUpdate(
+        normalizeDevinLiveConfiguration(configOptions, modeState, modelState),
+        session,
+      )
+      .pipe(Effect.as(session));
+  };
 }
 
 /** Devin's prompt errors carry a message meant for the user; makeProviderFailure bounds and redacts it. */
@@ -93,7 +111,7 @@ export const buildDevinAcpSpawnInput = Effect.fn("DevinAdapterV2.buildSpawnInput
   } satisfies AcpSessionRuntime.AcpSpawnInput;
 });
 
-const makeDevinAdapterV2 = Effect.fn("makeDevinAdapterV2")(function* (
+export const makeDevinAdapterV2 = Effect.fn("makeDevinAdapterV2")(function* (
   options: DevinAdapterV2Options,
 ) {
   const fileSystem = yield* FileSystem.FileSystem;
@@ -131,6 +149,7 @@ const makeDevinAdapterV2 = Effect.fn("makeDevinAdapterV2")(function* (
     runtimeHarness: "Devin",
     capabilities: AcpProviderCapabilitiesV2,
     customModels,
+    requireOfferedCustomModelsForHelpers: true,
     compactViaAdvertisedCommand: true,
     promptFailure: devinPromptFailure,
     clientCapabilitiesMeta: DEVIN_CLIENT_CAPABILITIES_META,
@@ -138,12 +157,10 @@ const makeDevinAdapterV2 = Effect.fn("makeDevinAdapterV2")(function* (
     normalizeToolCall: normalizeDevinToolCall,
     extractSubagentUpdate: extractDevinSubagentUpdate,
     answerablePermissionOptions: devinAnswerablePermissionOptions,
-    onSessionConfigurationUpdate: (configOptions, modeState, modelState) =>
-      options.liveHooks?.onSessionConfigurationUpdate === undefined
-        ? Effect.void
-        : options.liveHooks.onSessionConfigurationUpdate(
-            normalizeDevinLiveConfiguration(configOptions, modeState, modelState),
-          ),
+    ...(options.liveHooks === undefined
+      ? {}
+      : { onSessionConfigurationStart: options.liveHooks.beginSession }),
+    onSessionConfigurationUpdate: makeDevinSessionConfigurationPublisher(options.liveHooks),
     makeRuntime,
     ...(options.assertComplete === undefined ? {} : { assertComplete: options.assertComplete }),
   };

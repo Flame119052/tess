@@ -35,6 +35,7 @@ export function useTessEntityHost() {
   useEffect(() => {
     if (primaryPrepared === null) return;
     let cancelled = false;
+    let streamConnected = false;
     const controller = new AbortController();
     const readStatus = () =>
       getTessEntityStatus(primaryPrepared)
@@ -49,11 +50,12 @@ export function useTessEntityHost() {
           stream.abort();
           return;
         }
+        streamConnected = true;
         const events = stream.events[Symbol.asyncIterator]();
         for (;;) {
-          if (cancelled) return;
+          if (cancelled) break;
           const next = await events.next();
-          if (next.done) return;
+          if (next.done) break;
           const event = next.value;
           if (event.type === "status_changed") {
             setObserved({ prepared: primaryPrepared, status: event.status });
@@ -61,13 +63,26 @@ export function useTessEntityHost() {
             void readStatus();
           }
         }
+        streamConnected = false;
       })
-      .catch(() => undefined);
-    const recovery = window.setInterval(() => void readStatus(), 10_000);
+      .catch(() => {
+        streamConnected = false;
+      });
+    const recovery = window.setInterval(() => {
+      if (streamConnected || (typeof document !== "undefined" && document.hidden)) return;
+      void readStatus();
+    }, 10_000);
+    const onVisibilityChange = () => {
+      if (typeof document !== "undefined" && !document.hidden && !streamConnected) {
+        void readStatus();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
     return () => {
       cancelled = true;
       controller.abort();
       window.clearInterval(recovery);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
     };
   }, [primaryPrepared]);
 

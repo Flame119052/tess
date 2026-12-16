@@ -22,6 +22,9 @@ import { sourceControlHostSearchItems } from "./settingsSearch";
 import { mFallback as decodeMsg } from "gt-react";
 import { sourceControlHostSettingsSearchId } from "./settingsSearch";
 import { movedSettingsPath } from "./settingsSearch";
+import { searchSettingsAndPages, settingsSearchResultGroup } from "./settingsSearch";
+import { studio } from "../desk/experiment";
+import { tessTarget } from "../desk/settingsMap";
 
 const ITEMS: ReadonlyArray<SettingsSearchItem> = [
   {
@@ -457,5 +460,111 @@ describe("movedSettingsPath", () => {
       expect(isSettingsSearchScopeAvailable(scope, "project")).toBe(true);
       expect(isSettingsSearchScopeAvailable(scope, "checkout")).toBe(true);
     }
+  });
+});
+
+describe("everyday searches", () => {
+  const ids = (query: string) => searchSettings(query).map((item) => item.id);
+  const navPaths = settingsNavGroups(true, true).flatMap((group) => group.paths);
+  const withPages = (query: string) =>
+    searchSettingsAndPages(query, SETTINGS_SEARCH_ITEMS, navPaths).map((item) => item.id);
+
+  it("reads hyphens as spaces and finds the plural of a word ending in y", () => {
+    expect(ids("sign-in")).toEqual(ids("sign in"));
+    expect(ids("sign-in").length).toBeGreaterThan(0);
+    const memories: SettingsSearchItem = { id: "m", title: "Saved memories", to: "/settings/tess" };
+    expect(searchSettings("memory", [memories]).map((item) => item.id)).toEqual(["m"]);
+  });
+
+  it("does not shorten plurals into other words", () => {
+    // Only Labs rows and the read-aloud row that names ElevenLabs; nothing with "lab" inside a word.
+    expect(new Set(searchSettings("labs").map((item) => item.to))).toEqual(
+      new Set(["/settings/labs", "/settings/voice"]),
+    );
+    expect(searchSettings("news")).toEqual([]);
+    expect(searchSettings("word wraps", ITEMS)).toEqual([]);
+  });
+
+  it("keeps the plain search free of page results", () => {
+    expect(ids("voice").some((id) => id.startsWith("page-"))).toBe(false);
+  });
+
+  it.runIf(!studio)("leaves the production results without preview-only entries", () => {
+    expect(ids("tailscale")).toEqual([]);
+    expect(ids("memories")).not.toContain("tess-memory");
+    expect(ids("account")).not.toContain("provider-accounts");
+  });
+
+  it.runIf(studio)("puts the page itself first when its name matches", () => {
+    expect(withPages("voice")[0]).toBe("page-settings-voice");
+    expect(withPages("sharing")[0]).toBe("page-settings-access");
+    expect(withPages("labs")[0]).toBe("page-settings-labs");
+    expect(withPages("tess")[0]).toBe("page-settings-tess");
+    expect(withPages("tess machines")[0]).toBe("page-settings-tess-machines");
+    // Pages that already have their own result keep a single one.
+    expect(withPages("providers")[0]).toBe("providers");
+    expect(withPages("providers")).not.toContain("page-settings-providers");
+    expect(withPages("keybindings")[0]).toBe("keybindings");
+  });
+
+  it.runIf(studio)(
+    "distinguishes actual account limits from how they are displayed or retried",
+    () => {
+      for (const query of [
+        "usage",
+        "limits",
+        "usage limits",
+        "quota",
+        "account limits",
+        "reset times",
+      ]) {
+        expect(withPages(query)[0], query).toBe("usage-report-limits");
+      }
+      expect(withPages("usage consumed")[0]).toBe("usage-limits-show-used");
+      expect(withPages("resume after usage limits")[0]).toBe("auto-resume-limited-threads");
+      expect(withPages("voice storage")).not.toContain("usage-report-limits");
+      expect(withPages("account")[0]).toBe("provider-accounts");
+      for (const query of ["a", "s", "reset", "times"]) {
+        expect(withPages(query), query).not.toContain("usage-report-limits");
+      }
+    },
+  );
+
+  it.runIf(studio)("finds the everyday Tess and account settings", () => {
+    const table: ReadonlyArray<readonly [query: string, first: string]> = [
+      ["memories", "tess-memory"],
+      ["forget", "tess-memory"],
+      ["tailscale", "tess-machines-tailscale"],
+      ["passkey", "tess-machines-fallback"],
+      ["backup machine", "tess-machines-backup"],
+      ["failover", "tess-machines-backup"],
+      ["account", "provider-accounts"],
+      ["sign in", "provider-accounts"],
+      ["login", "provider-accounts"],
+      ["sandbox", "cloud-sandboxes"],
+      ["computer", "tess-computer"],
+      ["approvals", "tess-approvals"],
+      ["wake word", "tess-wake-word"],
+    ];
+    for (const [query, first] of table) expect(ids(query)[0], query).toBe(first);
+    expect(ids("memory")[0]).toBe("tess-memory");
+    expect(ids("memory")).toContain("load-guard-memory");
+    for (const query of ["RAM", "memory threshold", "queue memory"]) {
+      expect(ids(query)[0], query).toBe("load-guard-memory");
+    }
+    expect(ids("pair").slice(0, 3)).toContain("tess-machines-tailscale");
+    expect(ids("permissions").slice(0, 4)).toEqual(
+      expect.arrayContaining(["tess-approvals", "tess-computer", "tess-browser"]),
+    );
+  });
+
+  it.runIf(studio)("opens Tess pages through their landing hash and names their group", () => {
+    const memory = searchSettings("memories")[0]!;
+    expect(memory.to).toBe("/settings/tess");
+    expect(memory.targetId).toBeUndefined();
+    expect(tessTarget(`#${memory.id}`)?.key).toBe("memory");
+    expect(getSettingsSearchTargetScope(memory.id)?.scope).toBeNull();
+    expect(settingsSearchResultGroup(memory)).toBe("Memory and learning");
+    expect(settingsSearchResultGroup(searchSettings("tailscale")[0]!)).toBeUndefined();
   });
 });

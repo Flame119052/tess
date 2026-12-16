@@ -1297,18 +1297,48 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
   // Index files known to hold no assume-unchanged or skip-worktree entry, by their stat. Setting
   // either flag rewrites the index, so a matching stat spares the scan that looks for them.
   const unflaggedIndexes = new Map<string, string>();
+  const resolvedIndexPaths = new Map<string, string>();
+  const rememberIndexPath = (cwd: string, indexPath: string) => {
+    resolvedIndexPaths.delete(cwd);
+    resolvedIndexPaths.set(cwd, indexPath);
+    if (resolvedIndexPaths.size > 2_048) {
+      const oldest = resolvedIndexPaths.keys().next().value;
+      if (oldest !== undefined) resolvedIndexPaths.delete(oldest);
+    }
+  };
 
   // Status hides edits to assume-unchanged and skip-worktree entries; a capture reads them.
   const hasFlaggedIndexEntries = Effect.fn("GitVcsDriver.hasFlaggedIndexEntries")(function* (
     cwd: string,
   ) {
-    // A linked worktree keeps its index elsewhere; it is scanned every time.
-    const indexStat = yield* fileSystem.stat(path.join(cwd, ".git", "index")).pipe(
-      Effect.map((info) =>
-        Option.isSome(info.mtime) ? `${info.mtime.value.getTime()}:${info.size}` : null,
-      ),
-      Effect.orElseSucceed(() => null),
-    );
+    const statIndex = (indexPath: string) =>
+      fileSystem.stat(indexPath).pipe(
+        Effect.map((info) =>
+          Option.isSome(info.mtime) ? `${info.mtime.value.getTime()}:${info.size}` : null,
+        ),
+        Effect.orElseSucceed(() => null),
+      );
+    let indexStat: string | null = null;
+    const cachedIndexPath = resolvedIndexPaths.get(cwd);
+    if (cachedIndexPath !== undefined) indexStat = yield* statIndex(cachedIndexPath);
+    if (indexStat === null) {
+      const mainIndexPath = path.join(cwd, ".git", "index");
+      indexStat = yield* statIndex(mainIndexPath);
+      if (indexStat !== null) {
+        rememberIndexPath(cwd, mainIndexPath);
+      } else {
+        const gitFile = yield* fileSystem
+          .readFileString(path.join(cwd, ".git"))
+          .pipe(Effect.orElseSucceed(() => ""));
+        if (gitFile.startsWith("gitdir:")) {
+          const rawGitDir = gitFile.slice("gitdir:".length).trim();
+          const gitDir = path.isAbsolute(rawGitDir) ? rawGitDir : path.resolve(cwd, rawGitDir);
+          const linkedIndexPath = path.join(gitDir, "index");
+          indexStat = yield* statIndex(linkedIndexPath);
+          if (indexStat !== null) rememberIndexPath(cwd, linkedIndexPath);
+        }
+      }
+    }
     if (indexStat !== null && unflaggedIndexes.get(cwd) === indexStat) return false;
     let flagged = false;
     let recordStart = true;
@@ -2264,29 +2294,36 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
 
     resolveCleanHead: Effect.fn("GitVcsDriver.checkpoints.resolveCleanHead")(function* (cwd) {
       // One status reads both, so a moving HEAD cannot pair one commit with another's cleanliness.
-      const status = yield* execute({
-        operation: "GitVcsDriver.checkpoints.resolveCleanHead",
-        cwd,
-        args: [
-          "-c",
-          "core.fsmonitor=false",
-          "status",
-          "--porcelain=v2",
-          "--branch",
-          "--untracked-files=normal",
-          "--ignore-submodules=none",
+      const [status, flaggedExit] = yield* Effect.all(
+        [
+          execute({
+            operation: "GitVcsDriver.checkpoints.resolveCleanHead",
+            cwd,
+            args: [
+              "-c",
+              "core.fsmonitor=false",
+              "status",
+              "--porcelain=v2",
+              "--branch",
+              "--untracked-files=normal",
+              "--ignore-submodules=none",
+            ],
+            // A status that refreshes the index would take the lock a user's Git command needs.
+            env: { GIT_OPTIONAL_LOCKS: "0" },
+            maxOutputBytes: 4_096,
+            outputMode: "truncate",
+          }),
+          Effect.exit(hasFlaggedIndexEntries(cwd)),
         ],
-        // A status that refreshes the index would take the lock a user's Git command needs.
-        env: { GIT_OPTIONAL_LOCKS: "0" },
-        maxOutputBytes: 4_096,
-        outputMode: "truncate",
-      });
+        { concurrency: "unbounded" },
+      );
       if (status.stdoutTruncated) return null;
       const lines = status.stdout.split("\n").filter((line) => line.length > 0);
       if (lines.some((line) => !line.startsWith("# "))) return null;
       const head = lines.find((line) => line.startsWith("# branch.oid "))?.slice(13);
       if (head === undefined || !/^[0-9a-f]{40,64}$/.test(head)) return null;
-      return (yield* hasFlaggedIndexEntries(cwd)) ? null : head;
+      if (Exit.isFailure(flaggedExit)) return yield* Effect.failCause(flaggedExit.cause);
+      return flaggedExit.value ? null : head;
     }),
 
     captureHeadCheckpoint: Effect.fn("GitVcsDriver.checkpoints.captureHeadCheckpoint")(

@@ -188,6 +188,72 @@ describe("new thread model fallback", () => {
     ).toEqual(selection);
   });
 
+  it("keeps plan scope so a Plus-only request never falls back to Pro or another subscription", () => {
+    const plusSelection = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-6.1-sol" };
+    const plus = provider({
+      auth: { status: "authenticated", label: "ChatGPT Plus Subscription" },
+      usageLimits: {
+        checkedAt: limited.checkedAt,
+        plan: "ChatGPT Plus Subscription",
+        windows: [{ ...window, usedPercent: 100 }],
+      },
+    });
+    const samePlan = provider({
+      instanceId: ProviderInstanceId.make("codex_plus_2"),
+      auth: { status: "authenticated", label: "ChatGPT Plus Subscription" },
+      usageLimits: {
+        checkedAt: limited.checkedAt,
+        plan: "ChatGPT Plus Subscription",
+        windows: [{ ...window, usedPercent: 20 }],
+      },
+    });
+    const pro = provider({
+      instanceId: ProviderInstanceId.make("codex_pro"),
+      auth: { status: "authenticated", label: "ChatGPT Pro 200 Subscription" },
+      usageLimits: {
+        checkedAt: limited.checkedAt,
+        plan: "ChatGPT Pro 200 Subscription",
+        windows: [{ ...window, usedPercent: 20 }],
+      },
+    });
+    const claude = provider({
+      instanceId: ProviderInstanceId.make("claude"),
+      driver: ProviderDriverKind.make("claudeAgent"),
+      auth: { status: "authenticated", label: "Claude Pro Subscription" },
+      usageLimits: {
+        checkedAt: limited.checkedAt,
+        plan: "Claude Pro Subscription",
+        windows: [{ ...window, usedPercent: 20 }],
+      },
+    });
+    const resolveTo = (fallbackProvider: ServerProvider) =>
+      resolveNewThreadModelSelection({
+        defaultSelection: plusSelection,
+        fallbackSelection: {
+          instanceId: fallbackProvider.instanceId,
+          model: "fallback-model",
+        },
+        providers: [plus, fallbackProvider],
+        now,
+      }).selection;
+
+    expect(resolveTo(pro)).toEqual(plusSelection);
+    expect(resolveTo(claude)).toEqual(plusSelection);
+    expect(resolveTo(samePlan)).toEqual({
+      instanceId: samePlan.instanceId,
+      model: "fallback-model",
+    });
+    // A request without a subscription plan keeps the owner's cross-provider fallback.
+    expect(
+      resolveNewThreadModelSelection({
+        defaultSelection: selection,
+        fallbackSelection: fallback,
+        providers: [limited, { ...available, usageLimits: claude.usageLimits }],
+        now,
+      }).selection,
+    ).toEqual(fallback);
+  });
+
   it("falls back from pooled Devin only when every pooled account is exhausted", () => {
     const devinSelection = { instanceId: ProviderInstanceId.make("devin"), model: "devin-model" };
     const input = {
@@ -300,6 +366,108 @@ describe("new thread model fallback", () => {
     },
   );
 });
+
+describe("model aliases in usage limits", () => {
+  it("resolves a selected model name or alias before matching driver windows", () => {
+    const cursor = provider({
+      driver: ProviderDriverKind.make("cursor"),
+      models: [
+        {
+          slug: "grok-code",
+          name: "Grok Code",
+          isCustom: false,
+          aliases: ["cursor-grok"],
+          capabilities: null,
+        },
+      ],
+      usageLimits: {
+        checkedAt: "2026-09-03T11:00:00.000Z",
+        windows: [
+          { ...window, id: "autoPercentUsed", label: "Cursor Models", usedPercent: 20 },
+          { ...window, id: "apiPercentUsed", label: "Other Models", usedPercent: 100 },
+        ],
+      },
+    });
+    // Cursor Models spend both allowances, so only the API window being full leaves
+    // Grok untouched. The display name and alias must resolve to the same model.
+    for (const model of ["grok-code", "Grok Code", "cursor-grok"]) {
+      expect(exhaustedUsageWindow(cursor, now, model)).toBeUndefined();
+    }
+    const withClaude = {
+      ...cursor,
+      models: [
+        ...cursor.models,
+        { slug: "claude-opus", name: "Claude Opus", isCustom: false, capabilities: null },
+      ],
+    };
+    expect(exhaustedUsageWindow(withClaude, now, "Claude Opus")?.id).toBe("apiPercentUsed");
+    const selection = { instanceId: cursor.instanceId, model: "Grok Code", options: [] };
+    const resolved = resolveNewThreadModelSelection({
+      defaultSelection: selection,
+      fallbackSelection: {
+        instanceId: availableProvider().instanceId,
+        model: "other",
+        options: [],
+      },
+      providers: [cursor, availableProvider()],
+      now,
+    });
+    expect(resolved.selection).toEqual(selection);
+  });
+
+  it("reopens an expired window while another active cap still blocks", () => {
+    const muse = provider({
+      driver: ProviderDriverKind.make("muse"),
+      models: [
+        {
+          slug: "muse-default",
+          name: "Muse",
+          isCustom: false,
+          isDefault: true,
+          capabilities: null,
+        },
+      ],
+      usageLimits: {
+        checkedAt: "2026-09-03T11:00:00.000Z",
+        windows: [
+          {
+            ...window,
+            id: "session",
+            usedPercent: 100,
+            resetsAt: "2026-09-03T11:10:00.000Z",
+          },
+          {
+            ...window,
+            id: "weekly",
+            usedPercent: 100,
+            resetsAt: "2026-09-05T00:00:00.000Z",
+          },
+        ],
+      },
+    });
+    const afterSessionReset = Date.parse("2026-09-03T11:20:00.000Z");
+    expect(exhaustedUsageWindow(muse, afterSessionReset, "muse-default")?.id).toBe("weekly");
+    const fresh = {
+      ...muse,
+      usageLimits: {
+        checkedAt: "2026-09-03T11:20:00.000Z",
+        windows: [
+          { ...window, id: "session", usedPercent: 5, resetsAt: "2026-09-03T16:20:00.000Z" },
+          { ...window, id: "weekly", usedPercent: 100, resetsAt: "2026-09-05T00:00:00.000Z" },
+        ],
+      },
+    };
+    expect(exhaustedUsageWindow(fresh, afterSessionReset, "default")?.id).toBe("weekly");
+  });
+});
+
+function availableProvider() {
+  return provider({
+    instanceId: ProviderInstanceId.make("opencode"),
+    driver: ProviderDriverKind.make("opencode"),
+    models: [{ slug: "other", name: "Other", isCustom: false, capabilities: null }],
+  });
+}
 
 describe("pace", () => {
   it("shows consumed quota and elapsed pace when used display is selected", () => {

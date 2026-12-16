@@ -30,6 +30,8 @@ import {
 import { compareSemverVersions } from "@t3tools/shared/semver";
 
 import packageJson from "../../package.json" with { type: "json" };
+import { tessConfig } from "@t3tools/shared/tessEnvironment";
+
 import * as ServerConfig from "../config.ts";
 import * as DesktopAppUpdate from "../desktopUpdate/DesktopAppUpdate.ts";
 import * as DesktopUpdateMarker from "../desktopUpdate/DesktopUpdateMarker.ts";
@@ -210,7 +212,7 @@ export const make = Effect.fn("cloud.server_self_update.make")(function* () {
   const httpClient = yield* HttpClient.HttpClient;
   const mirror = managedUpdateMirror(policy.document);
   const configuredReleaseBaseUrl = Option.getOrUndefined(
-    yield* Config.String(CLI_RELEASE_BASE_URL_ENV).pipe(Config.option),
+    yield* tessConfig(CLI_RELEASE_BASE_URL_ENV, Config.String).pipe(Config.option),
   );
   const releaseBaseUrl = mirror?.feedUrl ?? (configuredReleaseBaseUrl?.trim() || undefined);
   const defaultReleaseBaseUrl = `https://github.com/${CLI_RELEASE_REPOSITORY}/releases/download`;
@@ -224,7 +226,7 @@ export const make = Effect.fn("cloud.server_self_update.make")(function* () {
 
   const selfUpdateCommand =
     Option.getOrUndefined(
-      yield* Config.String(SELF_UPDATE_COMMAND_ENV).pipe(Config.option),
+      yield* tessConfig(SELF_UPDATE_COMMAND_ENV, Config.String).pipe(Config.option),
     )?.trim() || undefined;
   const capability: ServerSelfUpdateCapability | null = resolveServerSelfUpdateCapability({
     desktopManaged: serverConfig.mode === "desktop",

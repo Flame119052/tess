@@ -1,3 +1,6 @@
+import { studio } from "../desk/experiment";
+import { Link } from "@tanstack/react-router";
+import { SettingsDetails } from "../desk/SettingsDetails";
 import type { PreparedConnection } from "@t3tools/client-runtime/connection";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import {
@@ -67,9 +70,12 @@ type Prepared = PreparedConnection;
 /** Loads one server resource and runs actions that reload it; failures become toasts. */
 function useServerResource<A>(prepared: Prepared, load: (prepared: Prepared) => Promise<A>) {
   const [data, setData] = useState<A | null>(null);
+  const [failed, setFailed] = useState(false);
   const [busy, setBusy] = useState(false);
   const reload = useStableCallback(async (connection: Prepared) => {
+    setFailed(false);
     const next = await load(connection).catch((error: unknown) => {
+      setFailed(true);
       notifyFailure(error);
       return null;
     });
@@ -89,7 +95,7 @@ function useServerResource<A>(prepared: Prepared, load: (prepared: Prepared) => 
     await reload(prepared);
     return ok;
   };
-  return { data, busy, act, reload: () => reload(prepared) };
+  return { data, failed, busy, act, reload: () => reload(prepared) };
 }
 
 function notifyFailure(error: unknown) {
@@ -103,30 +109,36 @@ function notifyFailure(error: unknown) {
 
 const day = (ms: number) => new Date(ms).toLocaleDateString();
 
-export function TessMindSettingsPanel() {
+export function TessMindSettingsPanel({
+  section,
+  header,
+}: { section?: Tab; header?: import("react").ReactNode } = {}) {
   const gt = useGT();
   const environmentId = usePrimaryEnvironmentId();
   const prepared = Option.getOrNull(usePreparedConnection(environmentId));
   const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
-  const [tab, setTab] = useState<Tab>("memory");
+  const [choice, setTab] = useState<Tab>("memory");
+  const tab = section ?? choice;
   return (
     <SettingsPageContainer>
-      <ToggleGroup
-        aria-label={gt`Tess section`}
-        variant="segmented"
-        value={[tab]}
-        onValueChange={(next) => {
-          if (next[0]) setTab(next[0] as Tab);
-        }}
-      >
-        <Toggle value="memory">{gt`Memory`}</Toggle>
-        <Toggle value="profile">{gt`Profile`}</Toggle>
-        <Toggle value="dreams">{gt`Dreams`}</Toggle>
-        <Toggle value="models">{gt`Models`}</Toggle>
-        <Toggle value="improve">{gt`Self-improvement`}</Toggle>
-        <Toggle value="home">{gt`Home`}</Toggle>
-        <Toggle value="context">{gt`Context`}</Toggle>
-      </ToggleGroup>
+      {header ?? (
+        <ToggleGroup
+          aria-label={gt`Tess section`}
+          variant="segmented"
+          value={[tab]}
+          onValueChange={(next) => {
+            if (next[0]) setTab(next[0] as Tab);
+          }}
+        >
+          <Toggle value="memory">{gt`Memory`}</Toggle>
+          <Toggle value="profile">{gt`Profile`}</Toggle>
+          <Toggle value="dreams">{gt`Dreams`}</Toggle>
+          <Toggle value="models">{gt`Models`}</Toggle>
+          <Toggle value="improve">{gt`Self-improvement`}</Toggle>
+          <Toggle value="home">{gt`Home`}</Toggle>
+          <Toggle value="context">{gt`Context`}</Toggle>
+        </ToggleGroup>
+      )}
       {prepared === null ? (
         <T>
           <p className="text-muted-foreground text-sm">
@@ -148,7 +160,7 @@ export function TessMindSettingsPanel() {
       ) : tab === "models" ? (
         <ModelsTab prepared={prepared} />
       ) : tab === "improve" ? (
-        <ImproveTab prepared={prepared} />
+        <ImproveTab key={prepared.environmentId} prepared={prepared} />
       ) : tab === "home" ? (
         <HomeTab prepared={prepared} />
       ) : (
@@ -217,15 +229,35 @@ function ModelsTab({ prepared }: { readonly prepared: Prepared }) {
   };
 
   return (
-    <SettingsSection title={gt`Background models`}>
-      <T>
-        <p className="text-muted-foreground max-w-3xl text-sm">
-          Choose where each background job runs. Cloud jobs use one of your signed-in providers.
-          Local jobs use a model server on this machine and never fall back to the cloud. The choice
-          belongs to Tess and follows her between machines; if a local model is missing, that job
-          pauses instead of silently using the cloud.
-        </p>
-      </T>
+    <SettingsSection
+      title={gt`Background models`}
+      headerAction={
+        studio ? (
+          <Link
+            to="/settings/providers"
+            search={true}
+            className="text-sm underline underline-offset-2"
+          >
+            {gt`Open Providers`}
+          </Link>
+        ) : undefined
+      }
+      description={
+        studio
+          ? gt`These choices follow Tess between machines. If a cloud model is unavailable, check the account in Providers. Local jobs pause if the model is missing. Choose Off to pause a job.`
+          : undefined
+      }
+    >
+      {studio ? null : (
+        <T>
+          <p className="text-muted-foreground max-w-3xl text-sm">
+            Choose where each background job runs. Cloud jobs use one of your signed-in providers.
+            Local jobs use a model server on this machine and never fall back to the cloud. The
+            choice belongs to Tess and follows her between machines; if a local model is missing,
+            that job pauses instead of silently using the cloud.
+          </p>
+        </T>
+      )}
       {(roles.data?.roles ?? []).map((role) => {
         const mode: keyof typeof modeLabels =
           role.backend === "local" ? "local" : role.backend === "off" ? "off" : "cloud";
@@ -245,7 +277,9 @@ function ModelsTab({ prepared }: { readonly prepared: Prepared }) {
                   ? gt`This exact local model is missing, so this job will not run.`
                   : gt`Runs locally on this machine. It never falls back to the cloud.`
               : role.backend === "brain"
-                ? gt`Uses Tess's main brain. Pick a cloud model here to give this job its own model.`
+                ? studio
+                  ? gt`Uses Tess’s voice model unless you select another one.`
+                  : gt`Uses Tess's main brain. Pick a cloud model here to give this job its own model.`
                 : gt`Runs on the selected cloud provider.`;
         const activeEntry =
           instanceEntries.find((entry) => String(entry.instanceId) === role.providerInstanceId) ??
@@ -261,7 +295,13 @@ function ModelsTab({ prepared }: { readonly prepared: Prepared }) {
             title={titles[role.role]}
             description={description}
             control={
-              <div className="flex flex-col items-end gap-2">
+              <div
+                className={
+                  studio
+                    ? "flex min-w-0 max-w-full flex-wrap items-center gap-2 @min-[37rem]/settings-row:justify-end"
+                    : "flex flex-col items-end gap-2"
+                }
+              >
                 <Select
                   value={mode}
                   disabled={roles.busy}
@@ -271,7 +311,14 @@ function ModelsTab({ prepared }: { readonly prepared: Prepared }) {
                     else if (value === "off") saveRole(role, { backend: "off" });
                   }}
                 >
-                  <SelectTrigger size="sm" aria-label={gt`Where this job runs`}>
+                  <SelectTrigger
+                    size="sm"
+                    aria-label={
+                      studio
+                        ? gt`Where to run ${{ job: titles[role.role] }}`
+                        : gt`Where this job runs`
+                    }
+                  >
                     <SelectValue>{modeLabels[mode]}</SelectValue>
                   </SelectTrigger>
                   <SelectPopup align="end" alignItemWithTrigger={false}>
@@ -302,9 +349,13 @@ function ModelsTab({ prepared }: { readonly prepared: Prepared }) {
                       )}
                       isComposerOwned={false}
                       size="sm"
-                      compact
+                      compact={!studio}
                       popupAlign="end"
-                      triggerAriaLabel={gt`Background job cloud model`}
+                      triggerAriaLabel={
+                        studio
+                          ? gt`Cloud model for ${{ job: titles[role.role] }}`
+                          : gt`Background job cloud model`
+                      }
                       disabled={roles.busy}
                       onInstanceModelChange={(instanceId, model) =>
                         saveRole(role, {
@@ -407,7 +458,7 @@ function MemoryTab({ prepared }: { readonly prepared: Prepared }) {
   return (
     <SettingsSection title={gt`What Tess remembers`}>
       <SettingsRow
-        title={gt`Search`}
+        title={studio ? gt`Find a memory` : gt`Search`}
         control={
           <form
             className="flex gap-2"
@@ -418,6 +469,7 @@ function MemoryTab({ prepared }: { readonly prepared: Prepared }) {
           >
             <Input
               aria-label={gt`Search memories`}
+              placeholder={studio ? gt`Name, project or phrase` : undefined}
               value={query}
               onChange={(event) => setQuery(event.target.value)}
             />
@@ -440,11 +492,19 @@ function MemoryTab({ prepared }: { readonly prepared: Prepared }) {
                 value={editing.text}
                 onChange={(event) => setEditing({ id: memory.id, text: event.target.value })}
               />
+            ) : studio && memory.provenance.startsWith("activity-rollup:") ? (
+              gt`Activity summary`
             ) : (
               memory.text
             )
           }
-          description={`${memory.layer} · ${memory.subject} · ${memory.provenance} · ${day(memory.created)}`}
+          description={
+            studio
+              ? [memory.subject === "unknown" ? null : memory.subject, day(memory.created)]
+                  .filter(Boolean)
+                  .join(" · ")
+              : `${memory.layer} · ${memory.subject} · ${memory.provenance} · ${day(memory.created)}`
+          }
           control={
             <div className="flex flex-wrap gap-1">
               {editing?.id === memory.id ? (
@@ -500,7 +560,18 @@ function MemoryTab({ prepared }: { readonly prepared: Prepared }) {
               </Button>
             </div>
           }
-        />
+        >
+          {studio && editing?.id !== memory.id ? (
+            <SettingsDetails label={gt`View source`}>
+              {memory.provenance.startsWith("activity-rollup:") ? (
+                <p className="text-sm leading-relaxed">{memory.text}</p>
+              ) : null}
+              <p className="my-2 text-xs text-muted-foreground">
+                {memory.layer} · {memory.provenance}
+              </p>
+            </SettingsDetails>
+          ) : null}
+        </SettingsRow>
       ))}
     </SettingsSection>
   );
@@ -547,14 +618,18 @@ function ProfileTab({ prepared }: { readonly prepared: Prepared }) {
   };
   return (
     <>
-      <SettingsSection title={gt`Profile card`}>
+      <SettingsSection title={studio ? gt`About you` : gt`Profile card`}>
         <SettingsRow
-          title={state?.card.text || gt`No profile card yet.`}
-          description={state ? gt`${{ bytes: state.card.bytes }} bytes` : undefined}
+          title={
+            state?.card.text || (studio ? gt`No profile saved yet.` : gt`No profile card yet.`)
+          }
+          description={state && !studio ? gt`${{ bytes: state.card.bytes }} bytes` : undefined}
         />
       </SettingsSection>
-      <SettingsSection title={gt`What Tess infers about you`}>
-        {traits.data?.traits.length === 0 ? <SettingsRow title={gt`No inferences yet.`} /> : null}
+      <SettingsSection title={studio ? gt`Assumptions to review` : gt`What Tess infers about you`}>
+        {traits.data?.traits.length === 0 ? (
+          <SettingsRow title={studio ? gt`Nothing to review.` : gt`No inferences yet.`} />
+        ) : null}
         {traits.data?.traits.map((trait) => (
           <SettingsRow
             key={trait.id}
@@ -712,6 +787,7 @@ function ProfileTab({ prepared }: { readonly prepared: Prepared }) {
             >
               <Input
                 aria-label={gt`Phrase`}
+                placeholder={studio ? gt`Phrase to avoid` : undefined}
                 value={phrase}
                 onChange={(event) => setPhrase(event.target.value)}
               />
@@ -740,7 +816,7 @@ function DreamsTab({ prepared }: { readonly prepared: Prepared }) {
   return (
     <>
       <SettingsSection
-        title={gt`Dream journal`}
+        title={studio ? gt`Change history` : gt`Dream journal`}
         headerAction={
           <Button
             size="sm"
@@ -750,11 +826,13 @@ function DreamsTab({ prepared }: { readonly prepared: Prepared }) {
               void dreams.act(() => actOnTessDream(prepared, { type: "run", force: true }))
             }
           >
-            {gt`Dream now`}
+            {studio ? gt`Review memories now` : gt`Dream now`}
           </Button>
         }
       >
-        {dreams.data?.dreams.length === 0 ? <SettingsRow title={gt`No dreams yet.`} /> : null}
+        {dreams.data?.dreams.length === 0 ? (
+          <SettingsRow title={studio ? gt`No memory reviews yet.` : gt`No dreams yet.`} />
+        ) : null}
         {dreams.data?.dreams.map((dream) => (
           <SettingsRow
             key={dream.id}
@@ -951,9 +1029,11 @@ function HomeTab({ prepared }: { readonly prepared: Prepared }) {
   const data = home.data;
   return (
     <>
-      <SettingsSection title={gt`Home repo`}>
+      <SettingsSection title={studio ? gt`Home repository` : gt`Home repo`}>
         <SettingsRow
-          title={<code className="text-xs">{data?.root ?? ""}</code>}
+          title={
+            studio ? gt`Tess’s working folder` : <code className="text-xs">{data?.root ?? ""}</code>
+          }
           description={
             data?.created
               ? gt`${{ count: data.pendingProposals.length }} improvements waiting for your approval on their own branches.`
@@ -964,10 +1044,18 @@ function HomeTab({ prepared }: { readonly prepared: Prepared }) {
               {data?.created ? gt`Ready` : gt`Not created yet`}
             </Badge>
           }
-        />
+        >
+          {studio && data?.root ? (
+            <SettingsDetails label={gt`Folder path`}>
+              <code className="text-xs">{data.root}</code>
+            </SettingsDetails>
+          ) : null}
+        </SettingsRow>
       </SettingsSection>
       <SettingsSection title={gt`Accepted improvements`}>
-        {(data?.history.length ?? 0) === 0 ? <SettingsRow title={gt`No commits yet.`} /> : null}
+        {(!studio || data) && (data?.history.length ?? 0) === 0 ? (
+          <SettingsRow title={studio ? gt`No improvements saved yet.` : gt`No commits yet.`} />
+        ) : null}
         {data?.history.map((commit) => (
           <SettingsRow
             key={commit.sha}
@@ -1038,13 +1126,17 @@ function ImproveTab({ prepared }: { readonly prepared: Prepared }) {
   const week = weekly.data;
   return (
     <>
-      <SettingsSection title={gt`Self-improvement`}>
+      <SettingsSection title={studio ? gt`Learning controls` : gt`Self-improvement`}>
         <SettingsRow
-          title={gt`Kill switch`}
-          description={gt`Stops every improvement cycle until you turn it off.`}
+          title={studio ? gt`Pause learning` : gt`Kill switch`}
+          description={
+            studio
+              ? gt`While paused, Tess stops running improvement cycles.`
+              : gt`Stops every improvement cycle until you turn it off.`
+          }
           control={
             <Switch
-              aria-label={gt`Kill switch`}
+              aria-label={studio ? gt`Pause learning` : gt`Kill switch`}
               checked={rsi?.killSwitchEngaged ?? false}
               disabled={rsi === null || page.busy}
               onCheckedChange={(engaged) =>
@@ -1055,7 +1147,11 @@ function ImproveTab({ prepared }: { readonly prepared: Prepared }) {
         />
         <SettingsRow
           title={gt`Tune memory recall now`}
-          description={gt`Tries small changes to how Tess picks memories, scored on your own past turns. It only proposes; nothing changes until you approve. Also runs on its own once a day while you're away.`}
+          description={
+            studio
+              ? gt`Compare proposed memory changes against your past conversations. Tess also checks daily while you’re away. You choose what to approve.`
+              : gt`Tries small changes to how Tess picks memories, scored on your own past turns. It only proposes; nothing changes until you approve. Also runs on its own once a day while you're away.`
+          }
           control={
             <Button
               size="sm"
@@ -1122,57 +1218,76 @@ function ImproveTab({ prepared }: { readonly prepared: Prepared }) {
           />
         ))}
       </SettingsSection>
-      <SettingsSection title={gt`Recent changes`}>
-        {rsi?.recentProposals.map((proposal) => (
+      {studio && (page.failed || rsi === null) ? (
+        <SettingsSection title={gt`Recent changes`}>
           <SettingsRow
-            key={proposal.id}
-            title={proposal.title}
-            description={[proposal.status, knobChanges(proposal.artifact)]
-              .filter(Boolean)
-              .join(": ")}
+            title={page.failed ? gt`Could not load recent changes.` : gt`Loading…`}
             control={
-              proposal.status === "applied" || proposal.status === "approved" ? (
+              page.failed ? (
                 <Button
                   size="sm"
-                  variant="ghost-destructive"
-                  disabled={page.busy}
-                  onClick={() =>
-                    void page.act(() =>
-                      rollbackTessRsiProposal(prepared, { proposalId: proposal.id }),
-                    )
-                  }
-                >
-                  {gt`Roll back`}
-                </Button>
-              ) : undefined
-            }
-          />
-        ))}
-      </SettingsSection>
-      {week ? (
-        <SettingsSection title={gt`This week`}>
-          <SettingsRow
-            title={gt`Corrections from you`}
-            control={<Badge variant="outline">{week.corrections}</Badge>}
-          />
-          <SettingsRow
-            title={gt`Tasks completed`}
-            control={<Badge variant="outline">{week.tasksCompleted}</Badge>}
-          />
-          <SettingsRow
-            title={gt`Model calls`}
-            description={gt`${{ input: week.modelCalls.inputTokens }} tokens in, ${{ output: week.modelCalls.outputTokens }} out`}
-            control={<Badge variant="outline">{week.modelCalls.calls}</Badge>}
-          />
-          <SettingsRow
-            title={gt`Audit log intact`}
-            control={
-              <Badge variant={week.ledgerOk ? "success" : "error"}>
-                {week.ledgerOk ? gt`Yes` : gt`No`}
-              </Badge>
+                  variant="outline"
+                  onClick={() => void page.reload()}
+                >{gt`Retry`}</Button>
+              ) : null
             }
           />
         </SettingsSection>
+      ) : studio && rsi?.recentProposals.length === 0 ? null : (
+        <SettingsSection title={gt`Recent changes`}>
+          {rsi?.recentProposals.map((proposal) => (
+            <SettingsRow
+              key={proposal.id}
+              title={proposal.title}
+              description={[proposal.status, knobChanges(proposal.artifact)]
+                .filter(Boolean)
+                .join(": ")}
+              control={
+                proposal.status === "applied" || proposal.status === "approved" ? (
+                  <Button
+                    size="sm"
+                    variant="ghost-destructive"
+                    disabled={page.busy}
+                    onClick={() =>
+                      void page.act(() =>
+                        rollbackTessRsiProposal(prepared, { proposalId: proposal.id }),
+                      )
+                    }
+                  >
+                    {gt`Roll back`}
+                  </Button>
+                ) : undefined
+              }
+            />
+          ))}
+        </SettingsSection>
+      )}
+      {week ? (
+        <SettingsDetails label={gt`Weekly activity`}>
+          <SettingsSection title={gt`This week`}>
+            <SettingsRow
+              title={gt`Corrections from you`}
+              control={<Badge variant="outline">{week.corrections}</Badge>}
+            />
+            <SettingsRow
+              title={gt`Tasks completed`}
+              control={<Badge variant="outline">{week.tasksCompleted}</Badge>}
+            />
+            <SettingsRow
+              title={gt`Model calls`}
+              description={gt`${{ input: week.modelCalls.inputTokens }} tokens in, ${{ output: week.modelCalls.outputTokens }} out`}
+              control={<Badge variant="outline">{week.modelCalls.calls}</Badge>}
+            />
+            <SettingsRow
+              title={gt`Audit log intact`}
+              control={
+                <Badge variant={week.ledgerOk ? "success" : "error"}>
+                  {week.ledgerOk ? gt`Yes` : gt`No`}
+                </Badge>
+              }
+            />
+          </SettingsSection>
+        </SettingsDetails>
       ) : null}
     </>
   );
@@ -1199,7 +1314,7 @@ function ContextTab({ prepared }: { readonly prepared: Prepared }) {
     void previewTessMindContext(prepared, { input, mode }).then(setPreview).catch(notifyFailure);
   return (
     <>
-      <SettingsSection title={gt`What Tess would see`}>
+      <SettingsSection title={studio ? gt`Preview context` : gt`What Tess would see`}>
         <SettingsRow
           title={gt`A message to Tess`}
           control={
@@ -1266,7 +1381,9 @@ function ContextTab({ prepared }: { readonly prepared: Prepared }) {
             </T>
           }
         >
-          <pre className={POLICY_PRE}>{prettyJson(settings.data?.contextPolicy ?? "")}</pre>
+          <SettingsDetails label={gt`Inspect policy details`}>
+            <pre className={POLICY_PRE}>{prettyJson(settings.data?.contextPolicy ?? "")}</pre>
+          </SettingsDetails>
         </SettingsRow>
       </SettingsSection>
     </>

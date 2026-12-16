@@ -29,6 +29,7 @@ import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../
 import { SettingsRow } from "./settingsLayout";
 import { RedactedSensitiveText } from "./RedactedSensitiveText";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+import { providerSetupGuidance } from "./providerSetupGuidance";
 import { readProviderAuthCallbackMode } from "./providerSignInRouting";
 
 const ProviderAuthTerminal = lazy(() => import("./ProviderAuthTerminal"));
@@ -47,8 +48,9 @@ export function ProviderAuthenticationSection({
   readonly readOnly: boolean;
 }) {
   const gt = useGT();
+  const messages = useMessages();
   const target = { environmentId, input: { instanceId } };
-  const query = useEnvironmentQuery(serverEnvironment.providerAuthState(target), useMessages());
+  const query = useEnvironmentQuery(serverEnvironment.providerAuthState(target), messages);
   const commands = { reportFailure: false, reportDefect: false };
   const start = useAtomCommand(serverEnvironment.startProviderAuth, commands);
   const respond = useAtomCommand(serverEnvironment.respondProviderAuth, commands);
@@ -100,7 +102,15 @@ export function ProviderAuthenticationSection({
       : isDiscovering
         ? gt`Discovering sign-in methods…`
         : needsExternalSetup
-          ? gt`No in-app sign-in advertised. Follow the provider's docs to finish setup.`
+          ? providerSetupGuidance(
+              {
+                driver: provider.driver,
+                providerName: provider.displayName ?? provider.driver,
+                machine: environmentLabel,
+                installed: provider.installed,
+              },
+              messages,
+            )
           : usesCredentials
             ? gt`Connect on ${{ environment: environmentLabel }} to load models.`
             : gt`Sign in on ${{ environment: environmentLabel }}.`;

@@ -51,6 +51,8 @@ import {
   authScopeResponse,
   AuthAccessStreamError,
   type AuthAccessStreamEvent,
+  AuthAccessReadScope,
+  AuthOrchestrationReadScope,
   AuthOrchestrationOperateScope,
   AuthTerminalOperateScope,
   AuthProvidersManageScope,
@@ -536,6 +538,7 @@ const withLateConfigDiscovery = <E, R>(
             const next = { ...current, scratchWorkspaceRoot: event.root };
             return [next, [{ version: 1, type: "snapshot", config: next }]];
           }
+          case "discoveryUpdated":
           case "keybindingsUpdated":
             return [{ ...current, ...event.payload }, [event]];
           case "providerStatuses":
@@ -3685,6 +3688,7 @@ export const layerWsRpc = (
           /* Request instrumentation already owns the span; keep this helper in that context. */
           Effect.fnUntraced(function* ({
             patch,
+            sharedSettingsReplay,
             providerInstanceMutation,
             sparseResult,
             settingsDefaultsDigest,
@@ -3705,7 +3709,12 @@ export const layerWsRpc = (
             const settings = yield* providerInstanceMutation === undefined
               ? Object.keys(patchForLocal).length === 0
                 ? serverSettings.getSettings
-                : serverSettings.updateSettings(patchForLocal)
+                : serverSettings.updateSettings(
+                    patchForLocal,
+                    sharedSettingsReplay === undefined
+                      ? undefined
+                      : { sharedReplay: sharedSettingsReplay },
+                  )
               : serverSettings.updateProviderInstance(providerInstanceMutation, patchForLocal);
             const acknowledged =
               hasTessPatch && tessWrite.kind === "forwarded"
@@ -4599,8 +4608,22 @@ export const layerWsRpc = (
               );
               const settingsUpdates = Stream.merge(localSettingsUpdates, tessSettingsUpdates);
 
+              const linkUpdates =
+                input.discoveryDeltas === true &&
+                (currentSession.scopes.includes(AuthAccessReadScope) ||
+                  currentSession.scopes.includes(AuthOrchestrationReadScope))
+                  ? sandboxes.linkRevisions.pipe(
+                      Stream.filter((revision) => revision > 0),
+                      Stream.map((peerLinksRevision) => ({
+                        version: 1 as const,
+                        type: "discoveryUpdated" as const,
+                        payload: { peerLinksRevision },
+                      })),
+                    )
+                  : Stream.empty;
+
               const liveUpdates = Stream.merge(
-                keybindingsUpdates,
+                Stream.merge(keybindingsUpdates, linkUpdates),
                 Stream.merge(
                   providerStatuses,
                   Stream.merge(

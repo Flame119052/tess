@@ -1,5 +1,6 @@
 import { backgroundCompactionDescription } from "@t3tools/client-runtime/contract-labels";
 import { Link } from "@tanstack/react-router";
+import { studio } from "../desk/experiment";
 import {
   DEFAULT_WORKFLOW_SKIPPED_RUNS_KEPT,
   MAX_WORKFLOW_SKIPPED_RUNS_KEPT,
@@ -155,14 +156,25 @@ function LinkedEnvironmentsRow() {
       {...searchableSetting("linked-environments-beta")}
       settingKeys={["linkedEnvironmentsEnabled"]}
       description={
-        <T>
-          Let agents here work on your other machines, and theirs here. Turn it on for each machine,
-          then link them in{" "}
-          <Link to="/settings/connections" className="underline underline-offset-2">
-            Connections
-          </Link>
-          . While off, nothing new starts over a link; running tasks finish.
-        </T>
+        studio ? (
+          <T>
+            Let agents here work on your other machines, and theirs here. Turn it on for each
+            machine, then link them in{" "}
+            <Link to="/settings/connections" className="underline underline-offset-2">
+              Environments
+            </Link>
+            . While off, nothing new starts over a link; running tasks finish.
+          </T>
+        ) : (
+          <T>
+            Let agents here work on your other machines, and theirs here. Turn it on for each
+            machine, then link them in{" "}
+            <Link to="/settings/connections" className="underline underline-offset-2">
+              Connections
+            </Link>
+            . While off, nothing new starts over a link; running tasks finish.
+          </T>
+        )
       }
       control={
         <ScopedSwitch
@@ -189,10 +201,19 @@ function AutoLinkEnvironmentsRow() {
       {...searchableSetting("auto-link-environments")}
       settingKeys={["autoLinkEnvironmentsEnabled"]}
       description={
-        <T>
-          A new machine linked here at full access is offered to your other linked machines, and
-          they link both ways. Removed machines stay removed. Automatic links say so in Connections.
-        </T>
+        studio ? (
+          <T>
+            A new machine linked here at full access is offered to your other linked machines, and
+            they link both ways. Removed machines stay removed. Automatic links say so in
+            Environments.
+          </T>
+        ) : (
+          <T>
+            A new machine linked here at full access is offered to your other linked machines, and
+            they link both ways. Removed machines stay removed. Automatic links say so in
+            Connections.
+          </T>
+        )
       }
       control={
         <ScopedSwitch

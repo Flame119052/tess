@@ -19,14 +19,17 @@ import {
   snapshotComposerSend,
   withMessageContext,
   makeThreadErrorSetter,
+  type ComposerSendSnapshot,
 } from "../ChatView.logic";
 import { isUsageLimitsCommand } from "@t3tools/shared/usageLimits";
 import { isSkillReloadCommand } from "@t3tools/client-runtime/providerSkills";
 import {
   AuthOrchestrationOperateScope,
+  CommandId,
   type ComposerContextRecord,
   DEFAULT_MODEL,
   type EnvironmentId,
+  type MessageId,
   type ModelSelection,
   type PreviewAnnotationPayload,
   type ResponseContextRecord,
@@ -57,6 +60,7 @@ import { flushSync } from "react-dom";
 import { useNavigate } from "@tanstack/react-router";
 import {
   isAtomCommandInterrupted,
+  isAtomCommandOutcomeUnknown,
   settlePromise,
   squashAtomCommandFailure,
   type AtomCommandResult,
@@ -73,7 +77,7 @@ import {
   COMPOSER_CONTEXT_CLIPBOARD_MIME,
   encodeComposerContextFragment,
 } from "@t3tools/shared/composerContextClipboard";
-import { newMessageId, newThreadId } from "~/lib/utils";
+import { newMessageId, newThreadId, randomUUID } from "~/lib/utils";
 import { planAdvanceToNextThread } from "../../advanceToNextThread";
 import { useNewThreadHandler } from "../../hooks/useHandleNewThread";
 import { readPendingWorkspaceDefault } from "../../lib/draftWorkspaceDefaults";
@@ -89,6 +93,7 @@ import {
   composerTargetKey,
   type ComposerFileAttachment,
   type ComposerImageAttachment,
+  type ComposerThreadDraftState,
   type DraftThreadEnvMode,
   useComposerDraftStore,
   DraftId,
@@ -217,6 +222,95 @@ function withReplyReference(prompt: string, replyTo: ResponseContextRecord | nul
 function draftHasNonPromptContent(target: ComposerThreadTarget) {
   const draft = useComposerDraftStore.getState().getComposerDraft(target);
   return draft ? composerDraftHasUserContent({ ...draft, prompt: "" }) : false;
+}
+
+interface PreservedSendIdentity {
+  readonly messageId: MessageId;
+  readonly commandId: CommandId;
+  readonly fingerprint: string;
+  readonly draft: ComposerThreadDraftState;
+}
+
+// Only a send whose reply may have been lost keeps its identity for a retry. The
+// fingerprint is the payload the draft would dispatch, so editing it starts fresh.
+const preservedSendIdentities = new Map<string, PreservedSendIdentity>();
+const preservedSendWatchers = new Map<string, () => void>();
+const pausedPreservedWatchers = new Set<string>();
+
+function forgetPreservedSendIdentity(key: string) {
+  preservedSendIdentities.delete(key);
+  const stop = preservedSendWatchers.get(key);
+  if (stop !== undefined) {
+    preservedSendWatchers.delete(key);
+    stop();
+  }
+}
+
+function pausePreservedWatcher<T>(key: string, run: () => T): T {
+  pausedPreservedWatchers.add(key);
+  try {
+    return run();
+  } finally {
+    pausedPreservedWatchers.delete(key);
+  }
+}
+
+function preserveSendIdentity(
+  key: string,
+  target: ComposerThreadTarget,
+  identity: PreservedSendIdentity,
+) {
+  forgetPreservedSendIdentity(key);
+  preservedSendIdentities.set(key, identity);
+  const stop = useComposerDraftStore.subscribe((state) => {
+    if (pausedPreservedWatchers.has(key)) return;
+    if (!composerDraftContentChanged(identity.draft, state.getComposerDraft(target))) return;
+    stop();
+    if (preservedSendIdentities.get(key) === identity) {
+      preservedSendIdentities.delete(key);
+      preservedSendWatchers.delete(key);
+    }
+  });
+  preservedSendWatchers.set(key, stop);
+}
+
+function preservedSendFingerprint(input: {
+  readonly snapshot: ComposerSendSnapshot;
+  readonly text: string;
+  readonly context: unknown;
+  readonly modelSelection: ModelSelection;
+  readonly runtimeMode: RuntimeMode;
+  readonly dispatchMode: string;
+}): string {
+  const { snapshot } = input;
+  return JSON.stringify({
+    text: input.text,
+    context: input.context ?? null,
+    modelSelection: input.modelSelection,
+    runtimeMode: input.runtimeMode,
+    dispatchMode: input.dispatchMode,
+    replyTo: snapshot.replyTo,
+    terminalContexts: snapshot.terminalContexts,
+    previewAnnotations: snapshot.previewAnnotations,
+    reviewComments: snapshot.reviewComments,
+    threadContexts: snapshot.threadContexts,
+    environmentContexts: snapshot.environmentContexts,
+    images: snapshot.images.map((image) => ({
+      id: image.id,
+      name: image.name,
+      mimeType: image.mimeType,
+      sizeBytes: image.sizeBytes,
+      source: image.source,
+      fileLastModified: image.file.lastModified,
+      fileSize: image.file.size,
+    })),
+    files: snapshot.files.map((file) => ({
+      id: file.id,
+      name: file.name,
+      mimeType: file.mimeType,
+      sizeBytes: file.sizeBytes,
+    })),
+  });
 }
 
 type PendingThreadRequests = ReturnType<typeof usePendingThreadRequests>;
@@ -407,6 +501,18 @@ export function useComposerSend(input: ComposerSendInput) {
     persistThreadSettingsForNextTurn,
     linkCheckoutPullRequest,
   } = input;
+  const composerDraftTargetKey = composerTargetKey(composerDraftTarget);
+  const activeDraftTargetKeyRef = useRef<string | null>(composerDraftTargetKey);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- drops preserved retry ids when the composer target changes or the composer unmounts
+  useLayoutEffect(() => {
+    activeDraftTargetKeyRef.current = composerDraftTargetKey;
+    return () => {
+      if (activeDraftTargetKeyRef.current === composerDraftTargetKey) {
+        activeDraftTargetKeyRef.current = null;
+      }
+      forgetPreservedSendIdentity(composerDraftTargetKey);
+    };
+  }, [composerDraftTargetKey]);
   const linkedEnvironments = useLinkedEnvironments(environmentId);
   const handleNewThread = useNewThreadHandler();
   const navigate = useNavigate();
@@ -1167,7 +1273,6 @@ export function useComposerSend(input: ComposerSendInput) {
     const outgoingMessageContext = buildOutgoingMessageContext(
       composerAttachmentsSnapshot.map((attachment) => attachment.id),
     );
-    const messageIdForSend = newMessageId();
     const messageCreatedAt = new Date().toISOString();
     const outgoingMessageText = formatOutgoingPrompt({
       provider: ctxSelectedProvider,
@@ -1485,6 +1590,25 @@ export function useComposerSend(input: ComposerSendInput) {
       });
       return;
     }
+    const sendIdentityKey = composerDraftTargetKey;
+    const sendFingerprint = preservedSendFingerprint({
+      snapshot: sendSnapshot,
+      text: outgoingMessageText,
+      context: outgoingMessageContext ?? null,
+      modelSelection: ctxSelectedModelSelection,
+      runtimeMode,
+      dispatchMode: turnDispatchMode,
+    });
+    const preservedIdentity = preservedSendIdentities.get(sendIdentityKey);
+    const reusedIdentity =
+      preservedIdentity !== undefined && preservedIdentity.fingerprint === sendFingerprint
+        ? preservedIdentity
+        : null;
+    if (preservedIdentity !== undefined && reusedIdentity === null) {
+      forgetPreservedSendIdentity(sendIdentityKey);
+    }
+    const messageIdForSend = reusedIdentity?.messageId ?? newMessageId();
+    const commandIdForSend = reusedIdentity?.commandId ?? CommandId.make(randomUUID());
     const optimisticAttachments = optimisticMessageAttachments(composerAttachmentsSnapshot);
     if (!shouldQueueBehindActiveRun) {
       anchorNewTurn(
@@ -1535,7 +1659,7 @@ export function useComposerSend(input: ComposerSendInput) {
       : null;
     // Keep new-thread flows from reusing this draft while attachments and worktree setup settle.
     if (sentDraftThreadRef) markPromotedDraftThreadByRef(sentDraftThreadRef);
-    clearComposerDraftContent(composerDraftTarget);
+    pausePreservedWatcher(sendIdentityKey, () => clearComposerDraftContent(composerDraftTarget));
     // The prompt ref and cursor belong to the thread on screen, which may no longer be this one.
     if (currentRouteThreadKeyRef.current === routeThreadKey) {
       promptRef.current = "";
@@ -1550,30 +1674,34 @@ export function useComposerSend(input: ComposerSendInput) {
     );
 
     let failure: AtomCommandResult<unknown, unknown> | null = null;
+    let turnStartFailure: AtomCommandResult<unknown, unknown> | null = null;
 
-    if (failure === null && isServerThread) {
-      const settingsResult = await persistThreadSettingsForNextTurn({
-        threadId: threadIdForSend,
-        createdAt: messageCreatedAt,
-        ...(localCheckoutBranchMismatch
-          ? { branch: localCheckoutBranchMismatch.currentBranch }
-          : {}),
-        runtimeMode,
-        interactionMode: DEFAULT_INTERACTION_MODE,
-      });
-      if (settingsResult._tag === "Failure") {
-        failure = settingsResult;
-      }
+    const settingsPromise = isServerThread
+      ? persistThreadSettingsForNextTurn({
+          threadId: threadIdForSend,
+          createdAt: messageCreatedAt,
+          ...(localCheckoutBranchMismatch
+            ? { branch: localCheckoutBranchMismatch.currentBranch }
+            : {}),
+          runtimeMode,
+          interactionMode: DEFAULT_INTERACTION_MODE,
+        })
+      : Promise.resolve(null);
+
+    const [settingsResult, turnAttachmentsResult] = await Promise.all([
+      settingsPromise,
+      settlePromise(async () => {
+        const turnAttachments = await turnAttachmentsPromise;
+        const liveFileBlockReason = readLiveAttachmentCapabilities().fileBlockReason;
+        if (liveFileBlockReason !== null) {
+          throw new Error(liveFileBlockReason);
+        }
+        return turnAttachments;
+      }),
+    ]);
+    if (settingsResult !== null && settingsResult._tag === "Failure") {
+      failure = settingsResult;
     }
-
-    const turnAttachmentsResult = await settlePromise(async () => {
-      const turnAttachments = await turnAttachmentsPromise;
-      const liveFileBlockReason = readLiveAttachmentCapabilities().fileBlockReason;
-      if (liveFileBlockReason !== null) {
-        throw new Error(liveFileBlockReason);
-      }
-      return turnAttachments;
-    });
     if (failure === null && turnAttachmentsResult._tag === "Failure") {
       failure = turnAttachmentsResult;
     }
@@ -1661,6 +1789,7 @@ export function useComposerSend(input: ComposerSendInput) {
       const startPromise = startThreadTurn({
         environmentId,
         input: {
+          commandId: commandIdForSend,
           threadId: threadIdForSend,
           message: {
             messageId: messageIdForSend,
@@ -1709,8 +1838,12 @@ export function useComposerSend(input: ComposerSendInput) {
       const startResult = await startPromise;
       if (startResult._tag === "Failure") {
         failure = startResult;
+        turnStartFailure = startResult;
       } else {
         turnStartSucceeded = true;
+        if (activeDraftTargetKeyRef.current === sendIdentityKey) {
+          forgetPreservedSendIdentity(sendIdentityKey);
+        }
         if (isSkillReloadCommand(trimmed)) {
           void refreshProviders({
             environmentId,
@@ -1767,6 +1900,11 @@ export function useComposerSend(input: ComposerSendInput) {
     }
 
     if (failure !== null) {
+      const uncertainTurnStart =
+        turnStartFailure !== null &&
+        (isAtomCommandInterrupted(turnStartFailure) ||
+          isAtomCommandOutcomeUnknown(turnStartFailure));
+      let failedDraftRestored = false;
       if (isLocalDraftThread && draftId && draftThread) {
         const failureError = squashAtomCommandFailure(failure);
         restoreFailedDraftThread(
@@ -1894,7 +2032,10 @@ export function useComposerSend(input: ComposerSendInput) {
           }),
         );
       } else {
-        const retryComposerImages = restoreComposerDraft(composerDraftTarget, sendSnapshot);
+        const retryComposerImages = pausePreservedWatcher(sendIdentityKey, () =>
+          restoreComposerDraft(composerDraftTarget, sendSnapshot),
+        );
+        failedDraftRestored = true;
         if (currentRouteThreadKeyRef.current === routeThreadKey) {
           promptRef.current = sendSnapshot.draftText;
           composerImagesRef.current = retryComposerImages;
@@ -1908,6 +2049,21 @@ export function useComposerSend(input: ComposerSendInput) {
             prompt: sendSnapshot.draftText,
             detectTrigger: true,
           });
+        }
+      }
+      if (turnStartFailure !== null && activeDraftTargetKeyRef.current === sendIdentityKey) {
+        const restoredDraft = failedDraftRestored
+          ? useComposerDraftStore.getState().getComposerDraft(composerDraftTarget)
+          : null;
+        if (uncertainTurnStart && restoredDraft !== null) {
+          preserveSendIdentity(sendIdentityKey, composerDraftTarget, {
+            messageId: messageIdForSend,
+            commandId: commandIdForSend,
+            fingerprint: sendFingerprint,
+            draft: restoredDraft,
+          });
+        } else {
+          forgetPreservedSendIdentity(sendIdentityKey);
         }
       }
       if (!isAtomCommandInterrupted(failure)) {

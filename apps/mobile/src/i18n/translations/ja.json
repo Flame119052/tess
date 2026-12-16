@@ -2574,6 +2574,10 @@
   "c659e909c7ffdaed": "Your DNS or firewall may be blocking the connection. Try another network, such as a different Wi-Fi or mobile data.",
   "6fe2a1d2cdd2b639": "過負荷、スリープ中、またはネットワークから切断されている可能性があります。",
   "94bf1f38fc8b649e": [["host"], " は 60 秒以内にメッセージを確認しませんでした。"],
+  "68f1d0b04342b1d7": [
+    ["host"],
+    " から時間内に停止の確認が届きませんでした。再接続してからもう一度お試しください。"
+  ],
   "43f8b64a91308514": "Git URL",
   "6e7f53f8debf9323": "URL",
   "ea08b989910e23f7": "owner/repository の完全な名前を入力してください。",

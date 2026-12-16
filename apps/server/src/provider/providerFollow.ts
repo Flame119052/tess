@@ -1,15 +1,19 @@
 import {
+  isSecretReference,
   ProviderInstanceConfigMap,
   type ProviderInstanceConfig,
   type ProviderInstanceEnvironmentVariable,
 } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 
+import { SECRET_REDACTED } from "../settingsSecrets.ts";
+
 /** Shown where a credential cannot be copied onto this machine. */
 export const SIGN_IN_ON_THIS_MACHINE = "Sign in on this machine";
 
 const SENSITIVE_NAME = /token|secret|password|auth|key|credential|cookie|session|refresh|keychain/i;
 const API_KEY_NAME = /(^|_)API_KEY$/i;
+const API_KEY_CONFIG_NAME = /api[-_]?key$/i;
 const KEPT_CONFIG_KEYS = new Set(["model", "modelId", "modelSelection"]);
 
 export interface ProviderFollowOverride {
@@ -48,6 +52,12 @@ const safeConfig = (config: unknown): { readonly config: unknown; readonly signI
   for (const [key, value] of Object.entries(config)) {
     if (SENSITIVE_NAME.test(key)) {
       signIn = true;
+      if (
+        API_KEY_CONFIG_NAME.test(key) &&
+        (value === SECRET_REDACTED || isSecretReference(value))
+      ) {
+        kept[key] = value;
+      }
       continue;
     }
     if (KEPT_CONFIG_KEYS.has(key)) kept[key] = value;

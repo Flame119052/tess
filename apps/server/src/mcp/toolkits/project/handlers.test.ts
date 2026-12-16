@@ -14,6 +14,8 @@ import {
   type ProjectScript,
   type RuntimeMode,
   type OrchestrationV2ThreadShell,
+  SourceControlProviderKind,
+  SourceControlRepositoryError,
   ThreadId,
 } from "@t3tools/contracts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
@@ -34,6 +36,7 @@ import * as ThreadManagement from "../../../orchestration-v2/ThreadManagementSer
 import * as ServerConfig from "../../../config.ts";
 import * as ServerSettings from "../../../serverSettings.ts";
 import * as Project from "../../../project/ProjectService.ts";
+import * as WorkspacePaths from "../../../workspace/WorkspacePaths.ts";
 import * as ProjectCloneTracker from "../../../project/ProjectCloneTracker.ts";
 import * as ManagedProjectFolders from "../../../project/ManagedProjectFolders.ts";
 import * as HandoffImport from "../../../peer/handoff/HandoffImport.ts";
@@ -72,6 +75,7 @@ const clientLaunchHarness = (input: {
   readonly callerThread?: OrchestrationV2ThreadShell;
   /** What a fresh probe of a provider reports; defaults to `providers`. */
   readonly refreshedProviders?: ReadonlyArray<ServerProvider>;
+  readonly routingProviders?: ReadonlyArray<ServerProvider>;
 }) => {
   const projectId = ProjectId.make("project:client-target");
   const modelSelection = {
@@ -87,6 +91,7 @@ const clientLaunchHarness = (input: {
       getProviders: Effect.succeed(input.providers ?? []),
       refreshWorkspaceSnapshot: () => Effect.succeed(input.providers ?? []),
       refreshInstance: () => Effect.succeed(input.refreshedProviders ?? input.providers ?? []),
+      refreshForRouting: () => Effect.succeed(input.routingProviders ?? input.providers ?? []),
     }),
     ServerSettings.layerTest({
       fallbackModelSelection: input.fallbackModel ?? null,
@@ -541,6 +546,161 @@ it.effect("a launch with a model its provider does not advertise creates no thre
       modelSelection: { instanceId: "codex", model: "folder-local" },
     });
     expect(launched).toHaveLength(2);
+  }),
+);
+
+it.effect("a linked Devin helper requires its model in the destination session", () =>
+  Effect.gen(function* () {
+    const instanceId = ProviderInstanceId.make("devin-fixture");
+    const cached: ServerProvider = {
+      instanceId,
+      driver: ProviderDriverKind.make("devin"),
+      enabled: true,
+      installed: true,
+      status: "ready",
+      version: null,
+      auth: { status: "authenticated" },
+      checkedAt: "2026-01-01T00:00:00Z",
+      slashCommands: [],
+      skills: [],
+      models: [
+        { slug: "manual", name: "Manual", aliases: ["alias"], isCustom: true, capabilities: null },
+      ],
+    };
+    for (const scenario of [
+      { offered: false, delegated: true },
+      { offered: true, delegated: true },
+      { offered: true, delegated: true, cachedMissing: true },
+      { offered: true, delegated: true, workspace: true },
+      { offered: true, delegated: true, noAuth: true, blocked: true },
+      { offered: true, delegated: true, missingCli: true, blocked: true },
+      { offered: true, delegated: true, error: true, blocked: true },
+      { offered: true, delegated: true, quota: true, blocked: true },
+      { offered: true, delegated: true, quota: true, blocked: true, model: "default" },
+      { offered: true, delegated: true, model: "default", runtimeDefault: true, workspace: true },
+      {
+        offered: true,
+        delegated: true,
+        model: "default",
+        runtimeDefault: true,
+        workspace: true,
+        quota: true,
+        blocked: true,
+      },
+      { offered: false, delegated: false },
+      { offered: true, delegated: false, noAuth: true },
+    ]) {
+      const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
+      const model = "model" in scenario ? scenario.model : "alias";
+      const liveModels = scenario.offered
+        ? [
+            {
+              ...cached.models[0]!,
+              isCustom: false,
+              ...(model === "default" && !("runtimeDefault" in scenario)
+                ? { isDefault: true }
+                : {}),
+            },
+          ]
+        : [];
+      const fresh = {
+        ...cached,
+        ...("noAuth" in scenario
+          ? { auth: { status: "unauthenticated" as const }, status: "error" as const }
+          : {}),
+        ...("missingCli" in scenario ? { installed: false, status: "error" as const } : {}),
+        ...("error" in scenario ? { status: "error" as const } : {}),
+        ...("quota" in scenario
+          ? {
+              usageLimits: {
+                checkedAt: cached.checkedAt,
+                windows: [
+                  {
+                    id: "session",
+                    kind: "session" as const,
+                    label: "Session",
+                    usedPercent: 100,
+                    resetsAt: "2999-01-01T00:00:00.000Z",
+                    modelIds: ["manual"],
+                  },
+                ],
+              },
+            }
+          : {}),
+        ...("runtimeDefault" in scenario && !("workspace" in scenario)
+          ? { runtimeDefaultModel: "manual" }
+          : {}),
+      };
+      const live =
+        "workspace" in scenario
+          ? {
+              ...fresh,
+              models: [],
+              workspaceSnapshots: [
+                {
+                  cwd: "/projects/client-target",
+                  checkedAt: cached.checkedAt,
+                  models: liveModels,
+                  slashCommands: [],
+                  skills: [],
+                  ...("runtimeDefault" in scenario ? { runtimeDefaultModel: "manual" } : {}),
+                },
+              ],
+            }
+          : { ...fresh, models: liveModels };
+      const { projectId, dependencies } = clientLaunchHarness({
+        runtimeModeCeiling: "full-access",
+        launched,
+        linked: true,
+        providers: [
+          "cachedMissing" in scenario
+            ? { ...cached, models: [{ ...cached.models[0]!, slug: "other", aliases: [] }] }
+            : model === "default"
+              ? {
+                  ...cached,
+                  models: [
+                    ...cached.models,
+                    { slug: "default", name: "Default", isCustom: false, capabilities: null },
+                  ],
+                }
+              : cached,
+        ],
+        routingProviders: [live],
+      });
+      const toolkit = yield* ProjectToolkit.pipe(
+        Effect.provide(
+          McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer).pipe(
+            Layer.provide(dependencies),
+          ),
+        ),
+      );
+      const result = (yield* toolkit
+        .handle("t3_thread_launch", {
+          title: "Helper",
+          projectId,
+          message: "Review.",
+          modelSelection: { instanceId, model },
+          ...(scenario.delegated
+            ? {
+                delegatedFrom: {
+                  environmentId: EnvironmentId.make("environment-host"),
+                  threadId: ThreadId.make("thread:host"),
+                  title: "Host",
+                },
+              }
+            : {}),
+        })
+        .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(dependencies))).at(-1)?.result;
+      if (scenario.delegated && (!scenario.offered || "blocked" in scenario)) {
+        expect(result).toMatchObject({
+          code: "blocked" in scenario ? "provider_unavailable" : "model_unavailable",
+        });
+        expect(launched).toHaveLength(0);
+      } else {
+        expect(launched).toHaveLength(1);
+        expect(launched[0]?.modelSelection.model).toBe(model);
+      }
+    }
   }),
 );
 
@@ -1205,6 +1365,73 @@ it.effect("an agent cannot delete the built-in scratch project, even with force"
       code: "invalid_request",
       message: expect.stringMatching(/scratch|no project/i),
     });
+  }),
+);
+
+it.effect("project operation failures report an actionable reason without credentials", () =>
+  Effect.gen(function* () {
+    const cases = [
+      {
+        cause: new SourceControlRepositoryError({
+          provider: SourceControlProviderKind.make("github"),
+          operation: "cloneRepository",
+          detail:
+            "fatal: unable to access 'https://user:s3cret@github.com/octocat/t3code.git/?access_token=tok123': Could not resolve host: github.com",
+        }),
+        includes: "Could not resolve host",
+        excludes: ["s3cret", "tok123", "user:"],
+      },
+      {
+        cause: new WorkspacePaths.WorkspaceRootNotExistsError({
+          workspaceRoot: "/work/missing",
+          normalizedWorkspaceRoot: "/work/missing",
+        }),
+        includes: "createWorkspaceRootIfMissing",
+        excludes: [],
+      },
+      {
+        cause: new Error(
+          "disk failed token=topsecret at https://user:pw@example.com/repo?token=abc",
+        ),
+        includes: "disk failed",
+        excludes: ["topsecret", "pw", "abc"],
+      },
+    ] as const;
+
+    for (const item of cases) {
+      const harness = clientLaunchHarness({ runtimeModeCeiling: "full-access", launched: [] });
+      const dependencies = Layer.merge(
+        harness.dependencies,
+        Layer.mock(Project.ProjectService)({
+          create: () =>
+            Effect.fail(
+              new Project.ProjectOperationError({
+                operation: "normalize-workspace",
+                workspaceRoot: "/projects/client-target",
+                cause: item.cause,
+              }),
+            ),
+        }),
+      );
+      const toolkit = yield* ProjectToolkit.pipe(
+        Effect.provide(
+          McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer).pipe(
+            Layer.provide(dependencies),
+          ),
+        ),
+      );
+      const results = yield* toolkit
+        .handle("t3_project_create", {
+          title: "Clone",
+          workspaceRoot: "/projects/client-target",
+        })
+        .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(dependencies));
+      const result = results.at(-1)?.result as { message?: string; code?: string };
+      expect(result.code).toBe("orchestration_error");
+      expect(result.message).toContain(item.includes);
+      expect(result.message).not.toContain("The operation could not be completed.");
+      for (const secret of item.excludes) expect(result.message).not.toContain(secret);
+    }
   }),
 );
 

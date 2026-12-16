@@ -1,5 +1,13 @@
 # Web UI
 
+## Designing for Tess
+
+Keep work visible as the user changes context. A shortcut into Usage or Settings should return to the same place, with the same draft, focus and selection. Keep thread groups, machine, provider and current work recognizable in the sidebar. Separate the recipient of a message from the account and machine that will run it.
+
+Give a setting one home. Search and related pages should take the user to that same control. Put the current state and the next useful action together, with recovery steps beside a failure. Show the scope only where it affects a choice. Keep diagnostics available on demand. Never summarize different plans or reset windows as one allowance.
+
+Use the active theme's roles on every surface, including the sidebar, selected rows and first paint. Pair state colors with text. Check the full path at 768 and 1440 pixels in light and dark, with a custom theme, a long translation, keyboard navigation and reduced motion. Stable placement and a short path back matter more than decorative motion.
+
 ## Primitives
 
 Controls come from [`components/ui`](../../apps/web/src/components/ui), and those exports own

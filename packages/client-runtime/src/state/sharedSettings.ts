@@ -2,6 +2,10 @@ import {
   providerInstanceConfigEnabledFlag,
   resolveProviderInstanceEnabled,
   resolveProviderInstanceSyncToLinkedMachines,
+  SHARED_SERVER_SETTING_KEYS,
+  ModelSelection,
+  mergeSharedSettingRevision,
+  type SharedSettingRevision,
   type EnvironmentId,
   type ProviderInstanceConfig,
   type ProviderInstanceConfigMap,
@@ -12,22 +16,49 @@ import {
 } from "@t3tools/contracts";
 import { isModelSelectionProviderEnabled } from "@t3tools/shared/serverSettings";
 import * as Struct from "effect/Struct";
+import * as Schema from "effect/Schema";
 
 import type { EnvironmentConnectionPhase } from "../connection/presentation.ts";
-
-const SHARED_SERVER_SETTING_KEYS = [
-  "continueThreadsAfterServerUpdate",
-  "sidebarAutoSettleAfterDays",
-  "sidebarAutoSettleOnMerge",
-  "autoResumeLimitedThreads",
-  "snoozeLimitedThreads",
-  "snoozePresets",
-  "newWorktreesStartFromOrigin",
-  "sourceControlWritingStyle",
-  "textGenerationModelSelection",
-] as const satisfies ReadonlyArray<keyof ServerSettings & keyof ServerSettingsPatch>;
+import { sameData } from "./sameData.ts";
 
 const SHARED_KEY_SET = new Set<string>(SHARED_SERVER_SETTING_KEYS);
+const isModelSelection = Schema.is(ModelSelection);
+
+export type { SharedSettingRevision } from "@t3tools/contracts";
+
+export interface SharedSettingsReplaySnapshot {
+  readonly patch: ServerSettingsPatch;
+  readonly revisions: Readonly<
+    Partial<Record<(typeof SHARED_SERVER_SETTING_KEYS)[number], SharedSettingRevision>>
+  >;
+}
+
+export function planSharedSettingsReplay(
+  source: SharedSettingsReplaySnapshot,
+  target: SharedSettingsReplaySnapshot,
+): ServerSettingsPatch {
+  const patch: Record<string, unknown> = {};
+  for (const key of SHARED_SERVER_SETTING_KEYS) {
+    const revision = source.revisions[key];
+    if (revision === undefined || !Object.hasOwn(source.patch, key)) continue;
+    const previous = target.revisions[key];
+    if (previous !== undefined) {
+      const previousValue = Object.hasOwn(target.patch, key)
+        ? target.patch[key]
+        : source.patch[key];
+      const baseline = mergeSharedSettingRevision(previous, previousValue, previous, previousValue);
+      const merged = mergeSharedSettingRevision(
+        revision,
+        source.patch[key],
+        previous,
+        previousValue,
+      );
+      if (merged === null || sameData(merged, baseline)) continue;
+    }
+    patch[key] = source.patch[key];
+  }
+  return patch as ServerSettingsPatch;
+}
 
 export function splitSharedServerPatch(patch: ServerSettingsPatch): {
   sharedPatch: ServerSettingsPatch;
@@ -72,6 +103,28 @@ export function filterSharedServerPatch(
     patch = Struct.omit(patch, ["textGenerationModelSelection"]);
   }
   return settings ? patch : Struct.omit(patch, ["continueThreadsAfterServerUpdate"]);
+}
+
+export function filterSharedServerReplay(
+  patch: ServerSettingsPatch,
+  revisions: Readonly<Record<string, SharedSettingRevision>>,
+  target: ServerSettings,
+  source: ServerSettings,
+): ServerSettingsPatch {
+  const filtered = filterSharedServerPatch(patch, target, source);
+  if (!filtered.textGenerationModelSelection) return filtered;
+  const rivals = revisions.textGenerationModelSelection?.rivals ?? [];
+  if (
+    rivals.some(
+      (rival) =>
+        !isModelSelection(rival.value) ||
+        !filterSharedServerPatch({ textGenerationModelSelection: rival.value }, target, source)
+          .textGenerationModelSelection,
+    )
+  ) {
+    return Struct.omit(filtered, ["textGenerationModelSelection"]);
+  }
+  return filtered;
 }
 
 export function supportsSharedSettingsSync(environment: {

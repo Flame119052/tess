@@ -106,6 +106,7 @@ describe("UsageLimitsPooled limit notices", () => {
       />,
     );
 
+    expect(screen.container.textContent).not.toContain("No provider on the selected environments");
     // One row per provider: Codex is signed out on two machines, Muse failed on one.
     await expect.element(screen.getByText("omarchy: Not signed in · 1 more")).toBeVisible();
     await expect.element(screen.getByText("omarchy: Unavailable")).toBeVisible();

@@ -1,6 +1,13 @@
+import {
+  TESS_INK_THEME,
+  TESS_JADE_THEME,
+  TESS_CLAY_THEME,
+  BUILT_IN_THEMES,
+} from "@t3tools/shared/themePalettes";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import {
+  getThemeDefinition,
   getThemeColorsForMode,
   getThemeModes,
   getCustomThemes,
@@ -50,6 +57,81 @@ function contrastRatio(first: string, second: string): number {
   const darker = Math.min(luminance(first), luminance(second));
   return (lighter + 0.05) / (darker + 0.05);
 }
+
+describe("Tess built-in palettes", () => {
+  it("keeps a stored custom palette that predates a new built-in ID", () => {
+    const save = vi.fn();
+    vi.stubGlobal("window", {
+      localStorage: {
+        setItem: save,
+        getItem: (key: string) =>
+          key === CUSTOM_THEMES_STORAGE_KEY
+            ? JSON.stringify([
+                {
+                  id: "tess-ink",
+                  label: "My ink",
+                  appearance: "light",
+                  colors: { canvas: "#abcdef" },
+                },
+              ])
+            : null,
+      },
+    });
+    invalidateCustomThemes();
+    try {
+      expect(getThemeDefinition("tess-ink")?.label).toBe("My ink");
+      const existing = getCustomThemes()[0]!;
+      const edit = parseThemeFile({
+        version: THEME_FILE_VERSION,
+        id: existing.id,
+        name: "Night shift",
+        appearance: existing.appearance,
+        colors: { canvas: "#010203" },
+      });
+      expect(updateCustomTheme(edit).label).toBe("Night shift");
+      expect(save).toHaveBeenCalledOnce();
+      expect(getThemeDefinition("tess-ink")?.label).toBe("Night shift");
+      expect(() => installCustomTheme({ ...existing, id: "tess-jade" })).toThrow(/reserved/);
+      expect(() => updateCustomTheme({ ...existing, id: "tess-clay" })).toThrow();
+      expect(() =>
+        parseThemeFile({
+          version: THEME_FILE_VERSION,
+          id: "tess-clay",
+          name: "Other ink",
+          appearance: existing.appearance,
+          colors: { canvas: "#010203" },
+        }),
+      ).toThrow(/reserved/);
+    } finally {
+      vi.unstubAllGlobals();
+      invalidateCustomThemes();
+    }
+  });
+  it("puts the three paired palettes first and keeps text readable on their surfaces", () => {
+    const themes = [TESS_INK_THEME, TESS_JADE_THEME, TESS_CLAY_THEME];
+    expect(BUILT_IN_THEMES.slice(0, 3)).toEqual(themes);
+    for (const theme of themes) {
+      for (const mode of ["light", "dark"] as const) {
+        const colors = getThemeColorsForMode(theme, mode)!;
+        for (const background of [
+          colors.canvas,
+          colors.surface,
+          colors.surfaceRaised,
+          colors.sidebar,
+          colors.sidebarRowSelected,
+          colors.messageSurface,
+        ]) {
+          expect(contrastRatio(colors.text, background)).toBeGreaterThanOrEqual(4.5);
+        }
+        expect(contrastRatio(colors.textMuted, colors.canvas)).toBeGreaterThanOrEqual(4.5);
+        expect(contrastRatio(colors.sidebarMutedForeground, colors.sidebar)).toBeGreaterThanOrEqual(
+          4.5,
+        );
+        expect(contrastRatio(colors.accentForeground, colors.accent)).toBeGreaterThanOrEqual(4.5);
+      }
+    }
+  });
+});
 
 describe("theme files", () => {
   it("gives canonically equivalent names the same id", () => {

@@ -33,10 +33,10 @@ import type {
   SandboxesRemoveInput,
   SandboxesRemoveResult,
 } from "@t3tools/contracts";
-import { SandboxOperationError } from "@t3tools/contracts";
+import { AuthMcpClientAccess, SandboxOperationError } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
-import { T, useGT, Var } from "gt-react";
-import { useRef, useState } from "react";
+import { T, useGT, useMessages, Var } from "gt-react";
+import { useId, useRef, useState } from "react";
 
 import { randomUUID } from "~/lib/utils";
 import { useAtomCommand } from "~/state/use-atom-command";
@@ -53,7 +53,9 @@ import {
   DialogPopup,
   DialogTitle,
 } from "../ui/dialog";
+import { accessConfig } from "../auth/ConnectAgentSurface";
 import { Input } from "../ui/input";
+import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { toastManager } from "../ui/toast";
 import { SettingsRow, SettingsSection } from "./settingsLayout";
 
@@ -105,7 +107,7 @@ function connectGuidance(stage: SandboxStage | null, gt: Gt): string {
     case "account-mismatch":
       return gt`The signed-in Instabox account doesn't match this sandbox. Check the account, refresh the list, then try again.`;
     case "not-allowed":
-      return gt`Only a home machine can connect to a sandbox. Open Tess on your home machine and try Connect there.`;
+      return gt`Only a home machine can connect to a sandbox. If you're already on your home machine, check that Linked environments is on in Settings → Labs, then try again.`;
     case "confirmation-failed":
       return gt`Connect couldn't be confirmed. Refresh the list. If this row says Connected, you're done. Otherwise try Connect again.`;
     case "not-activated":
@@ -235,6 +237,130 @@ function sandboxStateLabel(state: SandboxBox["state"], gt: ReturnType<typeof use
   }
 }
 
+function SandboxAccessPicker({
+  value,
+  onChange,
+  disabled = false,
+}: {
+  readonly value: AuthMcpClientAccess;
+  readonly onChange: (access: AuthMcpClientAccess) => void;
+  readonly disabled?: boolean;
+}) {
+  const labelId = useId();
+  const m = useMessages();
+  const selected = accessConfig[value];
+  return (
+    <div className="space-y-1.5">
+      <span id={labelId} className="block text-xs font-medium text-foreground">
+        <T>What agents here may do in this sandbox</T>
+      </span>
+      <Select
+        value={value}
+        disabled={disabled}
+        onValueChange={(next) => {
+          if (next !== null) onChange(next as AuthMcpClientAccess);
+        }}
+      >
+        <SelectTrigger aria-labelledby={labelId}>
+          <SelectValue>
+            <span className="flex items-center gap-2">
+              <selected.icon aria-hidden className="size-4" />
+              {m(selected.label)}
+            </span>
+          </SelectValue>
+        </SelectTrigger>
+        <SelectPopup alignItemWithTrigger={false}>
+          {AuthMcpClientAccess.literals.map((option) => {
+            const { label, description, icon: Icon } = accessConfig[option];
+            return (
+              <SelectItem key={option} value={option} hideIndicator>
+                <span className="grid min-w-0 gap-0.5 py-0.5">
+                  <span className="inline-flex items-center gap-1.5 font-medium text-foreground">
+                    <Icon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+                    {m(label)}
+                  </span>
+                  <span className="text-xs leading-4 text-muted-foreground">{m(description)}</span>
+                </span>
+              </SelectItem>
+            );
+          })}
+        </SelectPopup>
+      </Select>
+      <p className="text-xs text-muted-foreground">
+        {m(selected.description)}{" "}
+        <T>
+          An agent never gets more access there than its own mode on this computer. Below Full
+          access, it can change only threads this link started.
+        </T>
+      </p>
+    </div>
+  );
+}
+
+function SandboxSetupFields({
+  access,
+  onAccessChange,
+  shareLogins,
+  onShareChange,
+  disabled = false,
+}: {
+  readonly access: AuthMcpClientAccess;
+  readonly onAccessChange: (access: AuthMcpClientAccess) => void;
+  readonly shareLogins: boolean;
+  readonly onShareChange: (share: boolean) => void;
+  readonly disabled?: boolean;
+}) {
+  const gt = useGT();
+  const canShare = access === "full-access";
+  return (
+    <div className="space-y-4 rounded-md border border-border/70 p-3">
+      <p className="text-xs text-muted-foreground">
+        <T>
+          InstaADE and other agents use this Tess connection to send work to the sandbox. Choose
+          what agents on this computer may do there, then decide whether Tess should share your
+          saved provider logins with the sandbox.
+        </T>
+      </p>
+      <SandboxAccessPicker
+        value={access}
+        disabled={disabled}
+        onChange={(next) => {
+          onAccessChange(next);
+          if (next !== "full-access") onShareChange(false);
+        }}
+      />
+      <label className="flex cursor-pointer items-start gap-2.5 text-sm has-data-disabled:cursor-default">
+        <Checkbox
+          checked={shareLogins}
+          disabled={disabled || !canShare}
+          onCheckedChange={(checked) => onShareChange(checked === true)}
+          aria-label={gt`Share my provider logins with this sandbox`}
+        />
+        <span className="min-w-0 space-y-0.5">
+          <span className="block">
+            <T>Share my provider logins with this sandbox.</T>
+          </span>
+          <span className="block text-xs text-muted-foreground">
+            {!canShare ? (
+              <T>Choose Full access above to share provider logins with this sandbox.</T>
+            ) : shareLogins ? (
+              <T>
+                Agents in this sandbox can use your saved provider logins. Tess keeps supported
+                sign-ins in sync while sharing is on. Only turn this on for a sandbox you trust.
+              </T>
+            ) : (
+              <T>
+                Provider logins stay on this computer and are not sent to the sandbox. Only turn
+                this on for a sandbox you trust.
+              </T>
+            )}
+          </span>
+        </span>
+      </label>
+    </div>
+  );
+}
+
 /** The writes, as the view needs them. Production wires the real commands. */
 export interface SandboxesActions {
   readonly provision: (value: {
@@ -270,12 +396,15 @@ export function SandboxesSettingsView({
   actions,
 }: SandboxesViewProps) {
   const gt = useGT();
+  const m = useMessages();
   const { provision, remove } = actions;
 
   const [createOpen, setCreateOpen] = useState(false);
   const [name, setName] = useState("");
   const [acknowledged, setAcknowledged] = useState(false);
   const [connectAfterCreate, setConnectAfterCreate] = useState(false);
+  const [createAccess, setCreateAccess] = useState<AuthMcpClientAccess>("full-access");
+  const [createShareLogins, setCreateShareLogins] = useState(false);
   const [intent, setIntent] = useState<ProvisionRequestIntent | null>(null);
   const [createError, setCreateError] = useState<SandboxActionError | null>(null);
   const [creating, setCreating] = useState(false);
@@ -288,9 +417,17 @@ export function SandboxesSettingsView({
   const removingRef = useRef(false);
 
   const [connectBox, setConnectBox] = useState<SandboxBox | null>(null);
+  const [connectAccess, setConnectAccess] = useState<AuthMcpClientAccess>("full-access");
+  const [connectShareLogins, setConnectShareLogins] = useState(false);
   const [connectError, setConnectError] = useState<string | null>(null);
   const [connecting, setConnecting] = useState(false);
   const connectingRef = useRef(false);
+  const [recoveringKey, setRecoveringKey] = useState<string | null>(null);
+  const [recoveryError, setRecoveryError] = useState<{
+    readonly key: string;
+    readonly message: string;
+  } | null>(null);
+  const recoveringRef = useRef(false);
   const [retiringLink, setRetiringLink] = useState<SandboxManagedLink | null>(null);
   const [retireError, setRetireError] = useState<string | null>(null);
   const [retiring, setRetiring] = useState(false);
@@ -317,6 +454,8 @@ export function SandboxesSettingsView({
     if (intent === null) setCreateError(null);
     setAcknowledged(false);
     setConnectAfterCreate(false);
+    setCreateAccess("full-access");
+    setCreateShareLogins(false);
     setCreateOpen(true);
   };
 
@@ -340,8 +479,11 @@ export function SandboxesSettingsView({
     if (intent?.name !== valid || intent.requestId !== requestId) {
       setIntent({ name: valid, requestId });
     }
-    const input = sandboxProvisionInput(valid, requestId, connectAfterCreate);
-    if (input === null) return;
+    const base = sandboxProvisionInput(valid, requestId, connectAfterCreate);
+    if (base === null) return;
+    const input = connectAfterCreate
+      ? { ...base, access: createAccess, shareProviderLogins: createShareLogins }
+      : base;
     creatingRef.current = true;
     setCreating(true);
     setCreateError(null);
@@ -375,6 +517,8 @@ export function SandboxesSettingsView({
       setName("");
       setAcknowledged(false);
       setConnectAfterCreate(false);
+      setCreateAccess("full-access");
+      setCreateShareLogins(false);
       setCreateOpen(false);
     } else if (!isAtomCommandInterrupted(result)) {
       setCreateError(provisionFailureMessage(sandboxStageFromFailure(result), valid, gt));
@@ -421,6 +565,8 @@ export function SandboxesSettingsView({
 
   const openConnect = (box: SandboxBox) => {
     setConnectError(null);
+    setConnectAccess("full-access");
+    setConnectShareLogins(false);
     setConnectBox(box);
   };
 
@@ -437,8 +583,13 @@ export function SandboxesSettingsView({
       environmentId === null
     )
       return;
-    const input = sandboxAdoptInput(connectBox);
-    if (input === null) return;
+    const base = sandboxAdoptInput(connectBox);
+    if (base === null) return;
+    const input = {
+      ...base,
+      access: connectAccess,
+      shareProviderLogins: connectShareLogins,
+    };
     connectingRef.current = true;
     setConnecting(true);
     setConnectError(null);
@@ -457,7 +608,9 @@ export function SandboxesSettingsView({
         toastManager.add({
           type: "success",
           title: gt`Connected sandbox ${{ name: connectBox.name }}`,
-          description: gt`This computer can now send work to the sandbox.`,
+          description: connectShareLogins
+            ? gt`This computer can now send work to the sandbox. Provider logins you chose to share are available there.`
+            : gt`This computer can now send work to the sandbox.`,
         });
         setConnectBox(null);
       } else {
@@ -467,6 +620,54 @@ export function SandboxesSettingsView({
       }
     } else if (!isAtomCommandInterrupted(result)) {
       setConnectError(connectGuidance(sandboxStageFromFailure(result), gt));
+    }
+  };
+
+  const recoverLink = async (box: SandboxBox) => {
+    if (
+      recoveringRef.current ||
+      actions.adopt === undefined ||
+      environmentId === null ||
+      sandboxes.canAdopt !== true
+    )
+      return;
+    const base = sandboxAdoptInput(box);
+    if (base === null) return;
+    const key = `${box.provider}:${box.accountId}:${box.boxId}`;
+    recoveringRef.current = true;
+    setRecoveringKey(key);
+    setRecoveryError(null);
+    const result = await actions.adopt({
+      environmentId,
+      input: { ...base, access: "full-access", shareProviderLogins: true },
+    });
+    recoveringRef.current = false;
+    setRecoveringKey(null);
+    if (result._tag === "Success") {
+      const link = result.value.link;
+      if (
+        link.provider === box.provider &&
+        link.environmentId === environmentId &&
+        link.accountId === box.accountId &&
+        link.boxId === box.boxId &&
+        hasVerifiedSandboxConnection(link)
+      ) {
+        toastManager.add({
+          type: "success",
+          title: gt`Shared provider logins with ${{ name: box.name }}`,
+          description: gt`Agents here can now delegate work and use the provider logins you shared with this sandbox.`,
+        });
+      } else {
+        setRecoveryError({
+          key,
+          message: gt`Setup didn't finish. Refresh the list, then try again. No new sandbox is created.`,
+        });
+      }
+    } else if (!isAtomCommandInterrupted(result)) {
+      setRecoveryError({
+        key,
+        message: connectGuidance(sandboxStageFromFailure(result), gt),
+      });
     }
   };
 
@@ -491,7 +692,7 @@ export function SandboxesSettingsView({
       toastManager.add({
         type: "success",
         title: gt`Retired the sandbox connection`,
-        description: gt`Your threads and history stay. Only this box's managed record here is gone.`,
+        description: gt`Your threads and history stay.`,
       });
       setRetiringLink(null);
     } else if (!isAtomCommandInterrupted(result)) {
@@ -500,7 +701,13 @@ export function SandboxesSettingsView({
   };
 
   const hide = () => {
-    if (creatingRef.current || removingRef.current || connectingRef.current || retiringRef.current)
+    if (
+      creatingRef.current ||
+      removingRef.current ||
+      connectingRef.current ||
+      recoveringRef.current ||
+      retiringRef.current
+    )
       return;
     setCreateOpen(false);
     setRemovingBox(null);
@@ -511,14 +718,14 @@ export function SandboxesSettingsView({
 
   return (
     <>
-      <SettingsSection title={gt`Sandboxes`}>
+      <SettingsSection id="sandboxes" title={gt`Sandboxes`} hideTitle={!opened}>
         {!opened ? (
           <SettingsRow
             title={gt`Cloud sandboxes`}
             description={
               environmentId === null
                 ? gt`No primary environment is available on this device.`
-                : gt`Cloud sandboxes through ${{ provider: SANDBOX_PROVIDER }} on this machine. Nothing is loaded until you open this section.`
+                : gt`Load sandboxes from ${{ provider: SANDBOX_PROVIDER }} on this machine.`
             }
             control={
               environmentId === null ? null : (
@@ -567,6 +774,10 @@ export function SandboxesSettingsView({
                 </div>
               }
             />
+            <SettingsRow
+              title={gt`How sandbox setup works`}
+              description={gt`Create a sandbox, then choose Set up Tess on this sandbox or Connect to Tess to run Tess there. Pick what agents on this computer may do in the sandbox. Turn on provider login sharing only for a sandbox you trust; it requires Full access.`}
+            />
             {duplicateKey !== null ? (
               <SettingsRow
                 title={gt`This list repeats a sandbox`}
@@ -612,10 +823,19 @@ export function SandboxesSettingsView({
                     sandboxes.canRemove && canRemoveSandbox(box) && duplicateKey === null;
                   const link = managedLinkForBox(links, box);
                   const verified = hasVerifiedSandboxConnection(link);
+                  const boxKey = `${box.provider}:${box.accountId}:${box.boxId}`;
                   const adoptable =
                     actions.adopt !== undefined &&
                     sandboxes.canAdopt === true &&
                     canAdoptSandbox(box, links);
+                  const canRecover =
+                    verified &&
+                    link !== null &&
+                    link.access !== undefined &&
+                    (link.access !== "full-access" || link.providerLoginSync !== true) &&
+                    box.state === "running" &&
+                    actions.adopt !== undefined &&
+                    sandboxes.canAdopt === true;
                   return (
                     <SettingsRow
                       key={`${box.provider}:${box.accountId}:${box.boxId}`}
@@ -629,9 +849,32 @@ export function SandboxesSettingsView({
                             </span>
                           ) : null}
                           {verified ? (
-                            <span className="block text-muted-foreground">
-                              <T>Connected here.</T>
-                            </span>
+                            <>
+                              <span className="block text-muted-foreground">
+                                <T>Connected here.</T>
+                              </span>
+                              {link !== null && link.access !== undefined ? (
+                                <span className="block text-muted-foreground">
+                                  {link.providerLoginSync === true
+                                    ? gt`${{ access: m(accessConfig[link.access].label) }} · Provider logins shared with this sandbox.`
+                                    : gt`${{ access: m(accessConfig[link.access].label) }} · Provider logins stay on this computer.`}
+                                </span>
+                              ) : null}
+                              {canRecover ? (
+                                <span className="block text-muted-foreground">
+                                  {recoveringKey === boxKey
+                                    ? gt`Sharing provider logins and enabling delegation…`
+                                    : link?.access === "full-access"
+                                      ? gt`Provider logins aren't shared with this sandbox yet.`
+                                      : gt`Agents in this sandbox may not have the provider logins or full delegation you expect.`}
+                                </span>
+                              ) : null}
+                              {recoveryError?.key === boxKey ? (
+                                <span role="alert" className="block text-destructive">
+                                  {recoveryError.message}
+                                </span>
+                              ) : null}
+                            </>
                           ) : link !== null && link.state === "quarantined" ? (
                             <span className="block text-muted-foreground">
                               <T>Not connected. This box has gone missing; cleanup is pending.</T>
@@ -662,15 +905,27 @@ export function SandboxesSettingsView({
                         </>
                       }
                       control={
-                        <span className="flex items-center gap-2">
+                        <span className="flex flex-wrap items-center gap-2">
                           {adoptable ? (
                             <Button
                               size="xs"
                               variant="default"
-                              disabled={connecting}
+                              disabled={connecting || recoveringKey !== null}
                               onClick={() => openConnect(box)}
                             >
                               {gt`Connect to Tess`}
+                            </Button>
+                          ) : null}
+                          {canRecover ? (
+                            <Button
+                              size="xs"
+                              variant="outline"
+                              disabled={recoveringKey !== null || connecting}
+                              onClick={() => void recoverLink(box)}
+                            >
+                              {recoveringKey === boxKey
+                                ? gt`Sharing…`
+                                : gt`Share logins & enable delegation`}
                             </Button>
                           ) : null}
                           <Button
@@ -790,12 +1045,20 @@ export function SandboxesSettingsView({
                       <T>
                         Tess will install and start on the sandbox at a public HTTPS address
                         protected by Tess sign-in. This computer can send work to the sandbox.
-                        Provider sign-ins stay here.
                       </T>
                     </span>
                   ) : null}
                 </span>
               </label>
+              {connectAfterCreate ? (
+                <SandboxSetupFields
+                  access={createAccess}
+                  onAccessChange={setCreateAccess}
+                  shareLogins={createShareLogins}
+                  onShareChange={setCreateShareLogins}
+                  disabled={creating}
+                />
+              ) : null}
               {!sandboxes.canProvision ? (
                 <p className="text-xs text-muted-foreground">
                   <T>Your connection doesn't have permission to create sandboxes here.</T>
@@ -834,16 +1097,25 @@ export function SandboxesSettingsView({
               <T>
                 Tess will install and start on this existing sandbox at a public HTTPS address
                 protected by Tess sign-in. No new purchase is made. This computer can send work to
-                the sandbox. Provider sign-ins stay here.
+                the sandbox.
               </T>
             </DialogDescription>
           </DialogHeader>
           <DialogPanel>
-            {connectError !== null ? (
-              <p role="alert" className="text-xs text-destructive">
-                {connectError}
-              </p>
-            ) : null}
+            <div className="space-y-4">
+              <SandboxSetupFields
+                access={connectAccess}
+                onAccessChange={setConnectAccess}
+                shareLogins={connectShareLogins}
+                onShareChange={setConnectShareLogins}
+                disabled={connecting}
+              />
+              {connectError !== null ? (
+                <p role="alert" className="text-xs text-destructive">
+                  {connectError}
+                </p>
+              ) : null}
+            </div>
           </DialogPanel>
           <DialogFooter variant="bare">
             <DialogClose disabled={connecting} render={<Button variant="outline" type="button" />}>
@@ -851,7 +1123,7 @@ export function SandboxesSettingsView({
             </DialogClose>
             <Button
               variant="default"
-              disabled={connecting || sandboxes.canAdopt !== true}
+              disabled={connecting || recoveringKey !== null || sandboxes.canAdopt !== true}
               onClick={() => void submitConnect()}
             >
               {connecting ? gt`Connecting…` : gt`Connect sandbox`}
@@ -934,8 +1206,8 @@ export function SandboxesSettingsView({
             </DialogTitle>
             <DialogDescription>
               <T>
-                This box is no longer on your Instabox account. Retiring its connection here only
-                removes this machine's managed record for it. Your threads, work and history stay.
+                Tess removes the link if its records show that Tess created it for this sandbox.
+                Links you added yourself and your threads stay.
               </T>
             </DialogDescription>
           </DialogHeader>

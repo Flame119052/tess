@@ -156,7 +156,7 @@ function layerMockSpawner(
   handler: (
     command: string,
     args: ReadonlyArray<string>,
-    options: { readonly env?: NodeJS.ProcessEnv | undefined },
+    options: { readonly env?: NodeJS.ProcessEnv | undefined; readonly shell?: boolean },
   ) => {
     readonly stdout?: string;
     readonly stderr?: string;
@@ -170,7 +170,10 @@ function layerMockSpawner(
       const childProcess = command as unknown as {
         readonly command: string;
         readonly args: ReadonlyArray<string>;
-        readonly options: { readonly env?: NodeJS.ProcessEnv | undefined };
+        readonly options: {
+          readonly env?: NodeJS.ProcessEnv | undefined;
+          readonly shell?: boolean;
+        };
       };
       return Effect.succeed(
         mockHandle(handler(childProcess.command, childProcess.args, childProcess.options)),
@@ -868,6 +871,164 @@ describe("providerMaintenanceRunner", () => {
       ),
     );
   });
+
+  it.effect("runs an owner-configured provider updater with its argv and environment", () => {
+    const calls: Array<{
+      command: string;
+      args: ReadonlyArray<string>;
+      shell: boolean | undefined;
+    }> = [];
+    let updateEnv: NodeJS.ProcessEnv | undefined;
+    return Effect.gen(function* () {
+      const { registry } = yield* makeRegistry(baseManagedProvider, {
+        installedVersionAfterUpdate: "1.0.0",
+      });
+      const capabilities = makeProviderMaintenanceCapabilities({
+        provider: MANAGED_DRIVER,
+        packageName: "@openai/codex",
+        updateExecutable: "/opt/tools/updater",
+        updateArgs: ["--provider", "claude code"],
+        updateLockKey: "configured:managedCli",
+        updateCommand: `/opt/tools/updater --provider "claude code"`,
+        env: { TESS_PROVIDER_UPDATE_COMMAND: `/opt/tools/updater --provider "claude code"` },
+      });
+      const updater = yield* makeTestRunner({
+        ...registry,
+        getProviderMaintenanceCapabilitiesForInstance: () => Effect.succeed(capabilities),
+      });
+
+      const result = yield* updater.updateProvider({
+        provider: MANAGED_DRIVER,
+        instanceId: MANAGED_INSTANCE_ID,
+      });
+      assert.strictEqual(result.providers[0]?.updateState?.status, "succeeded");
+      assert.deepStrictEqual(calls, [
+        { command: "/opt/tools/updater", args: ["--provider", "claude code"], shell: false },
+      ]);
+      assert.strictEqual(
+        updateEnv?.TESS_PROVIDER_UPDATE_COMMAND,
+        `/opt/tools/updater --provider "claude code"`,
+      );
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          layerNonWindowsPlatform,
+          layerLatestVersionHttpClient("1.0.0"),
+          layerMockSpawner((command, args, options) => {
+            calls.push({ command, args, shell: options.shell });
+            updateEnv = options.env;
+            return { stdout: "updated" };
+          }),
+        ),
+      ),
+    );
+  });
+
+  it.effect("reports a clear failure when an owner-configured updater exits with an error", () =>
+    Effect.gen(function* () {
+      const { registry } = yield* makeRegistry(baseManagedProvider);
+      const capabilities = makeProviderMaintenanceCapabilities({
+        provider: MANAGED_DRIVER,
+        packageName: "@openai/codex",
+        updateExecutable: "/opt/tools/updater",
+        updateArgs: ["--flag"],
+        updateLockKey: "configured:managedCli",
+      });
+      const updater = yield* makeTestRunner({
+        ...registry,
+        getProviderMaintenanceCapabilitiesForInstance: () => Effect.succeed(capabilities),
+      });
+
+      const result = yield* updater.updateProvider({
+        provider: MANAGED_DRIVER,
+        instanceId: MANAGED_INSTANCE_ID,
+      });
+      assert.strictEqual(result.providers[0]?.updateState?.status, "failed");
+      assert.strictEqual(
+        result.providers[0]?.updateState?.message,
+        "Update command exited with code 1: updater: error: permission denied",
+      );
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          layerNonWindowsPlatform,
+          layerLatestVersionHttpClient("1.0.0"),
+          layerMockSpawner(() => ({
+            code: 1,
+            stderr: "updater: error: permission denied",
+          })),
+        ),
+      ),
+    ),
+  );
+
+  it.effect("refuses an exact-version install for a configured updater", () => {
+    const calls: Array<string> = [];
+    return Effect.gen(function* () {
+      const { registry } = yield* makeRegistry(baseManagedProvider);
+      const capabilities = makeProviderMaintenanceCapabilities({
+        provider: MANAGED_DRIVER,
+        packageName: "@openai/codex",
+        updateExecutable: "/opt/tools/updater",
+        updateArgs: ["--flag"],
+        updateLockKey: "configured:managedCli",
+      });
+      const updater = yield* makeTestRunner({
+        ...registry,
+        getProviderMaintenanceCapabilitiesForInstance: () => Effect.succeed(capabilities),
+      });
+
+      const result = yield* updater.updateProvider({
+        provider: MANAGED_DRIVER,
+        instanceId: MANAGED_INSTANCE_ID,
+        targetVersion: "1.0.0",
+      });
+      assert.strictEqual(result.providers[0]?.updateState?.status, "failed");
+      assert.deepStrictEqual(calls, []);
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          layerNonWindowsPlatform,
+          layerLatestVersionHttpClient("1.0.0"),
+          layerMockSpawner((command) => {
+            calls.push(command);
+            return { stdout: "updated" };
+          }),
+        ),
+      ),
+    );
+  });
+
+  it.effect("surfaces a configured updater configuration error when an update is requested", () =>
+    Effect.gen(function* () {
+      const { registry } = yield* makeRegistry(baseManagedProvider);
+      const capabilities = {
+        ...makeManualOnlyProviderMaintenanceCapabilities({
+          provider: MANAGED_DRIVER,
+          packageName: "@openai/codex",
+        }),
+        configuredUpdateError:
+          "TESS_PROVIDER_UPDATE_COMMAND cannot use shell syntax; give the executable and arguments directly.",
+      };
+      const updater = yield* makeTestRunner({
+        ...registry,
+        getProviderMaintenanceCapabilitiesForInstance: () => Effect.succeed(capabilities),
+      });
+
+      const error = yield* updater
+        .updateProvider({ provider: MANAGED_DRIVER, instanceId: MANAGED_INSTANCE_ID })
+        .pipe(Effect.flip);
+      assert.match(error.reason, /TESS_PROVIDER_UPDATE_COMMAND cannot use shell syntax/);
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          layerNonWindowsPlatform,
+          layerLatestVersionHttpClient("1.0.0"),
+          layerMockSpawner(() => ({ stdout: "updated" })),
+        ),
+      ),
+    ),
+  );
 
   it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
     "runs the updater with no stdin, so a command that reads it cannot wait forever",

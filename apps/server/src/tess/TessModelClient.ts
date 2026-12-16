@@ -586,9 +586,6 @@ const make = Effect.gen(function* () {
           )
           .pipe(Effect.timeout(10_000), Effect.option);
         if (response._tag === "None") {
-          yield* peerLinks
-            .recordOutcome(decision.host.environmentId, { error: "model stream timed out" })
-            .pipe(Effect.ignore);
           yield* Effect.logWarning("Tess mind offload fell back to local execution.", {
             hostId: decision.host.hostId,
             label: decision.host.label,
@@ -596,13 +593,30 @@ const make = Effect.gen(function* () {
           });
           return streamDirect(request);
         }
-        if (response.value.status < 200 || response.value.status >= 300) {
-          const errorText = yield* response.value.text.pipe(Effect.orElseSucceed(() => ""));
+        if (response.value.status === 401) {
           yield* peerLinks
-            .recordOutcome(decision.host.environmentId, {
-              error: `model stream HTTP ${response.value.status}`,
+            .requireRelink(decision.host.environmentId, {
+              expectedLinkedAt: peer.link.linkedAt,
             })
             .pipe(Effect.ignore);
+          yield* Effect.logWarning("Tess mind offload fell back to local execution.", {
+            hostId: decision.host.hostId,
+            label: decision.host.label,
+            status: response.value.status,
+          });
+          return streamDirect(request);
+        }
+        if (response.value.status < 200 || response.value.status >= 300) {
+          const errorText = yield* response.value.text.pipe(Effect.orElseSucceed(() => ""));
+          if (response.value.status < 500) {
+            yield* peerLinks
+              .recordOutcome(
+                decision.host.environmentId,
+                { error: `model stream HTTP ${response.value.status}` },
+                { expectedLinkedAt: peer.link.linkedAt },
+              )
+              .pipe(Effect.ignore);
+          }
           yield* Effect.logWarning("Tess mind offload fell back to local execution.", {
             hostId: decision.host.hostId,
             label: decision.host.label,
@@ -612,7 +626,11 @@ const make = Effect.gen(function* () {
           return streamDirect(request);
         }
         yield* peerLinks
-          .recordOutcome(decision.host.environmentId, { error: null })
+          .recordOutcome(
+            decision.host.environmentId,
+            { error: null },
+            { expectedLinkedAt: peer.link.linkedAt },
+          )
           .pipe(Effect.ignore);
         yield* Effect.logInfo("Tess mind inference is running on an approved peer.", {
           hostId: decision.host.hostId,

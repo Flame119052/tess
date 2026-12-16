@@ -41,7 +41,13 @@ const bridgeError = (cause: unknown): AcpMcpBridgeError =>
         cause,
       });
 
-const decodeJsonLine = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
+const decodeJsonLine = (line: string): Option.Option<unknown> => {
+  try {
+    return Option.some(JSON.parse(line));
+  } catch {
+    return Option.none();
+  }
+};
 
 interface JsonRpcEnvelope {
   readonly id?: unknown;
@@ -294,20 +300,30 @@ export function runAcpMcpStdioBridge(options: AcpMcpStdioBridgeOptions): Effect.
     let sessionBarrier: Effect.Effect<void> = Effect.void;
     let sessionBarrierPending = false;
 
-    const launch = Effect.fn("AcpMcpStdioBridge.launch")(function* (
+    // This runs once per stdio JSON-RPC frame; tracing would add a span to every frame.
+    const forkRunning = Effect.fnUntraced(function* (
       task: Effect.Effect<void>,
-    ): Effect.fn.Return<void> {
-      const fiber = yield* Effect.forkChild(task);
-      running.add(fiber);
-      yield* Effect.forkChild(
-        Fiber.await(fiber).pipe(
-          Effect.andThen(
+      onComplete?: () => void,
+    ) {
+      let fiber: Fiber.Fiber<void> | undefined;
+      fiber = yield* Effect.forkChild(
+        task.pipe(
+          Effect.ensuring(
             Effect.sync(() => {
-              running.delete(fiber);
+              if (fiber !== undefined) running.delete(fiber);
+              onComplete?.();
             }),
           ),
         ),
       );
+      running.add(fiber);
+      return fiber;
+    });
+
+    const launch = Effect.fn("AcpMcpStdioBridge.launch")(function* (
+      task: Effect.Effect<void>,
+    ): Effect.fn.Return<void> {
+      yield* forkRunning(task);
     });
 
     const dispatch = Effect.fn("AcpMcpStdioBridge.dispatch")(function* (
@@ -328,21 +344,16 @@ export function runAcpMcpStdioBridge(options: AcpMcpStdioBridgeOptions): Effect.
       }
       if (isSessionHandshake) {
         const prior = sessionBarrier;
-        const fiber = yield* Effect.forkChild(prior.pipe(Effect.andThen(forward(line, envelope))));
-        running.add(fiber);
-        const barrier = Fiber.await(fiber).pipe(Effect.asVoid);
+        let barrier: Effect.Effect<void>;
+        const fiber = yield* forkRunning(
+          prior.pipe(Effect.andThen(forward(line, envelope))),
+          () => {
+            if (sessionBarrier === barrier) sessionBarrierPending = false;
+          },
+        );
+        barrier = Fiber.await(fiber).pipe(Effect.asVoid);
         sessionBarrier = barrier;
         sessionBarrierPending = true;
-        yield* Effect.forkChild(
-          Fiber.await(fiber).pipe(
-            Effect.andThen(
-              Effect.sync(() => {
-                running.delete(fiber);
-                if (sessionBarrier === barrier) sessionBarrierPending = false;
-              }),
-            ),
-          ),
-        );
         return;
       }
       const task = sessionBarrierPending

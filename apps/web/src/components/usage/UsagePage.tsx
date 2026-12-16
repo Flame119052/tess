@@ -2,6 +2,7 @@ import { ChatGptUsageButton } from "../settings/ChatGptUsageButton";
 import { usesChatGptSharing } from "@t3tools/shared/usageLimits";
 import { RefreshIcon } from "~/components/ui/refresh-icon";
 import { useAtomValue } from "@effect/atom-react";
+import { useLocation, useNavigate, useRouter } from "@tanstack/react-router";
 import type { Dialog as DialogPrimitive } from "@base-ui/react/dialog";
 import { Atom } from "effect/reactivity";
 import {
@@ -10,7 +11,13 @@ import {
   type UsageProviderKind,
   type UsageSummaryInput,
 } from "@t3tools/contracts";
-import { CircleAlertIcon, ChevronDownIcon, InfoIcon, SlidersHorizontalIcon } from "lucide-react";
+import {
+  ArrowLeftIcon,
+  CircleAlertIcon,
+  ChevronDownIcon,
+  InfoIcon,
+  SlidersHorizontalIcon,
+} from "lucide-react";
 import { T, useGT, useLocale, useMessages, Var, plural, part } from "gt-react";
 import { Fragment, useEffect, useEffectEvent, useRef, useState } from "react";
 import { settlePromise } from "@t3tools/client-runtime/state/runtime";
@@ -184,6 +191,10 @@ function UsageModelDialogHost({
 }
 
 export function UsagePage() {
+  const navigate = useNavigate();
+  const router = useRouter();
+  const fromSettings = useLocation({ select: (location) => location.state.fromUsageSettings });
+  const openLimits = useLocation({ select: (location) => location.hash === "limits" });
   const [preferences, setPreferences] = useState(readUsagePagePreferences);
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const hour12 = usePrimarySettings((settings) => resolveHour12(settings.timestampFormat));
@@ -206,7 +217,7 @@ export function UsagePage() {
       preferences.windowDays === 1 ? "hour" : "day",
     ),
   }));
-  const metric = preferences.metric;
+  const metric = openLimits ? "limits" : preferences.metric;
   const showingLimits = metric === "limits";
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [limitsNow, setLimitsNow] = useState(() => Date.now());
@@ -268,6 +279,8 @@ export function UsagePage() {
   const selectMetric = (nextMetric: UsageMetric) => {
     if (nextMetric === "limits") setLimitsNow(Date.now());
     updatePreferences({ metric: nextMetric });
+    if (openLimits)
+      void navigate({ to: "/usage", hash: "", state: true, replace: true, resetScroll: false });
   };
   const refreshLimits = (automatic = false) =>
     // Settled so the timestamp still advances when a refresh throws.
@@ -536,6 +549,17 @@ export function UsagePage() {
     <AppRouteModal label={gt`Usage`} actionsRef={modalActionsRef}>
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         <header className="@container/usage-header flex min-h-12 shrink-0 items-center gap-1 border-b ps-5 pe-2">
+          {fromSettings && router.history.canGoBack() ? (
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              aria-label={gt`Back to Settings`}
+              title={gt`Back to Settings`}
+              onClick={() => router.history.back()}
+            >
+              <ArrowLeftIcon className="size-4 rtl:rotate-180" />
+            </Button>
+          ) : null}
           {topbarContent}
           <AppRouteModalClose />
         </header>

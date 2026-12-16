@@ -5,6 +5,7 @@ import {
   type ServerProvider,
 } from "@t3tools/contracts";
 import { describe, expect, it, vi } from "vite-plus/test";
+import { useState } from "react";
 import { userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
@@ -73,16 +74,18 @@ function Harness({
   onSelect = () => {},
   onAddProvider = () => {},
   onSyncSignIn = () => {},
+  overview: shownOverview = overview,
 }: {
   readonly onAddProvider?: (driver?: ProviderDriverKind) => void;
   readonly onSelect?: (environmentId: EnvironmentId, instanceId: ProviderInstanceId) => void;
   readonly onSyncSignIn?: (account: ProviderOverviewAccount) => void;
+  readonly overview?: ReturnType<typeof buildProviderOverview>;
 }) {
   const state = useProviderOverviewState();
   return (
     <ProviderOverviewList
       state={state}
-      overview={overview}
+      overview={shownOverview}
       fallbackEnvironmentId={mac}
       selected={{ environmentId: mac, instanceId: codexId }}
       onSelect={onSelect}
@@ -96,7 +99,9 @@ function Harness({
 }
 
 const rowTriggers = (container: HTMLElement) => [
-  ...container.querySelectorAll<HTMLElement>("[data-provider-row-trigger][aria-expanded]"),
+  ...container.querySelectorAll<HTMLElement>(
+    "[data-provider-row-trigger]:is([aria-expanded],[data-provider-direct])",
+  ),
 ];
 
 describe("ProviderOverviewList", () => {
@@ -163,6 +168,191 @@ describe("ProviderOverviewList", () => {
     await userEvent.type(screen.getByRole("searchbox", { name: "Search providers" }), "OpenDesign");
     await userEvent.click(screen.getByRole("button", { name: /OpenDesign/ }));
     expect(onAddProvider).toHaveBeenCalledExactlyOnceWith("opendesign");
+  });
+
+  it("shows plain-English sharing status per machine and names which one needs action", async () => {
+    const macCodex = ProviderInstanceId.make("codex");
+    const macCodexSync = {
+      instanceId: macCodex,
+      driver: ProviderDriverKind.make("codex"),
+      syncEnabled: true,
+      support: "synced" as const,
+      fullAccessMachines: 1,
+    };
+    const sharingOverview = buildProviderOverview({
+      machines: [
+        {
+          environmentId: mac,
+          label: "Mac",
+          connected: true,
+          providers: [provider({})],
+          instances: {},
+          credentialSync: [macCodexSync],
+        },
+        {
+          environmentId: dell,
+          label: "Dell",
+          connected: true,
+          providers: [provider({ auth: { status: "unauthenticated" } })],
+          instances: {},
+          credentialSync: [macCodexSync],
+        },
+        {
+          environmentId: EnvironmentId.make("vps"),
+          label: "VPS",
+          connected: true,
+          providers: [provider({ installed: false, status: "error" })],
+          instances: { codex: { driver: ProviderDriverKind.make("codex") } },
+          credentialSync: [macCodexSync],
+        },
+      ],
+    });
+    await using screen = await render(<Harness overview={sharingOverview} />);
+
+    await expect.element(screen.getByText("Ready to share")).toBeVisible();
+    await expect.element(screen.getByText("Needs sign-in")).toBeVisible();
+    await expect.element(screen.getByText("Missing CLI")).toBeVisible();
+    await expect
+      .element(screen.getByText("Install this provider on VPS, then sync the sign-in from Mac."))
+      .toBeVisible();
+  });
+
+  it("keeps sign-in-here and local-only providers honest in their badges", async () => {
+    const driver = ProviderDriverKind.make("devin");
+    const instanceId = ProviderInstanceId.make("devin");
+    const sharingOverview = buildProviderOverview({
+      machines: [
+        {
+          environmentId: mac,
+          label: "Mac",
+          connected: true,
+          providers: [
+            provider({}),
+            provider({
+              instanceId,
+              driver,
+              enabled: true,
+              installed: true,
+              auth: { status: "authenticated" },
+            }),
+          ],
+          instances: { devin: { driver, enabled: true } },
+          credentialSync: [
+            {
+              instanceId: codexId,
+              driver: ProviderDriverKind.make("codex"),
+              syncEnabled: false,
+              support: "synced",
+              fullAccessMachines: 0,
+            },
+            {
+              instanceId,
+              driver,
+              syncEnabled: true,
+              support: "sign-in-here",
+              signInReason: "Devin keeps its login on this machine.",
+              fullAccessMachines: 0,
+            },
+          ],
+        },
+      ],
+    });
+    await using screen = await render(<Harness overview={sharingOverview} />);
+
+    await expect.element(screen.getByText("Local only")).toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: /Devin/ }));
+    await expect.element(screen.getByText("Needs local sign-in")).toBeVisible();
+  });
+
+  it("lists providers in use first and turned-off ones under one heading", async () => {
+    const turnedOffOverview = buildProviderOverview({
+      machines: [
+        {
+          environmentId: mac,
+          label: "Mac",
+          connected: true,
+          providers: [
+            provider({ instanceId: claudeId, driver: claudeDriver, enabled: false }),
+            provider({}),
+          ],
+          instances: { claudeAgent: { driver: claudeDriver, enabled: false } },
+        },
+      ],
+    });
+    await using screen = await render(<Harness overview={turnedOffOverview} />);
+
+    await expect.element(screen.getByText("Turned off", { exact: true }).first()).toBeVisible();
+    const [first, second] = rowTriggers(screen.container);
+    expect(first?.textContent).toContain("Codex");
+    expect(second?.textContent).toContain("Claude");
+    expect(first?.getAttribute("aria-current")).toBe("true");
+    expect(first?.hasAttribute("aria-expanded")).toBe(false);
+    expect(second?.hasAttribute("aria-expanded")).toBe(false);
+  });
+
+  it("opens a provider's settings with one click on the machine already shown", async () => {
+    const onSelect = vi.fn();
+    await using screen = await render(<Harness onSelect={onSelect} />);
+
+    await expect.element(screen.getByText("Dell: Not signed in")).toBeVisible();
+    await userEvent.click(rowTriggers(screen.container)[1]!);
+    expect(onSelect).toHaveBeenCalledExactlyOnceWith(mac, claudeId);
+  });
+
+  it("folds the provider left behind when another one is opened", async () => {
+    function Switching() {
+      const state = useProviderOverviewState();
+      const [selected, setSelected] = useState({ environmentId: mac, instanceId: codexId });
+      return (
+        <ProviderOverviewList
+          state={state}
+          overview={overview}
+          fallbackEnvironmentId={mac}
+          selected={selected}
+          onSelect={(environmentId, instanceId) => setSelected({ environmentId, instanceId })}
+          onAddProvider={() => {}}
+          canAddProvider
+          showUsed={false}
+          canSyncSignIn={() => false}
+          onSyncSignIn={() => {}}
+        />
+      );
+    }
+    await using screen = await render(<Switching />);
+
+    const [codexRow, claudeRow] = rowTriggers(screen.container);
+    await userEvent.click(claudeRow!);
+    await userEvent.click(codexRow!);
+    await expect.element(codexRow!).toHaveAttribute("aria-expanded", "true");
+    expect(claudeRow!.getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("only expands a provider that is missing from the machine shown", async () => {
+    const onSelect = vi.fn();
+    const elsewhere = buildProviderOverview({
+      machines: [
+        {
+          environmentId: mac,
+          label: "Mac",
+          connected: true,
+          providers: [provider({})],
+          instances: {},
+        },
+        {
+          environmentId: dell,
+          label: "Dell",
+          connected: true,
+          providers: [provider({}), provider({ instanceId: claudeId, driver: claudeDriver })],
+          instances: {},
+        },
+      ],
+    });
+    await using screen = await render(<Harness onSelect={onSelect} overview={elsewhere} />);
+
+    const claudeRow = rowTriggers(screen.container)[1]!;
+    await userEvent.click(claudeRow);
+    expect(claudeRow.getAttribute("aria-expanded")).toBe("true");
+    expect(onSelect).not.toHaveBeenCalled();
   });
 
   it("finds a provider nobody uses and adds it on the selected machine", async () => {

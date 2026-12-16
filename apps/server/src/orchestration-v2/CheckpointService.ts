@@ -12,11 +12,12 @@ import {
   ThreadId,
 } from "@t3tools/contracts";
 import * as Cache from "effect/Cache";
-import type * as Cause from "effect/Cause";
+import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Base64Url from "effect/encoding/Base64Url";
@@ -239,6 +240,11 @@ export interface CheckpointServiceV2Shape {
   }) => Effect.Effect<OrchestrationV2Checkpoint, CheckpointServiceV2Error>;
   /** How many captures have finished in a folder, for a caller that waits on it before `capture`. */
   readonly capturesSoFar: (cwd: string) => Effect.Effect<number>;
+  /** A just-created worktree already matches this commit exactly; its first baseline can use HEAD directly. */
+  readonly noteFreshWorktreeHead?: (input: {
+    readonly cwd: string;
+    readonly head: string;
+  }) => Effect.Effect<void>;
   /**
    * A tracked repository's checkpoint for a run, with the baseline before it unless that is
    * already recorded. None when the run left the repository as it found it, which costs a status
@@ -417,6 +423,25 @@ export const layer: Layer.Layer<
     // Unlike the streak, a success never rewinds the count, so a waiter can order outcomes. A
     // baseline running out of its short budget is not a post-turn capture timing out.
     const lastCaptures = new Map<string, { readonly count: number; readonly timedOut: boolean }>();
+    const freshWorktreeHeads = new Map<string, string>();
+    const inFlightHeadCaptures = new Map<string, Deferred.Deferred<void>>();
+    const noteFreshWorktreeHead: NonNullable<CheckpointServiceV2Shape["noteFreshWorktreeHead"]> = (
+      input,
+    ) =>
+      Effect.sync(() => {
+        const key = workspaceKey(input.cwd);
+        freshWorktreeHeads.delete(key);
+        freshWorktreeHeads.set(key, input.head);
+        if (freshWorktreeHeads.size > 512) {
+          const oldest = freshWorktreeHeads.keys().next().value;
+          if (oldest !== undefined) freshWorktreeHeads.delete(oldest);
+        }
+      });
+    const awaitInFlightHeadCapture = (cwd: string, checkpointRef: string) =>
+      Effect.suspend(() => {
+        const pending = inFlightHeadCaptures.get(`${workspaceKey(cwd)}\0${checkpointRef}`);
+        return pending === undefined ? Effect.void : Deferred.await(pending);
+      });
     const noteCapture = (cwd: string, timedOut: boolean) =>
       Effect.sync(() => {
         const key = workspaceKey(cwd);
@@ -517,7 +542,17 @@ export const layer: Layer.Layer<
       withWorkspaceLock(
         input.scope.cwd,
         Effect.gen(function* () {
-          if (!(yield* checkpointStore.isGitRepository(input.scope.cwd))) {
+          const freshKey = workspaceKey(input.scope.cwd);
+          const freshHead = freshWorktreeHeads.get(freshKey);
+          if (freshHead !== undefined) freshWorktreeHeads.delete(freshKey);
+          const trustFreshInitialWorktree =
+            freshHead !== undefined &&
+            input.ordinalWithinScope === 0 &&
+            input.sourceOrdinalWithinScope === undefined;
+          if (
+            !trustFreshInitialWorktree &&
+            !(yield* checkpointStore.isGitRepository(input.scope.cwd))
+          ) {
             return;
           }
 
@@ -525,12 +560,15 @@ export const layer: Layer.Layer<
             scopeId: input.scope.id,
             ordinalWithinScope: input.ordinalWithinScope,
           });
-          const exists = yield* checkpointStore.hasCheckpointRef({
-            cwd: input.scope.cwd,
-            checkpointRef,
-          });
-          if (exists) {
-            return;
+          yield* awaitInFlightHeadCapture(input.scope.cwd, checkpointRef);
+          if (!trustFreshInitialWorktree) {
+            const exists = yield* checkpointStore.hasCheckpointRef({
+              cwd: input.scope.cwd,
+              checkpointRef,
+            });
+            if (exists) {
+              return;
+            }
           }
           const copied =
             input.sourceOrdinalWithinScope !== undefined &&
@@ -550,6 +588,57 @@ export const layer: Layer.Layer<
           if (copied) return;
 
           if (yield* skipBaselineAfterRepeatedTimeouts(input)) return;
+
+          const noteBaselineTimeout = Effect.gen(function* () {
+            const key = workspaceKey(input.scope.cwd);
+            const previous = yield* Cache.get(captureTimeouts, key);
+            yield* Cache.set(captureTimeouts, key, previous + 1);
+            yield* noteCapture(input.scope.cwd, true);
+          });
+          const trustedFreshHead = trustFreshInitialWorktree ? freshHead : undefined;
+          if (input.excludePaths === undefined || input.excludePaths.length === 0) {
+            const cleanHead =
+              trustedFreshHead !== undefined
+                ? Exit.succeed(trustedFreshHead)
+                : yield* Effect.exit(
+                    checkpointStore
+                      .resolveCleanHead(input.scope.cwd)
+                      .pipe(Effect.timeout(BASELINE_CAPTURE_BUDGET)),
+                  );
+            if (Exit.isSuccess(cleanHead) && cleanHead.value !== null) {
+              const done = yield* Deferred.make<void>();
+              const captureKey = `${workspaceKey(input.scope.cwd)}\0${checkpointRef}`;
+              inFlightHeadCaptures.set(captureKey, done);
+              yield* checkpointStore
+                .captureHeadCheckpoint({
+                  cwd: input.scope.cwd,
+                  checkpointRef,
+                  head: cleanHead.value,
+                })
+                .pipe(
+                  Effect.timeout(BASELINE_CAPTURE_BUDGET),
+                  Effect.exit,
+                  Effect.tap((capturedHead) =>
+                    Exit.isFailure(capturedHead) &&
+                    Cause.isTimeoutError(Cause.squash(capturedHead.cause))
+                      ? noteBaselineTimeout
+                      : Effect.void,
+                  ),
+                  Effect.ensuring(
+                    Effect.sync(() => {
+                      inFlightHeadCaptures.delete(captureKey);
+                      Deferred.doneUnsafe(done, Exit.void);
+                    }),
+                  ),
+                  Effect.forkDetach,
+                );
+              return;
+            }
+            if (Exit.isFailure(cleanHead) && Cause.isTimeoutError(Cause.squash(cleanHead.cause))) {
+              yield* noteBaselineTimeout;
+              return yield* Effect.failCause(cleanHead.cause);
+            }
+          }
 
           yield* captureWorkspaceCheckpoint(
             {
@@ -639,6 +728,7 @@ export const layer: Layer.Layer<
               scopeId: scope.id,
               ordinalWithinScope: input.ordinalWithinScope,
             });
+            yield* awaitInFlightHeadCapture(scope.cwd, checkpointRef);
             const checkpointId = yield* checkpointIdForScopeOrdinal(idAllocator, {
               scopeId: scope.id,
               ordinalWithinScope: input.ordinalWithinScope,
@@ -715,6 +805,8 @@ export const layer: Layer.Layer<
             scopeId: input.scope.id,
             ordinalWithinScope: Math.max(0, input.ordinalWithinScope - 1),
           });
+          yield* awaitInFlightHeadCapture(input.scope.cwd, checkpointRef);
+          yield* awaitInFlightHeadCapture(input.scope.cwd, previousCheckpointRef);
 
           const repository =
             input.forceMissing === true ? "missing" : yield* probeRepository(input.scope);
@@ -963,6 +1055,7 @@ export const layer: Layer.Layer<
               failed(target, `Checkpoint status is ${target.checkpoint.status}.`),
             );
           }
+          yield* awaitInFlightHeadCapture(target.scope.cwd, target.checkpoint.ref);
           const exists = yield* checkpointStore
             .hasCheckpointRef({ cwd: target.scope.cwd, checkpointRef: target.checkpoint.ref })
             .pipe(Effect.catch((cause) => Effect.flip(failed(target, cause))));
@@ -1282,11 +1375,17 @@ export const layer: Layer.Layer<
               scope.cwd,
               Effect.gen(function* () {
                 repositoryStates.delete(scope.id);
+                const checkpointRefs = yield* Effect.forEach(input.ordinals, (ordinalWithinScope) =>
+                  checkpointRefFor({ scopeId: scope.id, ordinalWithinScope }),
+                );
+                yield* Effect.forEach(
+                  checkpointRefs,
+                  (checkpointRef) => awaitInFlightHeadCapture(scope.cwd, checkpointRef),
+                  { discard: true },
+                );
                 yield* checkpointStore.deleteCheckpointRefs({
                   cwd: scope.cwd,
-                  checkpointRefs: yield* Effect.forEach(input.ordinals, (ordinalWithinScope) =>
-                    checkpointRefFor({ scopeId: scope.id, ordinalWithinScope }),
-                  ),
+                  checkpointRefs,
                 });
               }),
             ).pipe(
@@ -1354,9 +1453,17 @@ export const layer: Layer.Layer<
       const scope = resolvedScope.scope;
       return withWorkspaceLock(
         scope.cwd,
-        checkpointStore.deleteCheckpointRefs({
-          cwd: scope.cwd,
-          checkpointRefs: input.checkpoints.map((checkpoint) => checkpoint.ref),
+        Effect.gen(function* () {
+          const checkpointRefs = input.checkpoints.map((checkpoint) => checkpoint.ref);
+          yield* Effect.forEach(
+            checkpointRefs,
+            (checkpointRef) => awaitInFlightHeadCapture(scope.cwd, checkpointRef),
+            { discard: true },
+          );
+          yield* checkpointStore.deleteCheckpointRefs({
+            cwd: scope.cwd,
+            checkpointRefs,
+          });
         }),
       ).pipe(
         Effect.mapError(
@@ -1389,6 +1496,7 @@ export const layer: Layer.Layer<
       materializeBaselineCheckpoint,
       capture,
       capturesSoFar: (cwd: string) => Effect.sync(() => capturesSoFar(cwd)),
+      noteFreshWorktreeHead,
       captureRepository,
       restore,
       deleteStaleRefs,

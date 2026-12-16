@@ -417,20 +417,30 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
     );
     if (asked === undefined) return invalidModeLimit;
     const limited = McpInvocationContext.withRuntimeModeCeiling(asked, runtimeModeCeiling);
-    const { linkedEnvironments, workflows, threadGroups } = yield* settingsFlags;
+    const cachedForge =
+      limited.thread === undefined
+        ? Option.none<boolean>()
+        : yield* Cache.getOption(forgeOfThread, limited.thread.threadId);
+    // A hung forge CLI must not hold the request past the client's connect timeout, and an
+    // abandoned wait must not interrupt the lookup, or every retry starts it over. A cache hit
+    // avoids that fiber and timeout entirely.
+    const forgeLookup =
+      limited.thread === undefined
+        ? Effect.undefined
+        : Option.isSome(cachedForge)
+          ? Effect.succeed(cachedForge.value)
+          : Cache.get(forgeOfThread, limited.thread.threadId).pipe(
+              Effect.forkIn(lookupScope),
+              Effect.flatMap(Fiber.join),
+              Effect.timeoutOption(FORGE_LOOKUP_WAIT),
+              Effect.map(Option.getOrUndefined),
+            );
+    const [{ linkedEnvironments, workflows, threadGroups }, forge] = yield* Effect.all(
+      [settingsFlags, forgeLookup],
+      { concurrency: "unbounded" },
+    );
     if (limited.client?.linked === true && !linkedEnvironments) return linkedEnvironmentsOff;
     const origin = Option.getOrUndefined(Option.map(requestUrl(request), (url) => url.origin));
-    // A hung forge CLI must not hold the request past the client's connect timeout, and an
-    // abandoned wait must not interrupt the lookup, or every retry starts it over.
-    const forge =
-      limited.thread === undefined
-        ? undefined
-        : yield* Cache.get(forgeOfThread, limited.thread.threadId).pipe(
-            Effect.forkIn(lookupScope),
-            Effect.flatMap(Fiber.join),
-            Effect.timeoutOption(FORGE_LOOKUP_WAIT),
-            Effect.map(Option.getOrUndefined),
-          );
     const toolExposure = parseMcpToolExposureMode(request.headers[MCP_TOOL_EXPOSURE_HEADER]);
     return {
       ...limited,

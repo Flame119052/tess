@@ -21,7 +21,17 @@ import { useEnvironmentIdentities, useEnvironments } from "./environments";
 import { environmentPresentations } from "./presentation";
 import { useEnvironmentQuery } from "./query";
 import { useEnvironmentsWithScope } from "./session";
-export const peerLinkEnvironment = createPeerLinkEnvironmentAtoms(connectionAtomRuntime);
+
+export const peerLinkEnvironment = createPeerLinkEnvironmentAtoms(
+  connectionAtomRuntime,
+  Atom.family((environmentId: EnvironmentId) =>
+    Atom.make(
+      (get) =>
+        get(environmentPresentations.presentationAtom(environmentId))?.serverConfig
+          ?.peerLinksRevision ?? 0,
+    ),
+  ),
+);
 
 /** Per-provider linked-machine sync status for `environmentId`'s settings. */
 export function useProviderCredentialSyncStatus(environmentId: EnvironmentId | null) {
@@ -36,6 +46,12 @@ export function useProviderCredentialSyncStatus(environmentId: EnvironmentId | n
 /** Each environment's link list as the settings list loads it, in the order of the ids. */
 export const peerLinkListsAtom = environmentAtomList("peer-links:lists", (environmentId) =>
   peerLinkEnvironment.list({ environmentId, input: {} }),
+);
+
+/** Each environment's provider sign-in sharing status, in the order of the ids. */
+export const providerSyncStatusListsAtom = environmentAtomList(
+  "provider-sync:lists",
+  (environmentId) => peerLinkEnvironment.providerSyncStatus({ environmentId, input: {} }),
 );
 
 /** Whether `environmentId` offers links, so its threads may name another machine. */

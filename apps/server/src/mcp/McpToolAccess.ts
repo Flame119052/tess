@@ -39,6 +39,7 @@ import {
   assertTargetWithinLimits,
   type Caller,
   loadCaller,
+  PreloadedMcpCaller,
   readCaller,
   unavailable,
 } from "./threadAccess.ts";
@@ -168,9 +169,11 @@ export const readsAsCaller = <P, A, E, R>(handle: (params: P) => Effect.Effect<A
 export const actsAsCaller = <P, A, E, R>(handle: (params: P) => Effect.Effect<A, E, R>) =>
   declare(
     (params: P) =>
-      requireThreadCaller.pipe(
-        Effect.andThen(writingCaller),
-        Effect.flatMap(() => handle(params)),
+      handle(params).pipe(
+        Effect.provideServiceEffect(
+          PreloadedMcpCaller,
+          requireThreadCaller.pipe(Effect.andThen(writingCaller)),
+        ),
       ),
     undefined,
   );
@@ -189,13 +192,17 @@ export const writes = <P, A, E, R>(
 ) =>
   declare(
     (params: P) =>
-      orchestratingCaller.pipe(
-        Effect.tap((caller) =>
-          options?.linkedCallers === "allowed"
-            ? Effect.void
-            : assertNotLinked(caller, "change this environment's scheduled tasks"),
+      handle(params).pipe(
+        Effect.provideServiceEffect(
+          PreloadedMcpCaller,
+          orchestratingCaller.pipe(
+            Effect.tap((caller) =>
+              options?.linkedCallers === "allowed"
+                ? Effect.void
+                : assertNotLinked(caller, "change this environment's scheduled tasks"),
+            ),
+          ),
         ),
-        Effect.flatMap(() => handle(params)),
       ),
     () => orchestratingCaller,
   );
@@ -213,7 +220,7 @@ export const writesOwnerWork = <P, A, E, R>(
     Effect.tap((caller) => assertBroadestAccess(caller, what)),
   );
   return declare(
-    (params: P) => check.pipe(Effect.flatMap(() => handle(params))),
+    (params: P) => handle(params).pipe(Effect.provideServiceEffect(PreloadedMcpCaller, check)),
     () => check,
   );
 };
@@ -222,9 +229,15 @@ export const writesOwnerWork = <P, A, E, R>(
 export const writesWithCapability = <P, A, E, R>(handle: (params: P) => Effect.Effect<A, E, R>) =>
   declare(
     (params: P) =>
-      writingCaller.pipe(
-        Effect.tap((caller) => assertNotLinked(caller, "start work here that is not its link's")),
-        Effect.flatMap(() => handle(params)),
+      handle(params).pipe(
+        Effect.provideServiceEffect(
+          PreloadedMcpCaller,
+          writingCaller.pipe(
+            Effect.tap((caller) =>
+              assertNotLinked(caller, "start work here that is not its link's"),
+            ),
+          ),
+        ),
       ),
     () => writingCaller,
   );
@@ -237,19 +250,32 @@ export const writesThreads = <P, A, E, R>(
     (params: P) =>
       Effect.gen(function* () {
         const caller = yield* writingCaller;
-        for (const threadId of threads(params)) {
-          if (threadId === undefined || threadId === caller.scope.thread?.threadId) continue;
-          const target = yield* caller.threads
-            .getThreadShell(threadId)
-            .pipe(Effect.mapError(unavailable));
-          if (target !== null && target.deletedAt === null) {
-            yield* assertTargetWithinLimits(caller.limits, target, caller.scope.client);
-            yield* assertSameLink(caller, target);
-          }
-        }
+        const targetThreadIds = Array.from(
+          new Set(
+            threads(params).filter(
+              (threadId): threadId is ThreadId =>
+                threadId !== undefined && threadId !== caller.scope.thread?.threadId,
+            ),
+          ),
+        );
+        yield* Effect.forEach(
+          targetThreadIds,
+          (threadId) =>
+            Effect.gen(function* () {
+              const target = yield* caller.threads
+                .getThreadShell(threadId)
+                .pipe(Effect.mapError(unavailable));
+              if (target !== null && target.deletedAt === null) {
+                yield* assertTargetWithinLimits(caller.limits, target, caller.scope.client);
+                yield* assertSameLink(caller, target);
+              }
+            }),
+          { concurrency: targetThreadIds.length > 1 ? "unbounded" : 1, discard: true },
+        );
         // Modes can rise after this check; the orchestrator rechecks under lock and records refusal before handlers wrap errors.
         const refused = yield* Ref.make<DispatchModeRefusal | undefined>(undefined);
         return yield* handle(params).pipe(
+          Effect.provideService(PreloadedMcpCaller, caller),
           Effect.provideService(DispatchModeLimit, { ...caller.limits, refused }),
           Effect.catch((error) =>
             Effect.flatMap(Ref.get(refused), (refusal) =>
@@ -308,7 +334,9 @@ export const startsThreads = <P, A, E, R>(
       Effect.gen(function* () {
         const caller = yield* writingCaller;
         if (linked !== "stamped") yield* assertNotLinked(caller, linked.refused);
-        return yield* handle(params, yield* started(caller, params));
+        return yield* handle(params, yield* started(caller, params)).pipe(
+          Effect.provideService(PreloadedMcpCaller, caller),
+        );
       }),
     (params: P) => Effect.flatMap(writingCaller, (caller) => started(caller, params)),
   );
@@ -369,18 +397,24 @@ export const writesEnvironment = <P, A, E, R>(
     readonly linkedCallers?: "allowed";
   },
 ) => {
-  const check = orchestratingCaller.pipe(
-    Effect.tap((caller) =>
-      options?.linkedCallers === "allowed"
-        ? Effect.void
-        : assertNotLinked(caller, changesEnvironment),
-    ),
-    Effect.tap((caller) =>
-      assertFullAccessNamingLink(caller, fullAccessRequired, changesEnvironment),
-    ),
-  );
+  const checkWith = (fresh: boolean) =>
+    refuseReadOnlyClient.pipe(
+      Effect.andThen(readCaller({ fresh })),
+      Effect.tap(assertLiveCaller),
+      Effect.tap((caller) =>
+        options?.linkedCallers === "allowed"
+          ? Effect.void
+          : assertNotLinked(caller, changesEnvironment),
+      ),
+      Effect.tap((caller) =>
+        assertFullAccessNamingLink(caller, fullAccessRequired, changesEnvironment),
+      ),
+    );
+  const check = checkWith(false);
+  const freshCheck = checkWith(true);
   return declare(
-    (params: P) => check.pipe(Effect.flatMap(() => handle(params, check))),
+    (params: P) =>
+      handle(params, freshCheck).pipe(Effect.provideServiceEffect(PreloadedMcpCaller, check)),
     // Linked work never reaches a link at all; that is checked as the call goes.
     () =>
       orchestratingCaller.pipe(

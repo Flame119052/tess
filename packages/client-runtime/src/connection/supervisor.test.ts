@@ -39,6 +39,7 @@ import {
 } from "./model.ts";
 import * as RpcSession from "../rpc/session.ts";
 import { presentConnectionState } from "./presentation.ts";
+import { connectionRouteId } from "./routes.ts";
 import * as EnvironmentSupervisor from "./supervisor.ts";
 import * as ConnectionWakeups from "./wakeups.ts";
 const TARGET = new PrimaryConnectionTarget({
@@ -125,6 +126,14 @@ function blocked(message = "Authentication required.") {
   return new ConnectionBlockedError({
     reason: "authentication",
     detail: message,
+  });
+}
+
+function hostRefusal() {
+  return new ConnectionBlockedError({
+    reason: "authentication",
+    detail: "The environment credential is invalid.",
+    hop: "server",
   });
 }
 
@@ -1444,5 +1453,564 @@ describe("EnvironmentSupervisor routes", () => {
         generation: 2,
       });
     }).pipe(Effect.provide(TestClock.layer())),
+  );
+
+  const tailscaleTarget = new BearerConnectionTarget({
+    environmentId: TARGET.environmentId,
+    label: TARGET.label,
+    connectionId: "bearer:tailscale",
+  });
+  const tailscaleRoute: ConnectionRoute = {
+    target: tailscaleTarget,
+    profile: Option.some(
+      new BearerConnectionProfile({
+        connectionId: tailscaleTarget.connectionId,
+        environmentId: TARGET.environmentId,
+        label: TARGET.label,
+        httpBaseUrl: "https://host.tailnet.ts.net/",
+        wsBaseUrl: "wss://host.tailnet.ts.net/",
+      }),
+    ),
+  };
+  const sshRoute: ConnectionRoute = {
+    target: SSH_ENTRY.target,
+    profile: Option.none(),
+  };
+  const multiRouteEntry: ConnectionCatalogEntry = {
+    target: LAN_TARGET,
+    profile: LAN_ROUTE.profile,
+    alternateRoutes: [tailscaleRoute, sshRoute],
+    enabled: true,
+  };
+
+  it.effect(
+    "clears every recovered route from refusedRouteIds once preflight accepts sign-in",
+    () =>
+      Effect.gen(function* () {
+        const refusedIds = yield* Ref.make(
+          new Set<string>([LAN_TARGET.connectionId, tailscaleTarget.connectionId]),
+        );
+        const checkRoute = (route: ConnectionRoute) =>
+          Effect.succeed<ConnectionDriver.RouteCheck>(
+            route.target._tag === "BearerConnectionTarget" ? "answered" : "unchecked",
+          );
+        const prepare = (target: ConnectionTarget) =>
+          Ref.get(refusedIds).pipe(
+            Effect.flatMap((refused) =>
+              refused.has(connectionRouteId(target))
+                ? Effect.fail(hostRefusal())
+                : Effect.succeed(preparedFor(target)),
+            ),
+          );
+        const harness = yield* makeHarness({
+          checkRoute,
+          preflight: (route) =>
+            Ref.get(refusedIds).pipe(
+              Effect.map((refused): ConnectionDriver.RoutePreflight =>
+                refused.has(connectionRouteId(route.target)) ? "refused" : "ready",
+              ),
+            ),
+          prepare: (_attempt, target) => prepare(target),
+        });
+        const supervisor = yield* EnvironmentSupervisor.make(multiRouteEntry, {
+          initiallyDesired: true,
+        }).pipe(Effect.provide(harness.dependencies));
+
+        const overSsh = yield* awaitState(
+          supervisor.state,
+          (state) => state.phase === "connected" && state.generation === 1,
+        );
+        expect(overSsh.refusedRouteIds).toEqual([
+          LAN_TARGET.connectionId,
+          tailscaleTarget.connectionId,
+        ]);
+
+        yield* Ref.set(refusedIds, new Set());
+        yield* harness.wake("network-changed");
+        const overLan = yield* awaitState(
+          supervisor.state,
+          (state) => state.phase === "connected" && state.generation === 2,
+        );
+        expect(
+          connectionRouteId(
+            Option.getOrThrow(yield* SubscriptionRef.get(supervisor.prepared)).target,
+          ),
+        ).toBe(LAN_TARGET.connectionId);
+        expect(overLan.refusedRouteIds).toEqual([]);
+      }),
+  );
+
+  it.effect("keeps reporting a still-refused route after upgrading to another route", () =>
+    Effect.gen(function* () {
+      const tailscaleReachable = yield* Ref.make(false);
+      const checkRoute = (route: ConnectionRoute) =>
+        connectionRouteId(route.target) === tailscaleTarget.connectionId
+          ? Ref.get(tailscaleReachable).pipe(
+              Effect.map((reachable): ConnectionDriver.RouteCheck =>
+                reachable ? "answered" : "silent",
+              ),
+            )
+          : Effect.succeed<ConnectionDriver.RouteCheck>(
+              route.target._tag === "BearerConnectionTarget" ? "answered" : "unchecked",
+            );
+      const prepare = (target: ConnectionTarget) =>
+        connectionRouteId(target) === LAN_TARGET.connectionId
+          ? Effect.fail(hostRefusal())
+          : Effect.succeed(preparedFor(target));
+      const harness = yield* makeHarness({
+        checkRoute,
+        preflight: (route) =>
+          checkRoute(route).pipe(
+            Effect.map((check): ConnectionDriver.RoutePreflight =>
+              check !== "answered"
+                ? check
+                : connectionRouteId(route.target) === LAN_TARGET.connectionId
+                  ? "refused"
+                  : "ready",
+            ),
+          ),
+        prepare: (_attempt, target) => prepare(target),
+      });
+      const supervisor = yield* EnvironmentSupervisor.make(multiRouteEntry, {
+        initiallyDesired: true,
+      }).pipe(Effect.provide(harness.dependencies));
+
+      const overSsh = yield* awaitState(
+        supervisor.state,
+        (state) => state.phase === "connected" && state.generation === 1,
+      );
+      expect(overSsh.refusedRouteIds).toEqual([LAN_TARGET.connectionId]);
+
+      yield* Ref.set(tailscaleReachable, true);
+      yield* harness.wake("network-changed");
+      const overTailscale = yield* awaitState(
+        supervisor.state,
+        (state) => state.phase === "connected" && state.generation === 2,
+      );
+      expect(
+        connectionRouteId(
+          Option.getOrThrow(yield* SubscriptionRef.get(supervisor.prepared)).target,
+        ),
+      ).toBe(tailscaleTarget.connectionId);
+      expect(overTailscale.refusedRouteIds).toEqual([LAN_TARGET.connectionId]);
+    }),
+  );
+
+  it.effect(
+    "clears a previously refused alternate route when an HTTP origin check proves it ready",
+    () =>
+      Effect.gen(function* () {
+        const lanReachable = yield* Ref.make(false);
+        const tailscaleRefuses = yield* Ref.make(true);
+        const hostCheckCalls = yield* Ref.make(0);
+        const originRechecked = yield* Deferred.make<void>();
+        const checkRoute = (route: ConnectionRoute) =>
+          connectionRouteId(route.target) === LAN_TARGET.connectionId
+            ? Ref.get(lanReachable).pipe(
+                Effect.map((reachable): ConnectionDriver.RouteCheck =>
+                  reachable ? "answered" : "silent",
+                ),
+              )
+            : Effect.succeed<ConnectionDriver.RouteCheck>(
+                route.target._tag === "BearerConnectionTarget" ? "answered" : "unchecked",
+              );
+        const prepare = (target: ConnectionTarget) =>
+          connectionRouteId(target) === tailscaleTarget.connectionId
+            ? Ref.get(tailscaleRefuses).pipe(
+                Effect.flatMap((refuses) =>
+                  refuses ? Effect.fail(hostRefusal()) : Effect.succeed(preparedFor(target)),
+                ),
+              )
+            : Effect.succeed(preparedFor(target));
+        const harness = yield* makeHarness({
+          checkRoute,
+          preflight: (route) =>
+            connectionRouteId(route.target) === tailscaleTarget.connectionId
+              ? Ref.get(tailscaleRefuses).pipe(
+                  Effect.map((refuses): ConnectionDriver.RoutePreflight =>
+                    refuses ? "refused" : "ready",
+                  ),
+                )
+              : checkRoute(route).pipe(
+                  Effect.map((check): ConnectionDriver.RoutePreflight =>
+                    check === "answered" ? "ready" : check,
+                  ),
+                ),
+          checkHost: () =>
+            Ref.updateAndGet(hostCheckCalls, (count) => count + 1).pipe(
+              Effect.tap((count) =>
+                count === 2 ? Deferred.succeed(originRechecked, undefined) : Effect.void,
+              ),
+              Effect.map((count): ConnectionDriver.RouteCheck =>
+                count === 1 ? "silent" : "answered",
+              ),
+            ),
+          prepare: (_attempt, target) => prepare(target),
+        });
+        const supervisor = yield* EnvironmentSupervisor.make(multiRouteEntry, {
+          initiallyDesired: true,
+        }).pipe(Effect.provide(harness.dependencies));
+
+        const overSsh = yield* awaitState(
+          supervisor.state,
+          (state) => state.phase === "connected" && state.generation === 1,
+        );
+        expect(overSsh.refusedRouteIds).toEqual([tailscaleTarget.connectionId]);
+
+        yield* Ref.set(lanReachable, true);
+        yield* harness.wake("network-changed");
+        const overLan = yield* awaitState(
+          supervisor.state,
+          (state) => state.phase === "connected" && state.generation === 2,
+        );
+        expect(overLan.refusedRouteIds).toEqual([tailscaleTarget.connectionId]);
+
+        yield* Ref.set(tailscaleRefuses, false);
+        yield* supervisor.checkHttpOrigin ?? Effect.void;
+        yield* Deferred.await(originRechecked);
+        const cleared = yield* SubscriptionRef.get(supervisor.state);
+        expect(cleared.generation).toBe(overLan.generation);
+        expect(cleared.refusedRouteIds).toEqual([]);
+      }),
+  );
+
+  it.effect("drops a removed route from refusedRouteIds while connected", () =>
+    Effect.gen(function* () {
+      const lanAndSshEntry: ConnectionCatalogEntry = {
+        target: LAN_TARGET,
+        profile: LAN_ROUTE.profile,
+        alternateRoutes: [sshRoute],
+        enabled: true,
+      };
+      const harness = yield* makeHarness({
+        checkRoute: (route) =>
+          Effect.succeed<ConnectionDriver.RouteCheck>(
+            route.target._tag === "BearerConnectionTarget" ? "answered" : "unchecked",
+          ),
+        prepare: (_attempt, target) =>
+          connectionRouteId(target) === LAN_TARGET.connectionId
+            ? Effect.fail(hostRefusal())
+            : Effect.succeed(preparedFor(target)),
+      });
+      const supervisor = yield* EnvironmentSupervisor.make(lanAndSshEntry, {
+        initiallyDesired: true,
+      }).pipe(Effect.provide(harness.dependencies));
+
+      const overSsh = yield* awaitState(
+        supervisor.state,
+        (state) => state.phase === "connected" && state.generation === 1,
+      );
+      expect(overSsh.refusedRouteIds).toEqual([LAN_TARGET.connectionId]);
+
+      yield* supervisor.updateEntry?.(SSH_ENTRY) ?? Effect.void;
+      const updated = yield* SubscriptionRef.get(supervisor.state);
+      expect(updated.refusedRouteIds).toEqual([]);
+    }),
+  );
+
+  it.effect("clears earlier route refusals after an explicit disconnect and reconnect", () =>
+    Effect.gen(function* () {
+      const lanReachable = yield* Ref.make(false);
+      const tailscaleRefuses = yield* Ref.make(true);
+      const harness = yield* makeHarness({
+        checkRoute: (route) =>
+          connectionRouteId(route.target) === LAN_TARGET.connectionId
+            ? Ref.get(lanReachable).pipe(
+                Effect.map((reachable): ConnectionDriver.RouteCheck =>
+                  reachable ? "answered" : "silent",
+                ),
+              )
+            : Effect.succeed<ConnectionDriver.RouteCheck>(
+                route.target._tag === "BearerConnectionTarget" ? "answered" : "unchecked",
+              ),
+        prepare: (_attempt, target) =>
+          connectionRouteId(target) === tailscaleTarget.connectionId
+            ? Ref.get(tailscaleRefuses).pipe(
+                Effect.flatMap((refuses) =>
+                  refuses ? Effect.fail(hostRefusal()) : Effect.succeed(preparedFor(target)),
+                ),
+              )
+            : Effect.succeed(preparedFor(target)),
+      });
+      const supervisor = yield* EnvironmentSupervisor.make(multiRouteEntry, {
+        initiallyDesired: true,
+      }).pipe(Effect.provide(harness.dependencies));
+
+      const overSsh = yield* awaitState(
+        supervisor.state,
+        (state) => state.phase === "connected" && state.generation === 1,
+      );
+      expect(overSsh.refusedRouteIds).toEqual([tailscaleTarget.connectionId]);
+
+      yield* supervisor.disconnect;
+      yield* awaitState(supervisor.state, (state) => state.phase === "available");
+
+      yield* Ref.set(lanReachable, true);
+      yield* Ref.set(tailscaleRefuses, false);
+      yield* supervisor.connect;
+      const reconnected = yield* awaitState(
+        supervisor.state,
+        (state) => state.phase === "connected" && state.generation === 2,
+      );
+      expect(
+        connectionRouteId(
+          Option.getOrThrow(yield* SubscriptionRef.get(supervisor.prepared)).target,
+        ),
+      ).toBe(LAN_TARGET.connectionId);
+      expect(reconnected.refusedRouteIds).toEqual([]);
+    }),
+  );
+
+  it.effect("clears earlier route refusals after an explicit retry from backoff", () =>
+    Effect.gen(function* () {
+      const lanReachable = yield* Ref.make(false);
+      const tailscaleRefuses = yield* Ref.make(true);
+      const sshReachable = yield* Ref.make(true);
+      const harness = yield* makeHarness({
+        checkRoute: (route) =>
+          connectionRouteId(route.target) === LAN_TARGET.connectionId
+            ? Ref.get(lanReachable).pipe(
+                Effect.map((reachable): ConnectionDriver.RouteCheck =>
+                  reachable ? "answered" : "silent",
+                ),
+              )
+            : Effect.succeed<ConnectionDriver.RouteCheck>(
+                route.target._tag === "BearerConnectionTarget" ? "answered" : "unchecked",
+              ),
+        prepare: (_attempt, target) => {
+          if (connectionRouteId(target) === tailscaleTarget.connectionId) {
+            return Ref.get(tailscaleRefuses).pipe(
+              Effect.flatMap((refuses) =>
+                refuses ? Effect.fail(hostRefusal()) : Effect.succeed(preparedFor(target)),
+              ),
+            );
+          }
+          if (connectionRouteId(target) === connectionRouteId(SSH_ENTRY.target)) {
+            return Ref.get(sshReachable).pipe(
+              Effect.flatMap((reachable) =>
+                reachable ? Effect.succeed(preparedFor(target)) : Effect.fail(transient()),
+              ),
+            );
+          }
+          return Effect.succeed(preparedFor(target));
+        },
+      });
+      const supervisor = yield* EnvironmentSupervisor.make(multiRouteEntry, {
+        initiallyDesired: true,
+      }).pipe(Effect.provide(harness.dependencies));
+
+      const overSsh = yield* awaitState(
+        supervisor.state,
+        (state) => state.phase === "connected" && state.generation === 1,
+      );
+      expect(overSsh.refusedRouteIds).toEqual([tailscaleTarget.connectionId]);
+
+      yield* Ref.set(sshReachable, false);
+      yield* harness.closeLatestSession();
+      yield* awaitState(supervisor.state, (state) => state.phase === "backoff");
+
+      yield* Ref.set(lanReachable, true);
+      yield* Ref.set(tailscaleRefuses, false);
+      yield* supervisor.retryNow;
+      const retried = yield* awaitState(
+        supervisor.state,
+        (state) => state.phase === "connected" && state.generation === 2,
+      );
+      expect(
+        connectionRouteId(
+          Option.getOrThrow(yield* SubscriptionRef.get(supervisor.prepared)).target,
+        ),
+      ).toBe(LAN_TARGET.connectionId);
+      expect(retried.refusedRouteIds).toEqual([]);
+    }),
+  );
+
+  it.effect(
+    "keeps a newer ready observation when an older refusal for the same route arrives late",
+    () =>
+      Effect.gen(function* () {
+        const tailscalePreflights = yield* Ref.make(0);
+        const olderHeld = yield* Deferred.make<void>();
+        const releaseOlder = yield* Deferred.make<void>();
+        const olderFinished = yield* Deferred.make<void>();
+        const hostChecks = yield* Ref.make(0);
+        const harness = yield* makeHarness({
+          checkRoute: (route) =>
+            Effect.succeed<ConnectionDriver.RouteCheck>(
+              connectionRouteId(route.target) === LAN_TARGET.connectionId
+                ? "silent"
+                : connectionRouteId(route.target) === tailscaleTarget.connectionId
+                  ? "answered"
+                  : "unchecked",
+            ),
+          prepare: (_attempt, target) =>
+            connectionRouteId(target) === tailscaleTarget.connectionId
+              ? Effect.fail(hostRefusal())
+              : Effect.succeed(preparedFor(target)),
+          preflight: (route) => {
+            const id = connectionRouteId(route.target);
+            if (id === LAN_TARGET.connectionId) return Effect.succeed("silent");
+            if (id !== tailscaleTarget.connectionId) return Effect.succeed("unchecked");
+            return Ref.updateAndGet(tailscalePreflights, (count) => count + 1).pipe(
+              Effect.flatMap((call): Effect.Effect<ConnectionDriver.RoutePreflight> => {
+                if (call === 1) {
+                  return Deferred.succeed(olderHeld, undefined).pipe(
+                    Effect.andThen(Deferred.await(releaseOlder)),
+                    Effect.as("refused"),
+                  );
+                }
+                if (call === 2) return Effect.succeed("ready");
+                return Deferred.succeed(olderFinished, undefined).pipe(Effect.as("silent"));
+              }),
+            );
+          },
+          checkHost: () =>
+            Ref.updateAndGet(hostChecks, (count) => count + 1).pipe(
+              Effect.map((count): ConnectionDriver.RouteCheck =>
+                count === 1 ? "silent" : "answered",
+              ),
+            ),
+        });
+        const supervisor = yield* EnvironmentSupervisor.make(multiRouteEntry, {
+          initiallyDesired: true,
+        }).pipe(Effect.provide(harness.dependencies));
+
+        const overSsh = yield* awaitState(
+          supervisor.state,
+          (state) => state.phase === "connected" && state.generation === 1,
+        );
+        expect(overSsh.refusedRouteIds).toEqual([tailscaleTarget.connectionId]);
+
+        yield* harness.wake("network-changed");
+        yield* Deferred.await(olderHeld);
+        expect(yield* SubscriptionRef.get(supervisor.state)).toMatchObject({
+          phase: "connected",
+          generation: 1,
+          refusedRouteIds: [tailscaleTarget.connectionId],
+        });
+
+        yield* supervisor.checkHttpOrigin ?? Effect.void;
+        const recovered = yield* awaitState(
+          supervisor.state,
+          (state) => state.phase === "connected" && state.refusedRouteIds.length === 0,
+        );
+        expect(recovered.generation).toBe(1);
+
+        yield* Deferred.succeed(releaseOlder, undefined);
+        yield* harness.wake("network-changed");
+        yield* Deferred.await(olderFinished);
+
+        expect(yield* SubscriptionRef.get(supervisor.state)).toMatchObject({
+          phase: "connected",
+          generation: 1,
+          refusedRouteIds: [],
+        });
+      }),
+  );
+
+  it.effect("keeps a genuine current refusal visible on a later check", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness({
+        checkRoute: (route) =>
+          Effect.succeed<ConnectionDriver.RouteCheck>(
+            connectionRouteId(route.target) === connectionRouteId(SSH_ENTRY.target)
+              ? "unchecked"
+              : "silent",
+          ),
+        prepare: (_attempt, target) => Effect.succeed(preparedFor(target)),
+        preflight: (route) =>
+          Effect.succeed<ConnectionDriver.RoutePreflight>(
+            connectionRouteId(route.target) === tailscaleTarget.connectionId ? "refused" : "silent",
+          ),
+      });
+      const supervisor = yield* EnvironmentSupervisor.make(multiRouteEntry, {
+        initiallyDesired: true,
+      }).pipe(Effect.provide(harness.dependencies));
+
+      const overSsh = yield* awaitState(
+        supervisor.state,
+        (state) => state.phase === "connected" && state.generation === 1,
+      );
+      expect(overSsh.refusedRouteIds).toEqual([]);
+
+      yield* harness.wake("network-changed");
+      const refused = yield* awaitState(supervisor.state, (state) =>
+        state.refusedRouteIds.includes(tailscaleTarget.connectionId),
+      );
+      expect(refused.generation).toBe(1);
+      expect(refused.refusedRouteIds).toEqual([tailscaleTarget.connectionId]);
+    }),
+  );
+
+  it.effect("ignores a delayed refusal for a route that was removed and added again", () =>
+    Effect.gen(function* () {
+      const tailscalePreflights = yield* Ref.make(0);
+      const olderHeld = yield* Deferred.make<void>();
+      const releaseOlder = yield* Deferred.make<void>();
+      const olderFinished = yield* Deferred.make<void>();
+      const harness = yield* makeHarness({
+        checkRoute: (route) =>
+          Effect.succeed<ConnectionDriver.RouteCheck>(
+            connectionRouteId(route.target) === LAN_TARGET.connectionId
+              ? "silent"
+              : connectionRouteId(route.target) === tailscaleTarget.connectionId
+                ? "answered"
+                : "unchecked",
+          ),
+        prepare: (_attempt, target) =>
+          connectionRouteId(target) === tailscaleTarget.connectionId
+            ? Effect.fail(hostRefusal())
+            : Effect.succeed(preparedFor(target)),
+        preflight: (route) => {
+          const id = connectionRouteId(route.target);
+          if (id === LAN_TARGET.connectionId) return Effect.succeed("silent");
+          if (id !== tailscaleTarget.connectionId) return Effect.succeed("unchecked");
+          return Ref.updateAndGet(tailscalePreflights, (count) => count + 1).pipe(
+            Effect.flatMap((call): Effect.Effect<ConnectionDriver.RoutePreflight> => {
+              if (call === 1) {
+                return Deferred.succeed(olderHeld, undefined).pipe(
+                  Effect.andThen(Deferred.await(releaseOlder)),
+                  Effect.as("refused"),
+                );
+              }
+              return Deferred.succeed(olderFinished, undefined).pipe(Effect.as("silent"));
+            }),
+          );
+        },
+      });
+      const supervisor = yield* EnvironmentSupervisor.make(multiRouteEntry, {
+        initiallyDesired: true,
+      }).pipe(Effect.provide(harness.dependencies));
+
+      const overSsh = yield* awaitState(
+        supervisor.state,
+        (state) => state.phase === "connected" && state.generation === 1,
+      );
+      expect(overSsh.refusedRouteIds).toEqual([tailscaleTarget.connectionId]);
+
+      yield* harness.wake("network-changed");
+      yield* Deferred.await(olderHeld);
+
+      const withoutTailscale: ConnectionCatalogEntry = {
+        target: LAN_TARGET,
+        profile: LAN_ROUTE.profile,
+        alternateRoutes: [sshRoute],
+        enabled: true,
+      };
+      yield* supervisor.updateEntry?.(withoutTailscale) ?? Effect.void;
+      expect((yield* SubscriptionRef.get(supervisor.state)).refusedRouteIds).toEqual([]);
+      yield* supervisor.updateEntry?.(multiRouteEntry) ?? Effect.void;
+      expect((yield* SubscriptionRef.get(supervisor.state)).refusedRouteIds).toEqual([]);
+
+      yield* Deferred.succeed(releaseOlder, undefined);
+      yield* harness.wake("network-changed");
+      yield* Deferred.await(olderFinished);
+
+      expect(yield* SubscriptionRef.get(supervisor.state)).toMatchObject({
+        phase: "connected",
+        generation: 1,
+        refusedRouteIds: [],
+      });
+    }),
   );
 });

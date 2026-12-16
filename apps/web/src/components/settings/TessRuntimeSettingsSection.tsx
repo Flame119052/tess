@@ -1,3 +1,6 @@
+import { Link } from "@tanstack/react-router";
+import { studio } from "../desk/experiment";
+import { SettingsDetails } from "../desk/SettingsDetails";
 import type { PreparedConnection } from "@t3tools/client-runtime/connection";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import {
@@ -105,7 +108,10 @@ export function TessRuntimeSettingsSection({
 
   if (!prepared) {
     return (
-      <SettingsSection id="tess-runtime" title={gt`Tess Runtime`}>
+      <SettingsSection
+        id={studio ? "tess-runtime-connection" : "tess-runtime"}
+        title={gt`Tess Runtime`}
+      >
         <SettingsRow
           title={gt`Runtime controls`}
           description={gt`Connect to your Tess server to choose Tess's brain and connectors.`}
@@ -228,13 +234,20 @@ export function TessRuntimeSettingsSection({
 
   return (
     <>
-      <SettingsSection id="tess-runtime-brain" title={gt`Tess Runtime & Models`}>
+      <SettingsSection
+        id="tess-runtime-brain"
+        title={studio ? gt`Conversation` : gt`Tess Runtime & Models`}
+      >
         <SettingsRow
-          title={gt`Brain`}
+          title={studio ? gt`Voice model` : gt`Brain`}
           description={
-            catalog?.brain.automatic
-              ? gt`Automatic subscription selection. Terra roles use their own defaults unless you clear them.`
-              : gt`The provider and model Tess uses for voice turns.`
+            studio
+              ? catalog?.brain.automatic
+                ? gt`Tess chooses a subscription for voice. Pinned jobs keep their own models.`
+                : gt`The provider and model Tess uses when you speak.`
+              : catalog?.brain.automatic
+                ? gt`Automatic subscription selection. Terra roles use their own defaults unless you clear them.`
+                : gt`The provider and model Tess uses for voice turns.`
           }
           control={
             <div className="flex min-w-0 flex-col gap-2 @min-[34rem]/settings-row:flex-row">
@@ -284,85 +297,96 @@ export function TessRuntimeSettingsSection({
             </div>
           }
         />
-        {catalog === null ? (
-          <SettingsRow title={gt`Loading Tess runtime settings…`} />
-        ) : (
-          ROLE_ROWS.map((role) => {
-            const label = roleLabel(role, gt);
-            const effective = catalog.roleModels[role];
-            const provider = roleProviders.find(
-              (candidate) => candidate.instanceId === effective.providerInstanceId,
-            );
-            return (
-              <SettingsRow
-                key={role}
-                title={label}
-                description={
-                  effective.inherited
-                    ? gt`Following the brain: ${{ model: effective.model || gt`not set` }}`
-                    : gt`Pinned to ${{ provider: effective.providerInstanceId }} / ${{ model: effective.model }}`
-                }
-                status={
-                  effective.inherited ? (
-                    <Badge variant="outline">{gt`Brain fallback`}</Badge>
-                  ) : (
-                    <Badge variant="secondary">{gt`Pinned`}</Badge>
-                  )
-                }
-                control={
-                  <div className="flex min-w-0 flex-col gap-2 @min-[34rem]/settings-row:flex-row">
-                    <Select
-                      value={effective.inherited ? FOLLOW_BRAIN : effective.providerInstanceId}
-                      disabled={controlsDisabled}
-                      onValueChange={(value) => {
-                        if (value) chooseRoleProvider(role, value);
-                      }}
-                    >
-                      <SelectTrigger size="sm" aria-label={gt`${{ role: label }} provider`}>
-                        <SelectValue>
-                          {effective.inherited
-                            ? gt`Follow brain`
-                            : provider
-                              ? providerLabel(provider)
-                              : effective.providerInstanceId}
-                        </SelectValue>
-                      </SelectTrigger>
-                      <SelectPopup align="end" alignItemWithTrigger={false}>
-                        <SelectItem value={FOLLOW_BRAIN}>{gt`Follow brain`}</SelectItem>
-                        {roleProviders.map((candidate) => (
-                          <SelectItem key={candidate.instanceId} value={candidate.instanceId}>
-                            {providerLabel(candidate)}
+        <SettingsDetails label={gt`Model overrides for individual jobs`}>
+          {catalog === null ? (
+            <SettingsRow title={gt`Loading Tess runtime settings…`} />
+          ) : (
+            ROLE_ROWS.map((role) => {
+              const label = roleLabel(role, gt);
+              const effective = catalog.roleModels[role];
+              const provider = roleProviders.find(
+                (candidate) => candidate.instanceId === effective.providerInstanceId,
+              );
+              return (
+                <SettingsRow
+                  key={role}
+                  title={label}
+                  description={
+                    effective.inherited
+                      ? studio
+                        ? gt`Voice model · ${{ model: effective.model || gt`Not set` }}`
+                        : gt`Following the brain: ${{ model: effective.model || gt`not set` }}`
+                      : gt`Pinned to ${{ provider: effective.providerInstanceId }} / ${{ model: effective.model }}`
+                  }
+                  status={
+                    effective.inherited ? (
+                      <Badge variant="outline">{studio ? gt`Automatic` : gt`Brain fallback`}</Badge>
+                    ) : (
+                      <Badge variant="secondary">{gt`Pinned`}</Badge>
+                    )
+                  }
+                  control={
+                    <div className="flex min-w-0 flex-col gap-2 @min-[34rem]/settings-row:flex-row">
+                      <Select
+                        value={effective.inherited ? FOLLOW_BRAIN : effective.providerInstanceId}
+                        disabled={controlsDisabled}
+                        onValueChange={(value) => {
+                          if (value) chooseRoleProvider(role, value);
+                        }}
+                      >
+                        <SelectTrigger size="sm" aria-label={gt`${{ role: label }} provider`}>
+                          <SelectValue>
+                            {effective.inherited
+                              ? studio
+                                ? gt`Use voice model`
+                                : gt`Follow brain`
+                              : provider
+                                ? providerLabel(provider)
+                                : effective.providerInstanceId}
+                          </SelectValue>
+                        </SelectTrigger>
+                        <SelectPopup align="end" alignItemWithTrigger={false}>
+                          <SelectItem value={FOLLOW_BRAIN}>
+                            {studio ? gt`Use voice model` : gt`Follow brain`}
                           </SelectItem>
-                        ))}
-                      </SelectPopup>
-                    </Select>
-                    <Select
-                      value={effective.model}
-                      disabled={controlsDisabled || effective.inherited || provider === undefined}
-                      onValueChange={(value) => {
-                        if (provider && value) chooseRoleModel(role, provider, value);
-                      }}
-                    >
-                      <SelectTrigger size="sm" aria-label={gt`${{ role: label }} model`}>
-                        <SelectValue>{effective.model || gt`Model`}</SelectValue>
-                      </SelectTrigger>
-                      <SelectPopup align="end" alignItemWithTrigger={false}>
-                        {(provider?.models ?? []).map((model) => (
-                          <SelectItem key={model.id} value={model.id}>
-                            {model.name}
-                          </SelectItem>
-                        ))}
-                      </SelectPopup>
-                    </Select>
-                  </div>
-                }
-              />
-            );
-          })
-        )}
+                          {roleProviders.map((candidate) => (
+                            <SelectItem key={candidate.instanceId} value={candidate.instanceId}>
+                              {providerLabel(candidate)}
+                            </SelectItem>
+                          ))}
+                        </SelectPopup>
+                      </Select>
+                      <Select
+                        value={effective.model}
+                        disabled={controlsDisabled || effective.inherited || provider === undefined}
+                        onValueChange={(value) => {
+                          if (provider && value) chooseRoleModel(role, provider, value);
+                        }}
+                      >
+                        <SelectTrigger size="sm" aria-label={gt`${{ role: label }} model`}>
+                          <SelectValue>{effective.model || gt`Model`}</SelectValue>
+                        </SelectTrigger>
+                        <SelectPopup align="end" alignItemWithTrigger={false}>
+                          {(provider?.models ?? []).map((model) => (
+                            <SelectItem key={model.id} value={model.id}>
+                              {model.name}
+                            </SelectItem>
+                          ))}
+                        </SelectPopup>
+                      </Select>
+                    </div>
+                  }
+                />
+              );
+            })
+          )}
+        </SettingsDetails>
       </SettingsSection>
 
-      <SettingsSection id="tess-connectors" title={gt`Tess Connectors`}>
+      <SettingsSection
+        id="tess-connectors"
+        title={studio ? gt`Connected services` : gt`Tess Connectors`}
+      >
         {catalogRows.map((entry) => {
           const existing = connectors?.connectors.find(
             (connector) => connector.presetId === entry.presetId || connector.id === entry.presetId,
@@ -505,27 +529,52 @@ export function TessRuntimeSettingsSection({
         ))}
       </SettingsSection>
 
-      <SettingsSection id="tess-lean-harnesses" title={gt`Harness Lean Configuration`}>
-        {TESS_HARNESS_LEAN_PROFILES.map((profile) => {
-          const connected = catalog?.providers.some(
-            (provider) => provider.driverKind === profile.driverKind && provider.enabled,
-          );
-          return (
-            <SettingsRow
-              key={profile.driverKind}
-              title={profile.label}
-              description={profile.detail}
-              status={
-                <Badge variant={profile.status === "lean" ? "success" : "warning"}>
-                  {profile.status === "lean" ? gt`Lean` : gt`Partial`}
-                </Badge>
-              }
-              control={
-                <Badge variant="outline">{connected ? gt`Connected` : gt`Not connected`}</Badge>
-              }
-            />
-          );
-        })}
+      <SettingsSection
+        id="tess-lean-harnesses"
+        title={studio ? gt`Provider configuration` : gt`Harness Lean Configuration`}
+      >
+        {studio ? (
+          <SettingsRow
+            title={gt`Accounts and sign-in`}
+            control={
+              <Link
+                to="/settings/providers"
+                search={true}
+                className="text-sm underline underline-offset-2"
+              >{gt`Open Providers`}</Link>
+            }
+          />
+        ) : null}
+        <SettingsDetails label={gt`How Tess uses each provider`}>
+          {TESS_HARNESS_LEAN_PROFILES.map((profile) => {
+            const enabled = catalog?.providers.some(
+              (provider) => provider.driverKind === profile.driverKind && provider.enabled,
+            );
+            return (
+              <SettingsRow
+                key={profile.driverKind}
+                title={profile.label}
+                description={profile.detail}
+                status={
+                  studio ? undefined : (
+                    <Badge variant={profile.status === "lean" ? "success" : "warning"}>
+                      {profile.status === "lean" ? gt`Lean` : gt`Partial`}
+                    </Badge>
+                  )
+                }
+                control={
+                  studio ? (
+                    enabled === undefined ? null : (
+                      <Badge variant="outline">{enabled ? gt`Enabled` : gt`Not enabled`}</Badge>
+                    )
+                  ) : (
+                    <Badge variant="outline">{enabled ? gt`Connected` : gt`Not connected`}</Badge>
+                  )
+                }
+              />
+            );
+          })}
+        </SettingsDetails>
       </SettingsSection>
     </>
   );

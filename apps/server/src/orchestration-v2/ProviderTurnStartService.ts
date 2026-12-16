@@ -1383,13 +1383,37 @@ export const layer: Layer.Layer<
           }),
         };
       }
-      const inheritedBackgroundResult = yield* Effect.result(
-        projectionStore.getInheritedBackgroundTurnItems({
-          threadId: projection.thread.id,
-          currentProviderThreadId: providerThread.id,
-          currentRunOrdinal: run.ordinal,
-        }),
-      );
+      const [inheritedBackgroundResult, resolvedPolicy, sourceOrdinalWithinScope] =
+        yield* Effect.all(
+          [
+            Effect.result(
+              projectionStore.getInheritedBackgroundTurnItems({
+                threadId: projection.thread.id,
+                currentProviderThreadId: providerThread.id,
+                currentRunOrdinal: run.ordinal,
+              }),
+            ),
+            runtimePolicy
+              .resolve({
+                thread: projection.thread,
+                modelSelection: run.modelSelection,
+              })
+              .pipe(Effect.result),
+            findBaselineSourceOrdinal(
+              projection.runs,
+              run,
+              (messageId) =>
+                projectionStore
+                  .getTurnItem({ threadId, itemId: idAllocator.derive.userTurnItem({ messageId }) })
+                  .pipe(Effect.orElseSucceed(() => null)),
+              (checkpointId) =>
+                projectionStore
+                  .getThreadRecords(threadId, ["checkpoints"], { checkpointIds: [checkpointId] })
+                  .pipe(Effect.orElseSucceed(() => ({ checkpoints: [] }))),
+            ),
+          ],
+          { concurrency: "unbounded" },
+        );
       if (inheritedBackgroundResult._tag === "Failure") {
         if (input.willRetry === true) return yield* inheritedBackgroundResult.failure;
         yield* settleStartFailure({
@@ -1412,12 +1436,6 @@ export const layer: Layer.Layer<
       });
       const { isCurrentAttemptInStatus } = runControls;
 
-      const resolvedPolicy = yield* runtimePolicy
-        .resolve({
-          thread: projection.thread,
-          modelSelection: run.modelSelection,
-        })
-        .pipe(Effect.result);
       if (resolvedPolicy._tag === "Failure") {
         const error = resolvedPolicy.failure;
         if (error._tag !== "RuntimePolicyAboveCeilingError") return yield* error;
@@ -1492,18 +1510,6 @@ export const layer: Layer.Layer<
         );
         providerTurns = providerTurns.map((turn) => repairedTurns.get(turn.id) ?? turn);
       }
-      const sourceOrdinalWithinScope = yield* findBaselineSourceOrdinal(
-        projection.runs,
-        run,
-        (messageId) =>
-          projectionStore
-            .getTurnItem({ threadId, itemId: idAllocator.derive.userTurnItem({ messageId }) })
-            .pipe(Effect.orElseSucceed(() => null)),
-        (checkpointId) =>
-          projectionStore
-            .getThreadRecords(threadId, ["checkpoints"], { checkpointIds: [checkpointId] })
-            .pipe(Effect.orElseSucceed(() => ({ checkpoints: [] }))),
-      );
       // Opening a session does not prompt the provider, so the workspace is still unchanged.
       const baseline = yield* runExecution.forkBaseline({
         appThread: projection.thread,

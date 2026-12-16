@@ -583,18 +583,26 @@ export const layerWithOptions = (
           );
       const agentAccessSettings = Effect.fn("ProviderSessionManagerV2.agentAccessSettings")(
         function* (threadId: ThreadId) {
-          if (Option.isNone(serverSettings))
+          if (Option.isNone(serverSettings)) {
+            const subagent = yield* projectionStore.getThread(threadId).pipe(
+              Effect.map((thread) => thread.lineage.relationshipToParent === "subagent"),
+              Effect.orElseSucceed(() => false),
+            );
             return {
               mcpProject: undefined,
               browser: true,
               device: false,
               tools: EMPTY_MCP_PROVIDER_SESSION_TOOLS,
+              subagent,
             };
+          }
           let settingsRead: ServerSettingsValue | undefined;
+          let threadRead: Effect.Success<ReturnType<typeof projectionStore.getThread>> | undefined;
           return yield* Effect.gen(function* () {
             const settings = yield* serverSettings.value.getSettings;
             settingsRead = settings;
             const thread = yield* projectionStore.getThread(threadId);
+            threadRead = thread;
             const mcpProject = {
               id: thread.projectId,
               servers: new Set(
@@ -627,6 +635,7 @@ export const layerWithOptions = (
                     threadId,
                     resolveAgentTools(settings, thread.projectId, thread.toolOverrides),
                   ),
+                  subagent: thread.lineage.relationshipToParent === "subagent",
                 };
             }
             const effective = resolveProjectSettings(settings, thread.projectId).settings;
@@ -638,6 +647,7 @@ export const layerWithOptions = (
                 threadId,
                 resolveAgentTools(settings, thread.projectId, thread.toolOverrides),
               ),
+              subagent: thread.lineage.relationshipToParent === "subagent",
             };
           }).pipe(
             Effect.catch((cause) =>
@@ -655,19 +665,21 @@ export const layerWithOptions = (
                   settingsRead === undefined
                     ? lastTools?.disabledAgentMcpServers
                     : resolveAgentTools(settingsRead, null).disabledAgentMcpServers;
-                const threadOff = yield* projectionStore.getThread(threadId).pipe(
-                  Effect.map((thread) =>
-                    Object.entries(thread.toolOverrides?.skills ?? {}).flatMap(([name, on]) =>
-                      on ? [] : [name],
-                    ),
-                  ),
-                  Effect.orElseSucceed(() => []),
+                const thread =
+                  threadRead ??
+                  (yield* projectionStore.getThread(threadId).pipe(
+                    Effect.map((thread) => thread),
+                    Effect.orElseSucceed(() => undefined),
+                  ));
+                const threadOff = Object.entries(thread?.toolOverrides?.skills ?? {}).flatMap(
+                  ([name, on]) => (on ? [] : [name]),
                 );
                 return {
                   browser: false,
                   device: false,
                   mcpProject: undefined,
                   tools: agentTools([], [...lastKnown, ...threadOff], serversOff),
+                  subagent: thread?.lineage.relationshipToParent === "subagent",
                 };
               }),
             ),
@@ -789,17 +801,32 @@ export const layerWithOptions = (
       const prepareMcpSession = (
         threadId: ThreadId,
         providerInstanceId: ProviderInstanceId,
+        preloadedAdapter?: ProviderAdapter.ProviderAdapterV2["Service"],
       ): Effect.Effect<PreparedMcpCredential> =>
         mcpPrepareLock.withLock(
           threadId,
           Effect.gen(function* () {
             // Live providers build MCP clients once; reuse credentials across workspace handoffs.
+            const backgroundWaitRead = (
+              preloadedAdapter === undefined
+                ? registry.get(providerInstanceId)
+                : Effect.succeed(preloadedAdapter)
+            ).pipe(
+              Effect.flatMap((adapter) => adapter.getCapabilities()),
+              Effect.map((adapter) => adapter.tools.supportsBackgroundWait === true),
+              Effect.option,
+            );
+            const [access, backgroundWait, existing] = yield* Effect.all(
+              [agentAccessSettings(threadId), backgroundWaitRead, mcpSessions.read(threadId)],
+              { concurrency: "unbounded" },
+            );
             const {
               mcpProject,
               browser: browserToolsAvailable,
               device: deviceToolsAvailable,
               tools,
-            } = yield* agentAccessSettings(threadId);
+              subagent,
+            } = access;
             const capabilities = new Set<import("../mcp/McpInvocationContext.ts").McpCapability>([
               "orchestration",
               "worktree",
@@ -808,19 +835,9 @@ export const layerWithOptions = (
             ]);
             if (browserToolsAvailable) capabilities.add("preview");
             if (deviceToolsAvailable) capabilities.add("device");
-            const backgroundWait = yield* registry.get(providerInstanceId).pipe(
-              Effect.flatMap((adapter) => adapter.getCapabilities()),
-              Effect.map((adapter) => adapter.tools.supportsBackgroundWait === true),
-              Effect.option,
-            );
             if (Option.getOrElse(backgroundWait, () => false)) {
               capabilities.add("background-wait");
             }
-            const subagent = yield* projectionStore.getThread(threadId).pipe(
-              Effect.map((thread) => thread.lineage.relationshipToParent === "subagent"),
-              Effect.orElseSucceed(() => false),
-            );
-            const existing = yield* mcpSessions.read(threadId);
             if (existing !== undefined) {
               // Reserve before async validation so release cannot revoke between validation and reservation.
               reserveMcpCredential(threadId, existing.providerSessionId);
@@ -3764,10 +3781,29 @@ export const layerWithOptions = (
 
               const adapter = yield* lookupAdapter(target);
               yield* checkDriver(target, adapter.driver);
-              const openedWithLinkedEnvironments = yield* readLinkedEnvironments;
-              const prepared = yield* prepareMcpSession(
-                input.threadId,
-                input.modelSelection.instanceId,
+              const [isDelegatedHelper, openedWithLinkedEnvironments, prepared] = yield* Effect.all(
+                [
+                  adapter.driver === "devin"
+                    ? projectionStore.getThread(input.threadId).pipe(
+                        Effect.map(
+                          (thread) =>
+                            thread.lineage.relationshipToParent === "subagent" ||
+                            thread.delegatedFrom != null,
+                        ),
+                        Effect.mapError(
+                          (cause) =>
+                            new ProviderSessionOpenError({
+                              instanceId: input.modelSelection.instanceId,
+                              providerSessionId: input.providerSessionId,
+                              cause,
+                            }),
+                        ),
+                      )
+                    : Effect.succeed(false),
+                  readLinkedEnvironments,
+                  prepareMcpSession(input.threadId, input.modelSelection.instanceId, adapter),
+                ],
+                { concurrency: "unbounded" },
               );
               const mcpCredentialId = prepared.mcpCredentialId;
               let reservationDropped = mcpCredentialId === undefined;
@@ -3795,6 +3831,7 @@ export const layerWithOptions = (
                     providerSessionId: input.providerSessionId,
                     modelSelection: input.modelSelection,
                     runtimePolicy: input.runtimePolicy,
+                    ...(isDelegatedHelper ? { isDelegatedHelper: true } : {}),
                     promptSuggestions: promptSuggestionsEnabled,
                     backgroundCompaction: backgroundCompactionEnabled,
                     ...(input.resumeFromSession === undefined

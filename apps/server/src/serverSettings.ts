@@ -21,6 +21,9 @@ import {
   resolveProviderInstanceEnabled,
   resolveProviderInstanceSyncToLinkedMachines,
   ResponseStreamingMode,
+  SHARED_SERVER_SETTING_KEYS,
+  mergeSharedSettingRevision,
+  type SharedSettingRevision,
   ServerSettings,
   ServerSettingsError,
   ServerSettingsPatch,
@@ -33,6 +36,7 @@ import {
   withIdleCompaction,
 } from "@t3tools/contracts";
 import * as Cache from "effect/Cache";
+import * as Clock from "effect/Clock";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
@@ -59,6 +63,7 @@ import { redactConfiguredUrl } from "@t3tools/shared/httpObservability";
 import { resolveSymlinkTarget } from "@t3tools/shared/symlink";
 import { isAgentMcpServerOff } from "@t3tools/shared/agentTools";
 import * as ServerConfig from "./config.ts";
+import * as ServerEnvironmentIdentity from "./environment/ServerEnvironmentIdentity.ts";
 import { type DeepPartial, deepMerge } from "@t3tools/shared/Struct";
 import { fromJsonStringPretty, fromLenientJson } from "@t3tools/shared/schemaJson";
 import {
@@ -100,6 +105,10 @@ export {
 } from "@t3tools/shared/serverSettings";
 
 const encodeServerSettings = Schema.encodeEffect(ServerSettings);
+const isServerSettingsPatch = Schema.is(ServerSettingsPatch);
+const isModelSelection = Schema.is(ModelSelection);
+const decodeServerSettingsPatchOption = Schema.decodeUnknownOption(ServerSettingsPatch);
+const decodeModelSelectionOption = Schema.decodeUnknownOption(ModelSelection);
 // The in-memory load guard is complete, but the file must omit unchosen policy defaults.
 const storedSettingsSchema = ServerSettings.mapFields((fields) => ({
   ...fields,
@@ -475,6 +484,7 @@ function ensureProviderInstanceMutationAllowed(
 
 type ServerSettingsWriteOptions =
   | { readonly replay: { readonly source: EnvironmentId; readonly sequence: number } }
+  | { readonly sharedReplay: Readonly<Record<string, SharedSettingRevision>> }
   | { readonly restoreReplayReceipts: TessSettingsReplayReceipts };
 
 const alreadyReplayedSettings = (settings: ServerSettings, options?: ServerSettingsWriteOptions) =>
@@ -488,6 +498,47 @@ const applySettingsWrite = (
   options?: ServerSettingsWriteOptions,
 ): ServerSettings => {
   if (options === undefined) return applyServerSettingsPatch(current, patch);
+  if ("sharedReplay" in options) {
+    const accepted: Record<string, unknown> = {};
+    const revisions = { ...current.sharedSettingsRevisions };
+    for (const key of SHARED_SERVER_SETTING_KEYS) {
+      const providedRevision = options.sharedReplay[key];
+      if (providedRevision === undefined || !Object.hasOwn(patch, key)) continue;
+      let revision: SharedSettingRevision = providedRevision;
+      if (revision.rivals !== undefined) {
+        const cleaned = revision.rivals.flatMap<
+          NonNullable<SharedSettingRevision["rivals"]>[number]
+        >((rival) => {
+          if (key === "textGenerationModelSelection") {
+            const value = decodeModelSelectionOption(rival.value);
+            return Option.isSome(value) ? [{ ...rival, value: value.value }] : [];
+          }
+          const decoded = decodeServerSettingsPatchOption({ [key]: rival.value });
+          return Option.isSome(decoded) && decoded.value[key] !== undefined
+            ? [{ ...rival, value: decoded.value[key] }]
+            : [];
+        });
+        if (cleaned.length !== revision.rivals.length) continue;
+        revision = { ...revision, rivals: cleaned };
+      }
+      const merged = mergeSharedSettingRevision(revision, patch[key], revisions[key], current[key]);
+      if (merged === null || !isServerSettingsPatch({ [key]: merged.value })) continue;
+      if (
+        key === "textGenerationModelSelection" &&
+        (!isModelSelection(merged.value) || !isModelSelectionProviderEnabled(current, merged.value))
+      )
+        continue;
+      accepted[key] = merged.value;
+      revisions[key] = merged.revision;
+    }
+    return {
+      ...applyServerSettingsPatch(current, accepted as ServerSettingsPatch),
+      ...(isModelSelection(accepted.textGenerationModelSelection)
+        ? { textGenerationModelSelection: accepted.textGenerationModelSelection }
+        : {}),
+      sharedSettingsRevisions: revisions,
+    };
+  }
   if ("restoreReplayReceipts" in options) {
     // A portable snapshot omits machine-local commands and credentials. Even a local
     // restart restores one, so use it only to discover accounts this machine lacks.
@@ -959,13 +1010,17 @@ function resolveTextGenerationProvider(
   isDriverAllowed: DriverAllowed = anyDriver,
 ): ServerSettings {
   const selection = settings.textGenerationModelSelection;
-  return isModelSelectionProviderEnabled(settings, selection) &&
+  const effective =
+    isModelSelectionProviderEnabled(settings, selection) &&
     isDriverAllowed(
       settings.providerInstances[selection.instanceId]?.driver ??
         ProviderDriverKind.make(selection.instanceId),
     )
-    ? settings
-    : fallbackTextGenerationProvider(settings, isDriverAllowed);
+      ? settings
+      : fallbackTextGenerationProvider(settings, isDriverAllowed);
+  return settings.sharedSettingsRevisions.textGenerationModelSelection === undefined
+    ? effective
+    : { ...effective, sharedSettingsTextGenerationSelection: selection };
 }
 
 function fallbackTextGenerationProvider(
@@ -1115,6 +1170,7 @@ function foldLegacyProjectSettings(
 
 const make = Effect.gen(function* () {
   const { settingsPath } = yield* ServerConfig.ServerConfig;
+  const identity = yield* ServerEnvironmentIdentity.ServerEnvironmentIdentity;
   const fs = yield* FileSystem.FileSystem;
   const pathService = yield* Path.Path;
   const secretStore = yield* ServerSecretStore.ServerSecretStore;
@@ -1125,11 +1181,18 @@ const make = Effect.gen(function* () {
     summary: managedPolicy,
   } = yield* ManagedPolicy.ManagedPolicy;
   // Locks are laid over every settings value that leaves this service, never persisted.
-  const toEffective = (settings: ServerSettings) =>
-    resolveTextGenerationProvider(
+  const toEffective = (settings: ServerSettings) => {
+    const effective = resolveTextGenerationProvider(
       managedProviders.applyLimits(managed.applyLocks(settings)),
       managedProviders.isDriverAllowed,
     );
+    return settings.sharedSettingsRevisions.textGenerationModelSelection === undefined
+      ? effective
+      : {
+          ...effective,
+          sharedSettingsTextGenerationSelection: settings.textGenerationModelSelection,
+        };
+  };
   const writeSemaphore = yield* Semaphore.make(1);
   const cacheKey = "settings" as const;
   const changesPubSub = yield* PubSub.unbounded<ServerSettings>();
@@ -1763,9 +1826,34 @@ const make = Effect.gen(function* () {
           });
         }
         // After vetting, which can keep stored variables a policy hides from clients.
+        let settingsToPersist = vettedProviders.settings;
+        const changedSharedKeys =
+          writeOptions === undefined && !fromSync
+            ? SHARED_SERVER_SETTING_KEYS.filter(
+                (key) =>
+                  Object.hasOwn(patch, key) &&
+                  JSON.stringify(current[key]) !== JSON.stringify(settingsToPersist[key]),
+              )
+            : [];
+        if (changedSharedKeys.length > 0) {
+          const origin = yield* identity.getEnvironmentId;
+          const timestamp = yield* Clock.currentTimeMillis;
+          const revisions = { ...current.sharedSettingsRevisions };
+          for (const key of changedSharedKeys) {
+            const clock = revisions[key]?.clock ?? {};
+            revisions[key] = {
+              origin,
+              timestamp,
+              home: current.homeEnvironmentIds.includes(origin),
+              clock: { ...clock, [origin]: (clock[origin] ?? 0) + 1 },
+              editClock: { ...clock, [origin]: (clock[origin] ?? 0) + 1 },
+            };
+          }
+          settingsToPersist = { ...settingsToPersist, sharedSettingsRevisions: revisions };
+        }
         const persisted = yield* persistSettingsSecrets(
           current,
-          withoutRemovedSecretProviderReferences(current, vettedProviders.settings),
+          withoutRemovedSecretProviderReferences(current, settingsToPersist),
         );
         const next = yield* normalizeServerSettings(persisted.settings);
         const { resolved, providerCredentialChanged } = yield* Effect.uninterruptibleMask(() =>
@@ -2013,7 +2101,9 @@ const make = Effect.gen(function* () {
   } satisfies ServerSettingsService["Service"];
 });
 
-export const layer = Layer.effect(ServerSettingsService, make);
+export const layer = Layer.effect(ServerSettingsService, make).pipe(
+  Layer.provide(ServerEnvironmentIdentity.layerIdentity),
+);
 
 /**
  * Whether the user turned off `server`'s MCP sign-in notice on this environment, or turned the

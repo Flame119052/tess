@@ -36,12 +36,24 @@ describe("Tess setting scope registry", () => {
   });
 
   it("keeps replicated Tess settings aligned with the follows-Tess server classification", () => {
+    const snapshotOnly = [
+      "providerInstances",
+      "providerSignInOnThisMachine",
+      "providerSignInLabel",
+    ];
+    for (const key of snapshotOnly) {
+      expect(Object.hasOwn(TessEntityPortableSettings.fields, key)).toBe(true);
+    }
+    expect(tessSettingScopeEntry("server", "providerInstances")?.scope).toBe("per_environment");
+    expect(isTessFollowsServerSettingKey("providerInstances")).toBe(false);
     const followsTess = TESS_SETTING_SCOPE_ENTRIES.filter(
       (entry) => entry.surface === "server" && entry.scope === "follows_tess",
     ).map((entry) => entry.key);
     expect(followsTess.sort()).toEqual(
       [
-        ...Object.keys(TessEntityPortableSettings.fields).filter((key) => key !== "replayReceipts"),
+        ...Object.keys(TessEntityPortableSettings.fields).filter(
+          (key) => key !== "replayReceipts" && !snapshotOnly.includes(key),
+        ),
         "tessSettingsReplayReceipts",
       ].sort(),
     );

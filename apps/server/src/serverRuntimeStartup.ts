@@ -492,39 +492,47 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
   );
 
   const startup = Effect.gen(function* () {
-    yield* Effect.logDebug("startup phase: starting keybindings runtime");
-    yield* runStartupPhase(
-      "keybindings.start",
-      keybindings.start.pipe(
-        Effect.catch((error) =>
-          Effect.logWarning("failed to start keybindings runtime", {
-            path: error.configPath,
-            detail: error.detail,
-            cause: error.cause,
-          }),
+    yield* Effect.logDebug("startup phase: starting keybindings and settings runtimes");
+    yield* Effect.all(
+      [
+        runStartupPhase(
+          "keybindings.start",
+          keybindings.start.pipe(
+            Effect.catch((error) =>
+              Effect.logWarning("failed to start keybindings runtime", {
+                path: error.configPath,
+                detail: error.detail,
+                cause: error.cause,
+              }),
+            ),
+          ),
         ),
-      ),
+        runStartupPhase(
+          "settings.start",
+          serverSettings.start.pipe(
+            Effect.catch((error) =>
+              Effect.logWarning("failed to start server settings runtime", {
+                path: error.settingsPath,
+                operation: error.operation,
+                providerInstanceId: error.providerInstanceId,
+                environmentVariable: error.environmentVariable,
+                cause: error.cause,
+              }),
+            ),
+          ),
+        ),
+      ],
+      { concurrency: "unbounded", discard: true },
     );
 
-    yield* Effect.logDebug("startup phase: starting server settings runtime");
-    yield* runStartupPhase(
-      "settings.start",
-      serverSettings.start.pipe(
-        Effect.catch((error) =>
-          Effect.logWarning("failed to start server settings runtime", {
-            path: error.settingsPath,
-            operation: error.operation,
-            providerInstanceId: error.providerInstanceId,
-            environmentVariable: error.environmentVariable,
-            cause: error.cause,
-          }),
-        ),
-      ),
+    const [welcomeBase, environment, legacyMigrationThreadCount] = yield* Effect.all(
+      [
+        resolveWelcomeBase,
+        serverEnvironment.getDescriptor,
+        legacyV1ThreadImporter.pendingThreadCount,
+      ],
+      { concurrency: "unbounded" },
     );
-
-    const welcomeBase = yield* resolveWelcomeBase;
-    const environment = yield* serverEnvironment.getDescriptor;
-    const legacyMigrationThreadCount = yield* legacyV1ThreadImporter.pendingThreadCount;
     if (legacyMigrationThreadCount > 0) {
       yield* lifecycleEvents.publish({
         version: 1,

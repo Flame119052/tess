@@ -56,6 +56,7 @@ import { primaryServerSettingsAtom, serverEnvironment } from "~/state/server";
 import { useEnvironments, usePrimaryEnvironment } from "~/state/environments";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { useTheme } from "./useTheme";
+import { saveSharedSettingsWrites } from "./sharedSettingsSync";
 import { msg } from "gt-react";
 import { m } from "~/i18n/messages";
 import {
@@ -704,11 +705,15 @@ function useUpdateSettingsTarget(environmentId: EnvironmentId | null) {
       if (Object.keys(sharedPatch).length > 0) {
         const sourceSettings = environments.find((target) => target.environmentId === environmentId)
           ?.serverConfig?.settings;
+        const sourceSupportsReplay =
+          environments.find((target) => target.environmentId === environmentId)?.serverConfig
+            ?.environment.capabilities.sharedSettingsReplay === true;
         const targets = new Set(sharedSettingsSyncTargetIds);
         if (environmentId) {
           targets.add(environmentId);
         }
         const writes: Array<Parameters<typeof persist>[0]> = [];
+        const replayTargets: Array<{ environmentId: EnvironmentId; settings: ServerSettings }> = [];
         const deniedLabels: string[] = [];
         for (const targetId of targets) {
           const target = environments.find((candidate) => candidate.environmentId === targetId);
@@ -729,6 +734,14 @@ function useUpdateSettingsTarget(environmentId: EnvironmentId | null) {
             deniedLabels.push(target?.label ?? targetId);
             continue;
           }
+          if (
+            targetId !== environmentId &&
+            sourceSupportsReplay &&
+            target?.serverConfig?.environment.capabilities.sharedSettingsReplay === true
+          ) {
+            replayTargets.push({ environmentId: targetId, settings: target.serverConfig.settings });
+            continue;
+          }
           writes.push({
             environmentId: targetId,
             input: { patch: targetPatch },
@@ -745,14 +758,25 @@ function useUpdateSettingsTarget(environmentId: EnvironmentId | null) {
                 : undefined,
           );
         } else {
-          void Promise.all(
-            writes.map(async (request) => ({
+          const origin = writes.find((write) => write.environmentId === environmentId);
+          const execute =
+            origin === undefined
+              ? Promise.all(
+                  writes.map(async (request) => ({ request, result: await persist(request) })),
+                )
+              : saveSharedSettingsWrites(
+                  origin,
+                  writes.filter((write) => write !== origin),
+                  replayTargets,
+                  persist,
+                );
+          void execute.then((results) => {
+            const outcomes = results.map(({ request, result }) => ({
               label:
                 environments.find((target) => target.environmentId === request.environmentId)
                   ?.label ?? request.environmentId,
-              result: await persist(request),
-            })),
-          ).then((outcomes) => {
+              result,
+            }));
             if (
               deniedLabels.length > 0 ||
               outcomes.some(({ result }) => result._tag === "Failure")

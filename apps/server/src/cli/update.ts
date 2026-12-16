@@ -1,4 +1,5 @@
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { readTessEnv } from "@t3tools/shared/tessEnvironment";
 import {
   CLI_RELEASE_BASE_URL_ENV,
   CLI_RELEASE_CHANNELS,
@@ -601,7 +602,7 @@ export const runUpdate = Effect.fn("cli.update.run")(function* (input: {
   }
 
   const releaseBaseUrl =
-    mirror?.feedUrl ?? (environment[CLI_RELEASE_BASE_URL_ENV]?.trim() || undefined);
+    mirror?.feedUrl ?? (readTessEnv(environment, CLI_RELEASE_BASE_URL_ENV)?.trim() || undefined);
   const runtime = yield* ensurePinnedRuntimeInstalled({
     onProgress: progress.report,
     baseDir: input.baseDir,

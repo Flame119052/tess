@@ -1,5 +1,6 @@
 import {
   type ComputeLandedResult,
+  MAX_COMPUTE_OUTBOX_PULL_BYTES,
   type ComputeOutboxEntry,
   ComputeOutboxEntry as ComputeOutboxEntrySchema,
   EnvironmentId,
@@ -11,6 +12,7 @@ import {
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Base64 from "effect/encoding/Base64";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -113,6 +115,13 @@ const MAX_OUTBOX_ENTRIES = 200;
 const MAX_OUTBOX_BYTES = 512 * 1024 * 1024;
 const MAX_OUTBOX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
 const TOMBSTONE_RETENTION_MS = MAX_OUTBOX_AGE_MS;
+const TERMINAL_RUN_STATUSES: ReadonlySet<string> = new Set([
+  "completed",
+  "failed",
+  "cancelled",
+  "interrupted",
+  "rolled_back",
+]);
 
 /** Files name themselves after the id; anything odd in one is flattened away. */
 const fileStem = (id: string) => id.replace(/[^A-Za-z0-9._-]/g, "-").slice(0, 128);
@@ -166,6 +175,37 @@ export class ComputeService extends Context.Service<
     ) => Effect.Effect<ComputeOutboxEntry, HandoffGit.HandoffGitError>;
     /** Every pending result in the outbox, oldest first. */
     readonly listOutbox: () => Effect.Effect<ReadonlyArray<ComputeOutboxEntry>>;
+    /**
+     * Reads one pending result for the host it was delegated to, refreshing the
+     * packed work first when a later terminal run finished. Returns a bounded
+     * base64 chunk of the bundle for `offset`.
+     */
+    readonly pullOutboxEntry: (input: {
+      readonly resultId: string;
+      readonly hostEnvironmentId: EnvironmentId;
+      readonly offset?: number | undefined;
+      readonly maxBytes?: number | undefined;
+    }) => Effect.Effect<
+      {
+        readonly resultId: string;
+        readonly entry: ComputeOutboxEntry;
+        readonly bundleBytes: number;
+        readonly offset: number;
+        readonly nextOffset: number;
+        readonly complete: boolean;
+        readonly chunkBase64: string;
+      },
+      string
+    >;
+    /**
+     * Removes a pending result the host acknowledged landing (pulled from this
+     * outbox), cleaning up its worktree, branch, bundle, and fork record.
+     * Returns false when there is no pending entry, so repeats are harmless.
+     */
+    readonly ackOutboxEntry: (input: {
+      readonly resultId: string;
+      readonly hostEnvironmentId: EnvironmentId;
+    }) => Effect.Effect<boolean, string>;
     /**
      * One delivery attempt to the delegating host: upload the bundle, land
      * it there, and only on that acknowledgement remove the worktree and
@@ -420,12 +460,19 @@ const make = Effect.fn("ComputeService.make")(function* (reader?: ComputeThreads
     ...ComputeOutboxEntrySchema.fields,
     bundlePath: Schema.String,
     nextAttemptAt: Schema.Number,
+    /** The terminal run whose reply and work were packed; internal, never on the wire. */
+    sourceRunId: Schema.optional(Schema.String),
   });
   type StoredEntry = typeof storedEntrySchema.Type;
   const decodeStored = Schema.decodeUnknownEffect(Schema.fromJsonString(storedEntrySchema));
   const encodeStored = Schema.encodeEffect(Schema.fromJsonString(storedEntrySchema));
   const wireEntry = (stored: StoredEntry): ComputeOutboxEntry => {
-    const { bundlePath: _bundlePath, nextAttemptAt: _next, ...entry } = stored;
+    const {
+      bundlePath: _bundlePath,
+      nextAttemptAt: _next,
+      sourceRunId: _sourceRunId,
+      ...entry
+    } = stored;
     return entry;
   };
 
@@ -520,9 +567,12 @@ const make = Effect.fn("ComputeService.make")(function* (reader?: ComputeThreads
     }
   });
 
-  const prepareResult: ComputeService["Service"]["prepareResult"] = Effect.fn(
-    "ComputeService.prepareResult",
-  )(function* (record, status, summary) {
+  const prepareResultInternal = Effect.fn("ComputeService.prepareResultInternal")(function* (
+    record: ComputeForkRecord,
+    status: ComputeResultStatus,
+    summary: string,
+    sourceRunId?: string,
+  ) {
     const existing = yield* readStored(record.computeId);
     if (Option.isSome(existing)) return wireEntry(existing.value);
     if (Option.isNone(handoffGit)) {
@@ -587,9 +637,16 @@ const make = Effect.fn("ComputeService.make")(function* (reader?: ComputeThreads
       updatedAt: now,
       bundlePath: packed.bundlePath,
       nextAttemptAt: 0,
+      ...(sourceRunId === undefined ? {} : { sourceRunId }),
     };
     yield* writeStored(stored);
     return wireEntry(stored);
+  });
+
+  const prepareResult: ComputeService["Service"]["prepareResult"] = Effect.fn(
+    "ComputeService.prepareResult",
+  )(function* (record, status, summary) {
+    return yield* prepareResultInternal(record, status, summary);
   });
 
   const listOutbox: ComputeService["Service"]["listOutbox"] = Effect.fn(
@@ -671,7 +728,7 @@ const make = Effect.fn("ComputeService.make")(function* (reader?: ComputeThreads
               : `No pending result ${resultId} in this machine's outbox.`,
       };
     }
-    const stored = storedOpt.value;
+    let stored = storedOpt.value;
     if (
       automatic &&
       (stored.lastError === EXPIRED_PENDING_MESSAGE ||
@@ -681,13 +738,15 @@ const make = Effect.fn("ComputeService.make")(function* (reader?: ComputeThreads
     }
     if (!automatic && stored.lastError === EXPIRED_PENDING_MESSAGE) {
       // An explicit retry overrides the expiry backoff.
-      yield* writeStored({
+      stored = {
         ...stored,
         lastError: null,
         updatedAt: DateTime.formatIso(yield* DateTime.now),
         nextAttemptAt: 0,
-      });
+      };
+      yield* writeStored(stored);
     }
+    stored = yield* refreshPendingResult(stored);
     const attempt = Effect.gen(function* () {
       if (Option.isNone(forwardingSvc) || Option.isNone(linksSvc) || Option.isNone(httpSvc)) {
         return yield* Effect.fail("delivery is not wired on this machine");
@@ -845,6 +904,95 @@ const make = Effect.fn("ComputeService.make")(function* (reader?: ComputeThreads
       ? status
       : "completed";
 
+  const assistantSummary = Effect.fn("ComputeService.assistantSummary")(function* (
+    threadId: ThreadId,
+  ) {
+    if (Option.isNone(threadsSvc)) return Option.none<string>();
+    return yield* threadsSvc.value
+      .getThreadRecords(threadId, ["messages"], { messageRoles: ["assistant"] })
+      .pipe(
+        Effect.map((records) => {
+          const reply = records.messages
+            .toReversed()
+            .find((message) => message.text.trim() !== "")?.text;
+          return reply === undefined ? Option.none<string>() : Option.some(reply);
+        }),
+        Effect.orElseSucceed(() => Option.none<string>()),
+      );
+  });
+
+  /** The thread's latest run, when it ended and carries an id to compare across packs. */
+  const latestTerminalRun = Effect.fn("ComputeService.latestTerminalRun")(function* (
+    threadId: ThreadId,
+  ) {
+    if (Option.isNone(threadsSvc)) {
+      return Option.none<{ readonly id: string; readonly status: ComputeResultStatus }>();
+    }
+    const reads = yield* threadsSvc.value
+      .getThreadRecords(threadId, ["runs"])
+      .pipe(Effect.orElseSucceed(() => null));
+    const latest = reads?.runs.at(-1);
+    if (latest === undefined || !TERMINAL_RUN_STATUSES.has(latest.status)) {
+      return Option.none<{ readonly id: string; readonly status: ComputeResultStatus }>();
+    }
+    const id = String(latest.id ?? "");
+    if (id === "") {
+      return Option.none<{ readonly id: string; readonly status: ComputeResultStatus }>();
+    }
+    return Option.some({ id, status: terminalStatus(latest.status) });
+  });
+
+  /**
+   * Repacks a pending result when a later terminal run finished on its thread:
+   * the reply and the worktree tip/bundle move together instead of freezing
+   * the first turn's summary and commits.
+   */
+  const refreshStoredResult = Effect.fn("ComputeService.refreshStoredResult")(function* (
+    stored: StoredEntry,
+    latest: { readonly id: string; readonly status: ComputeResultStatus },
+  ) {
+    if (stored.sourceRunId === latest.id || Option.isNone(handoffGit)) return stored;
+    const summary = Option.getOrElse(
+      yield* assistantSummary(ThreadIdValue.make(stored.threadId)),
+      () => stored.summary,
+    );
+    const packed = yield* handoffGit.value
+      .pack({
+        cwd: stored.worktreePath,
+        handoffId: stored.resultId,
+        outDir: outboxDir,
+      })
+      .pipe(Effect.option);
+    if (Option.isNone(packed)) {
+      yield* Effect.logWarning("compute result refresh could not repack its worktree", {
+        resultId: stored.resultId,
+      });
+      return stored;
+    }
+    const refreshed: StoredEntry = {
+      ...stored,
+      tip: packed.value.tip,
+      snapshot: packed.value.snapshot,
+      status: latest.status,
+      summary: summary.slice(0, 100_000),
+      bundlePath: packed.value.bundlePath,
+      sourceRunId: latest.id,
+      attempts: 0,
+      lastError: null,
+      updatedAt: DateTime.formatIso(yield* DateTime.now),
+      nextAttemptAt: 0,
+    };
+    yield* writeStored(refreshed);
+    return refreshed;
+  });
+
+  const refreshPendingResult = Effect.fn("ComputeService.refreshPendingResult")(function* (
+    stored: StoredEntry,
+  ) {
+    const latest = yield* latestTerminalRun(ThreadIdValue.make(stored.threadId));
+    return Option.isSome(latest) ? yield* refreshStoredResult(stored, latest.value) : stored;
+  });
+
   const prepareAndDeliver = Effect.fn("ComputeService.prepareAndDeliver")(function* (
     threadId: ThreadId,
     status: string,
@@ -854,23 +1002,95 @@ const make = Effect.fn("ComputeService.make")(function* (reader?: ComputeThreads
     if (Option.isNone(record)) return;
     const existing = yield* readStored(record.value.computeId);
     if (Option.isSome(existing)) {
+      yield* refreshPendingResult(existing.value);
       yield* deliverWithMode(record.value.computeId, true);
       return;
     }
-    const summary = yield* threadsSvc.value
-      .getThreadRecords(threadId, ["messages"], { messageRoles: ["assistant"] })
-      .pipe(
-        Effect.map(
-          (records) =>
-            records.messages.toReversed().find((message) => message.text.trim() !== "")?.text ??
-            "(The compute task ended without a reply.)",
-        ),
-        Effect.orElseSucceed(() => "(The compute task ended without a reply.)"),
-      );
-    yield* prepareResult(record.value, terminalStatus(status), summary).pipe(
+    const [summaryOpt, latest] = yield* Effect.all(
+      [assistantSummary(threadId), latestTerminalRun(threadId)],
+      { concurrency: 2 },
+    );
+    const summary = Option.getOrElse(summaryOpt, () => "(The compute task ended without a reply.)");
+    yield* prepareResultInternal(
+      record.value,
+      terminalStatus(status),
+      summary,
+      Option.isSome(latest) ? latest.value.id : undefined,
+    ).pipe(
       Effect.andThen(deliverWithMode(record.value.computeId, true)),
       Effect.ignoreCause({ log: true }),
     );
+  });
+
+  const pullOutboxEntry: ComputeService["Service"]["pullOutboxEntry"] = Effect.fn(
+    "ComputeService.pullOutboxEntry",
+  )(function* (input) {
+    const storedOpt = yield* readStored(input.resultId);
+    if (Option.isNone(storedOpt)) {
+      return yield* Effect.fail(`No pending result ${input.resultId} in this machine's outbox.`);
+    }
+    if (storedOpt.value.hostEnvironmentId !== input.hostEnvironmentId) {
+      return yield* Effect.fail("This result was delegated to another environment.");
+    }
+    const stored = yield* refreshPendingResult(storedOpt.value);
+    const info = yield* fileSystem
+      .stat(stored.bundlePath)
+      .pipe(Effect.mapError(() => "The result bundle could not be read."));
+    const bundleBytes = Number(info.size);
+    const offset = input.offset ?? 0;
+    if (offset > bundleBytes) {
+      return yield* Effect.fail(
+        `The pull offset ${offset} is past the end of result ${input.resultId}'s bundle (${bundleBytes} bytes).`,
+      );
+    }
+    const maxBytes = Math.max(
+      1,
+      Math.min(input.maxBytes ?? MAX_COMPUTE_OUTBOX_PULL_BYTES, MAX_COMPUTE_OUTBOX_PULL_BYTES),
+    );
+    const length = Math.min(maxBytes, bundleBytes - offset);
+    const chunk =
+      length === 0
+        ? new Uint8Array(0)
+        : yield* Effect.scoped(
+            Effect.gen(function* () {
+              const file = yield* fileSystem.open(stored.bundlePath, { flag: "r" });
+              const out = new Uint8Array(length);
+              let filled = 0;
+              while (filled < length) {
+                const bytes = yield* file.readAlloc(length - filled, {
+                  position: BigInt(offset + filled),
+                });
+                if (Option.isNone(bytes) || bytes.value.byteLength === 0) break;
+                out.set(bytes.value, filled);
+                filled += bytes.value.byteLength;
+              }
+              return filled === length ? out : out.subarray(0, filled);
+            }),
+          ).pipe(Effect.mapError(() => "The result bundle could not be read."));
+    const nextOffset = offset + chunk.byteLength;
+    return {
+      resultId: stored.resultId,
+      entry: wireEntry(stored),
+      bundleBytes,
+      offset,
+      nextOffset,
+      complete: nextOffset >= bundleBytes,
+      chunkBase64: Base64.encode(chunk),
+    };
+  });
+
+  const ackOutboxEntry: ComputeService["Service"]["ackOutboxEntry"] = Effect.fn(
+    "ComputeService.ackOutboxEntry",
+  )(function* (input) {
+    const stored = yield* readStored(input.resultId);
+    if (Option.isNone(stored)) return false;
+    if (stored.value.hostEnvironmentId !== input.hostEnvironmentId) {
+      return yield* Effect.fail("This result was delegated to another environment.");
+    }
+    yield* cleanupEntry(stored.value).pipe(
+      Effect.mapError((error) => (typeof error === "string" ? error : error.message)),
+    );
+    return true;
   });
 
   /** A finished run that was never packed (crash, restart) is recovered here. */
@@ -888,6 +1108,7 @@ const make = Effect.fn("ComputeService.make")(function* (reader?: ComputeThreads
       const resultId = record.value.computeId;
       const existing = yield* readStored(resultId);
       if (Option.isSome(existing)) {
+        yield* refreshPendingResult(existing.value);
         yield* deliverWithMode(resultId, true);
         continue;
       }
@@ -896,10 +1117,7 @@ const make = Effect.fn("ComputeService.make")(function* (reader?: ComputeThreads
         .getThreadRecords(threadId, ["runs"])
         .pipe(Effect.orElseSucceed(() => null));
       const latest = reads?.runs.at(-1);
-      if (
-        latest !== undefined &&
-        ["completed", "failed", "cancelled", "interrupted", "rolled_back"].includes(latest.status)
-      ) {
+      if (latest !== undefined && TERMINAL_RUN_STATUSES.has(latest.status)) {
         yield* prepareAndDeliver(threadId, latest.status);
       }
     }
@@ -960,8 +1178,6 @@ const make = Effect.fn("ComputeService.make")(function* (reader?: ComputeThreads
       unreadable: pairs.filter((pair) => Option.isNone(pair.entry)).map((pair) => pair.name),
     };
   });
-
-  const TERMINAL_RUN_STATUSES = ["completed", "failed", "cancelled", "interrupted", "rolled_back"];
 
   const branchTip = Effect.fn("ComputeService.branchTip")(function* (
     repoRoot: string,
@@ -1079,7 +1295,7 @@ const make = Effect.fn("ComputeService.make")(function* (reader?: ComputeThreads
         skip(record.computeId, "thread-state-unknown");
         continue;
       }
-      if (!TERMINAL_RUN_STATUSES.includes(latest.status)) {
+      if (!TERMINAL_RUN_STATUSES.has(latest.status)) {
         skip(record.computeId, "run-not-terminal");
         continue;
       }
@@ -1329,6 +1545,8 @@ const make = Effect.fn("ComputeService.make")(function* (reader?: ComputeThreads
     landOnHost,
     prepareResult,
     listOutbox,
+    pullOutboxEntry,
+    ackOutboxEntry,
     deliver,
     discard,
     sweepOrphans,

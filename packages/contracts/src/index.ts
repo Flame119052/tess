@@ -31,6 +31,7 @@ export * from "./model.ts";
 export * from "./keybindings.ts";
 export * from "./server.ts";
 export * from "./settings.ts";
+export * from "./sharedSettings.ts";
 export * from "./identity.ts";
 export * from "./managedPolicy.ts";
 export * from "./agentTools.ts";

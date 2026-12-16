@@ -191,6 +191,41 @@ it.effect("links with a pairing code, and the peer holds its agents to the limit
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
+it.effect("unlinks only the exact link an expected instant names", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const b = yield* serveB(box);
+      const a = yield* makeA(laptop);
+      const pairing = yield* b.auth.issuePairingCredential({
+        access: "auto",
+        purpose: "peer-link",
+      });
+      const linked = yield* a.links.link({
+        url: b.url,
+        pairingCode: pairing.credential,
+        access: "auto",
+      });
+
+      // A link replaced after the caller read it is not the one it meant to remove.
+      expect(
+        yield* a.links.unlink(box.environmentId, {
+          expectedLinkedAt: DateTime.add(linked.linkedAt, { seconds: 1 }),
+          recordRemoval: false,
+        }),
+      ).toEqual({ removed: false, endedThere: false });
+      expect(yield* a.links.storedLinks).toHaveLength(1);
+
+      expect(
+        yield* a.links.unlink(box.environmentId, {
+          expectedLinkedAt: linked.linkedAt,
+          recordRemoval: false,
+        }),
+      ).toEqual({ removed: true, endedThere: true });
+      expect(yield* a.links.storedLinks).toEqual([]);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
 it.effect("records a per-machine provider login sync choice that survives relisting", () =>
   Effect.scoped(
     Effect.gen(function* () {
@@ -279,6 +314,30 @@ it.effect("records a per-machine provider login sync choice that survives relist
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
+it.effect("distinguishes a new pairing from replacing a previously paired link", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const b = yield* serveB(box);
+      const a = yield* makeA(laptop);
+      const pair = Effect.gen(function* () {
+        return yield* a.links.linkUnlessLinked({
+          url: b.url,
+          pairingCode: (yield* b.auth.issuePairingCredential()).credential,
+          access: "auto",
+          expectedEnvironmentId: box.environmentId,
+        });
+      });
+      const first = yield* pair;
+      expect(first.alreadyLinked).toBe(false);
+      expect(first.replacedLinkedAt).toBeUndefined();
+      yield* a.links.requireRelink(box.environmentId);
+      const next = yield* pair;
+      expect(next.alreadyLinked).toBe(false);
+      expect(next.replacedLinkedAt).toBe(DateTime.formatIso(first.link.linkedAt));
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
 it.effect("reconnect requires the original expired link, addresses and access", () =>
   Effect.scoped(
     Effect.gen(function* () {
@@ -310,6 +369,7 @@ it.effect("reconnect requires the original expired link, addresses and access", 
         expect(denied.reason).toBe("pairing_rejected");
       }
       expect(yield* linkedSessions(b)).toHaveLength(1);
+      yield* TestClock.adjust(Duration.seconds(1));
       const renewed = yield* a.links.link(renewal);
       expect(renewed).toMatchObject({
         environmentId: linked.environmentId,
@@ -317,10 +377,200 @@ it.effect("reconnect requires the original expired link, addresses and access", 
         providerLoginSync: false,
       });
       expect((yield* a.links.list)[0]?.status).toBe("reachable");
+      // A refusal in flight from the old grant must not expire the renewal that replaced it.
+      yield* a.links.requireRelink(linked.environmentId, { expectedLinkedAt: linked.linkedAt });
+      expect((yield* a.links.list)[0]?.status).toBe("reachable");
+
+      // Nor may that late call write the replacement's health or expiry. The
+      // replacement's own outcomes still write, so the guard does not hide new state.
+      const lateExpiry = DateTime.add(renewed.expiresAt, { days: 1 });
+      yield* a.links.recordOutcome(
+        linked.environmentId,
+        { error: "current refusal" },
+        { expectedLinkedAt: renewed.linkedAt },
+      );
+      expect((yield* a.links.list)[0]?.lastError).toBe("current refusal");
+      yield* a.links.recordOutcome(
+        linked.environmentId,
+        { error: "late refusal" },
+        { expectedLinkedAt: linked.linkedAt },
+      );
+      yield* a.links.recordOutcome(
+        linked.environmentId,
+        { error: null },
+        { expectedLinkedAt: linked.linkedAt },
+      );
+      yield* a.links.recordExpiry(linked.environmentId, lateExpiry, {
+        expectedLinkedAt: linked.linkedAt,
+      });
+      expect((yield* a.links.list)[0]?.lastError).toBe("current refusal");
+      expect(DateTime.toEpochMillis((yield* a.links.list)[0]!.expiresAt)).toBe(
+        DateTime.toEpochMillis(renewed.expiresAt),
+      );
+      yield* a.links.recordOutcome(
+        linked.environmentId,
+        { error: null },
+        { expectedLinkedAt: renewed.linkedAt },
+      );
+      yield* a.links.recordExpiry(linked.environmentId, lateExpiry, {
+        expectedLinkedAt: renewed.linkedAt,
+      });
+      expect((yield* a.links.list)[0]).toMatchObject({ lastError: null });
+      expect((yield* a.links.list)[0]?.lastReachedAt).not.toBeNull();
+      expect(DateTime.toEpochMillis((yield* a.links.list)[0]!.expiresAt)).toBe(
+        DateTime.toEpochMillis(lateExpiry),
+      );
       const again = yield* a.links
         .link({ ...renewal, pairingCode: (yield* b.auth.issuePairingCredential()).credential })
         .pipe(Effect.flip);
       expect(again.reason).toBe("pairing_rejected");
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("keeps the renewed link green when the previous call finishes late", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const b = yield* serveB(box);
+      const paused = yield* Deferred.make<void>();
+      const resume = yield* Deferred.make<void>();
+      const delayed = Layer.effect(
+        HttpClient.HttpClient,
+        Effect.gen(function* () {
+          const client = yield* HttpClient.HttpClient;
+          return HttpClient.tap(client, (response) =>
+            response.status === 401
+              ? Deferred.succeed(paused, undefined).pipe(Effect.andThen(Deferred.await(resume)))
+              : Effect.void,
+          );
+        }),
+      ).pipe(Layer.provide(FetchHttpClient.layer));
+      const a = yield* makeA(laptop, undefined, delayed);
+      const first = yield* linkTo(a.links, b, "full-access");
+      yield* a.links.setProviderLoginSync(first.environmentId, true);
+      yield* probe(a);
+      const [session] = yield* linkedSessions(b);
+      yield* b.auth.revokeSession(session!.sessionId);
+      const inFlight = yield* probe(a).pipe(Effect.flip, Effect.forkScoped);
+      yield* Deferred.await(paused);
+      yield* a.links.requireRelink(first.environmentId, { expectedLinkedAt: first.linkedAt });
+      yield* TestClock.adjust(Duration.seconds(1));
+      const replacement = yield* a.links.link({
+        url: b.url,
+        pairingCode: (yield* b.auth.issuePairingCredential({
+          access: first.access,
+          purpose: "peer-link",
+        })).credential,
+        expectedEnvironmentId: first.environmentId,
+        renewLinkedAt: first.linkedAt,
+        access: first.access,
+      });
+      expect(DateTime.toEpochMillis(replacement.linkedAt)).toBeGreaterThan(
+        DateTime.toEpochMillis(first.linkedAt),
+      );
+      yield* probe(a);
+      expect((yield* a.links.list)[0]?.lastError).toBeNull();
+      yield* Deferred.succeed(resume, undefined);
+      expect((yield* Fiber.join(inFlight)).code).toBe("capability_denied");
+      const final = (yield* a.links.list)[0];
+      expect(final?.status).toBe("reachable");
+      expect(final?.lastError).toBeNull();
+      expect(final?.providerLoginSync).toBe(true);
+
+      // Revoking the replacement grant still takes effect immediately and is not swallowed.
+      const [replacementSession] = yield* linkedSessions(b);
+      yield* b.auth.revokeSession(replacementSession!.sessionId);
+      const revoked = yield* probe(a).pipe(Effect.flip);
+      expect(revoked.code).toBe("capability_denied");
+      expect((yield* a.links.list)[0]).toMatchObject({
+        status: "expired",
+        relinkRequired: true,
+      });
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("clears provider login sync when replacing a full-access link with lower access", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const b = yield* serveB(box);
+      const a = yield* makeA(laptop);
+      const first = yield* linkTo(a.links, b, "full-access");
+      yield* a.links.setProviderLoginSync(first.environmentId, true);
+      expect((yield* a.links.list)[0]?.providerLoginSync).toBe(true);
+
+      const pairing = yield* b.auth.issuePairingCredential({
+        access: "auto",
+        purpose: "peer-link",
+      });
+      const downgraded = yield* a.links.link({
+        url: b.url,
+        pairingCode: pairing.credential,
+        access: "auto",
+      });
+      expect(downgraded.access).toBe("auto");
+      expect(downgraded.providerLoginSync).toBe(false);
+      expect((yield* a.links.list)[0]?.providerLoginSync).toBe(false);
+      expect((yield* a.links.storedLinks)[0]?.providerLoginSync).toBe(false);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("keeps the renewed link green when the previous peer version answers late", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const b = yield* serveB(box);
+      const paused = yield* Deferred.make<void>();
+      const resume = yield* Deferred.make<void>();
+      let stallNext = false;
+      const delayed = Layer.effect(
+        HttpClient.HttpClient,
+        Effect.gen(function* () {
+          const client = yield* HttpClient.HttpClient;
+          return HttpClient.tap(client, () =>
+            stallNext
+              ? Deferred.succeed(paused, undefined).pipe(Effect.andThen(Deferred.await(resume)))
+              : Effect.void,
+          );
+        }),
+      ).pipe(Layer.provide(FetchHttpClient.layer));
+      const a = yield* makeA(laptop, undefined, delayed);
+      const first = yield* linkTo(a.links, b);
+      yield* probe(a);
+      yield* Ref.set(b.descriptor, descriptorOf("environment-box", "Box", { linkFence: false }));
+      stallNext = true;
+      const inFlight = yield* probe(a).pipe(Effect.flip, Effect.forkScoped);
+      yield* Deferred.await(paused);
+      stallNext = false;
+      yield* Ref.set(b.descriptor, box);
+      yield* a.links.requireRelink(first.environmentId, { expectedLinkedAt: first.linkedAt });
+      yield* TestClock.adjust(Duration.seconds(1));
+      const replacement = yield* a.links.link({
+        url: b.url,
+        pairingCode: (yield* b.auth.issuePairingCredential()).credential,
+        expectedEnvironmentId: first.environmentId,
+        renewLinkedAt: first.linkedAt,
+        access: first.access,
+      });
+      expect(DateTime.toEpochMillis(replacement.linkedAt)).toBeGreaterThan(
+        DateTime.toEpochMillis(first.linkedAt),
+      );
+      yield* probe(a);
+      expect((yield* a.links.list)[0]?.lastError).toBeNull();
+      yield* Deferred.succeed(resume, undefined);
+      expect((yield* Fiber.join(inFlight)).message).toContain(
+        "cannot keep a linked agent's limits",
+      );
+      const final = (yield* a.links.list)[0];
+      expect(final?.status).toBe("reachable");
+      expect(final?.lastError).toBeNull();
+
+      // The same failure from the replacement still explains what is wrong now.
+      yield* Ref.set(b.descriptor, descriptorOf("environment-box", "Box", { linkFence: false }));
+      expect((yield* probe(a).pipe(Effect.flip)).message).toContain(
+        "cannot keep a linked agent's limits",
+      );
+      expect((yield* a.links.list)[0]?.lastError).toContain("cannot keep a linked agent's limits");
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
@@ -803,6 +1053,10 @@ it.effect("tells the agent to link again once the peer revokes the link or it ex
       const revoked = yield* probe(a).pipe(Effect.flip);
       expect(revoked.code).toBe("capability_denied");
       expect(revoked.message).toContain("revoked there");
+      expect((yield* a.links.list)[0]).toMatchObject({
+        status: "expired",
+        relinkRequired: true,
+      });
 
       yield* a.links.link({
         url: b.url,

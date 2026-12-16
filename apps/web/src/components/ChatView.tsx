@@ -71,7 +71,7 @@ import { usePendingThreadRequests } from "./chat/usePendingThreadRequests";
 import { isScratchProject } from "@t3tools/client-runtime/state/projects";
 import { resolveWorktreeRepositorySelection } from "@t3tools/client-runtime/state/thread-repositories";
 import { visibleThreadPullRequests } from "@t3tools/shared/threadPullRequests";
-import type { UsageLimitSourceSnapshots } from "@t3tools/contracts";
+import type { ThreadContextRecord, UsageLimitSourceSnapshots } from "@t3tools/contracts";
 import { feedbackBannerItem } from "./chat/ComposerFeedback";
 import { freshSessionBannerItem } from "./chat/ComposerFreshSession";
 import { heldComposerSendBannerItem } from "./chat/ComposerHeldSendBanner";
@@ -296,7 +296,7 @@ import {
   useSidebarPendingFileDropStore,
 } from "../sidebarPendingFileDropStore";
 import {
-  composerDraftHasUserContent,
+  composerDraftHasNonPromptContent,
   deriveEffectiveComposerModelState,
   useComposerDraftModelState,
   type ComposerFileAttachment,
@@ -501,6 +501,11 @@ const NO_ROUTING_MODEL_SELECTIONS: ReadonlyArray<ModelSelection> = [];
 const EMPTY_COMPOSER_BANNER_ITEMS: ReadonlyArray<ComposerBannerStackItem> = [];
 
 const EMPTY_PENDING_FILE_SURFACE_IDS: ReadonlySet<string> = new Set();
+const EMPTY_REFERENCED_THREAD_CONTEXTS: ReadonlyArray<ThreadContextRecord> = Object.freeze([]);
+const referencedThreadContextCache = new WeakMap<
+  ReadonlyArray<ThreadContextRecord>,
+  { readonly prompt: string; readonly referenced: ReadonlyArray<ThreadContextRecord> }
+>();
 
 type ChatViewProps =
   | {
@@ -822,15 +827,24 @@ export default function ChatView(props: ChatViewProps) {
   const referencedThreadContexts = useComposerDraftStore(
     useShallow((store) => {
       const draft = store.getComposerDraft(composerDraftTarget);
-      if (!draft?.threadContexts.length) return [];
+      if (!draft?.threadContexts.length) return EMPTY_REFERENCED_THREAD_CONTEXTS;
+      const cached = referencedThreadContextCache.get(draft.threadContexts);
+      if (cached?.prompt === draft.prompt) return cached.referenced;
       // Linked prompts can replace text without pruning stored context records.
-      const referenced = new Set(collectInlineContextIds(draft.prompt));
-      return draft.threadContexts.filter((record) => referenced.has(record.contextId));
+      const referencedIds = new Set(collectInlineContextIds(draft.prompt));
+      const referenced = draft.threadContexts.filter((record) =>
+        referencedIds.has(record.contextId),
+      );
+      referencedThreadContextCache.set(draft.threadContexts, {
+        prompt: draft.prompt,
+        referenced,
+      });
+      return referenced;
     }),
   );
   const composerHasNonPromptContent = useComposerDraftStore((store) => {
     const draft = store.getComposerDraft(composerDraftTarget);
-    return draft ? composerDraftHasUserContent({ ...draft, prompt: "" }) : false;
+    return composerDraftHasNonPromptContent(draft);
   });
   const setComposerDraftPrompt = useComposerDraftStore((store) => store.setPrompt);
   const setDraftThreadContext = useComposerDraftStore((store) => store.setDraftThreadContext);
@@ -2254,23 +2268,32 @@ export default function ChatView(props: ChatViewProps) {
     useComposerFocus(composerRef);
   const canInterruptRunningThread =
     canOperateThread && deriveCanInterruptRunningThread(activeThread !== undefined, activeRuntime);
-  const onInterrupt = async () => {
+  const onInterrupt = async (): Promise<boolean> => {
     if (
       !activeThread ||
       !readEnvironmentScope(activeThread.environmentId, AuthOrchestrationOperateScope)
-    )
-      return;
+    ) {
+      return false;
+    }
+    const targetRunId = activeRuntime?.activeRunId ?? null;
     const result = await interruptThreadTurn({
       environmentId,
-      input: { threadId: activeThread.id },
+      input: {
+        threadId: activeThread.id,
+        ...(targetRunId === null ? {} : { runId: targetRunId }),
+      },
     });
-    if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
-      const error = squashAtomCommandFailure(result);
-      setThreadError(
-        activeThread.id,
-        thrownErrorMessage(error, m) ?? gt`Failed to interrupt the current turn.`,
-      );
+    if (result._tag === "Failure") {
+      if (!isAtomCommandInterrupted(result)) {
+        const error = squashAtomCommandFailure(result);
+        setThreadError(
+          activeThread.id,
+          thrownErrorMessage(error, m) ?? gt`Failed to interrupt the current turn.`,
+        );
+      }
+      return false;
     }
+    return true;
   };
   const onInterruptStable = useStableCallback(onInterrupt);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- window listener for the desktop snapshot event that focuses the composer
@@ -2531,59 +2554,55 @@ export default function ChatView(props: ChatViewProps) {
       return AsyncResult.success(undefined);
     }
 
-    let result: AtomCommandResult<void, unknown> = AsyncResult.success(undefined);
     const metadataUpdate = resolveThreadMetadataUpdateForNextTurn({
       currentModelSelection: serverThread.modelSelection,
       currentBranch: serverThread.branch,
       ...(input.branch ? { nextBranch: input.branch } : {}),
     });
+    const pendingUpdates: Array<Promise<AtomCommandResult<void, unknown>>> = [];
     if (metadataUpdate) {
-      result = mapAtomCommandResult(
-        await updateThreadMetadata({
+      pendingUpdates.push(
+        updateThreadMetadata({
           environmentId,
           input: {
             threadId: input.threadId,
             ...metadataUpdate,
           },
-        }),
-        () => undefined,
+        }).then((next) => mapAtomCommandResult(next, () => undefined)),
       );
-      if (result._tag === "Failure") {
-        return result;
-      }
     }
 
     if (input.runtimeMode !== serverThread.runtimeMode) {
-      result = mapAtomCommandResult(
-        await setThreadRuntimeMode({
+      pendingUpdates.push(
+        setThreadRuntimeMode({
           environmentId,
           input: {
             threadId: input.threadId,
             runtimeMode: input.runtimeMode,
             createdAt: input.createdAt,
           },
-        }),
-        () => undefined,
+        }).then((next) => mapAtomCommandResult(next, () => undefined)),
       );
-      if (result._tag === "Failure") {
-        return result;
-      }
     }
 
     if (input.interactionMode !== serverThread.interactionMode) {
-      result = mapAtomCommandResult(
-        await setThreadInteractionMode({
+      pendingUpdates.push(
+        setThreadInteractionMode({
           environmentId,
           input: {
             threadId: input.threadId,
             interactionMode: input.interactionMode,
             createdAt: input.createdAt,
           },
-        }),
-        () => undefined,
+        }).then((next) => mapAtomCommandResult(next, () => undefined)),
       );
     }
-    return result;
+
+    if (pendingUpdates.length === 0) {
+      return AsyncResult.success(undefined);
+    }
+    const results = await Promise.all(pendingUpdates);
+    return results.find((entry) => entry._tag === "Failure") ?? AsyncResult.success(undefined);
   };
 
   const {
@@ -4388,6 +4407,7 @@ export default function ChatView(props: ChatViewProps) {
                                 phase={phase}
                                 canSteer={canSteer}
                                 canInterrupt={canInterruptRunningThread}
+                                activeRunId={activeRunningTurnId}
                                 isSendBusy={
                                   (isSendBusy && !sendQueuesBehindSetup) ||
                                   (setupQueueSendThreadKey !== null &&

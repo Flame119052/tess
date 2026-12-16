@@ -1,9 +1,11 @@
 import { ProviderDriverKind, type ServerProvider } from "@t3tools/contracts";
 import { MuseSettings } from "../settings.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
-import * as Ref from "effect/Ref";
+import * as Stream from "effect/Stream";
+import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as Semaphore from "effect/Semaphore";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
@@ -27,6 +29,7 @@ import { makeUsageLimits } from "@t3tools/provider-core/server/usageLimits";
 import { enrichMuseSnapshot, latestMuseVersion, museMaintenance } from "./maintenance.ts";
 import { makeMuseEnvironment } from "./sdk.ts";
 import { museUsageReader } from "./usage.ts";
+import { museCurrentUsageWindows, museUsageRefreshDue, museWaitUntil } from "./usageLimits.ts";
 import { resolveMuseBinary } from "./managedBinary.ts";
 import type * as MuseUsageHome from "./MuseUsageHome.ts";
 import {
@@ -115,14 +118,15 @@ export const MuseDriver: ProviderDriver<
       accentColor,
       continuationGroupKey: continuationIdentity.continuationKey,
     });
-    const latestUsage = yield* Ref.make<
+    const latestUsage = yield* SubscriptionRef.make<
       (ProviderUsageLimitsReport & { readonly passive?: true }) | undefined
     >(undefined);
     const usagePermit = yield* Semaphore.make(1);
+    const usageRefreshPermit = yield* Semaphore.make(1);
     const withLatestUsage = (checked: ServerProvider) =>
       usagePermit.withPermits(1)(
         Effect.gen(function* () {
-          const report = yield* Ref.get(latestUsage);
+          const report = yield* SubscriptionRef.get(latestUsage);
           const signedOut = checked.auth.status === "unauthenticated";
           const revoked =
             (report?.passive ||
@@ -140,28 +144,48 @@ export const MuseDriver: ProviderDriver<
               }
             : checked;
           if (signedOut || (revoked && report?.passive)) {
-            yield* Ref.set(latestUsage, undefined);
+            yield* SubscriptionRef.set(latestUsage, undefined);
             return provider;
           }
           const reading = provider.usageLimits;
-          if (
-            reading &&
+          // A launcher reread cannot supersede a turn report from the same instant.
+          const newest =
+            reading !== undefined &&
             reading.windows.length > 0 &&
-            (!report || Date.parse(reading.checkedAt) > Date.parse(report.checkedAt))
-          ) {
-            yield* Ref.set(latestUsage, {
-              passive: true,
-              checkedAt: reading.checkedAt,
-              windows: reading.windows,
-              ...(provider.auth.label ? { authLabel: provider.auth.label } : {}),
-            });
-            return provider;
+            (!report ||
+              Date.parse(reading.checkedAt) > Date.parse(report.checkedAt) ||
+              (report.passive && reading.checkedAt === report.checkedAt))
+              ? {
+                  checkedAt: reading.checkedAt,
+                  windows: reading.windows,
+                  ...(provider.auth.label ? { authLabel: provider.auth.label } : {}),
+                }
+              : report;
+          // A reading from before its window reset no longer describes the current allowance.
+          // Drop the ended windows before they reach the snapshot or the passive cache.
+          const windows =
+            newest === undefined
+              ? undefined
+              : museCurrentUsageWindows(newest.windows, yield* Clock.currentTimeMillis);
+          if (newest === undefined || windows === undefined) {
+            yield* SubscriptionRef.set(latestUsage, undefined);
+            return reading === undefined ? provider : { ...provider, usageLimits: undefined };
           }
-          if (!report) return provider;
+          // Keep a turn report's origin: only launcher-file reads become the passive reading
+          // that usage access can drop. Trimming an ended window must not change that.
+          const passive = newest === report ? report?.passive === true : true;
+          yield* SubscriptionRef.set(latestUsage, {
+            ...(passive ? { passive: true as const } : {}),
+            checkedAt: newest.checkedAt,
+            windows,
+            ...(newest.authLabel ? { authLabel: newest.authLabel } : {}),
+          });
+          // A cached plan label cannot dress up an unverified sign-in.
+          const authLabel = provider.auth.status === "authenticated" ? newest.authLabel : undefined;
           return {
             ...provider,
-            ...(report.authLabel ? { auth: { ...provider.auth, label: report.authLabel } } : {}),
-            usageLimits: makeUsageLimits({ checkedAt: report.checkedAt, windows: report.windows }),
+            ...(authLabel ? { auth: { ...provider.auth, label: authLabel } } : {}),
+            usageLimits: makeUsageLimits({ checkedAt: newest.checkedAt, windows }),
           };
         }),
       );
@@ -259,13 +283,33 @@ export const MuseDriver: ProviderDriver<
         usagePermit.withPermits(1)(
           Effect.gen(function* () {
             if ((yield* snapshot.getSnapshot).auth.status === "unauthenticated") return;
-            const previous = yield* Ref.get(latestUsage);
+            const previous = yield* SubscriptionRef.get(latestUsage);
             if (previous && Date.parse(report.checkedAt) < Date.parse(previous.checkedAt)) return;
-            yield* Ref.set(latestUsage, report);
+            yield* SubscriptionRef.set(latestUsage, report);
             yield* snapshot.applyUsageLimits({ ...report, complete: true });
           }),
         ),
     });
+    // Keep the original reset times for the next on-demand refresh. An open Usage
+    // page can drop an ended window without waking the launcher or guessing a refill.
+    const getSnapshot = Effect.gen(function* () {
+      const current = yield* snapshot.getSnapshot;
+      const usage = current.usageLimits;
+      if (!usage) return current;
+      const now = yield* Clock.currentTimeMillis;
+      if (!museUsageRefreshDue(usage, now)) return current;
+      const windows = museCurrentUsageWindows(usage.windows, now);
+      return { ...current, usageLimits: windows ? { ...usage, windows } : undefined };
+    });
+    const resets = SubscriptionRef.changes(latestUsage).pipe(
+      Stream.switchMap((report) => {
+        const times = report?.windows
+          .map((window) => Date.parse(window.resetsAt ?? ""))
+          .filter(Number.isFinite)
+          .sort((a, b) => a - b);
+        return Stream.fromIterable(new Set(times)).pipe(Stream.mapEffect(museWaitUntil));
+      }),
+    );
     const textGeneration = yield* makeMuseTextGeneration(effectiveConfig, {
       environment: processEnvironment,
       modelCatalog,
@@ -279,9 +323,24 @@ export const MuseDriver: ProviderDriver<
       enabled,
       snapshot: {
         ...snapshot,
+        getSnapshot,
+        streamChanges: Stream.merge(snapshot.streamChanges, resets).pipe(
+          Stream.mapEffect(() => getSnapshot),
+        ),
         resolveMaintenance,
         refreshUsage: ({ fresh = false } = {}) =>
-          fresh ? Effect.asVoid(snapshot.refresh) : Effect.void,
+          fresh
+            ? Effect.asVoid(snapshot.refresh)
+            : // Automatic refreshes read only when the last reading has a window that reset.
+              // Concurrent callers share one read because each rechecks after the first ends.
+              usageRefreshPermit.withPermits(1)(
+                Effect.gen(function* () {
+                  const current = yield* snapshot.getSnapshot;
+                  if (!museUsageRefreshDue(current.usageLimits, yield* Clock.currentTimeMillis))
+                    return;
+                  yield* snapshot.refresh;
+                }),
+              ),
       },
       orchestrationAdapter,
       textGeneration,

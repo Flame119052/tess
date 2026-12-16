@@ -41,7 +41,7 @@ type DesktopThemeBridge = Pick<DesktopBridge, "setTheme">;
 const STORAGE_KEY = "tess:theme";
 const MEDIA_QUERY = "(prefers-color-scheme: dark)";
 const DEFAULT_THEME_SNAPSHOT: ThemeSnapshot = {
-  theme: "system",
+  theme: "tess-ink",
   resolvedTheme: "light",
   systemDark: false,
   followSystem: true,
@@ -150,6 +150,7 @@ function readStoredFollowSystem(theme: Theme): boolean {
     const raw = window.localStorage.getItem(THEME_FOLLOW_SYSTEM_STORAGE_KEY);
     if (raw === "true") return true;
     if (raw === "false") return false;
+    if (theme === "tess-ink" && window.localStorage.getItem(STORAGE_KEY) === null) return true;
   } catch {}
 
   return theme === "system";
@@ -196,10 +197,13 @@ export function readThemePreference(): Theme {
       cause,
     });
   }
-  if (raw !== null && isKnownThemePreference(raw)) {
-    return canonicalThemePreference(raw);
+  if (raw !== null) {
+    return isKnownThemePreference(raw) ? canonicalThemePreference(raw) : "system";
   }
-  return DEFAULT_THEME_SNAPSHOT.theme;
+  const halves = readStoredThemeHalvesRaw();
+  return halves.light !== undefined || halves.dark !== undefined
+    ? "system"
+    : DEFAULT_THEME_SNAPSHOT.theme;
 }
 
 function writeThemePreference(theme: Theme): void {

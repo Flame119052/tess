@@ -6,7 +6,11 @@ import { page } from "vite-plus/test/browser";
 import "~/index.css";
 import { render } from "../../../test/render";
 import { HomeMapCanvas } from "./EnvironmentsHomeMap";
-import { buildFleetGraph, type FleetEnvironmentInput } from "./environmentsMap.logic";
+import {
+  buildFleetGraph,
+  type FleetEnvironmentInput,
+  fleetEnvironmentNodeId,
+} from "./environmentsMap.logic";
 import { buildHomeMap } from "./environmentsHomeMap.logic";
 
 const now = DateTime.makeUnsafe("2026-12-12T12:00:00.000Z");
@@ -69,4 +73,39 @@ it("pairs a linked-only worker through a full-access link, else asks for a code"
   await page.getByRole("button", { name: "Add…", exact: true }).click();
   expect(onAddWithCode).toHaveBeenCalledWith(expect.objectContaining({ label: "sandbox" }));
   expect(onConnect).toHaveBeenCalledTimes(1);
+});
+
+it("switches a direct pairing that cannot be reached to the pairing-code flow", async () => {
+  await page.viewport(900, 600);
+  const cloud = EnvironmentId.make("cloud");
+  const graph = buildFleetGraph({
+    clientLabel: "This device",
+    now,
+    environments: [home("Desktop", [link("cloud", "full-access")])],
+  });
+  const model = buildHomeMap(graph, [EnvironmentId.make("Desktop")]);
+  const onConnect = vi.fn();
+  const onAddWithCode = vi.fn();
+  await using _screen = await render(
+    <HomeMapCanvas
+      model={model}
+      environments={[]}
+      focus={null}
+      onFocus={() => {}}
+      connectStates={
+        new Map([[fleetEnvironmentNodeId(cloud), { phase: "unreachable", label: "cloud" }]])
+      }
+      onConnect={onConnect}
+      onAddWithCode={onAddWithCode}
+      width={860}
+    />,
+  );
+
+  await expect.element(page.getByText("Unreachable from this device")).toBeVisible();
+  await expect
+    .element(page.getByRole("button", { name: "Connect", exact: true }))
+    .not.toBeInTheDocument();
+  await page.getByRole("button", { name: "Add…", exact: true }).click();
+  expect(onAddWithCode).toHaveBeenCalledWith(expect.objectContaining({ label: "cloud" }));
+  expect(onConnect).not.toHaveBeenCalled();
 });

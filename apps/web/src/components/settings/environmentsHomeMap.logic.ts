@@ -58,7 +58,7 @@ export interface HomeMachine {
   readonly role: HomeRole;
   readonly node: FleetEnvironmentNode | FleetTargetNode | null;
   readonly machine: EnvironmentMachineKind | null;
-  /** Its server is this device's own: the app reaches it on loopback. */
+  /** Its server is this computer's own environment. */
   readonly thisDevice: boolean;
   readonly app: HomeAppReach;
   readonly links: HomeLinksKnown;
@@ -205,7 +205,7 @@ export function buildHomeMap(
       role,
       node,
       machine: node?.kind === "environment" ? node.machine : null,
-      thisDevice: own.some((edge) => edge.routeKind === "loopback"),
+      thisDevice: node?.kind === "environment" && node.thisDevice,
       app: appReach(node, own),
       links: linksKnown(node),
       out: links.filter((edge) => edge.from === id),
@@ -266,8 +266,8 @@ export function buildHomeMap(
       b: b.id,
       ab: forward ? edge : (previous?.ab ?? null),
       ba: forward ? (previous?.ba ?? null) : edge,
-      abKnown: a.links === "loaded",
-      baKnown: b.links === "loaded",
+      abKnown: a.links === "loaded" || a.links === "off",
+      baKnown: b.links === "loaded" || b.links === "off",
     });
   }
   const gaps: HomeGap[] = [];
@@ -337,6 +337,21 @@ export function homeMapSummary(model: HomeMapModel): HomeMapSummary {
       .map((entry) => entry.id),
     missingHomes: model.homes.filter((home) => home.node === null).map((home) => home.id),
   };
+}
+
+/** The first connection with a link that is failing, expired, unreachable, slow or close to expiry. */
+export function homeMapFirstAttention(model: HomeMapModel): HomeConnection | null {
+  for (const connection of model.connections) {
+    for (const edge of [connection.ab, connection.ba]) {
+      if (
+        edge !== null &&
+        (edge.health.kind !== "reachable" || edge.health.expiresInDays !== null)
+      ) {
+        return connection;
+      }
+    }
+  }
+  return null;
 }
 
 export type HomeFocus =

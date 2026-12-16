@@ -1,3 +1,5 @@
+import { tessSections, tessTargets } from "../desk/settingsMap";
+import { studio } from "../desk/experiment";
 import { HOSTED_APP_CHANNEL } from "~/branding";
 import { isElectron } from "~/env";
 import { isMacPlatform, isWindowsPlatform, normalizeSearchText } from "~/lib/utils";
@@ -58,6 +60,7 @@ export interface SettingsSearchItem {
   readonly title: string | Msg;
   readonly to: SettingsPath;
   readonly targetId?: string;
+  readonly exactAlias?: string | Msg;
   readonly searchTerms?: ReadonlyArray<string | Msg>;
   readonly scope?: SettingsSearchScope;
   readonly desktopOnly?: boolean;
@@ -79,6 +82,8 @@ export interface SettingsSearchItem {
   readonly textGeneratorsOnly?: boolean;
   readonly secondary?: boolean;
   readonly requiresThreadAutoSettlement?: boolean;
+  /** A whole sidebar page rather than a row on it. */
+  readonly page?: true;
 }
 
 export interface SettingsSearchAvailability {
@@ -141,25 +146,43 @@ type SettingsNavGroup = {
 
 /** Sidebar order. A group with a hidden heading is set apart on screen by space alone. */
 const ALL_SETTINGS_NAV_GROUPS: ReadonlyArray<SettingsNavGroup> = [
+  ...(studio
+    ? [
+        {
+          heading: msg("Tess"),
+          headingHidden: true,
+          paths: ["/settings/tess", "/settings/voice", "/settings/providers"],
+        } as const,
+        {
+          heading: msg("Connections"),
+          paths: [
+            "/settings/connections",
+            "/settings/tess-machines",
+            "/settings/access",
+            "/settings/secrets",
+          ],
+        } as const,
+      ]
+    : []),
   {
     heading: msg("Preferences"),
-    headingHidden: true,
+    ...(studio ? {} : { headingHidden: true as const }),
     paths: [
       "/settings/general",
       "/settings/appearance",
       "/settings/chat",
       "/settings/diffs",
       "/settings/keybindings",
-      "/settings/voice",
-      "/settings/tess",
-      "/settings/tess-machines",
+      ...(studio
+        ? []
+        : (["/settings/voice", "/settings/tess", "/settings/tess-machines"] as const)),
       "/settings/snap-shot",
     ],
   },
   {
     heading: msg("Agents"),
     paths: [
-      "/settings/providers",
+      ...(studio ? [] : (["/settings/providers"] as const)),
       "/settings/tools",
       "/settings/threads",
       "/settings/browser",
@@ -171,10 +194,14 @@ const ALL_SETTINGS_NAV_GROUPS: ReadonlyArray<SettingsNavGroup> = [
     heading: msg("Code"),
     paths: ["/settings/projects", "/settings/source-control", "/settings/worktrees"],
   },
-  {
-    heading: msg("Connections"),
-    paths: ["/settings/connections", "/settings/access", "/settings/secrets"],
-  },
+  ...(studio
+    ? []
+    : [
+        {
+          heading: msg("Connections"),
+          paths: ["/settings/connections", "/settings/access", "/settings/secrets"],
+        } as const,
+      ]),
   {
     heading: msg("More"),
     headingHidden: true,
@@ -272,7 +299,107 @@ const SOURCE_CONTROL_HOST_TERMS = sourceControlClients.definitions
   .flatMap((definition) => [definition.label, ...(definition.searchKeywords ?? [])])
   .join(" ");
 
+/** Everyday words for each Tess page, beyond the names on the Tess landing page. */
+const TESS_TARGET_WORDS: Readonly<Record<(typeof tessTargets)[number]["key"], string>> = {
+  profile: msg("about me my name aliases never say inferences assumptions"),
+  personal: msg("project rules agents md instructions quiet learn"),
+  coordinators: msg("coordinator lead owner project identity"),
+  privacy: msg(
+    "delete erase history transcripts recordings overheard quarantine retention storage ram disk message priority mute",
+  ),
+  computer: msg("permissions screen mouse keyboard desktop control automatic mode delegate"),
+  browser: msg("permissions extension chrome sites tabs paired browsers"),
+  workspace: msg("hidden background workspace sessions"),
+  approvals: msg("permissions allow deny confirm ask first tool approvals"),
+  memory: msg("memory memories remembered facts episodic pin edit"),
+  context: msg("what tess sees preview context window"),
+  improve: msg("self improvement pause learning kill switch proposals"),
+  dreams: msg("dream journal review journal"),
+  runtime: msg(
+    "voice model brain conversation model overrides connected services github files web search mcp claude code",
+  ),
+  models: msg("dreaming scouting research reviewing judge local model cloud off"),
+  home: msg("home repo repository accepted improvements scratch"),
+};
+
+/** Preview-only results: Tess pages, Tess machines sections, and everyday words for core pages. */
+const STUDIO_SEARCH_ITEMS = studio
+  ? ([
+      ...tessTargets.map((target) => ({
+        ...target,
+        ...(target.key === "memory" ? { exactAlias: msg("Memory") } : {}),
+        searchTerms: [...target.searchTerms, TESS_TARGET_WORDS[target.key]],
+      })),
+      {
+        id: "provider-accounts",
+        title: msg("Provider accounts"),
+        to: "/settings/providers",
+        targetId: "providers",
+        searchTerms: [
+          msg(
+            "account accounts sign in sign out log in login switch add subscription chatgpt claude codex",
+          ),
+        ],
+      },
+      {
+        id: "tess-machines-tailscale",
+        title: msg("Pair a computer"),
+        to: "/settings/tess-machines",
+        searchTerms: [
+          msg("tailscale tailnet pair pairing code link another computer machine connect"),
+        ],
+      },
+      {
+        id: "tess-machines-hosts",
+        title: msg("Machines Tess can use"),
+        to: "/settings/tess-machines",
+        searchTerms: [msg("approve set up unapprove pin unpin active machine where tess runs")],
+      },
+      {
+        id: "tess-machines-automatic",
+        title: msg("Delay shutdown while Tess is active"),
+        to: "/settings/tess-machines",
+        searchTerms: [msg("automatic behavior shutdown guard quit handoff")],
+      },
+      {
+        id: "tess-machines-backup",
+        title: msg("Automatic moves and backup machine"),
+        to: "/settings/tess-machines",
+        searchTerms: [msg("failover")],
+      },
+      {
+        id: "tess-machines-audit",
+        title: msg("Pairing audit"),
+        to: "/settings/tess-machines",
+        searchTerms: [msg("pairing history events device keys log")],
+      },
+      {
+        id: "tess-machines-fallback",
+        title: msg("Passkey and password"),
+        to: "/settings/tess-machines",
+        searchTerms: [msg("fallback authentication totp authenticator")],
+      },
+      {
+        id: "cloud-sandboxes",
+        title: msg("Cloud sandboxes"),
+        to: "/settings/connections",
+        targetId: "sandboxes",
+        searchTerms: [msg("sandbox sandboxes instabox cloud box full access share logins")],
+      },
+    ] as const satisfies ReadonlyArray<SettingsSearchItem>)
+  : [];
+
+const TESS_TARGET_CONTEXT: ReadonlyMap<string, string> = new Map(
+  tessSections.flatMap(({ title, entries }) => entries.map(([key]) => [`tess-${key}`, title])),
+);
+
+/** The Tess landing group a Tess page result belongs to, shown after the page name. */
+export function settingsSearchResultGroup(item: SettingsSearchItem): string | undefined {
+  return item.to === "/settings/tess" ? TESS_TARGET_CONTEXT.get(item.id) : undefined;
+}
+
 export const SETTINGS_SEARCH_ITEMS = [
+  ...STUDIO_SEARCH_ITEMS,
   {
     id: "storage-worktree-keep-when",
     targetId: "storage-worktrees",
@@ -1047,6 +1174,7 @@ export const SETTINGS_SEARCH_ITEMS = [
     title: msg("Memory threshold for queueing"),
     to: "/settings/maintenance",
     scope: "environment-defaults",
+    ...(studio ? { exactAlias: msg("RAM") } : {}),
     searchTerms: [msg("load guard memory free percent threshold queue wait")],
   },
   {
@@ -1323,11 +1451,11 @@ export const SETTINGS_SEARCH_ITEMS = [
   },
   {
     id: "usage-providers",
-    title: msg("Usage providers"),
+    title: studio ? msg("External usage sources") : msg("Usage providers"),
     to: "/settings/providers",
     searchTerms: [
       msg(
-        "usage sources CLIProxyAPI CLI proxy hub quota subscription limits management key add remove",
+        "usage providers sources CLIProxyAPI CLI proxy hub HTTP quota subscription limits management key add remove",
       ),
     ],
     providerSettingsOnly: true,
@@ -1934,6 +2062,28 @@ export function settingsForThisPlatform(
   );
 }
 
+/** Hyphens read as spaces, so "sign-in" finds "sign in". */
+function searchText(value: string): string {
+  return normalizeSearchText(value.replace(/[-\u2010\u2011\u2013]/g, " "));
+}
+
+interface TokenForm {
+  readonly text: string;
+  readonly matches: (field: string) => boolean;
+}
+
+const anywhere = (text: string): TokenForm => ({ text, matches: (field) => field.includes(text) });
+
+/**
+ * A word and, for words ending in "y", its plural, so "memory" finds "memories". Shortening a
+ * plural ("labs" to "lab") would match inside other words, so plurals match only as typed.
+ */
+function tokenForms(token: string): ReadonlyArray<TokenForm> {
+  const typed = anywhere(token);
+  if (token.length <= 3 || !token.endsWith("y")) return [typed];
+  return [typed, anywhere(`${token.slice(0, -1)}ies`)];
+}
+
 function titleMatchRank(title: string, query: string, queryTokens: ReadonlyArray<string>): number {
   if (title === query) return 5;
   if (title.startsWith(query)) return 4;
@@ -1941,40 +2091,83 @@ function titleMatchRank(title: string, query: string, queryTokens: ReadonlyArray
   return queryTokens.every((token) => title.includes(token)) ? 2 : 0;
 }
 
-export function searchSettings(
+interface RankedSetting {
+  readonly item: SettingsSearchItem;
+  readonly index: number;
+  readonly rank: number;
+}
+
+function querySearchForms(query: string) {
+  // Split on spaces first so a hyphenated word stays one phrase: "auto-settle" needs "auto settle".
+  const tokens = normalizeSearchText(query)
+    .split(" ")
+    .map(searchText)
+    .filter((token) => token.length > 0);
+  if (tokens.length === 0) return null;
+  const tokenVariants = tokens.map(tokenForms);
+  return {
+    phrase: tokens.join(" "),
+    tokens,
+    tokenVariants,
+    alternates: tokenVariants.some((forms) => forms.length > 1)
+      ? tokenVariants.map((forms) => forms.at(-1)!)
+      : null,
+  };
+}
+
+function bestTitleRank(title: string, forms: NonNullable<ReturnType<typeof querySearchForms>>) {
+  const typed = titleMatchRank(title, forms.phrase, forms.tokens);
+  // A plural or singular match never outranks the word as typed.
+  const alternate = forms.alternates?.every((form) => form.matches(title)) ? 2.5 : 0;
+  return Math.max(typed, alternate);
+}
+
+function rankSettings(
   query: string,
-  items: ReadonlyArray<SettingsSearchItem> = SETTINGS_SEARCH_ITEMS,
-  translate: (message: string | Msg) => string = mFallback,
-): ReadonlyArray<SettingsSearchItem> {
-  const normalizedQuery = normalizeSearchText(query);
-  if (normalizedQuery.length === 0) return [];
-  const queryTokens = normalizedQuery.split(" ");
+  items: ReadonlyArray<SettingsSearchItem>,
+  translate: (message: string | Msg) => string,
+): ReadonlyArray<RankedSetting> | null {
+  const forms = querySearchForms(query);
+  if (forms === null) return null;
 
-  return settingsForThisPlatform(items)
-    .flatMap((item, index) => {
-      const title = normalizeSearchText(mFallback(item.title));
-      // The title as displayed, so search also works in the active language.
-      const displayedTitle = normalizeSearchText(translate(item.title));
-      const navLabel = SETTINGS_NAV_LABELS[item.to];
-      const displayedNavLabel = translate(navLabel);
-      const fields = [
-        title,
-        normalizeSearchText(SETTINGS_SECTION_LABELS[item.to]),
-        displayedTitle,
-        normalizeSearchText(translate(SETTINGS_SECTION_LABELS[item.to])),
-        normalizeSearchText(displayedNavLabel),
-        ...(item.searchTerms ?? []).map((term) => normalizeSearchText(mFallback(term))),
-        ...(item.searchTerms ?? []).map((term) => normalizeSearchText(translate(term))),
-      ];
-      if (!queryTokens.every((token) => fields.some((field) => field.includes(token)))) return [];
+  return settingsForThisPlatform(items).flatMap((item, index) => {
+    const title = searchText(mFallback(item.title));
+    // The title as displayed, so search also works in the active language.
+    const displayedTitle = searchText(translate(item.title));
+    const navLabel = SETTINGS_NAV_LABELS[item.to];
+    const displayedNavLabel = translate(navLabel);
+    const aliases = item.exactAlias
+      ? [searchText(mFallback(item.exactAlias)), searchText(translate(item.exactAlias))]
+      : [];
+    const fields = [
+      title,
+      ...aliases,
+      searchText(SETTINGS_SECTION_LABELS[item.to]),
+      displayedTitle,
+      searchText(translate(SETTINGS_SECTION_LABELS[item.to])),
+      searchText(displayedNavLabel),
+      ...(item.searchTerms ?? []).map((term) => searchText(mFallback(term))),
+      ...(item.searchTerms ?? []).map((term) => searchText(translate(term))),
+    ];
+    if (
+      !forms.tokenVariants.every((variants) =>
+        variants.some((form) => fields.some((field) => form.matches(field))),
+      )
+    )
+      return [];
 
-      const rank = Math.max(
-        titleMatchRank(title, normalizedQuery, queryTokens),
-        titleMatchRank(displayedTitle, normalizedQuery, queryTokens),
-        fields.some((field) => field.includes(normalizedQuery)) ? 1 : 0,
-      );
-      return [{ item, index, rank }];
-    })
+    const rank = Math.max(
+      aliases.includes(forms.phrase) ? 5 : 0,
+      bestTitleRank(title, forms),
+      bestTitleRank(displayedTitle, forms),
+      fields.some((field) => field.includes(forms.phrase)) ? 1 : 0,
+    );
+    return [{ item, index, rank }];
+  });
+}
+
+function sortRanked(ranked: ReadonlyArray<RankedSetting>): ReadonlyArray<SettingsSearchItem> {
+  return ranked
     .toSorted(
       (left, right) =>
         Number(left.item.secondary ?? false) - Number(right.item.secondary ?? false) ||
@@ -1982,6 +2175,81 @@ export function searchSettings(
         left.index - right.index,
     )
     .map(({ item }) => item);
+}
+
+export function searchSettings(
+  query: string,
+  items: ReadonlyArray<SettingsSearchItem> = SETTINGS_SEARCH_ITEMS,
+  translate: (message: string | Msg) => string = mFallback,
+): ReadonlyArray<SettingsSearchItem> {
+  const ranked = rankSettings(query, items, translate);
+  return ranked === null ? [] : sortRanked(ranked);
+}
+
+const LIMITS_REPORT = {
+  id: "usage-report-limits",
+  title: msg("Usage limits"),
+  to: "/usage",
+} as const;
+
+export type SettingsSearchResult = SettingsSearchItem | typeof LIMITS_REPORT;
+
+/**
+ * `searchSettings` plus the sidebar pages whose name matches, so "voice" or "sharing" opens the
+ * page itself first. A page result has `page` set and no anchor.
+ */
+export function searchSettingsAndPages(
+  query: string,
+  items: ReadonlyArray<SettingsSearchItem>,
+  pages: ReadonlyArray<SettingsPath>,
+  translate: (message: string | Msg) => string = mFallback,
+): ReadonlyArray<SettingsSearchResult> {
+  const ranked = rankSettings(query, items, translate);
+  const forms = querySearchForms(query);
+  if (ranked === null || forms === null) return [];
+  const pageResults = pages.flatMap((to, index): RankedSetting[] => {
+    const label = SETTINGS_NAV_LABELS[to];
+    const rank = Math.max(
+      bestTitleRank(searchText(mFallback(label)), forms),
+      bestTitleRank(searchText(translate(label)), forms),
+    );
+    if (rank < 2) return [];
+    const labelText = searchText(translate(label));
+    const hasPageItem = ranked.some(
+      ({ item }) =>
+        item.to === to &&
+        item.targetId === undefined &&
+        searchText(translate(item.title)) === labelText,
+    );
+    if (hasPageItem) return [];
+    // Half a step ahead of a row with the same title match; ahead of every row on ties.
+    return [
+      {
+        item: { id: `page${to.replaceAll("/", "-")}`, title: label, to, page: true },
+        index: index - pages.length,
+        rank: rank + 0.5,
+      },
+    ];
+  });
+  const settings = sortRanked([...pageResults, ...ranked]);
+  const reportNames = [
+    LIMITS_REPORT.title,
+    msg("Usage"),
+    msg("Limits"),
+    msg("Limit"),
+    msg("Limits reset"),
+    msg("Account limits"),
+    msg("Quota"),
+    msg("Reset times"),
+    msg("Remaining usage"),
+  ];
+  const wantsReport = reportNames.some(
+    (title) =>
+      searchText(mFallback(title)) === forms.phrase ||
+      searchText(translate(title)) === forms.phrase,
+  );
+  if (!wantsReport) return settings;
+  return [LIMITS_REPORT, ...settings];
 }
 
 // These rows only exist with separate fonts on, so a search jump to one turns them on.

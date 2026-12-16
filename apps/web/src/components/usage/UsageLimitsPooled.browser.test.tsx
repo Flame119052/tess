@@ -5,7 +5,7 @@ import {
   type ServerProvider,
 } from "@t3tools/contracts";
 import { CHATGPT_USAGE_URL } from "@t3tools/shared/usageLimits";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
@@ -38,7 +38,18 @@ function managedChatGpt(instanceId: string, displayName: string): ServerProvider
   };
 }
 
-describe("UsageLimitsPooled ChatGPT usage card", () => {
+describe("UsageLimitsPooled", () => {
+  it("gives a direct account setup path when no limits are reported", async () => {
+    await using screen = await render(
+      <UsageLimitsPooled presentations={new Map()} now={Date.parse(checkedAt)} />,
+      { router: "/usage" },
+    );
+    await screen.getByRole("link", { name: "Provider settings" }).click();
+    await vi.waitFor(() =>
+      expect(screen.router?.state.location.pathname).toBe("/settings/providers"),
+    );
+  });
+
   it("names the managed connections it covers", async () => {
     const presentations = new Map([
       [
@@ -97,6 +108,8 @@ describe("UsageLimitsPooled next refill", () => {
     await using screen = await render(
       <UsageLimitsPooled presentations={presentations} now={Date.parse("2026-10-25T17:30:00Z")} />,
     );
+    await expect.element(screen.getByText("Last reported")).toBeVisible();
+    await screen.getByRole("button", { name: "Pooled" }).click();
     await expect.element(screen.getByText("↻ +60% for Personal in 30m")).toBeVisible();
 
     await screen.rerender(
@@ -106,7 +119,141 @@ describe("UsageLimitsPooled next refill", () => {
   });
 });
 
+describe("UsageLimitsPooled account states and reset times", () => {
+  it("shows each named account and its reset without a legend and keeps the pool one click away", async () => {
+    function account(instanceId: string, displayName: string, usedPercent: number) {
+      return {
+        ...managedChatGpt(instanceId, displayName),
+        usageLimits: {
+          checkedAt,
+          windows: [
+            {
+              id: "session",
+              label: "Session",
+              kind: "session" as const,
+              usedPercent,
+              resetsAt: "2026-10-25T17:00:00.000Z",
+            },
+          ],
+        },
+      };
+    }
+    const presentations = new Map([
+      [
+        EnvironmentId.make("desk"),
+        {
+          entry: { target: { label: "Desk" } },
+          serverConfig: {
+            providers: [account("ada", "Ada", 100), account("bob", "Bob", 40)],
+          },
+        },
+      ],
+    ]);
+    await using screen = await render(
+      <UsageLimitsPooled presentations={presentations} now={Date.parse(checkedAt)} />,
+    );
+
+    await expect.element(screen.getByText("Pooled")).toBeVisible();
+    await expect.element(screen.getByText("2 accounts")).toBeVisible();
+    await expect.element(screen.getByText("Ada", { exact: true })).toBeVisible();
+    await expect.element(screen.getByText("Bob", { exact: true })).toBeVisible();
+    await expect
+      .element(screen.getByRole("button", { name: /Ada: 0% left, resets in 1h/ }))
+      .toBeVisible();
+    await expect
+      .element(screen.getByRole("button", { name: /Bob: 60% left, resets in 1h/ }))
+      .toBeVisible();
+    await expect.element(screen.getByText("1 limited")).toBeVisible();
+    await screen.getByRole("button", { name: "Pooled" }).click();
+    await expect.element(screen.getByText("30%", { exact: true })).toBeVisible();
+    await expect.element(screen.getByText("↻ +100% for Ada in 1h 0m")).toBeVisible();
+  });
+
+  it("keeps the account-level limited badge and host in the segment popover", async () => {
+    const account: ServerProvider = {
+      ...managedChatGpt("ada", "Ada"),
+      driver: ProviderDriverKind.make("opencode"),
+      usageLimits: {
+        checkedAt,
+        windows: [
+          {
+            id: "session",
+            label: "Session",
+            kind: "session",
+            usedPercent: 40,
+            resetsAt: "2026-10-25T18:00:00.000Z",
+          },
+          {
+            id: "weekly",
+            label: "Weekly",
+            kind: "weekly",
+            usedPercent: 100,
+            resetsAt: "2026-10-25T17:00:00.000Z",
+          },
+        ],
+      },
+    };
+    const presentations = new Map([
+      [
+        EnvironmentId.make("desk"),
+        { entry: { target: { label: "Desk" } }, serverConfig: { providers: [account] } },
+      ],
+    ]);
+    await using screen = await render(
+      <UsageLimitsPooled presentations={presentations} now={Date.parse(checkedAt)} />,
+    );
+
+    await expect
+      .element(screen.getByRole("button", { name: /Ada: 0% left.*Weekly/ }))
+      .toBeVisible();
+    await screen.getByRole("button", { name: /Ada: 60% left/ }).click();
+    await expect.element(screen.getByText("Limited", { exact: true }).last()).toBeVisible();
+    await expect.element(screen.getByText("Host", { exact: true })).toBeVisible();
+    await expect.element(screen.getByText("Desk", { exact: true }).last()).toBeVisible();
+  });
+});
+
 describe("UsageLimitsPooled provider summary", () => {
+  it("keeps reported session spending separate from unavailable pooled capacity when weekly usage is exhausted", async () => {
+    const account = {
+      ...managedChatGpt("custom", "Work"),
+      usageLimits: {
+        checkedAt,
+        windows: [
+          {
+            id: "weekly",
+            label: "Weekly",
+            kind: "weekly" as const,
+            usedPercent: 100,
+            resetsAt: "2026-10-29T17:00:00Z",
+          },
+          {
+            id: "session",
+            label: "Session",
+            kind: "session" as const,
+            usedPercent: 21,
+            resetsAt: "2026-10-25T17:00:00Z",
+          },
+        ],
+      },
+    };
+    const presentations = new Map([
+      [
+        EnvironmentId.make("desk"),
+        { entry: { target: { label: "Desk" } }, serverConfig: { providers: [account] } },
+      ],
+    ]);
+    await using screen = await render(
+      <UsageLimitsPooled presentations={presentations} now={Date.parse(checkedAt)} />,
+    );
+    await expect.element(screen.getByText("Limited", { exact: true })).toBeVisible();
+    await expect
+      .element(screen.getByRole("button", { name: /Work: 79% left, resets in 1h.*Session/ }))
+      .toBeVisible();
+    await expect
+      .element(screen.getByRole("button", { name: /Work: 0% left, resets in 4d.*Weekly/ }))
+      .toBeVisible();
+  });
   it("shows the tightest limit first and keeps the other reset and account details reachable", async () => {
     const provider: ServerProvider = {
       ...managedChatGpt("go", "Go"),
@@ -152,13 +299,13 @@ describe("UsageLimitsPooled provider summary", () => {
     const weekly = screen.getByRole("button", { name: /Go: 20% left, resets in 4h/ });
     const rolling = screen.getByRole("button", { name: /Go: 90% left, resets in 1h/ });
     await expect.element(monthly).toBeVisible();
-    await expect.element(weekly).not.toBeInTheDocument();
+    await expect.element(weekly).toBeVisible();
     await expect.element(rolling).not.toBeInTheDocument();
-    await screen.getByRole("button", { name: /Rolling.*90% left.*1h/ }).click();
+    await screen.getByRole("button", { name: "Show all limits" }).click();
     await expect.element(weekly).toBeVisible();
     await expect.element(rolling).toBeVisible();
     await rolling.click();
-    await expect.element(page.getByText("Desk", { exact: true })).toBeVisible();
+    await expect.element(page.getByText("Desk", { exact: true }).last()).toBeVisible();
     await userEvent.keyboard("{Escape}");
     await screen.getByRole("button", { name: "Show less" }).click();
     await expect.element(rolling).not.toBeInTheDocument();

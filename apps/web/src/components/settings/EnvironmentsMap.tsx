@@ -52,10 +52,12 @@ import { useNowMinute } from "~/hooks/useNowMinute";
 import { useStableCallback } from "~/hooks/useStableCallback";
 import { observeResize } from "~/lib/observeResize";
 import { cn } from "~/lib/utils";
+import { clientHostEnvironmentId } from "~/state/clientHostEnvironment";
 import { type EnvironmentPresentation, useEnvironments } from "~/state/environments";
 import { environmentIdsKey } from "~/state/environmentAtomList";
 import { peerLinkEnvironment, peerLinkListsAtom, usePeerLinkHosts } from "~/state/peerLinks";
 import { formatEnvironmentQueryError } from "~/state/query";
+import { hostEnvironmentIdAtom } from "~/state/primaryEnvironment";
 import { preparedConnectionsAtom, useEnvironmentsWithScope } from "~/state/session";
 import { accessConfig } from "../auth/ConnectAgentSurface";
 import { connectionPhaseDotClassName } from "../ConnectionStatusDot";
@@ -232,6 +234,7 @@ export function useFleetGraph() {
   const gt = useGT();
   const m = useMessages();
   const { environments } = useEnvironments();
+  const hostEnvironmentId = useAtomValue(hostEnvironmentIdAtom);
   const hosts = usePeerLinkHosts();
   const nowMinute = useNowMinute();
   const hostsKey = environmentIdsKey(hosts.map((host) => host.environmentId));
@@ -296,8 +299,10 @@ export function useFleetGraph() {
               : { state: "loading" },
     };
   });
+  const clientHostId = clientHostEnvironmentId(environments, hostEnvironmentId, isElectron);
   const graph = buildFleetGraph({
     clientLabel: isElectron ? gt`This device` : gt`This browser`,
+    clientHostEnvironmentId: clientHostId,
     environments: inputs,
     now: DateTime.makeUnsafe(nowMinute),
   });
@@ -1046,7 +1051,10 @@ export function FleetCanvas({
       </div>
       {/* Below the canvas, not over it: nothing on the map can end up under the controls. */}
       <div className="flex items-center justify-between gap-3 bg-background/50 px-3 py-1">
-        <FleetLegend twoWay={fleetTwoWayLinks(drawing).size > 0} />
+        <FleetLegend
+          twoWay={fleetTwoWayLinks(drawing).size > 0}
+          refused={drawing.edges.some((edge) => isRouteEdge(edge) && edge.state === "refused")}
+        />
         <div className="flex shrink-0 items-center gap-1 rounded-lg border border-border/60 bg-popover/90 p-0.5 shadow-xs/5">
           <Button
             size="icon-xs"
@@ -1080,7 +1088,7 @@ export function FleetCanvas({
 }
 
 /** How the two families of line are read: routes by state, links by weight. */
-function FleetLegend({ twoWay }: { readonly twoWay: boolean }) {
+function FleetLegend({ twoWay, refused }: { readonly twoWay: boolean; readonly refused: boolean }) {
   const gt = useGT();
   const sample = (state: FleetRouteState) => (
     <svg aria-hidden viewBox="0 0 18 4" className={cn("h-1 w-4.5", ROUTE_STYLES[state].wire)}>
@@ -1107,8 +1115,14 @@ function FleetLegend({ twoWay }: { readonly twoWay: boolean }) {
       </li>
       <li className="flex items-center gap-1.5">
         {sample("down")}
-        {gt`Offline`}
+        {routeStateLabel("down", gt)}
       </li>
+      {refused ? (
+        <li className="flex items-center gap-1.5 text-destructive">
+          {sample("refused")}
+          {routeStateLabel("refused", gt)}
+        </li>
+      ) : null}
       <li className="flex items-center gap-1.5">
         <svg aria-hidden viewBox="0 0 22 6" className="h-1.5 w-5.5 text-foreground/70">
           <path d="M0 3L22 0.5V5.5Z" fill="currentColor" />
@@ -1169,20 +1183,20 @@ function environmentStatusText(
   if (node.phase !== "connected") return connectionStateText(node, environment, refused, gt);
   switch (node.outgoing) {
     case "loading":
-      return gt`Loading links…`;
+      return gt`Loading links`;
     case "error":
-      return gt`Links could not be loaded`;
+      return gt`Links failed`;
     case "off":
-      return gt`Linked environments is off`;
+      return gt`Links off`;
     case "unknown":
-      return gt`Links not readable from here`;
+      return gt`Links hidden`;
     case "loaded":
       return gt`${plural(
         { count: linkCount },
         {
-          "=0": "No links out",
-          one: part`${n} link out`,
-          other: part`${n} links out`,
+          "=0": "No links",
+          one: part`${n} link`,
+          other: part`${n} links`,
         },
       )}`;
   }
@@ -1969,7 +1983,7 @@ const FleetScene = memo(function FleetScene({
               {...focusProps(target, rect, node.label)}
               className={cn(
                 nodeClass(node.id),
-                "gap-2 rounded-full border border-foreground/25 bg-card px-3.5 text-foreground hover:border-foreground/50",
+                "gap-1.5 rounded-full border border-foreground/25 bg-card px-2 text-foreground hover:border-foreground/50",
               )}
             >
               <ClientIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
@@ -1986,6 +2000,8 @@ const FleetScene = memo(function FleetScene({
             incoming.length === 1 ? incoming[0] : focused.length === 1 ? focused[0] : undefined;
           const first = shown ?? incoming.toSorted(byTrouble)[0];
           const compact = rect.height < 32;
+          const expiresInDays =
+            first?.health.kind === "reachable" ? first.health.expiresInDays : undefined;
           return (
             <button
               key={node.id}
@@ -2024,9 +2040,7 @@ const FleetScene = memo(function FleetScene({
                   <span
                     className={cn(
                       "block truncate text-2xs leading-4",
-                      first.health.kind === "reachable" && first.health.expiresInDays === null
-                        ? "text-muted-foreground"
-                        : healthTone(first.health),
+                      expiresInDays === null ? "text-muted-foreground" : healthTone(first.health),
                     )}
                   >
                     {shown === undefined
@@ -2040,9 +2054,17 @@ const FleetScene = memo(function FleetScene({
                             other: part`${n} links in`,
                           },
                         )}`
-                      : first.health.kind === "reachable" && first.health.expiresInDays === null
-                        ? m(accessConfig[first.link.access].label)
-                        : `${m(accessConfig[first.link.access].label)} · ${healthLabel(first.health, gt)}`}
+                      : expiresInDays === undefined
+                        ? healthLabel(first.health, gt)
+                        : expiresInDays === null
+                          ? m(accessConfig[first.link.access].label)
+                          : gt`${plural(
+                              { days: expiresInDays },
+                              {
+                                one: part`${n} day left`,
+                                other: part`${n} days left`,
+                              },
+                            )}`}
                   </span>
                 )}
               </span>

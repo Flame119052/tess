@@ -17,6 +17,8 @@ import { useRef, useState } from "react";
 
 import { useClientSettings } from "../../hooks/useSettings";
 import { cn } from "../../lib/utils";
+import { environmentIdsKey } from "../../state/environmentAtomList";
+import { providerSyncStatusListsAtom } from "../../state/peerLinks";
 import { environmentPresentations } from "../../state/presentation";
 import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
 import { Badge } from "../ui/badge";
@@ -66,6 +68,22 @@ function matches(query: string, ...values: ReadonlyArray<string>) {
   return values.some((value) => value.toLocaleLowerCase().includes(query));
 }
 
+function isTurnedOff(group: ProviderOverviewGroup) {
+  return group.activeMachines === 0 && group.problem === null;
+}
+
+function accountOn(
+  group: ProviderOverviewGroup,
+  selected: ProviderOverviewSelection | null,
+): ProviderOverviewAccount | null {
+  if (selected === null) return null;
+  const machine = group.machines.find(
+    (candidate) =>
+      candidate.environmentId === selected.environmentId && candidate.state !== "notPresent",
+  );
+  return machine?.accounts[0] ?? null;
+}
+
 /**
  * Lives above the machine's settings, which remount when another machine is chosen, so the
  * search, open rows and focus survive that switch.
@@ -80,6 +98,14 @@ export function useProviderOverviewState() {
     openChoices,
     setOpen: (key: string, open: boolean) =>
       setOpenChoices((previous) => new Map(previous).set(key, open)),
+    /** Back to the default: open only while it holds the selected account. */
+    forgetOpen: (key: string) =>
+      setOpenChoices((previous) => {
+        if (!previous.has(key)) return previous;
+        const next = new Map(previous);
+        next.delete(key);
+        return next;
+      }),
     /** Focus the chosen account once the list remounts for its machine. */
     requestSelectionFocus: () => {
       focusRequested.current = true;
@@ -113,6 +139,18 @@ export function ProviderOverview({
   const m = useMessages();
   const presentations = useAtomValue(environmentPresentations.presentationsWithProvidersAtom);
   const showUsed = useClientSettings((settings) => settings.usageLimitsShowUsed);
+  const syncStatusLists = useAtomValue(
+    providerSyncStatusListsAtom(environmentIdsKey(environmentIds)),
+  );
+  const syncStatusByEnvironment = new Map(
+    environmentIds.map((environmentId, index) => {
+      const status = syncStatusLists[index];
+      return [
+        environmentId,
+        status?._tag === "Success" ? status.value.providers : ([] as const),
+      ] as const;
+    }),
+  );
   const [now] = useState(() => Date.now());
   const syncSignIn = useProviderSignInSync();
 
@@ -148,6 +186,7 @@ export function ProviderOverview({
         presentation.connection.phase === "connected" && presentation.serverConfig !== null,
       providers: presentation.serverConfig?.providers ?? [],
       instances: presentation.serverConfig?.settings.providerInstances ?? {},
+      credentialSync: syncStatusByEnvironment.get(environmentId) ?? [],
     })),
     usage,
   });
@@ -199,7 +238,7 @@ export function ProviderOverviewList({
   readonly onSyncSignIn: (account: ProviderOverviewAccount) => void;
 }) {
   const gt = useGT();
-  const { query, setQuery, openChoices, setOpen } = state;
+  const { query, setQuery, openChoices, setOpen, forgetOpen } = state;
   const needle = query.trim().toLocaleLowerCase();
   const groups = needle
     ? overview.groups.filter((group) =>
@@ -229,6 +268,33 @@ export function ProviderOverviewList({
           ),
         )?.key ?? null);
   const isExpanded = (key: string) => openChoices.get(key) ?? key === selectedGroupKey;
+
+  const inUse = groups.filter((group) => !isTurnedOff(group));
+  const turnedOff = groups.filter(isTurnedOff);
+  const renderRow = (group: ProviderOverviewGroup) => (
+    <ProviderOverviewRow
+      key={group.key}
+      group={group}
+      open={isExpanded(group.key)}
+      onOpenChange={(open) => {
+        setOpen(group.key, open);
+        // Opening a provider shows it, but never moves the page to another machine.
+        const account = open && group.key !== selectedGroupKey ? accountOn(group, selected) : null;
+        if (account === null) return;
+        // Switching folds the provider left behind, so the list does not grow with every visit.
+        if (selectedGroupKey !== null) forgetOpen(selectedGroupKey);
+        onSelect(account.environmentId, account.instanceId);
+      }}
+      isSelectedGroup={group.key === selectedGroupKey}
+      selected={selected}
+      selectedRef={state.focusSelectionIfRequested}
+      showUsed={showUsed}
+      canSyncSignIn={canSyncSignIn}
+      onSelect={onSelect}
+      onSyncSignIn={onSyncSignIn}
+      onSetUp={(environmentId) => onSelect(environmentId, defaultInstanceIdForDriver(group.driver))}
+    />
+  );
 
   const addUnused = (entry: UnusedProvider) => {
     if (entry.hasDefaultInstance && addEnvironmentId !== undefined) {
@@ -262,23 +328,15 @@ export function ProviderOverviewList({
         </InputGroup>
       </div>
       <div className="divide-y divide-border/50" onKeyDown={moveProviderRowFocus}>
-        {groups.map((group) => (
-          <ProviderOverviewRow
-            key={group.key}
-            group={group}
-            open={isExpanded(group.key)}
-            onOpenChange={(open) => setOpen(group.key, open)}
-            selected={selected}
-            selectedRef={state.focusSelectionIfRequested}
-            showUsed={showUsed}
-            canSyncSignIn={canSyncSignIn}
-            onSelect={onSelect}
-            onSyncSignIn={onSyncSignIn}
-            onSetUp={(environmentId) =>
-              onSelect(environmentId, defaultInstanceIdForDriver(group.driver))
-            }
-          />
-        ))}
+        {inUse.map(renderRow)}
+        {turnedOff.length > 0 ? (
+          <div>
+            <p className="px-3 pt-3 pb-1 text-xs font-medium text-muted-foreground sm:px-4">
+              {gt`Turned off`}
+            </p>
+            {turnedOff.map(renderRow)}
+          </div>
+        ) : null}
         {needle && groups.length === 0 && unused.length === 0 ? (
           <p className="px-3 py-3 text-sm text-muted-foreground sm:px-4">
             <T>No providers match your search.</T>
@@ -307,17 +365,6 @@ export function ProviderOverviewList({
               </button>
             ))
           : null}
-        {canAddProvider ? (
-          <button
-            type="button"
-            data-provider-row-trigger
-            className="flex w-full cursor-pointer items-center gap-3 px-3 py-3 text-left text-sm text-muted-foreground transition-colors outline-none hover:bg-muted/25 hover:text-foreground focus-visible:bg-muted/25 focus-visible:text-foreground sm:px-4"
-            onClick={() => onAddProvider()}
-          >
-            <PlusIcon className="size-4 shrink-0" />
-            <T>Add provider</T>
-          </button>
-        ) : null}
       </div>
     </div>
   );
@@ -327,6 +374,7 @@ function ProviderOverviewRow({
   group,
   open,
   onOpenChange,
+  isSelectedGroup,
   selected,
   selectedRef,
   showUsed,
@@ -340,6 +388,7 @@ function ProviderOverviewRow({
   readonly canSyncSignIn: (account: ProviderOverviewAccount) => boolean;
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
+  readonly isSelectedGroup: boolean;
   readonly selected: ProviderOverviewSelection | null;
   readonly selectedRef: (element: HTMLElement | null) => void;
   readonly onSelect: (environmentId: EnvironmentId, instanceId: ProviderInstanceId) => void;
@@ -348,71 +397,156 @@ function ProviderOverviewRow({
 }) {
   const gt = useGT();
   const m = useMessages();
+  const turnedOff = isTurnedOff(group);
+  const machine = group.machines.length === 1 ? group.machines[0] : undefined;
+  const account = machine?.accounts.length === 1 ? machine.accounts[0] : undefined;
+  const direct =
+    account &&
+    machine?.state === "connected" &&
+    machine.environmentId === selected?.environmentId &&
+    !canSyncSignIn(account) &&
+    !account.sharingReason &&
+    !account.syncedFrom &&
+    account.label === group.label &&
+    account.sharing !== "signInHere" &&
+    account.sharing !== "localOnly"
+      ? {
+          selected: isSelectedGroup,
+          selectedRef,
+          select: () => onOpenChange(true),
+        }
+      : undefined;
+  const row = (
+    <ProviderRowTrigger
+      driver={group.driver}
+      label={group.label}
+      acpRegistryAgentId={
+        group.driver === "acpRegistry" ? group.key.slice("acpRegistry:".length) : undefined
+      }
+      direct={direct}
+      open={open}
+      dotClassName={
+        group.problem === null && group.readyMachines === 0
+          ? PROVIDER_STATUS_STYLES.disabled.dot
+          : providerProblemDotClassName(group.problem?.kind ?? null)
+      }
+      detail={
+        group.problem ? (
+          <ProviderProblemText
+            machine={direct ? null : group.problem.environmentLabel}
+            kind={group.problem.kind}
+            more={group.otherProblems}
+          />
+        ) : turnedOff ? (
+          // The list's "Turned off" heading says this; one line per row keeps long lists scannable.
+          <span className="sr-only">{gt`Turned off`}</span>
+        ) : (
+          <span className="truncate">
+            {group.readyMachines < group.activeMachines
+              ? getProviderSummary(undefined, m).headline
+              : group.activeMachines === 1
+                ? gt`Ready`
+                : gt`Ready on ${{ ready: group.readyMachines }} of ${{ total: group.activeMachines }} machines`}
+          </span>
+        )
+      }
+      trailing={
+        group.usage ? (
+          <SharedTooltipTrigger
+            render={<span className="shrink-0 text-xs text-muted-foreground tabular-nums" />}
+            label={group.usage.label}
+          >
+            {showUsed
+              ? gt`${{ used: usageLimitDisplayPercent(group.usage.remainingPercent, true) }}% used`
+              : gt`${{ remaining: group.usage.remainingPercent }}% left`}
+            <span className="sr-only"> · {group.usage.label}</span>
+          </SharedTooltipTrigger>
+        ) : null
+      }
+    />
+  );
   return (
-    <Collapsible open={open} onOpenChange={onOpenChange}>
-      <ProviderRowTrigger
-        driver={group.driver}
-        label={group.label}
-        acpRegistryAgentId={
-          group.driver === "acpRegistry" ? group.key.slice("acpRegistry:".length) : undefined
-        }
-        open={open}
-        dotClassName={
-          group.problem === null && group.readyMachines === 0
-            ? PROVIDER_STATUS_STYLES.disabled.dot
-            : providerProblemDotClassName(group.problem?.kind ?? null)
-        }
-        detail={
-          group.problem ? (
-            <ProviderProblemText
-              machine={group.problem.environmentLabel}
-              kind={group.problem.kind}
-              more={group.otherProblems}
-            />
-          ) : (
-            <span className="truncate">
-              {group.activeMachines === 0
-                ? gt`Turned off`
-                : group.readyMachines < group.activeMachines
-                  ? getProviderSummary(undefined, m).headline
-                  : group.activeMachines === 1
-                    ? gt`Ready`
-                    : gt`Ready on ${{ ready: group.readyMachines }} of ${{ total: group.activeMachines }} machines`}
-            </span>
-          )
-        }
-        trailing={
-          group.usage ? (
-            <SharedTooltipTrigger
-              render={<span className="shrink-0 text-xs text-muted-foreground tabular-nums" />}
-              label={group.usage.label}
-            >
-              {showUsed
-                ? gt`${{ used: usageLimitDisplayPercent(group.usage.remainingPercent, true) }}% used`
-                : gt`${{ remaining: group.usage.remainingPercent }}% left`}
-              <span className="sr-only"> · {group.usage.label}</span>
-            </SharedTooltipTrigger>
-          ) : null
-        }
-      />
-      <CollapsiblePanel animate={false}>
-        <div className="space-y-2 pb-3 ps-9 pe-3 sm:pe-4">
-          {group.machines.map((machine) => (
-            <MachineDetails
-              key={machine.environmentId}
-              group={group}
-              machine={machine}
-              selected={selected}
-              selectedRef={selectedRef}
-              canSyncSignIn={canSyncSignIn}
-              onSelect={onSelect}
-              onSyncSignIn={onSyncSignIn}
-              onSetUp={onSetUp}
-            />
-          ))}
-        </div>
-      </CollapsiblePanel>
-    </Collapsible>
+    <div className={cn(isSelectedGroup && "bg-foreground/[0.04]")}>
+      {direct ? (
+        row
+      ) : (
+        <Collapsible open={open} onOpenChange={onOpenChange}>
+          {row}
+          <CollapsiblePanel animate={false}>
+            <div className="space-y-2 pb-3 ps-9 pe-3 sm:pe-4">
+              <ProviderSharingGuidance group={group} />
+              {group.machines.map((machine) => (
+                <MachineDetails
+                  key={machine.environmentId}
+                  group={group}
+                  machine={machine}
+                  selected={selected}
+                  selectedRef={selectedRef}
+                  canSyncSignIn={canSyncSignIn}
+                  onSelect={onSelect}
+                  onSyncSignIn={onSyncSignIn}
+                  onSetUp={onSetUp}
+                />
+              ))}
+            </div>
+          </CollapsiblePanel>
+        </Collapsible>
+      )}
+    </div>
+  );
+}
+
+function ProviderSharingGuidance({ group }: { readonly group: ProviderOverviewGroup }) {
+  const gt = useGT();
+  const { sources, signInNeeded, installNeeded, localOnly } = group.sharing;
+  const source = sources[0];
+  const install = installNeeded.find((label) => label !== source);
+  const signIn = signInNeeded.find((label) => label !== source);
+  const local = localOnly.find((label) => label !== source);
+  const message =
+    install !== undefined
+      ? source
+        ? gt`Install this provider on ${{ machine: install }}, then sync the sign-in from ${{ source }}.`
+        : gt`Install this provider on ${{ machine: install }} to get started.`
+      : signIn !== undefined
+        ? source
+          ? gt`${{ machine: signIn }} needs sign-in. Sync it from ${{ source }}, or sign in there.`
+          : gt`Sign in on ${{ machine: signIn }} to make this provider ready to share.`
+        : source !== undefined && local !== undefined
+          ? gt`${{ machine: local }} is local only. Turn on syncing there to copy sign-ins from ${{ source }}.`
+          : null;
+  if (message === null) return null;
+  return <p className="text-xs text-muted-foreground">{message}</p>;
+}
+
+function AccountSharingBadge({ account }: { readonly account: ProviderOverviewAccount }) {
+  const gt = useGT();
+  const label =
+    account.sharing === "localOnly"
+      ? gt`Local only`
+      : account.sharing === "signInHere"
+        ? gt`Needs local sign-in`
+        : account.sharing === "missingCli"
+          ? gt`Missing CLI`
+          : account.sharing === "needsSignIn"
+            ? gt`Needs sign-in`
+            : account.sharing === "error"
+              ? gt`Needs attention`
+              : account.sharing === "readyToShare"
+                ? account.syncedFrom
+                  ? gt`Synced from ${{ machine: account.syncedFrom }}`
+                  : gt`Ready to share`
+                : null;
+  if (label === null) return null;
+  const badge = (
+    <Badge variant="secondary" size="sm" className="shrink-0">
+      {label}
+    </Badge>
+  );
+  return account.sharingReason ? (
+    <SharedTooltipTrigger render={badge} label={account.sharingReason} />
+  ) : (
+    badge
   );
 }
 
@@ -489,20 +623,26 @@ function MachineDetails({
                 className={cn("size-1.5 shrink-0 rounded-full", STATE_DOT[account.state])}
                 aria-hidden
               />
-              <span className="min-w-0 truncate text-foreground">{account.label}</span>
+              <span
+                className={cn(
+                  "min-w-0 truncate text-foreground",
+                  // The row above already names a machine's only account.
+                  machine.accounts.length === 1 && account.label === group.label && "sr-only",
+                )}
+              >
+                {account.label}
+              </span>
               <span className="min-w-0 truncate text-muted-foreground">
                 {account.state === "checking"
                   ? machine.state === "offline"
                     ? gt`Offline`
                     : getProviderSummary(undefined, m).headline
-                  : getProviderSummary(account.provider, m).headline}
+                  : account.state === "disabled"
+                    ? gt`Turned off`
+                    : getProviderSummary(account.provider, m).headline}
               </span>
             </button>
-            {account.syncExcluded ? (
-              <Badge variant="secondary" size="sm" className="shrink-0">
-                {gt`Not synced`}
-              </Badge>
-            ) : null}
+            <AccountSharingBadge account={account} />
             {canSync ? (
               <Button
                 type="button"

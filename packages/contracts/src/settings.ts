@@ -31,6 +31,7 @@ import { UsageLimitSourceId } from "./usageLimitSourceId.ts";
 import { UsageModelFilter } from "./usage.ts";
 import { SecretProviderId, SecretProviderSlug } from "./secretReference.ts";
 import { TessSettingsReplayReceipts } from "./tessEntity.ts";
+import { SharedSettingsRevisions } from "./sharedSettings.ts";
 import { containsSecretReference, SettingsSecretValue } from "./settingsSecretValue.ts";
 import {
   EnvironmentMachineKind,
@@ -1771,6 +1772,9 @@ export const TessEnvironmentOverrideMutation = Schema.Union([
 export type TessEnvironmentOverrideMutation = typeof TessEnvironmentOverrideMutation.Type;
 
 export const ServerSettings = Schema.Struct({
+  sharedSettingsRevisions: SharedSettingsRevisions.pipe(
+    Schema.withDecodingDefault(Effect.succeed({})),
+  ),
   // Null means unmigrated; empty is authoritative and must not resurrect cleared preferences.
   favorites: Schema.NullOr(ModelFavorites).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
   providerModelPreferences: Schema.NullOr(ProviderModelPreferences).pipe(
@@ -2061,6 +2065,7 @@ export const ServerSettings = Schema.Struct({
       }),
     ),
   ),
+  sharedSettingsTextGenerationSelection: Schema.optionalKey(ModelSelection),
   threadTitleInstructions: TrimmedString.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
   branchNamingMode: BranchNamingMode.pipe(
     Schema.withDecodingDefault(Effect.succeed("static" as const)),

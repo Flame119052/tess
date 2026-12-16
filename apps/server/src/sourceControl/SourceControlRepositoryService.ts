@@ -225,6 +225,22 @@ function isRetryableFallbackError(
   return fallback.protocol === "https" ? isSshRejection(error) : isHttpsAuthRejection(error);
 }
 
+const FILTER_UNSUPPORTED_PATTERNS: ReadonlyArray<RegExp> = [
+  /--filter\b.*\b(?:not supported|unsupported|not recognized|unrecognized|unknown|invalid)\b/i,
+  /\b(?:does not support|doesn't support|not supported|unsupported|not recognized|unrecognized|unknown option)\b.*(?:partial clone|--filter|\bfilter\b)/i,
+  /\bfilter(?:ing)?\b.*\b(?:not supported|unsupported|not recognized|unrecognized|unknown|invalid|disabled)\b/i,
+  /(?:unknown|unrecognized)\s+option\s+[`'"]?(?:--)?filter\b/i,
+];
+
+function isFilterUnsupportedError(error: SourceControlRepositoryError): boolean {
+  const texts = [
+    error.detail,
+    isGitCommandError(error.cause) ? error.cause.detail : "",
+    error.cause instanceof Error ? error.cause.message : "",
+  ];
+  return texts.some((text) => FILTER_UNSUPPORTED_PATTERNS.some((pattern) => pattern.test(text)));
+}
+
 function fallbackFailureDetail(
   fallback: CloneFallback,
   primaryError: SourceControlRepositoryError,
@@ -316,7 +332,8 @@ export const make = Effect.gen(function* () {
   const prepareDestination = Effect.fn("SourceControlRepositoryService.prepareDestination")(
     function* (destinationPath: string) {
       const normalizedDestination = yield* normalizeDestinationPath(destinationPath);
-      if (yield* fileSystem.exists(normalizedDestination)) {
+      const existed = yield* fileSystem.exists(normalizedDestination);
+      if (existed) {
         const entries = yield* fileSystem
           .readDirectory(normalizedDestination, { recursive: false })
           .pipe(
@@ -349,11 +366,12 @@ export const make = Effect.gen(function* () {
         destinationPath: normalizedDestination,
         parentPath: path.dirname(normalizedDestination),
         directoryName: path.basename(normalizedDestination),
+        existed,
       };
     },
   );
 
-  const prepareClone = Effect.fn("SourceControlRepositoryService.prepareClone")(function* (
+  const prepareCloneWithState = Effect.fn("SourceControlRepositoryService.prepareClone")(function* (
     input: SourceControlCloneRepositoryInput,
   ) {
     const preparedDestination = yield* prepareDestination(input.destinationPath);
@@ -381,11 +399,53 @@ export const make = Effect.gen(function* () {
     }
 
     return {
-      destinationPath: preparedDestination.destinationPath,
-      remoteUrl: redactRemoteUrl(remoteUrl),
-      cloneUrl: remoteUrl,
-      repository,
-    } satisfies SourceControlPreparedClone;
+      prepared: {
+        destinationPath: preparedDestination.destinationPath,
+        remoteUrl: redactRemoteUrl(remoteUrl),
+        cloneUrl: remoteUrl,
+        repository,
+      } satisfies SourceControlPreparedClone,
+      destinationExisted: preparedDestination.existed,
+    };
+  });
+
+  const prepareClone = Effect.fn("SourceControlRepositoryService.prepareClone")(function* (
+    input: SourceControlCloneRepositoryInput,
+  ) {
+    return (yield* prepareCloneWithState(input)).prepared;
+  });
+
+  // A failed or interrupted attempt may leave a partial .git behind. Remove only what
+  // git wrote: preserve a pre-existing empty destination and never touch foreign files.
+  const cleanupFailedCloneDestination = Effect.fn(
+    "SourceControlRepositoryService.cleanupFailedCloneDestination",
+  )(function* (destinationPath: string, destinationExisted: boolean) {
+    const exists = yield* fileSystem
+      .exists(destinationPath)
+      .pipe(Effect.orElseSucceed(() => false));
+    if (!exists) return;
+    const entries = yield* fileSystem
+      .readDirectory(destinationPath, { recursive: false })
+      .pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []));
+    if (entries.length > 0 && !entries.includes(".git")) return;
+    if (entries.length === 0) {
+      if (destinationExisted) return;
+      yield* fileSystem
+        .remove(destinationPath, { recursive: true, force: true })
+        .pipe(Effect.retry({ schedule: Schedule.spaced("200 millis"), times: 5 }), Effect.ignore);
+      return;
+    }
+    yield* fileSystem
+      .remove(destinationPath, { recursive: true, force: true })
+      .pipe(
+        Effect.andThen(
+          destinationExisted
+            ? fileSystem.makeDirectory(destinationPath, { recursive: true })
+            : Effect.void,
+        ),
+        Effect.retry({ schedule: Schedule.spaced("200 millis"), times: 5 }),
+        Effect.ignore,
+      );
   });
 
   // Git and git-lfs print nothing while one object downloads, so a healthy transfer reads as a
@@ -424,6 +484,7 @@ export const make = Effect.gen(function* () {
     cloneUrl: string,
     options?: SourceControlCloneOptions,
     env: NodeJS.ProcessEnv = CLONE_ENV,
+    filterBlobs = true,
   ) {
     const onProgress = options?.onProgress;
     // Git mixes progress and diagnostics on stderr; retain non-progress tail lines for failure details.
@@ -449,7 +510,14 @@ export const make = Effect.gen(function* () {
       .execute({
         operation: "SourceControlRepositoryService.cloneRepository",
         cwd: path.dirname(destinationPath),
-        args: ["clone", "--progress", "--", normalizedCloneUrl, path.basename(destinationPath)],
+        args: [
+          "clone",
+          "--progress",
+          ...(filterBlobs ? ["--filter=blob:none"] : []),
+          "--",
+          normalizedCloneUrl,
+          path.basename(destinationPath),
+        ],
         // The deadline is applied below so a timeout is reported as one, not as git's last line.
         timeoutMs: null,
         // Buffered output is unused and progress can be huge; cap it while retaining line callbacks.
@@ -503,22 +571,27 @@ export const make = Effect.gen(function* () {
     input: SourceControlCloneRepositoryInput,
     options?: SourceControlCloneOptions,
   ) {
-    const prepared = yield* prepareClone(input);
+    const { prepared, destinationExisted } = yield* prepareCloneWithState(input);
     const fallback = fallbackClone(input, prepared);
-    const primary = runClone(input, prepared.destinationPath, prepared.cloneUrl, options).pipe(
-      Effect.as(prepared.remoteUrl),
-    );
+    const cloneAttempt = (cloneUrl: string, env: NodeJS.ProcessEnv, filterBlobs: boolean) =>
+      runClone(input, prepared.destinationPath, cloneUrl, options, env, filterBlobs).pipe(
+        Effect.onError(() =>
+          cleanupFailedCloneDestination(prepared.destinationPath, destinationExisted),
+        ),
+      );
+    const cloneWithFilterFallback = (cloneUrl: string, env: NodeJS.ProcessEnv = CLONE_ENV) =>
+      cloneAttempt(cloneUrl, env, true).pipe(
+        Effect.catchIf(isFilterUnsupportedError, () => cloneAttempt(cloneUrl, env, false)),
+      );
+    const primary = cloneWithFilterFallback(prepared.cloneUrl).pipe(Effect.as(prepared.remoteUrl));
     const remoteUrl = yield* fallback === null
       ? primary
       : primary.pipe(
           Effect.catchIf(
             (error) => isRetryableFallbackError(fallback, error),
             (primaryError) =>
-              runClone(
-                input,
-                prepared.destinationPath,
+              cloneWithFilterFallback(
                 fallback.url,
-                options,
                 fallback.protocol === "ssh" ? SSH_FALLBACK_ENV : CLONE_ENV,
               ).pipe(
                 Effect.as(redactRemoteUrl(fallback.url)),

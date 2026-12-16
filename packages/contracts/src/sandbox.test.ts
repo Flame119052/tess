@@ -93,10 +93,50 @@ describe("sandbox contracts", () => {
     // Older list payloads without links still decode.
     expect(Exit.isSuccess(decodeListResult({ boxes: [box] }))).toBe(true);
     expect(Exit.isSuccess(decodeListResult({ boxes: [box], links: [managedLink] }))).toBe(true);
+    expect(
+      Exit.isSuccess(
+        decodeManagedLink({
+          ...managedLink,
+          access: "full-access",
+          providerLoginSync: true,
+        }),
+      ),
+    ).toBe(true);
 
     const adopt = { accountId: "4207", boxId: "box-1", connect: true };
     expect(Exit.isSuccess(decodeAdoptInput(adopt))).toBe(true);
     expect(Exit.isSuccess(decodeAdoptResult({ link: managedLink }))).toBe(true);
+    expect(Exit.isSuccess(decodeAdoptInput({ ...adopt, access: "full-access" }))).toBe(true);
+    expect(
+      Exit.isSuccess(
+        decodeAdoptInput({
+          ...adopt,
+          access: "full-access",
+          shareProviderLogins: true,
+        }),
+      ),
+    ).toBe(true);
+    expect(
+      Exit.isSuccess(decodeAdoptInput({ ...adopt, access: "auto", shareProviderLogins: false })),
+    ).toBe(true);
+    for (const access of [
+      undefined,
+      "read-only",
+      "approval-required",
+      "auto-accept-edits",
+      "auto",
+    ] as const) {
+      expect(
+        Exit.isFailure(
+          decodeAdoptInput({
+            ...adopt,
+            ...(access === undefined ? {} : { access }),
+            shareProviderLogins: true,
+          }),
+        ),
+      ).toBe(true);
+    }
+    expect(Exit.isSuccess(decodeAdoptInput({ ...adopt, shareProviderLogins: false }))).toBe(true);
     expect(Exit.isFailure(decodeAdoptInput({ ...adopt, connect: false }))).toBe(true);
     expect(
       Exit.isFailure(
@@ -152,6 +192,40 @@ describe("sandbox contracts", () => {
       requestId: "123e4567-e89b-42d3-a456-426614174000",
     };
     expect(Exit.isSuccess(decodeProvisionInput(provision))).toBe(true);
+    expect(Exit.isSuccess(decodeProvisionInput({ ...provision, access: "full-access" }))).toBe(
+      true,
+    );
+    expect(
+      Exit.isSuccess(
+        decodeProvisionInput({
+          ...provision,
+          connect: true,
+          access: "full-access",
+          shareProviderLogins: true,
+        }),
+      ),
+    ).toBe(true);
+    expect(Exit.isSuccess(decodeProvisionInput({ ...provision, shareProviderLogins: false }))).toBe(
+      true,
+    );
+    for (const access of [
+      undefined,
+      "read-only",
+      "approval-required",
+      "auto-accept-edits",
+      "auto",
+    ] as const) {
+      expect(
+        Exit.isFailure(
+          decodeProvisionInput({
+            ...provision,
+            connect: true,
+            ...(access === undefined ? {} : { access }),
+            shareProviderLogins: true,
+          }),
+        ),
+      ).toBe(true);
+    }
     expect(Exit.isSuccess(decodeProvisionResult({ box }))).toBe(true);
     const incomplete = { box, connection: "setup-needed", setupStage: "port-failed" };
     const decoded = decodeProvisionResult(incomplete);

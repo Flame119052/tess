@@ -1,5 +1,8 @@
 import {
   CommandId,
+  type ComputeOutboxAckInput,
+  type ComputeOutboxPullInput,
+  type ComputeOutboxRetryInput,
   type EnvironmentId,
   linkOriginIsFenced,
   MessageId,
@@ -8,6 +11,7 @@ import {
   OrchestratorMcpFailure,
   type OrchestrationV2ThreadLaunchWorkspaceStrategy,
   ProjectId,
+  SourceControlRepositoryError,
   type TaskFolderError,
   type Project as ProjectRecord,
   type RunId,
@@ -46,6 +50,7 @@ import * as ManagedProjectFolders from "../../../project/ManagedProjectFolders.t
 import * as Repositories from "../../../sourceControl/SourceControlRepositoryService.ts";
 import * as GitVcsDriver from "../../../vcs/GitVcsDriver.ts";
 import { resolveStoredPathSync } from "../../../workspace/volumeRelocation.ts";
+import * as WorkspacePaths from "../../../workspace/WorkspacePaths.ts";
 import * as ServerSettings from "../../../serverSettings.ts";
 import { ProviderBlocks } from "../../../provider/ProviderBlocks.ts";
 import { helperStartRefusal } from "../../../provider/ProviderStartCheck.ts";
@@ -80,9 +85,110 @@ import { ThreadToolkit } from "../thread/tools.ts";
 import { ProjectToolkit } from "./tools.ts";
 
 const isAboveCeilingError = Schema.is(OrchestratorRuntimeModeAboveCeilingError);
+const isWorkspaceRootNotExistsError = Schema.is(WorkspacePaths.WorkspaceRootNotExistsError);
+const isWorkspaceRootNotDirectoryError = Schema.is(WorkspacePaths.WorkspaceRootNotDirectoryError);
+const isWorkspaceRootCreateFailedError = Schema.is(WorkspacePaths.WorkspaceRootCreateFailedError);
+const isWorkspaceRootStatFailedError = Schema.is(WorkspacePaths.WorkspaceRootStatFailedError);
+const isSourceControlRepositoryError = Schema.is(SourceControlRepositoryError);
+
+const PROJECT_FAILURE_URL_QUERY = /\b([a-z][a-z0-9+.-]*:\/\/[^\s?]*)\?[^\s]*/gi;
+const PROJECT_FAILURE_URL_USERINFO = /\b([a-z][a-z0-9+.-]*:\/\/)[^\s/?#]+@/gi;
+const PROJECT_FAILURE_SECRET_VALUE =
+  /\b(token|secret|password|passwd|api[_-]?key|authorization)\b(\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;]+)/gi;
+const PROJECT_FAILURE_SECRET_LITERAL =
+  /\b(?:gh[pousr]_[A-Za-z0-9_]{8,}|github_pat_[A-Za-z0-9_]{8,}|sk-[A-Za-z0-9_-]{8,})\b/g;
+const PROJECT_FAILURE_GENERIC_MESSAGE =
+  /^(?:The operation could not be completed\.?|Failed to dispatch orchestration (?:V2 )?command.*)$/i;
+
+function redactProjectFailureText(text: string): string {
+  return text
+    .replace(PROJECT_FAILURE_URL_QUERY, "$1")
+    .replace(PROJECT_FAILURE_URL_USERINFO, "$1")
+    .replace(PROJECT_FAILURE_SECRET_VALUE, "$1$2<redacted>")
+    .replace(PROJECT_FAILURE_SECRET_LITERAL, "<redacted>")
+    .trim();
+}
+
+function workspaceFailureMessage(value: unknown): string | null {
+  if (isWorkspaceRootNotExistsError(value)) {
+    return "The workspace folder does not exist. Create it first, or pass createWorkspaceRootIfMissing:true.";
+  }
+  if (isWorkspaceRootNotDirectoryError(value)) {
+    return "The workspace path is not a folder. Choose a folder path for the project.";
+  }
+  if (isWorkspaceRootCreateFailedError(value)) {
+    return "The workspace folder could not be created. Check that its parent path is writable, or create the folder first, then retry.";
+  }
+  if (isWorkspaceRootStatFailedError(value)) {
+    return "The workspace folder could not be accessed. Check that it exists and the server can read it, then retry.";
+  }
+  return null;
+}
+
+function projectOperationFailureMessage(error: Project.ProjectOperationError): string {
+  const seen = new Set<unknown>();
+  const visit = (value: unknown): string | null => {
+    if (value === null || value === undefined || seen.has(value)) return null;
+    if (typeof value === "string") {
+      const text = redactProjectFailureText(value);
+      return text.length > 0 && !PROJECT_FAILURE_GENERIC_MESSAGE.test(text) ? text : null;
+    }
+    if (typeof value !== "object") return null;
+    seen.add(value);
+    const workspaceMessage = workspaceFailureMessage(value);
+    if (workspaceMessage !== null) return workspaceMessage;
+    if (isSourceControlRepositoryError(value)) {
+      const detail = redactProjectFailureText(value.detail);
+      return detail.length > 0 ? detail : null;
+    }
+    const record = value as Record<string, unknown>;
+    // Underlying causes carry the actionable reason; wrapper messages are generic.
+    for (const key of ["cause", "error", "errors"] as const) {
+      if (key in record) {
+        const nested = visit(record[key]);
+        if (nested !== null) return nested;
+      }
+    }
+    if (record._tag === "ProjectOperationError") return null;
+    if (typeof record.detail === "string") {
+      const detail = redactProjectFailureText(record.detail);
+      if (detail.length > 0 && !PROJECT_FAILURE_GENERIC_MESSAGE.test(detail)) return detail;
+    }
+    if (value instanceof Error) {
+      const message =
+        projectFailureTextFromMessage(value.message) ??
+        projectFailureTextFromMessage(record.message);
+      if (message !== null) return message;
+    }
+    return projectFailureTextFromMessage(record.message);
+  };
+  const detail = visit(error.cause);
+  if (detail !== null) return Array.from(detail).slice(0, 1000).join("");
+  switch (error.operation) {
+    case "normalize-workspace":
+      return "The workspace folder could not be opened. Check that it exists, is a folder, and the server can read it, then retry.";
+    case "delete-thread":
+      return "A thread in this project could not be deleted. Retry; if it still fails, check the server logs.";
+    case "dispatch-project-command":
+      return "The project change could not be saved. Retry; if it still fails, check the server logs.";
+    default:
+      return "The project data could not be loaded. Retry; if it still fails, check the server logs.";
+  }
+}
+
+function projectFailureTextFromMessage(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const text = redactProjectFailureText(value);
+  return text.length > 0 && !PROJECT_FAILURE_GENERIC_MESSAGE.test(text) ? text : null;
+}
 
 function projectFailure(error: Project.ProjectServiceError) {
-  if (error._tag === "ProjectOperationError") return unavailable();
+  if (error._tag === "ProjectOperationError") {
+    return new OrchestratorMcpFailure({
+      code: "orchestration_error",
+      message: projectOperationFailureMessage(error),
+    });
+  }
   const message =
     error._tag === "ProjectInvalidError"
       ? error.detail
@@ -547,7 +653,26 @@ const launchesThread = McpToolAccess.startsThreads(
             ? requestedSelection
             : { ...requestedSelection, options };
         });
-        const checked = validateSelection(yield* registry.getProviders);
+        const cachedProviders = yield* registry.getProviders;
+        const cachedProvider = cachedProviders.find(
+          (candidate) => candidate.instanceId === instanceId,
+        );
+        const checked = validateSelection(cachedProviders).pipe(
+          Effect.catchIf(
+            (error) =>
+              error.code === "model_unavailable" &&
+              input.delegatedFrom !== undefined &&
+              cachedProvider?.driver === "devin",
+            () =>
+              registry
+                .refreshForRouting({
+                  instanceId,
+                  models: [model],
+                  ...(cwd === undefined ? {} : { cwd }),
+                })
+                .pipe(Effect.flatMap(validateSelection)),
+          ),
+        );
         validatedModelSelection = yield* cwd === undefined
           ? checked
           : checked.pipe(
@@ -638,6 +763,20 @@ const launchesThread = McpToolAccess.startsThreads(
             "Pass modelSelection: the project has no default model. orchestrator_capabilities lists providers and models.",
         });
       const startsWork = Boolean(input.message?.trim()) || attachments.length > 0;
+      if (!replaying && startsWork && input.delegatedFrom !== undefined) {
+        const registry = yield* ProviderRegistry.ProviderRegistry;
+        const provider = (yield* registry.getProviders).find(
+          (candidate) => candidate.instanceId === modelSelection.instanceId,
+        );
+        yield* OrchestrationMcp.confirmDevinHelperModel(
+          registry,
+          provider,
+          modelSelection.model,
+          workspaceStrategy?.type === "existing_worktree"
+            ? workspaceStrategy.worktreePath
+            : project?.workspaceRoot,
+        );
+      }
       if (!replaying && startsWork) {
         const registry = yield* ProviderRegistry.ProviderRegistry;
         const blocks = yield* ProviderBlocks;
@@ -790,6 +929,89 @@ const launchesThread = McpToolAccess.startsThreads(
   // The launched thread carries the caller's link, if it has one.
   "stamped",
 );
+
+const requireComputeOutboxCaller = Effect.fn("mcp.requireComputeOutboxCaller")(function* (
+  action: string,
+) {
+  const scope = yield* McpInvocationContext.McpInvocationContext;
+  if (scope.client?.linked !== true) {
+    return yield* new OrchestratorMcpFailure({
+      code: "capability_denied",
+      message: `Only the linked environment this machine delegated a compute result to can ${action}.`,
+    });
+  }
+  if (scope.client.access !== "full-access") {
+    return yield* new OrchestratorMcpFailure({
+      code: "capability_denied",
+      message: `You need the delegating peer at full access to ${action}; this link is below it.`,
+    });
+  }
+  const peerEnvironmentId = scope.client.peerEnvironmentId;
+  if (peerEnvironmentId === undefined) {
+    return yield* new OrchestratorMcpFailure({
+      code: "capability_denied",
+      message:
+        "A compute outbox call must come from its peer link session, which names no environment.",
+    });
+  }
+  return { peerEnvironmentId };
+});
+
+const requireComputeOutbox = Effect.gen(function* () {
+  const compute = yield* Effect.serviceOption(ComputeService.ComputeService);
+  if (Option.isNone(compute)) {
+    return yield* new OrchestratorMcpFailure({
+      code: "orchestration_error",
+      message: "The compute outbox is not available on this machine.",
+    });
+  }
+  return compute.value;
+});
+
+const computeOutboxFailure = (message: string) =>
+  new OrchestratorMcpFailure({
+    code:
+      message === "This result was delegated to another environment."
+        ? "capability_denied"
+        : message.startsWith("No pending result") || message.startsWith("The pull offset")
+          ? "invalid_request"
+          : "orchestration_error",
+    message,
+  });
+
+/** Shared by the MCP tool and in-process callers with a linked invocation scope. */
+export const computeOutboxPull = Effect.fn("computeOutboxPull")(function* (
+  input: ComputeOutboxPullInput,
+) {
+  const { peerEnvironmentId } = yield* requireComputeOutboxCaller("pull a compute result");
+  const compute = yield* requireComputeOutbox;
+  return yield* compute
+    .pullOutboxEntry({
+      resultId: input.resultId,
+      hostEnvironmentId: peerEnvironmentId,
+      ...(input.offset === undefined ? {} : { offset: input.offset }),
+      ...(input.maxBytes === undefined ? {} : { maxBytes: input.maxBytes }),
+    })
+    .pipe(Effect.mapError(computeOutboxFailure));
+});
+
+export const computeOutboxAck = Effect.fn("computeOutboxAck")(function* (
+  input: ComputeOutboxAckInput,
+) {
+  const { peerEnvironmentId } = yield* requireComputeOutboxCaller("acknowledge a compute result");
+  const compute = yield* requireComputeOutbox;
+  const acknowledged = yield* compute
+    .ackOutboxEntry({ resultId: input.resultId, hostEnvironmentId: peerEnvironmentId })
+    .pipe(Effect.mapError(computeOutboxFailure));
+  return { resultId: input.resultId, acknowledged };
+});
+
+export const computeOutboxRetry = Effect.fn("computeOutboxRetry")(function* (
+  input: ComputeOutboxRetryInput,
+) {
+  const compute = yield* requireComputeOutbox;
+  return yield* compute.deliver(input.resultId);
+});
 
 export const layer = McpToolAccess.toLayer(ProjectToolkit, {
   t3_thread_launch: McpToolAccess.afterForwarding(
@@ -1110,25 +1332,13 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
       }),
     { linkedCallers: "allowed" },
   ),
-  t3_compute_outbox_retry: McpToolAccess.writes((input) =>
-    Effect.gen(function* () {
-      const compute = yield* Effect.serviceOption(ComputeService.ComputeService).pipe(
-        Effect.flatMap(
-          Option.match({
-            onNone: () =>
-              Effect.fail(
-                new OrchestratorMcpFailure({
-                  code: "orchestration_error",
-                  message: "The compute outbox is not available on this machine.",
-                }),
-              ),
-            onSome: Effect.succeed,
-          }),
-        ),
-      );
-      return yield* compute.deliver(input.resultId);
-    }),
-  ),
+  t3_compute_outbox_pull: McpToolAccess.writes((input) => computeOutboxPull(input), {
+    linkedCallers: "allowed",
+  }),
+  t3_compute_outbox_ack: McpToolAccess.writes((input) => computeOutboxAck(input), {
+    linkedCallers: "allowed",
+  }),
+  t3_compute_outbox_retry: McpToolAccess.writes((input) => computeOutboxRetry(input)),
   t3_compute_outbox_list: McpToolAccess.reads(() =>
     Effect.gen(function* () {
       const compute = yield* Effect.serviceOption(ComputeService.ComputeService).pipe(

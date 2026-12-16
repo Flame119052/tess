@@ -7,6 +7,7 @@ import {
   type OrchestrationV2ShellSnapshot,
   type OrchestrationV2ThreadFamily,
   type OrchestrationV2ThreadShell,
+  type OrchestrationV2ThreadShellPatch,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
@@ -1222,6 +1223,187 @@ describe("runningSubagentCount", () => {
 
     disposeQuiet();
     disposeLive();
+    registry.dispose();
+  });
+});
+
+describe("targeted thread shell dispatch", () => {
+  const patchThreads = (
+    snapshot: OrchestrationV2ShellSnapshot,
+    threadId: ThreadId,
+    patch: OrchestrationV2ThreadShellPatch,
+    sequence: number,
+  ) =>
+    applyShellStreamEvent(snapshot, {
+      kind: "thread.patched",
+      location: "active",
+      threadId,
+      patch,
+      sequence,
+    });
+
+  it("wakes only the patched thread's row and holds quiet rows through streaming ticks", () => {
+    const { registry, snapshotAtom, threads } = makeHarness();
+    const runId = RunId.make("run-targeted");
+    const target: OrchestrationV2ThreadShell = {
+      ...v2ThreadShell,
+      latestRunId: runId,
+      activeRunId: runId,
+      activityRunStatus: "running",
+      status: "running",
+      itemCount: 1,
+      visibleItemCount: 1,
+    };
+    const sibling: OrchestrationV2ThreadShell = {
+      ...v2ThreadShell,
+      id: ThreadId.make("sibling-shell"),
+      title: "Sibling",
+    };
+    const targetRef = { environmentId, threadId: target.id };
+    const siblingRef = { environmentId, threadId: sibling.id };
+    let snapshot: OrchestrationV2ShellSnapshot = {
+      ...v2ShellSnapshot,
+      threads: [target, sibling],
+    };
+    registry.set(snapshotAtom(environmentId), snapshot);
+
+    const targetShell = threads.threadShellAtom(targetRef);
+    const targetQuiet = threads.quietThreadShellAtom(targetRef);
+    const siblingShell = threads.threadShellAtom(siblingRef);
+    const siblingQuiet = threads.quietThreadShellAtom(siblingRef);
+    const refs = threads.environmentThreadRefsAtom(environmentId);
+    const refsByProject = threads.environmentThreadRefsByProjectAtom(environmentId);
+    const unmounts = [
+      registry.mount(targetShell),
+      registry.mount(targetQuiet),
+      registry.mount(siblingShell),
+      registry.mount(siblingQuiet),
+      registry.mount(refs),
+      registry.mount(refsByProject),
+    ];
+    const firstRefs = registry.get(refs);
+    const firstRefsByProject = registry.get(refsByProject);
+    const counts = {
+      targetShell: 0,
+      targetQuiet: 0,
+      siblingShell: 0,
+      siblingQuiet: 0,
+      refs: 0,
+      refsByProject: 0,
+    };
+    const unsubscribers = [
+      registry.subscribe(targetShell, () => {
+        counts.targetShell += 1;
+      }),
+      registry.subscribe(targetQuiet, () => {
+        counts.targetQuiet += 1;
+      }),
+      registry.subscribe(siblingShell, () => {
+        counts.siblingShell += 1;
+      }),
+      registry.subscribe(siblingQuiet, () => {
+        counts.siblingQuiet += 1;
+      }),
+      registry.subscribe(refs, () => {
+        counts.refs += 1;
+      }),
+      registry.subscribe(refsByProject, () => {
+        counts.refsByProject += 1;
+      }),
+    ];
+
+    snapshot = patchThreads(
+      snapshot,
+      target.id,
+      {
+        updatedAt: DateTime.makeUnsafe("2026-06-20T00:00:02.000Z"),
+        itemCount: 2,
+        visibleItemCount: 2,
+      },
+      1,
+    );
+    registry.set(snapshotAtom(environmentId), snapshot);
+    expect(counts).toEqual({
+      targetShell: 1,
+      targetQuiet: 0,
+      siblingShell: 0,
+      siblingQuiet: 0,
+      refs: 0,
+      refsByProject: 0,
+    });
+    expect(registry.get(refs)).toBe(firstRefs);
+    expect(registry.get(refsByProject)).toBe(firstRefsByProject);
+
+    snapshot = patchThreads(snapshot, target.id, { title: "Patched title" }, 2);
+    registry.set(snapshotAtom(environmentId), snapshot);
+    expect(counts.targetShell).toBe(2);
+    expect(counts.targetQuiet).toBe(1);
+    expect(counts.siblingShell).toBe(0);
+    expect(counts.siblingQuiet).toBe(0);
+    expect(registry.get(targetQuiet)?.title).toBe("Patched title");
+
+    for (const unsubscribe of unsubscribers) unsubscribe();
+    for (const unmount of unmounts) unmount();
+    registry.dispose();
+  });
+
+  it("recomputes project membership when a single-thread patch moves projects", () => {
+    const { registry, snapshotAtom, threads } = makeHarness();
+    const sibling = { ...v2ThreadShell, id: ThreadId.make("project-sibling") };
+    let snapshot: OrchestrationV2ShellSnapshot = {
+      ...v2ShellSnapshot,
+      threads: [v2ThreadShell, sibling],
+    };
+    registry.set(snapshotAtom(environmentId), snapshot);
+    const refsByProject = threads.environmentThreadRefsByProjectAtom(environmentId);
+    const unmount = registry.mount(refsByProject);
+    expect(
+      registry
+        .get(refsByProject)
+        .get(v2ThreadShell.projectId)
+        ?.map((ref) => ref.threadId),
+    ).toEqual([v2ThreadShell.id, sibling.id]);
+
+    snapshot = patchThreads(snapshot, v2ThreadShell.id, { projectId: otherProjectId }, 1);
+    registry.set(snapshotAtom(environmentId), snapshot);
+    const grouped = registry.get(refsByProject);
+    expect(grouped.get(v2ThreadShell.projectId)?.map((ref) => ref.threadId)).toEqual([sibling.id]);
+    expect(grouped.get(otherProjectId)?.map((ref) => ref.threadId)).toEqual([v2ThreadShell.id]);
+    unmount();
+    registry.dispose();
+  });
+
+  it("recomputes side chat membership when a single-thread patch changes lineage", () => {
+    const { registry, snapshotAtom, threads } = makeHarness();
+    const parent = v2ThreadShell;
+    const child: OrchestrationV2ThreadShell = {
+      ...v2ThreadShell,
+      id: ThreadId.make("side-chat-child"),
+      lineage: {
+        ...parent.lineage,
+        parentThreadId: parent.id,
+        relationshipToParent: "fork",
+      },
+    };
+    let snapshot: OrchestrationV2ShellSnapshot = {
+      ...v2ShellSnapshot,
+      threads: [parent, child],
+    };
+    registry.set(snapshotAtom(environmentId), snapshot);
+    const parentRef = { environmentId, threadId: parent.id };
+    const sideChats = threads.sideChatsAtom(parentRef);
+    const unmount = registry.mount(sideChats);
+    expect(registry.get(sideChats)).toEqual([]);
+
+    snapshot = patchThreads(
+      snapshot,
+      child.id,
+      { lineage: { ...child.lineage, sideChat: true } },
+      1,
+    );
+    registry.set(snapshotAtom(environmentId), snapshot);
+    expect(registry.get(sideChats).map((thread) => thread.id)).toEqual([child.id]);
+    unmount();
     registry.dispose();
   });
 });

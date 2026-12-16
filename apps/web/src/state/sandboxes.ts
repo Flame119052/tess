@@ -4,9 +4,12 @@ import type { EnvironmentId, SandboxBox, SandboxManagedLink } from "@t3tools/con
 
 import { connectionAtomRuntime } from "../connection/runtime";
 import { usePrimaryEnvironmentId } from "./environments";
+import { peerLinkEnvironment } from "./peerLinks";
 import { useEnvironmentQuery } from "./query";
 
-export const sandboxEnvironment = createSandboxEnvironmentAtoms(connectionAtomRuntime);
+export const sandboxEnvironment = createSandboxEnvironmentAtoms(connectionAtomRuntime, {
+  onRetired: (registry, environmentId) => peerLinkEnvironment.refreshLinks(registry, environmentId),
+});
 
 export interface PrimarySandboxes {
   /** The primary (this machine's) environment sandboxes are managed on, or null. */

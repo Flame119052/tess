@@ -291,6 +291,40 @@ process.stdout.write("muse 1.4.28-R10562.1\\n");
   );
 
   it.effect(
+    "treats a successful read with no usage data as missing data rather than a sign-out",
+    () =>
+      Effect.gen(function* () {
+        const binaryPath = yield* fakeCli(`
+const args = process.argv.slice(2);
+if (args[0] === "usage") {
+  process.stdout.write(${JSON.stringify(
+    JSON.stringify({
+      schemaVersion: 1,
+      allowance: null,
+      hint: "the server sent no usage data for this subscription; this can happen before your first use in a new window",
+      reason: "server_sent_no_usage",
+    }),
+  )});
+  process.exit(0);
+}
+process.stdout.write("muse 1.4.28-R10562.1\\n");
+`);
+        const snapshot = yield* checkMuseProviderStatus(
+          settings({ enabled: true, binaryPath }),
+          undefined,
+          undefined,
+          async () => makeHost(metaCatalog),
+          Effect.succeed(true),
+        );
+        expect(snapshot.status).toBe("ready");
+        // A successful read with no allowance says nothing about the subscription on its own.
+        expect(snapshot.auth).toEqual({ status: "unknown" });
+        expect(snapshot.usageLimits).toBeUndefined();
+        expect(snapshot.message).toBeUndefined();
+      }),
+  );
+
+  it.effect(
     "does not infer login from ambiguous, old-CLI, non-subscription, or malformed usage output",
     () =>
       Effect.gen(function* () {

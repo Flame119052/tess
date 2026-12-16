@@ -24,6 +24,7 @@ import {
 } from "@t3tools/shared/threadLinks";
 import { hasPendingBackgroundSubagent } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 
 import type { OrchestratorV2Error } from "../orchestration-v2/Orchestrator.ts";
@@ -166,7 +167,14 @@ export interface Caller {
   readonly limits: CallerLimits;
 }
 
-export const readCaller = Effect.fn("mcp.readCaller")(function* () {
+export const PreloadedMcpCaller = Context.Reference<Caller | undefined>(
+  "t3/mcp/threadAccess/PreloadedMcpCaller",
+  { defaultValue: () => undefined },
+);
+
+export const readCaller = Effect.fn("mcp.readCaller")(function* (options?: {
+  readonly fresh?: boolean;
+}) {
   const scope = yield* McpInvocationContext.McpInvocationContext;
   if (!scope.capabilities.has("orchestration")) {
     return yield* new OrchestratorMcpFailure({
@@ -174,11 +182,22 @@ export const readCaller = Effect.fn("mcp.readCaller")(function* () {
       message: "This credential cannot control threads.",
     });
   }
-  return yield* loadCaller();
+  return yield* loadCaller(options);
 });
 
-export const loadCaller = Effect.fn("mcp.loadCaller")(function* () {
+export const loadCaller = Effect.fn("mcp.loadCaller")(function* (options?: {
+  readonly fresh?: boolean;
+}) {
   const scope = yield* McpInvocationContext.McpInvocationContext;
+  const preloaded = yield* PreloadedMcpCaller;
+  if (
+    options?.fresh !== true &&
+    preloaded !== undefined &&
+    preloaded.scope === scope &&
+    preloaded.caller?.id === scope.thread?.threadId
+  ) {
+    return preloaded;
+  }
   const threads = yield* ThreadManagement.ThreadManagementService;
   if (scope.thread === undefined) {
     return {

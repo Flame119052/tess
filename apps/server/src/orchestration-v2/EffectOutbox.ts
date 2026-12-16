@@ -349,6 +349,14 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
       (effectIds: ReadonlyArray<string>) => Effect.Effect<void>
     >();
     const settledSignals = new Map<string, Deferred.Deferred<void>>();
+    let cancellationGeneration = 0;
+    const claimedAtCancellationGeneration = new Map<
+      string,
+      { readonly generation: number; readonly effect: OrchestrationEffectV2 }
+    >();
+    const noteCancellations = (effectIds: ReadonlyArray<string>) => {
+      if (effectIds.length > 0) cancellationGeneration += 1;
+    };
     const signalSettled = (effectIds: ReadonlyArray<string>) =>
       Effect.forEach(
         effectIds,
@@ -487,8 +495,12 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
         },
         Effect.mapError((cause) => new EffectOutboxError({ operation: "enqueue", cause })),
       ),
-      get: (effectId) =>
-        sql<EffectRow>`
+      get: (effectId) => {
+        const claimed = claimedAtCancellationGeneration.get(effectId);
+        if (claimed?.generation === cancellationGeneration) {
+          return Effect.succeedSome(claimed.effect);
+        }
+        return sql<EffectRow>`
           SELECT *
           FROM orchestration_v2_effect_outbox
           WHERE effect_id = ${effectId}
@@ -500,7 +512,8 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
             return row === undefined ? Effect.succeedNone : rowToEffect(row).pipe(Effect.asSome);
           }),
           Effect.mapError((cause) => new EffectOutboxError({ operation: "get", effectId, cause })),
-        ),
+        );
+      },
       hasUnsettledCheckpointCapture: Effect.fn("EffectOutbox.hasUnsettledCheckpointCapture")(
         (threadId) =>
           sql`
@@ -594,11 +607,14 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
               AND effect_type IN ${sql.in(effectTypes)}
             RETURNING effect_id
           `;
-          return rows.map(({ effect_id }) => effect_id);
+          const effectIds = rows.map(({ effect_id }) => effect_id);
+          noteCancellations(effectIds);
+          return effectIds;
         },
         Effect.mapError((cause) => new EffectOutboxError({ operation: "cancel-unsettled", cause })),
       ),
       signalCancellations: Effect.fn("EffectOutbox.signalCancellations")(function* (effectIds) {
+        noteCancellations(effectIds);
         yield* Effect.forEach(
           effectIds,
           (effectId) => {
@@ -632,6 +648,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
       clearCancellation: (effectId) =>
         Effect.sync(() => {
           cancellationSignals.delete(effectId);
+          claimedAtCancellationGeneration.delete(effectId);
         }),
       awaitSettled: Effect.fn("EffectOutbox.awaitSettled")(function* (effectId) {
         // Registered before the read, so a settle right after it still resolves.
@@ -670,6 +687,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
           RETURNING effect_id
         `;
         if (requeuedRows.length > 0) yield* notifyAvailable(requeuedRows.length);
+        noteCancellations(cancelledRows.map(({ effect_id }) => effect_id));
         return { requeued: requeuedRows.length, cancelled: cancelledRows.length };
       }).pipe(
         Effect.mapError(
@@ -711,6 +729,10 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
             const decoded = yield* Effect.result(rowToEffect(row));
             if (Result.isSuccess(decoded)) {
               cancellationSignals.set(row.effect_id, Deferred.makeUnsafe<void>());
+              claimedAtCancellationGeneration.set(row.effect_id, {
+                generation: cancellationGeneration,
+                effect: decoded.success,
+              });
               return Option.some(decoded.success);
             }
             // Left running, an unreadable row would block every later effect on its thread.
@@ -774,6 +796,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
           `;
           if (rows.length === 1) {
             cancellationSignals.delete(effectId);
+            claimedAtCancellationGeneration.delete(effectId);
             yield* signalSettled([effectId]);
             yield* notifyAvailable();
           }
@@ -808,6 +831,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
           `;
           if (rows.length === 1) {
             cancellationSignals.delete(effectId);
+            claimedAtCancellationGeneration.delete(effectId);
             yield* notifyAvailable();
           }
           return rows.length === 1;
@@ -839,7 +863,10 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
               AND lease_owner = ${workerId}
             RETURNING effect_id
           `;
-          if (rows.length === 1) cancellationSignals.delete(effectId);
+          if (rows.length === 1) {
+            cancellationSignals.delete(effectId);
+            claimedAtCancellationGeneration.delete(effectId);
+          }
           return rows.length === 1;
         },
         (effect, { effectId }) =>
@@ -867,6 +894,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
           `;
           if (rows.length === 1) {
             cancellationSignals.delete(effectId);
+            claimedAtCancellationGeneration.delete(effectId);
             yield* signalSettled([effectId]);
             yield* notifyAvailable();
           }

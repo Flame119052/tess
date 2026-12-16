@@ -2,6 +2,7 @@ import { ProviderInstanceConfigMap, ProviderInstanceId } from "@t3tools/contract
 import { describe, expect, it } from "@effect/vitest";
 import * as Schema from "effect/Schema";
 
+import { SECRET_REDACTED } from "../settingsSecrets.ts";
 import { SIGN_IN_ON_THIS_MACHINE, followHostProviders } from "./providerFollow.ts";
 
 const id = ProviderInstanceId.make("codex");
@@ -70,6 +71,40 @@ describe("followHostProviders", () => {
     ]);
     expect(instance?.config).toEqual({ model: "gpt-5.4" });
     expect(followed.signInOnThisMachine).toEqual([literalId]);
+  });
+
+  it("keeps portable API key markers and references in config and drops literal credentials", () => {
+    const redactedId = ProviderInstanceId.make("redacted");
+    const referenceId = ProviderInstanceId.make("reference");
+    const literalId = ProviderInstanceId.make("literal-config");
+    const reference = { provider: "settings", reference: "opendesign-api-key" };
+    const followed = followHostProviders(
+      decodeHost({
+        [redactedId]: {
+          driver: "opendesign",
+          config: {
+            apiKey: SECRET_REDACTED,
+            refreshToken: SECRET_REDACTED,
+            modelId: "fixture-model",
+          },
+        },
+        [referenceId]: {
+          driver: "opendesign",
+          config: { apiKey: reference },
+        },
+        [literalId]: {
+          driver: "opendesign",
+          config: { apiKey: "literal-key-that-must-not-travel" },
+        },
+      }),
+    );
+    expect(followed.instances[redactedId]?.config).toEqual({
+      apiKey: SECRET_REDACTED,
+      modelId: "fixture-model",
+    });
+    expect(followed.instances[referenceId]?.config).toEqual({ apiKey: reference });
+    expect(followed.instances[literalId]?.config).toBeUndefined();
+    expect(JSON.stringify(followed.instances)).not.toContain("literal-key-that-must-not-travel");
   });
 
   it("carries the linked-machine sync opt-out so it survives replication", () => {

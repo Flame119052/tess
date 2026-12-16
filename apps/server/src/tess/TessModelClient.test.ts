@@ -1,10 +1,14 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { it } from "@effect/vitest";
 import { EnvironmentId, type TessEntityHost } from "@t3tools/contracts";
+import * as Deferred from "effect/Deferred";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 import { expect } from "vite-plus/test";
 
@@ -88,9 +92,15 @@ const layerHttp = (
   );
 };
 
+const makePeerEvents = () => ({
+  outcomes: [] as Array<{ environmentId: EnvironmentId; error: string | null }>,
+  relinks: [] as Array<EnvironmentId>,
+});
+
 const makeLayer = (
   httpLayer: Layer.Layer<HttpClient.HttpClient>,
   placementMode: "local" | "host" = "host",
+  peerEvents: ReturnType<typeof makePeerEvents> = makePeerEvents(),
 ) => {
   const serverConfig = ServerConfig.layerTest(process.cwd(), { prefix: "t3-model-offload-" }).pipe(
     Layer.provide(NodeServices.layer),
@@ -112,7 +122,14 @@ const makeLayer = (
     }),
     Layer.mock(PeerLinks.PeerLinks)({
       resolve: () => Effect.succeed(peerResolution),
-      recordOutcome: () => Effect.void,
+      recordOutcome: (environmentId, outcome) =>
+        Effect.sync(() => {
+          peerEvents.outcomes.push({ environmentId, error: outcome.error });
+        }),
+      requireRelink: (environmentId) =>
+        Effect.sync(() => {
+          peerEvents.relinks.push(environmentId);
+        }),
     }),
     ServerSettings.layerTest({
       tessModelPlacement: {
@@ -175,9 +192,12 @@ const collectChat = (
 const runWithHttp = <A, E, R>(
   responses: ReadonlyArray<Response>,
   body: (calls: ReadonlyArray<HttpClientRequest.HttpClientRequest>) => Effect.Effect<A, E, R>,
+  peerEvents: ReturnType<typeof makePeerEvents> = makePeerEvents(),
 ) => {
   const calls: HttpClientRequest.HttpClientRequest[] = [];
-  return body(calls).pipe(Effect.provide(makeLayer(layerHttp(responses, calls))));
+  return body(calls).pipe(
+    Effect.provide(makeLayer(layerHttp(responses, calls), "host", peerEvents)),
+  );
 };
 
 it.effect("sends the same cacheable OpenAI system message in warm and real requests", () =>
@@ -302,6 +322,74 @@ it.effect("does not retry locally after peer tokens have already started", () =>
       }),
   ),
 );
+
+it.effect("does not mark the peer link failing when model offload gets a transient 5xx", () => {
+  const peerEvents = makePeerEvents();
+  return runWithHttp(
+    [new Response("busy", { status: 503 }), sseResponse(openAiFrames("local answer"))],
+    () =>
+      Effect.gen(function* () {
+        yield* writeOffloadEntityState;
+        const client = yield* TessModelClient.TessModelClient;
+
+        const chunks = yield* collectChat(client);
+
+        expect(chunks).toContainEqual({ type: "text_delta", text: "local answer" });
+        expect(peerEvents.outcomes).toEqual([]);
+        expect(peerEvents.relinks).toEqual([]);
+      }),
+    peerEvents,
+  );
+});
+
+it.effect("does not mark the peer link failing when model offload times out", () => {
+  const peerEvents = makePeerEvents();
+  const started = Deferred.makeUnsafe<void>();
+  const responses = [sseResponse(openAiFrames("local answer"))];
+  const calls: HttpClientRequest.HttpClientRequest[] = [];
+  const pendingHttp = Layer.succeed(
+    HttpClient.HttpClient,
+    HttpClient.make((request) => {
+      calls.push(request);
+      if (calls.length === 1) {
+        return Deferred.succeed(started, undefined).pipe(Effect.andThen(Effect.never));
+      }
+      return Effect.succeed(HttpClientResponse.fromWeb(request, responses.shift()!));
+    }),
+  );
+  return Effect.gen(function* () {
+    yield* writeOffloadEntityState;
+    const client = yield* TessModelClient.TessModelClient;
+    const pending = yield* collectChat(client).pipe(Effect.forkScoped);
+    yield* Deferred.await(started);
+    yield* TestClock.adjust(Duration.seconds(11));
+    expect(yield* Fiber.join(pending)).toContainEqual({
+      type: "text_delta",
+      text: "local answer",
+    });
+    expect(peerEvents.outcomes).toEqual([]);
+    expect(peerEvents.relinks).toEqual([]);
+  }).pipe(Effect.provide(makeLayer(pendingHttp, "host", peerEvents)));
+});
+
+it.effect("requires relinking when model offload is rejected with 401", () => {
+  const peerEvents = makePeerEvents();
+  return runWithHttp(
+    [new Response("unauthorized", { status: 401 }), sseResponse(openAiFrames("local answer"))],
+    () =>
+      Effect.gen(function* () {
+        yield* writeOffloadEntityState;
+        const client = yield* TessModelClient.TessModelClient;
+
+        const chunks = yield* collectChat(client);
+
+        expect(chunks).toContainEqual({ type: "text_delta", text: "local answer" });
+        expect(peerEvents.relinks).toEqual([EnvironmentId.make("peer")]);
+        expect(peerEvents.outcomes).toEqual([]);
+      }),
+    peerEvents,
+  );
+});
 
 it.effect("disableOffload keeps even an approved placement on the local model", () =>
   runWithHttp([sseResponse(openAiFrames("forced local"))], (calls) =>

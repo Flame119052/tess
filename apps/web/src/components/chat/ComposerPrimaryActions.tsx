@@ -1,6 +1,7 @@
 import {
   memo,
   useEffect,
+  useRef,
   useState,
   type MouseEventHandler,
   type PointerEventHandler,
@@ -67,7 +68,7 @@ interface ComposerPrimaryActionsProps {
   onSubmitMessage?: MouseEventHandler<HTMLButtonElement>;
   onResume?: () => void;
   onPreviousPendingQuestion: () => void;
-  onInterrupt: () => void;
+  onInterrupt: () => void | Promise<boolean | void>;
   compactBeforeSendTokens?: number | null;
   hideCompactToggle?: boolean;
   keepFullHistory?: boolean;
@@ -148,6 +149,7 @@ function StopGenerationButton({
   stopShortcutLabel,
   preserveComposerFocusOnPointerDown,
   onStopRequested,
+  onStopFailed,
   onInterrupt,
 }: {
   stopPhase: StopPhase;
@@ -156,9 +158,11 @@ function StopGenerationButton({
   stopShortcutLabel: string | null;
   preserveComposerFocusOnPointerDown: boolean;
   onStopRequested: () => void;
-  onInterrupt: () => void;
+  onStopFailed: () => void;
+  onInterrupt: () => void | Promise<boolean | void>;
 }) {
   const gt = useGT();
+  const requestIdRef = useRef(0);
   const isStopDisabled = stopPhase === "pending";
   return (
     <SharedTooltipTrigger
@@ -173,8 +177,23 @@ function StopGenerationButton({
           disabled={!canOperateThread || isStopDisabled}
           onClick={() => {
             if (!canOperateThread || isStopDisabled) return;
+            const requestId = ++requestIdRef.current;
             onStopRequested();
-            onInterrupt();
+            const outcome = onInterrupt();
+            if (outcome && typeof outcome.then === "function") {
+              void outcome.then(
+                (accepted) => {
+                  if (accepted === false && requestIdRef.current === requestId) {
+                    onStopFailed();
+                  }
+                },
+                () => {
+                  if (requestIdRef.current === requestId) {
+                    onStopFailed();
+                  }
+                },
+              );
+            }
           }}
           aria-label={stopPhase === "pending" ? gt`Stopping` : gt`Stop generation`}
         />
@@ -212,7 +231,7 @@ export function CollapsedComposerStopAction({
   runId: string | null;
   hasSendableContent: boolean;
   isEditingQueuedMessage: boolean;
-  onInterrupt: () => void;
+  onInterrupt: () => void | Promise<boolean | void>;
 }) {
   const [stopPhase, setStopPhase] = useStopPhase({ runId, canInterrupt, canOperateThread });
   const guardLandedClick: MouseEventHandler = (event) => {
@@ -242,6 +261,7 @@ export function CollapsedComposerStopAction({
         stopShortcutLabel={stopShortcutLabel}
         preserveComposerFocusOnPointerDown
         onStopRequested={() => setStopPhase("pending")}
+        onStopFailed={() => setStopPhase((current) => (current === "pending" ? null : current))}
         onInterrupt={onInterrupt}
       />
     </span>
@@ -311,6 +331,7 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
       stopShortcutLabel={stopShortcutLabel}
       preserveComposerFocusOnPointerDown={preserveComposerFocusOnPointerDown}
       onStopRequested={() => setStopPhase("pending")}
+      onStopFailed={() => setStopPhase((current) => (current === "pending" ? null : current))}
       onInterrupt={onInterrupt}
     />
   );

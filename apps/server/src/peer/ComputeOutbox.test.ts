@@ -14,6 +14,8 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Ref from "effect/Ref";
+import * as Result from "effect/Result";
+import * as Base64 from "effect/encoding/Base64";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
@@ -60,6 +62,8 @@ const sh = (cwd: string, args: ReadonlyArray<string>) =>
 const boxThreadId = ThreadId.make("thread:box-worker");
 const watcherThreadId = ThreadId.make("thread:box-watcher");
 const recoveryThreadId = ThreadId.make("thread:box-recovery");
+const refreshThreadId = ThreadId.make("thread:box-refresh");
+const deliverRefreshThreadId = ThreadId.make("thread:box-deliver-refresh");
 
 const setup = Effect.gen(function* () {
   const fileSystem = yield* FileSystem.FileSystem;
@@ -126,6 +130,7 @@ it.effect("an unreachable host keeps the result pending; ack cleans up", () =>
       const landedSignal = yield* Deferred.make<void>();
       const watcherLanded = yield* Deferred.make<void>();
       const recoveryLanded = yield* Deferred.make<void>();
+      const refreshLanded = yield* Deferred.make<void>();
 
       const layerForwarding = Layer.succeed(PeerForwarding.PeerForwarding, {
         readThread: () => Effect.die("unexpected read"),
@@ -162,6 +167,8 @@ it.effect("an unreachable host keeps the result pending; ack cleans up", () =>
                   yield* Deferred.succeed(watcherLanded, undefined);
                 } else if (String(args.resultId) === "c3") {
                   yield* Deferred.succeed(recoveryLanded, undefined);
+                } else if (String(args.resultId) === "r1") {
+                  yield* Deferred.succeed(refreshLanded, undefined);
                 } else {
                   yield* Deferred.succeed(landedSignal, undefined);
                 }
@@ -202,8 +209,28 @@ it.effect("an unreachable host keeps the result pending; ack cleans up", () =>
         getThreadRecords: (threadId) =>
           Effect.succeed({
             thread: { id: threadId, providerInstanceId: ProviderInstanceId.make("codex") },
-            messages: [{ text: "worker summary", streaming: false }],
-            runs: threadId === recoveryThreadId ? [{ status: "completed" }] : [],
+            messages:
+              threadId === refreshThreadId
+                ? [{ runId: "run:2", role: "assistant", text: "second reply", streaming: false }]
+                : threadId === deliverRefreshThreadId
+                  ? [
+                      {
+                        runId: "run:2",
+                        role: "assistant",
+                        text: "deliver reply",
+                        streaming: false,
+                      },
+                    ]
+                  : [{ text: "worker summary", streaming: false }],
+            runs:
+              threadId === recoveryThreadId
+                ? [{ status: "completed" }]
+                : threadId === refreshThreadId || threadId === deliverRefreshThreadId
+                  ? [
+                      { id: "run:1", ordinal: 1, status: "completed" },
+                      { id: "run:2", ordinal: 2, status: "completed" },
+                    ]
+                  : [],
           }) as never,
         streamDomainEvents: Stream.fromIterable([
           { type: "run.updated", threadId: watcherThreadId, payload: { status: "completed" } },
@@ -291,6 +318,66 @@ it.effect("an unreachable host keeps the result pending; ack cleans up", () =>
       assert.isTrue(yield* fileSystem.exists(worktreePath));
       assert.isTrue(Option.isSome(yield* compute.forkById("c1")));
 
+      // A host with a link this way can pull the pending bundle in bounded
+      // chunks, but only for the host it was delegated to.
+      const wrongPull = yield* Effect.result(
+        compute.pullOutboxEntry({
+          resultId: "c1",
+          hostEnvironmentId: EnvironmentId.make("environment-other"),
+        }),
+      );
+      assert.isTrue(Result.isFailure(wrongPull));
+      const missingPull = yield* Effect.result(
+        compute.pullOutboxEntry({
+          resultId: "missing",
+          hostEnvironmentId: hostId,
+        }),
+      );
+      assert.isTrue(
+        Result.isFailure(missingPull) && missingPull.failure.startsWith("No pending result"),
+      );
+      const pulledChunks: Array<Uint8Array> = [];
+      let pullOffset = 0;
+      let pulledEntry: (typeof pending)[number] | undefined;
+      let pulledBytes = 0;
+      while (true) {
+        const pulled = yield* compute.pullOutboxEntry({
+          resultId: "c1",
+          hostEnvironmentId: hostId,
+          offset: pullOffset,
+          maxBytes: 32,
+        });
+        pulledEntry ??= pulled.entry;
+        pulledBytes = pulled.bundleBytes;
+        assert.equal(pulled.offset, pullOffset);
+        const decoded = Base64.decode(pulled.chunkBase64);
+        assert.isTrue(Result.isSuccess(decoded));
+        if (Result.isSuccess(decoded)) {
+          assert.equal(decoded.success.byteLength, pulled.nextOffset - pulled.offset);
+          pulledChunks.push(decoded.success);
+        }
+        if (pulled.complete) {
+          assert.equal(pulled.nextOffset, pulled.bundleBytes);
+          break;
+        }
+        assert.isTrue(pulled.nextOffset > pullOffset);
+        pullOffset = pulled.nextOffset;
+      }
+      assert.equal(
+        pulledChunks.reduce((total, chunk) => total + chunk.byteLength, 0),
+        pulledBytes,
+      );
+      assert.isTrue(pulledBytes > 0);
+      assert.equal(pulledEntry?.summary, pending[0]!.summary);
+      const pastEnd = yield* Effect.result(
+        compute.pullOutboxEntry({
+          resultId: "c1",
+          hostEnvironmentId: hostId,
+          offset: pulledBytes + 1,
+        }),
+      );
+      assert.isTrue(Result.isFailure(pastEnd) && pastEnd.failure.startsWith("The pull offset"));
+
       // The host answers: delivery lands the branch there and cleans up here.
       yield* Ref.set(reachablePort, port);
       const delivered = yield* compute.deliver("c1");
@@ -300,6 +387,7 @@ it.effect("an unreachable host keeps the result pending; ack cleans up", () =>
       assert.equal((yield* compute.listOutbox()).length, 0);
       assert.isFalse(yield* fileSystem.exists(worktreePath));
       assert.isTrue(Option.isNone(yield* compute.forkById("c1")));
+      assert.isFalse(yield* compute.ackOutboxEntry({ resultId: "c1", hostEnvironmentId: hostId }));
 
       // The watcher: a forked thread ending prepares and delivers its result
       // without anyone asking.
@@ -373,6 +461,148 @@ it.effect("an unreachable host keeps the result pending; ack cleans up", () =>
         "Tess handoff c3",
       );
       assert.isFalse(yield* fileSystem.exists(worktree3));
+
+      // A later terminal run while the result is still pending refreshes the
+      // packed summary and git tip instead of freezing the first turn's reply.
+      const worktreeRefresh = path.join(root, "box-compute-refresh");
+      yield* git.applyCommit({
+        repoRoot: box,
+        worktreePath: worktreeRefresh,
+        branch: "compute/r1",
+        bundlePath: packedBase.bundlePath,
+        tip: packedBase.tip,
+      });
+      yield* markComputeWorktree(worktreeRefresh, "r1");
+      yield* fileSystem.writeFileString(
+        path.join(worktreeRefresh, "app.ts"),
+        "export const v = 7;\n",
+      );
+      yield* sh(worktreeRefresh, ["commit", "--quiet", "-am", "first turn"]);
+      const refreshRecord: ComputeService.ComputeForkRecord = {
+        ...record,
+        computeId: "r1",
+        threadId: refreshThreadId,
+        worktreePath: worktreeRefresh,
+        branch: "compute/r1",
+        resultBranch: "remote/host/r1",
+      };
+      yield* compute.registerFork(refreshRecord);
+      yield* compute.prepareResult(refreshRecord, "completed", "first reply");
+      yield* fileSystem.writeFileString(
+        path.join(worktreeRefresh, "app.ts"),
+        "export const v = 8;\n",
+      );
+      yield* sh(worktreeRefresh, ["commit", "--quiet", "-am", "second turn"]);
+      // Pulling refreshes the pending result first, so the host sees the later
+      // turn's reply and commits instead of the frozen first turn.
+      const pulledRefresh = yield* compute.pullOutboxEntry({
+        resultId: "r1",
+        hostEnvironmentId: hostId,
+      });
+      assert.equal(pulledRefresh.entry.summary, "second reply");
+      assert.equal(pulledRefresh.entry.tip, yield* sh(worktreeRefresh, ["rev-parse", "HEAD"]));
+      assert.isTrue(pulledRefresh.complete);
+      yield* compute.start_();
+      const refreshedLanded = yield* Deferred.await(refreshLanded).pipe(
+        Effect.timeout("30 seconds"),
+        Effect.option,
+      );
+      assert.isTrue(Option.isSome(refreshedLanded));
+      yield* compute.deliver("r1");
+      const refreshRecordLanded = yield* compute.landed("r1");
+      assert.equal(
+        Option.isSome(refreshRecordLanded) ? refreshRecordLanded.value.summary : null,
+        "second reply",
+      );
+      assert.equal(
+        yield* sh(host, ["show", "refs/heads/remote/host/r1:app.ts"]),
+        "export const v = 8;",
+      );
+      yield* compute.deleteLanded("r1");
+
+      // Delivering a pending result also refreshes it first, so an explicit
+      // retry lands the later turn's reply and tip instead of the first one.
+      const worktreeDeliverRefresh = path.join(root, "box-compute-deliver-refresh");
+      yield* git.applyCommit({
+        repoRoot: box,
+        worktreePath: worktreeDeliverRefresh,
+        branch: "compute/dr1",
+        bundlePath: packedBase.bundlePath,
+        tip: packedBase.tip,
+      });
+      yield* markComputeWorktree(worktreeDeliverRefresh, "dr1");
+      yield* fileSystem.writeFileString(
+        path.join(worktreeDeliverRefresh, "app.ts"),
+        "export const v = 13;\n",
+      );
+      yield* sh(worktreeDeliverRefresh, ["commit", "--quiet", "-am", "deliver first turn"]);
+      const deliverRefreshRecord: ComputeService.ComputeForkRecord = {
+        ...record,
+        computeId: "dr1",
+        threadId: deliverRefreshThreadId,
+        worktreePath: worktreeDeliverRefresh,
+        branch: "compute/dr1",
+        resultBranch: "remote/host/dr1",
+      };
+      yield* compute.registerFork(deliverRefreshRecord);
+      yield* compute.prepareResult(deliverRefreshRecord, "completed", "first deliver reply");
+      yield* fileSystem.writeFileString(
+        path.join(worktreeDeliverRefresh, "app.ts"),
+        "export const v = 14;\n",
+      );
+      yield* sh(worktreeDeliverRefresh, ["commit", "--quiet", "-am", "deliver second turn"]);
+      const deliverRefreshDelivered = yield* compute.deliver("dr1");
+      assert.isTrue(deliverRefreshDelivered.delivered, deliverRefreshDelivered.error ?? "");
+      const deliverRefreshLanded = yield* compute.landed("dr1");
+      assert.equal(
+        Option.isSome(deliverRefreshLanded) ? deliverRefreshLanded.value.summary : null,
+        "deliver reply",
+      );
+      assert.equal(
+        yield* sh(host, ["show", "refs/heads/remote/host/dr1:app.ts"]),
+        "export const v = 14;",
+      );
+      yield* compute.deleteLanded("dr1");
+
+      // A host that pulled and landed the result acknowledges it: cleanup runs
+      // here, and a repeated ack is harmless. Another host's ack is refused.
+      const worktreeAck = path.join(root, "box-compute-a1");
+      yield* git.applyCommit({
+        repoRoot: box,
+        worktreePath: worktreeAck,
+        branch: "compute/a1",
+        bundlePath: packedBase.bundlePath,
+        tip: packedBase.tip,
+      });
+      yield* markComputeWorktree(worktreeAck, "a1");
+      yield* fileSystem.writeFileString(path.join(worktreeAck, "app.ts"), "export const v = 12;\n");
+      yield* sh(worktreeAck, ["commit", "--quiet", "-am", "acked v12"]);
+      const ackRecord: ComputeService.ComputeForkRecord = {
+        ...record,
+        computeId: "a1",
+        threadId: recoveryThreadId,
+        worktreePath: worktreeAck,
+        branch: "compute/a1",
+        resultBranch: "remote/host/a1",
+      };
+      yield* compute.registerFork(ackRecord);
+      yield* compute.prepareResult(ackRecord, "completed", "acked summary");
+      const wrongAck = yield* Effect.result(
+        compute.ackOutboxEntry({
+          resultId: "a1",
+          hostEnvironmentId: EnvironmentId.make("environment-other"),
+        }),
+      );
+      assert.isTrue(Result.isFailure(wrongAck));
+      assert.isTrue(yield* fileSystem.exists(worktreeAck));
+      assert.isTrue(yield* compute.ackOutboxEntry({ resultId: "a1", hostEnvironmentId: hostId }));
+      assert.isFalse(yield* fileSystem.exists(worktreeAck));
+      assert.equal(
+        (yield* compute.listOutbox()).some((entry) => entry.resultId === "a1"),
+        false,
+      );
+      assert.isTrue(Option.isNone(yield* compute.forkById("a1")));
+      assert.isFalse(yield* compute.ackOutboxEntry({ resultId: "a1", hostEnvironmentId: hostId }));
 
       // Age bound: an entry older than the cap is marked expired and backed
       // off on the next prepare, but its worktree, bundle, and entry are

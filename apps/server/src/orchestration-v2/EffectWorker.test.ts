@@ -1065,3 +1065,33 @@ it.effect("releases held starts when the outbox reports cancellation", () =>
     assert.isTrue(unsubscribed);
   }),
 );
+
+it.effect("does not read turn-start projections when the calm load guard never inspects them", () =>
+  Effect.gen(function* () {
+    const now = yield* DateTime.now;
+    const events = yield* Ref.make<ReadonlyArray<string>>([]);
+    const projectionReads = yield* Ref.make<ReadonlyArray<string>>([]);
+    const read = (name: string) => Ref.update(projectionReads, (reads) => [...reads, name]);
+    const layer = layerExecutorFor({
+      events,
+      projectionStore: {
+        getRun: () => read("getRun").pipe(Effect.as(undefined)),
+        getMessagesById: () => read("getMessagesById").pipe(Effect.as(new Map())),
+        findThread: () => read("findThread").pipe(Effect.as(null)),
+        getThreadRecords: () =>
+          read("getThreadRecords").pipe(
+            Effect.as({ runs: [], turnItems: [], subagents: [] } as never),
+          ),
+      },
+    });
+    yield* Effect.gen(function* () {
+      const executor = yield* EffectWorker.OrchestrationEffectExecutorV2;
+      yield* executor.execute({
+        ...restartEffect(now, { type: "detach" }),
+        request: { type: "provider-turn.start", runId },
+      });
+    }).pipe(Effect.provide(layer));
+    assert.deepEqual(yield* Ref.get(events), ["start"]);
+    assert.deepEqual(yield* Ref.get(projectionReads), []);
+  }),
+);

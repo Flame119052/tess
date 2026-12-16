@@ -1279,4 +1279,311 @@ describe("V2 environment commands", () => {
         expect(launches[1]?.reuseExistingThread).toBe(true);
       }).pipe(Effect.provide(layerTestRandom)),
   );
+
+  it.effect(
+    "resends a scoped run.interrupt with the same commandId and runId across reconnect without fetching a newer run",
+    () =>
+      Effect.gen(function* () {
+        const commands: OrchestrationV2Command[] = [];
+        const projectionRequests: ThreadId[] = [];
+        const supervisor = yield* makeSupervisor({
+          commands,
+          projects: [],
+          projectionRequests,
+          advertiseThreadStop: true,
+        });
+        const healthySession = Option.getOrThrow(yield* SubscriptionRef.get(supervisor.session));
+        const attempts: Array<{ readonly commandId: CommandId; readonly runId?: RunId }> = [];
+        const firstAttemptFailed = yield* Deferred.make<void>();
+        const failingClient = {
+          ...healthySession.client,
+          [ORCHESTRATION_V2_WS_METHODS.dispatchCommand]: (command: OrchestrationV2Command) =>
+            Effect.gen(function* () {
+              attempts.push({
+                commandId: command.commandId,
+                ...(command.type === "run.interrupt" ? { runId: command.runId } : {}),
+              });
+              if (attempts.length > 1) {
+                return yield* healthySession.client[ORCHESTRATION_V2_WS_METHODS.dispatchCommand](
+                  command,
+                );
+              }
+              yield* SubscriptionRef.set(supervisor.session, Option.none());
+              yield* Deferred.succeed(firstAttemptFailed, undefined);
+              return yield* new RpcClientError.RpcClientError({
+                reason: new RpcClientError.RpcClientDefect({
+                  message: "socket closed",
+                  cause: new Error("socket closed"),
+                }),
+              });
+            }),
+        } as unknown as WsRpcProtocolClient;
+        yield* SubscriptionRef.set(
+          supervisor.session,
+          Option.some({ ...healthySession, client: failingClient }),
+        );
+
+        const observedRunId = RunId.make("run-observed-1");
+        const stopFiber = yield* interruptThreadTurn({
+          commandId: CommandId.make("stop-reconnect-scoped"),
+          threadId: v2ThreadId,
+          runId: observedRunId,
+        }).pipe(
+          Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
+          Effect.forkChild,
+        );
+        yield* Deferred.await(firstAttemptFailed);
+        yield* SubscriptionRef.set(
+          supervisor.session,
+          Option.some({ ...healthySession, client: failingClient }),
+        );
+
+        expect(yield* Fiber.join(stopFiber)).toEqual({ sequence: 1 });
+        expect(projectionRequests).toEqual([]);
+        expect(attempts).toEqual([
+          { commandId: "stop-reconnect-scoped", runId: observedRunId },
+          { commandId: "stop-reconnect-scoped", runId: observedRunId },
+        ]);
+        expect(commands).toEqual([
+          {
+            type: "run.interrupt",
+            commandId: "stop-reconnect-scoped",
+            threadId: v2ThreadId,
+            runId: observedRunId,
+            holdQueue: true,
+          },
+        ]);
+      }).pipe(Effect.provide(layerTestRandom)),
+  );
+
+  it.effect(
+    "waits for a reconnecting session on scoped Stop and aborts immediately on offline or disconnect",
+    () =>
+      Effect.gen(function* () {
+        const commands: OrchestrationV2Command[] = [];
+        const supervisor = yield* makeSupervisor({
+          commands,
+          projects: [],
+          advertiseThreadStop: true,
+        });
+        const healthySession = Option.getOrThrow(yield* SubscriptionRef.get(supervisor.session));
+        const observedRunId = RunId.make("run-mid-reconnect");
+
+        yield* SubscriptionRef.set(supervisor.session, Option.none());
+        yield* SubscriptionRef.set(supervisor.state, {
+          ...CONNECTED_STATE,
+          phase: "connecting" as const,
+          stage: "opening" as const,
+        });
+        const reconnectingStop = yield* interruptThreadTurn({
+          commandId: CommandId.make("stop-while-reconnecting"),
+          threadId: v2ThreadId,
+          runId: observedRunId,
+        }).pipe(
+          Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
+          Effect.forkChild,
+        );
+        yield* Effect.yieldNow;
+        expect(reconnectingStop.pollUnsafe()).toBeUndefined();
+
+        yield* SubscriptionRef.set(supervisor.state, CONNECTED_STATE);
+        yield* SubscriptionRef.set(supervisor.session, Option.some(healthySession));
+        expect(yield* Fiber.join(reconnectingStop)).toEqual({ sequence: 1 });
+        expect(commands).toEqual([
+          {
+            type: "run.interrupt",
+            commandId: "stop-while-reconnecting",
+            threadId: v2ThreadId,
+            runId: observedRunId,
+            holdQueue: true,
+          },
+        ]);
+
+        // Transitioning to offline or available aborts without waiting out the timeout.
+        for (const terminalState of [
+          { ...CONNECTED_STATE, phase: "offline" as const },
+          AVAILABLE_CONNECTION_STATE,
+        ]) {
+          yield* SubscriptionRef.set(supervisor.session, Option.none());
+          yield* SubscriptionRef.set(supervisor.state, {
+            ...CONNECTED_STATE,
+            phase: "backoff" as const,
+          });
+          const abortedStop = yield* interruptThreadTurn({
+            commandId: CommandId.make(`stop-aborted-${terminalState.phase}`),
+            threadId: v2ThreadId,
+            runId: observedRunId,
+          }).pipe(
+            Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
+            Effect.flip,
+            Effect.forkChild,
+          );
+          yield* Effect.yieldNow;
+          expect(abortedStop.pollUnsafe()).toBeUndefined();
+          yield* SubscriptionRef.set(supervisor.state, terminalState);
+          expect((yield* Fiber.join(abortedStop))._tag).toBe("EnvironmentRpcUnavailableError");
+        }
+      }).pipe(Effect.provide(layerTestRandom)),
+  );
+
+  it.effect(
+    "bounds scoped Stop during a prolonged outage with no background retry after timeout",
+    () =>
+      Effect.gen(function* () {
+        const commands: OrchestrationV2Command[] = [];
+        const supervisor = yield* makeSupervisor({
+          commands,
+          projects: [],
+          advertiseThreadStop: true,
+        });
+        const healthySession = Option.getOrThrow(yield* SubscriptionRef.get(supervisor.session));
+
+        yield* SubscriptionRef.set(supervisor.session, Option.none());
+        yield* SubscriptionRef.set(supervisor.state, {
+          ...CONNECTED_STATE,
+          phase: "backoff" as const,
+        });
+
+        const timedOutStop = yield* interruptThreadTurn({
+          commandId: CommandId.make("stop-outage-timeout"),
+          threadId: v2ThreadId,
+          runId: RunId.make("run-during-outage"),
+        }).pipe(
+          Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
+          Effect.flip,
+          Effect.forkChild,
+        );
+        yield* TestClock.adjust("9 seconds");
+        expect(timedOutStop.pollUnsafe()).toBeUndefined();
+        yield* TestClock.adjust("1 second");
+        const error = yield* Fiber.join(timedOutStop);
+        expect(error._tag).toBe("EnvironmentRpcUnavailableError");
+        expect(error).toHaveProperty("i18nMessage");
+
+        // Reconnecting later must not replay the timed-out Stop in the background.
+        yield* SubscriptionRef.set(supervisor.state, CONNECTED_STATE);
+        yield* SubscriptionRef.set(supervisor.session, Option.some(healthySession));
+        yield* Effect.yieldNow;
+        expect(commands).toEqual([]);
+
+        // A freshly issued Stop after reconnect still succeeds cleanly.
+        const freshRunId = RunId.make("run-after-outage");
+        expect(
+          yield* interruptThreadTurn({
+            commandId: CommandId.make("stop-after-outage"),
+            threadId: v2ThreadId,
+            runId: freshRunId,
+          }).pipe(Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor)),
+        ).toEqual({ sequence: 1 });
+        expect(commands).toEqual([
+          {
+            type: "run.interrupt",
+            commandId: "stop-after-outage",
+            threadId: v2ThreadId,
+            runId: freshRunId,
+            holdQueue: true,
+          },
+        ]);
+      }).pipe(Effect.provide(layerTestRandom)),
+  );
+
+  it.effect(
+    "does not wait or resend an unscoped thread.stop across reconnect so it cannot hit a newer run",
+    () =>
+      Effect.gen(function* () {
+        const commands: OrchestrationV2Command[] = [];
+        const supervisor = yield* makeSupervisor({
+          commands,
+          projects: [],
+          advertiseThreadStop: true,
+        });
+        const healthySession = Option.getOrThrow(yield* SubscriptionRef.get(supervisor.session));
+
+        // Disconnected / reconnecting unscoped Stop fails immediately instead of waiting for a later run.
+        yield* SubscriptionRef.set(supervisor.session, Option.none());
+        yield* SubscriptionRef.set(supervisor.state, {
+          ...CONNECTED_STATE,
+          phase: "connecting" as const,
+          stage: "opening" as const,
+        });
+        const whileReconnecting = yield* interruptThreadTurn({
+          commandId: CommandId.make("unscoped-stop-connecting"),
+          threadId: v2ThreadId,
+        }).pipe(
+          Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
+          Effect.flip,
+        );
+        expect(whileReconnecting._tag).toBe("EnvironmentRpcUnavailableError");
+
+        // Lost mid-flight unscoped Stop fails immediately instead of replaying after reconnect.
+        const attempts: Array<CommandId> = [];
+        const droppingClient = {
+          ...healthySession.client,
+          [ORCHESTRATION_V2_WS_METHODS.dispatchCommand]: (command: OrchestrationV2Command) =>
+            Effect.gen(function* () {
+              attempts.push(command.commandId);
+              yield* SubscriptionRef.set(supervisor.session, Option.none());
+              return yield* new RpcClientError.RpcClientError({
+                reason: new RpcClientError.RpcClientDefect({
+                  message: "socket closed",
+                  cause: new Error("socket closed"),
+                }),
+              });
+            }),
+        } as unknown as WsRpcProtocolClient;
+        yield* SubscriptionRef.set(supervisor.state, CONNECTED_STATE);
+        yield* SubscriptionRef.set(
+          supervisor.session,
+          Option.some({ ...healthySession, client: droppingClient }),
+        );
+        const lost = yield* interruptThreadTurn({
+          commandId: CommandId.make("unscoped-stop-lost"),
+          threadId: v2ThreadId,
+        }).pipe(
+          Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
+          Effect.flip,
+        );
+        expect(lost._tag).toBe("RpcClientError");
+        yield* SubscriptionRef.set(supervisor.session, Option.some(healthySession));
+        yield* Effect.yieldNow;
+        expect(attempts).toEqual(["unscoped-stop-lost"]);
+        expect(commands).toEqual([]);
+      }).pipe(Effect.provide(layerTestRandom)),
+  );
+
+  it.effect("does not resend scoped Stop when the server explicitly refuses it", () =>
+    Effect.gen(function* () {
+      const supervisor = yield* makeSupervisor({
+        commands: [],
+        projects: [],
+        advertiseThreadStop: true,
+      });
+      const healthySession = Option.getOrThrow(yield* SubscriptionRef.get(supervisor.session));
+      const attempts: Array<CommandId> = [];
+      const refusingClient = {
+        ...healthySession.client,
+        [ORCHESTRATION_V2_WS_METHODS.dispatchCommand]: (command: OrchestrationV2Command) =>
+          Effect.sync(() => {
+            attempts.push(command.commandId);
+          }).pipe(Effect.andThen(Effect.fail(new Refused()))),
+      } as unknown as WsRpcProtocolClient;
+      yield* SubscriptionRef.set(
+        supervisor.session,
+        Option.some({ ...healthySession, client: refusingClient }),
+      );
+
+      const exit = yield* interruptThreadTurn({
+        commandId: CommandId.make("stop-refused"),
+        threadId: v2ThreadId,
+        runId: RunId.make("run-already-finished"),
+      }).pipe(
+        Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
+        Effect.exit,
+      );
+
+      expect(attempts).toEqual(["stop-refused"]);
+      assert(Exit.isFailure(exit));
+      expect(isLostTransportCause(exit.cause)).toBe(false);
+    }).pipe(Effect.provide(layerTestRandom)),
+  );
 });

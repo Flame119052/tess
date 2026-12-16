@@ -2787,7 +2787,35 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
     };
     const timelineIndexes = new Map<string, TimelineIndexCacheEntry>();
 
-    const apply: ProjectionStoreV2Shape["apply"] =
+    const THREAD_CACHE_LIMIT = 2_048;
+    const threadRowCache = new Map<ThreadId, OrchestrationV2AppThread | null>();
+    const threadShellCache = new Map<ThreadId, OrchestrationV2ThreadShell | null>();
+    const threadVersions = new Map<ThreadId, number>();
+    const activeThreadWrites = new Map<ThreadId, number>();
+    let activeApplies = 0;
+    let globalClearGeneration = 0;
+    let accountedProjectionWrites = NodeSqliteClient.getTableWriteGenerations(sql).projectionWrites;
+
+    const touchLru = <K, V>(cache: Map<K, V>, key: K, value: V, maxEntries: number) => {
+      cache.delete(key);
+      cache.set(key, value);
+      if (cache.size > maxEntries) {
+        const oldest = cache.keys().next().value;
+        if (oldest !== undefined) cache.delete(oldest);
+      }
+    };
+
+    const syncExternalWrites = () => {
+      if (activeApplies > 0) return;
+      const current = NodeSqliteClient.getTableWriteGenerations(sql).projectionWrites;
+      if (current === accountedProjectionWrites) return;
+      threadRowCache.clear();
+      threadShellCache.clear();
+      globalClearGeneration += 1;
+      accountedProjectionWrites = current;
+    };
+
+    const applyEvent: ProjectionStoreV2Shape["apply"] =
       /* This helper runs for individual orchestration events; the enclosing operation owns the span. */
       Effect.fnUntraced(
         function* (event) {
@@ -2828,7 +2856,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           switch (event.type) {
             case "thread.pull-request-link-updated": {
               const thread = yield* getThread(event.threadId);
-              yield* apply({
+              yield* applyEvent({
                 ...event,
                 type: "thread.pull-request-synced",
                 payload: applyThreadPullRequestLinkUpdate(thread, event.payload),
@@ -2837,7 +2865,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             }
             case "thread.visit-recorded": {
               const thread = yield* getThread(event.threadId);
-              yield* apply({
+              yield* applyEvent({
                 ...event,
                 type: "thread.visited",
                 payload: applyOrchestrationV2ThreadVisit(thread, event.payload),
@@ -3784,6 +3812,40 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             ),
           ),
       );
+
+    const apply: ProjectionStoreV2Shape["apply"] = (event) =>
+      Effect.suspend(() => {
+        const touchedThreadIds = new Set<ThreadId>([event.threadId]);
+        if (event.type === "provider-thread.updated" && event.payload.appThreadId !== null) {
+          touchedThreadIds.add(event.payload.appThreadId);
+        }
+        syncExternalWrites();
+        activeApplies += 1;
+        const genBefore = NodeSqliteClient.getTableWriteGenerations(sql).projectionWrites;
+        for (const threadId of touchedThreadIds) {
+          activeThreadWrites.set(threadId, (activeThreadWrites.get(threadId) ?? 0) + 1);
+          threadVersions.set(threadId, (threadVersions.get(threadId) ?? 0) + 1);
+          threadRowCache.delete(threadId);
+          threadShellCache.delete(threadId);
+        }
+        return applyEvent(event).pipe(
+          Effect.ensuring(
+            Effect.sync(() => {
+              for (const threadId of touchedThreadIds) {
+                const active = (activeThreadWrites.get(threadId) ?? 1) - 1;
+                if (active === 0) activeThreadWrites.delete(threadId);
+                else activeThreadWrites.set(threadId, active);
+                threadVersions.set(threadId, (threadVersions.get(threadId) ?? 0) + 1);
+                threadRowCache.delete(threadId);
+                threadShellCache.delete(threadId);
+              }
+              const genAfter = NodeSqliteClient.getTableWriteGenerations(sql).projectionWrites;
+              accountedProjectionWrites += genAfter - genBefore;
+              activeApplies -= 1;
+            }),
+          ),
+        );
+      });
 
     // Share selection so counting discarded ancestry preserves payload-read positions.
     const retainedWindowRows = Effect.fn("ProjectionStore.retainedWindowRows")(function* (
@@ -7369,9 +7431,46 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       },
     );
 
-    const findThread: ProjectionStoreV2Shape["findThread"] = Effect.fn(
-      "ProjectionStore.findThread",
-    )(selectThread);
+    const cachedFindThread: ProjectionStoreV2Shape["findThread"] = (threadId) =>
+      Effect.suspend(() => {
+        syncExternalWrites();
+        if (
+          activeApplies === 0 &&
+          (activeThreadWrites.get(threadId) ?? 0) === 0 &&
+          threadRowCache.has(threadId)
+        ) {
+          const hit = threadRowCache.get(threadId) ?? null;
+          touchLru(threadRowCache, threadId, hit, THREAD_CACHE_LIMIT);
+          return Effect.succeed(hit);
+        }
+        const clearGen = globalClearGeneration;
+        const version = threadVersions.get(threadId) ?? 0;
+        const projectionWrites = NodeSqliteClient.getTableWriteGenerations(sql).projectionWrites;
+        return selectThread(threadId).pipe(
+          NodeSqliteClient.readOnly,
+          Effect.tap((row) =>
+            Effect.sync(() => {
+              if (
+                activeApplies === 0 &&
+                (activeThreadWrites.get(threadId) ?? 0) === 0 &&
+                globalClearGeneration === clearGen &&
+                (threadVersions.get(threadId) ?? 0) === version &&
+                NodeSqliteClient.getTableWriteGenerations(sql).projectionWrites === projectionWrites
+              ) {
+                touchLru(threadRowCache, threadId, row, THREAD_CACHE_LIMIT);
+              }
+            }),
+          ),
+        );
+      });
+
+    const cachedGetThread: ProjectionStoreV2Shape["getThread"] = (threadId) =>
+      cachedFindThread(threadId).pipe(
+        Effect.filterOrFail(
+          (thread): thread is OrchestrationV2AppThread => thread !== null,
+          () => new ProjectionStoreThreadNotFoundError({ threadId }),
+        ),
+      );
 
     const hasProviderThread: ProjectionStoreV2Shape["hasProviderThread"] = Effect.fn(
       "ProjectionStore.hasProviderThread",
@@ -12575,6 +12674,41 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         Effect.mapError((cause) => new ProjectionStoreReadError({ threadId, cause })),
       );
 
+    const cachedGetThreadShell: ProjectionStoreV2Shape["getThreadShell"] = (threadId) =>
+      Effect.suspend(() => {
+        syncExternalWrites();
+        if (
+          activeApplies === 0 &&
+          (activeThreadWrites.get(threadId) ?? 0) === 0 &&
+          threadShellCache.has(threadId)
+        ) {
+          const hit = threadShellCache.get(threadId) ?? null;
+          touchLru(threadShellCache, threadId, hit, THREAD_CACHE_LIMIT);
+          return Effect.succeed(hit);
+        }
+        const clearGen = globalClearGeneration;
+        const version = threadVersions.get(threadId) ?? 0;
+        const projectionWrites = NodeSqliteClient.getTableWriteGenerations(sql).projectionWrites;
+        return getThreadShell(threadId).pipe(
+          NodeSqliteClient.readOnly,
+          Effect.tap((shell) =>
+            Effect.sync(() => {
+              if (
+                (shell === null ||
+                  !(shell.forkedFrom?.type === "run" && !shell.lineage.sideChat)) &&
+                activeApplies === 0 &&
+                (activeThreadWrites.get(threadId) ?? 0) === 0 &&
+                globalClearGeneration === clearGen &&
+                (threadVersions.get(threadId) ?? 0) === version &&
+                NodeSqliteClient.getTableWriteGenerations(sql).projectionWrites === projectionWrites
+              ) {
+                touchLru(threadShellCache, threadId, shell, THREAD_CACHE_LIMIT);
+              }
+            }),
+          ),
+        );
+      });
+
     const readOnReader =
       <Args extends ReadonlyArray<unknown>, A, E, R>(
         method: (...args: Args) => Effect.Effect<A, E, R>,
@@ -12594,11 +12728,11 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       listActiveThreads: readOnReader(listActiveThreads),
       readShellSnapshot: readOnReader(readShellSnapshot),
       listOlderSettledThreads: readOnReader(listOlderSettledThreads),
-      getThreadShell: readOnReader(getThreadShell),
+      getThreadShell: cachedGetThreadShell,
       hasProviderThread: readOnReader(hasProviderThread),
       findGuestShareThreadId: readOnReader(findGuestShareThreadId),
-      getThread: readOnReader(getThread),
-      findThread: readOnReader(findThread),
+      getThread: cachedGetThread,
+      findThread: cachedFindThread,
       getSettlementCandidates: readOnReader(getSettlementCandidates),
       getThreadsWithPullRequests: readOnReader(getThreadsWithPullRequests),
       getThreadTitles: readOnReader(getThreadTitles),

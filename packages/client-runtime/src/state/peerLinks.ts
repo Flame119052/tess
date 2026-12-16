@@ -83,10 +83,14 @@ const threadViewKey = ({ environmentId, input }: LinkedThreadViewTarget) =>
 
 export function createPeerLinkEnvironmentAtoms<R, E>(
   runtime: Atom.AtomRuntime<EnvironmentRegistry | R, E>,
+  revision?: (environmentId: EnvironmentId) => Atom.Atom<number>,
 ) {
+  const refreshTrigger = ({ environmentId }: { environmentId: EnvironmentId }) =>
+    revision?.(environmentId);
   const list = createEnvironmentRpcQueryAtomFamily(runtime, {
     label: "environment-data:peer-links:list",
     tag: WS_METHODS.peerLinksList,
+    refreshTrigger,
     // Listing probes every linked environment, so a list stays fresh briefly.
     staleTimeMs: 10_000,
   });
@@ -94,6 +98,7 @@ export function createPeerLinkEnvironmentAtoms<R, E>(
   const names = createEnvironmentRpcQueryAtomFamily(runtime, {
     label: "environment-data:peer-links:names",
     tag: WS_METHODS.peerLinksNames,
+    refreshTrigger,
     staleTimeMs: 10_000,
   });
   /** Which providers sync to this environment's linked full-access machines, and from where. */
@@ -164,6 +169,8 @@ export function createPeerLinkEnvironmentAtoms<R, E>(
   return {
     list,
     names,
+    /** Rereads this environment's links and names after something changed them elsewhere. */
+    refreshLinks,
     providerSyncStatus,
     syncProvidersNow: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:provider-sync:sync-now",

@@ -16,6 +16,7 @@ import {
   homeLinkBackAllowed,
   homeLinkPolicy,
   homeLinkSourceAllowed,
+  homeMapFirstAttention,
   homeMapMayLinkBack,
   homeMapMayLinkFrom,
   homeMapNeighborhood,
@@ -121,6 +122,49 @@ describe("buildHomeMap", () => {
     expect(homeMapSummary(model).unknownLinks).toEqual([node("Ubuntu")]);
   });
 
+  it("treats a machine with linked environments off as known absent, not unreadable", () => {
+    const graph = graphOf([
+      environment("Desktop", [link("Laptop")]),
+      environment("Laptop", [], {
+        offersLinks: false,
+        outgoing: { state: "off" },
+      }),
+    ]);
+    const model = buildHomeMap(graph, [id("Desktop"), id("Laptop")]);
+
+    const pair = model.connections.find(
+      (connection) => connection.a === node("Desktop") && connection.b === node("Laptop"),
+    )!;
+    expect(pair.ab).not.toBeNull();
+    expect(pair.ba).toBeNull();
+    expect(pair.abKnown).toBe(true);
+    expect(pair.baKnown).toBe(true);
+    expect(model.gaps.map((gap) => gap.reason)).toEqual(["off"]);
+    expect(homeMapSummary(model).unknownLinks).toEqual([]);
+  });
+
+  it("points at the first connection whose link needs attention", () => {
+    const healthy = buildHomeMap(
+      graphOf([environment("Desktop", [link("Laptop")]), environment("Laptop", [link("Desktop")])]),
+      [id("Desktop"), id("Laptop")],
+    );
+    expect(homeMapFirstAttention(healthy)).toBeNull();
+
+    const expiring = buildHomeMap(
+      graphOf([
+        environment("Desktop", [
+          link("Laptop", {
+            expiresAt: DateTime.makeUnsafe("2026-12-14T12:00:00.000Z"),
+          }),
+        ]),
+        environment("Laptop", [link("Desktop")]),
+      ]),
+      [id("Desktop"), id("Laptop")],
+    );
+    expect(homeMapSummary(expiring).attention).toBe(1);
+    expect(homeMapFirstAttention(expiring)?.id).toContain("home:");
+  });
+
   it("calls a connection that works over a fallback connected, not failed", () => {
     const graph = graphOf([
       environment("Desktop", [], {
@@ -147,6 +191,37 @@ describe("buildHomeMap", () => {
       refused: 1,
     });
     expect(model.homes[1]!.app).toEqual({ kind: "down", refused: true });
+  });
+
+  it("does not call a machine this device just because one saved route uses loopback", () => {
+    const loopbackOnly = {
+      routes: [
+        { id: "loopback", kind: "loopback" as const },
+        { id: "ssh", kind: "ssh" as const },
+      ],
+      activeRouteId: "ssh",
+    };
+    const model = buildHomeMap(
+      graphOf([environment("Desktop", [], loopbackOnly), environment("omarchy", [], loopbackOnly)]),
+      [id("Desktop"), id("omarchy")],
+    );
+
+    expect(model.homes.map((home) => home.thisDevice)).toEqual([false, false]);
+
+    const environments = [
+      environment("Desktop", [], loopbackOnly),
+      environment("omarchy", [], loopbackOnly),
+    ];
+    const local = buildHomeMap(
+      buildFleetGraph({
+        clientLabel: "This device",
+        clientHostEnvironmentId: id("Desktop"),
+        environments,
+        now,
+      }),
+      [id("Desktop"), id("omarchy")],
+    );
+    expect(local.homes.map((home) => home.thisDevice)).toEqual([true, false]);
   });
 
   it("keeps a chosen home it cannot find as a card", () => {

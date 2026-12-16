@@ -204,6 +204,7 @@ interface ThreadResumeSnapshot {
 interface ThreadResumeCache {
   snapshot: ThreadResumeSnapshot | undefined;
   owner: object | undefined;
+  readonly touch?: () => void;
 }
 
 function matchesThreadSnapshot(
@@ -302,6 +303,11 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
       : candidate;
   const owner = {};
   if (resumeCache) resumeCache.owner = owner;
+  const writeResumeSnapshot = (snapshot: ThreadResumeSnapshot | undefined) => {
+    if (resumeCache?.owner !== owner) return;
+    resumeCache.snapshot = snapshot;
+    resumeCache.touch?.();
+  };
   const loaded =
     retained === undefined
       ? yield* cache.loadThread(environmentId, threadId).pipe(
@@ -352,7 +358,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
     persisted: retained?.persisted ?? Option.isSome(cached),
     acceptsBoundedSnapshots: canLoadHistory,
   };
-  if (resumeCache?.owner === owner) resumeCache.snapshot = committed;
+  writeResumeSnapshot(committed);
   const awaitingCompletion = yield* Ref.make(false);
   const applyLock = yield* Semaphore.make(1);
   // Save only completed data/cursor updates. A canceled scope must not cache
@@ -381,9 +387,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
         (matchesThreadSnapshot(committed, projection, sequence, current.history) ||
           (resumedFromMemory && onlyOpenStatsChanged(committed.state, items))),
     };
-    if (resumeCache?.owner === owner) {
-      resumeCache.snapshot = (yield* isEnvironmentRegistered) ? committed : undefined;
-    }
+    writeResumeSnapshot((yield* isEnvironmentRegistered) ? committed : undefined);
   });
   const persistence = yield* Queue.sliding<OrchestrationV2ThreadDetailSnapshot>(1);
   let queuedSnapshot = Option.getOrUndefined(cached);
@@ -425,9 +429,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
             )
               return;
             committed = { ...committed, persisted: true };
-            if (resumeCache?.owner === owner) {
-              resumeCache.snapshot = registered ? committed : undefined;
-            }
+            writeResumeSnapshot(registered ? committed : undefined);
           }),
         ),
       ),
@@ -446,7 +448,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
   yield* Effect.addFinalizer(() =>
     Effect.gen(function* () {
       if (!(yield* isEnvironmentRegistered)) {
-        if (resumeCache?.owner === owner) resumeCache.snapshot = undefined;
+        writeResumeSnapshot(undefined);
         return;
       }
       const { state: current, sequence: snapshotSequence } = committed;
@@ -613,6 +615,37 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
     OrchestrationV2ThreadStreamItem,
     { kind: "event" | "text-delta" | "unknown-event" }
   >;
+
+  const mirrorItemIdOf = (delta: OrchestrationV2ThreadTextDelta) =>
+    "mirrorItemId" in delta ? delta.mirrorItemId : undefined;
+
+  // Adjacent socket chunks often belong to one paint. Concatenate only exact contiguous
+  // successors so an offset gap still takes the snapshot-resync path unchanged.
+  const coalesceTextDeltas = (items: ReadonlyArray<SequencedItem>): SequencedItem[] => {
+    const coalesced: SequencedItem[] = [];
+    for (const item of items) {
+      const previous = coalesced.at(-1);
+      if (
+        previous?.kind === "text-delta" &&
+        item.kind === "text-delta" &&
+        previous.target === item.target &&
+        String(previous.id) === String(item.id) &&
+        mirrorItemIdOf(previous) === mirrorItemIdOf(item) &&
+        (!("done" in previous) || previous.done !== true) &&
+        item.offset === previous.offset + previous.chunk.length
+      ) {
+        coalesced[coalesced.length - 1] = {
+          ...item,
+          offset: previous.offset,
+          chunk: `${previous.chunk}${item.chunk}`,
+        } as SequencedItem;
+        continue;
+      }
+      coalesced.push(item);
+    }
+    return coalesced;
+  };
+
   // Per-batch streaming spans add trace volume without a useful timing boundary.
   const applyEventsLocked = Effect.fnUntraced(function* (
     items: ReadonlyArray<SequencedItem>,
@@ -639,6 +672,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
       }
     }
     if (fresh.length === 0) return false;
+    const itemsToApply = coalesceTextDeltas(fresh);
 
     const waiting = yield* Ref.get(awaitingCompletion);
     const liveAfterBatch = !waiting || completeCatchUp;
@@ -739,7 +773,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
         let applied = false;
         let deleted = false;
         let mismatch: OrchestrationV2ThreadTextDelta | null = null;
-        for (const item of fresh) {
+        for (const item of itemsToApply) {
           if (item.kind === "unknown-event") {
             committedSequence = item.sequence;
             continue;
@@ -1597,7 +1631,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
               if (recheckDeletion) return yield* Effect.never;
               if (current.status !== "deleted") yield* setDeleted();
               // A 404 also means "not created yet". Only a delete event may outlive this mount.
-              if (resumeCache?.owner === owner) resumeCache.snapshot = undefined;
+              writeResumeSnapshot(undefined);
               yield* Effect.sleep(
                 subscriptionRetryDelay(THREAD_SUBSCRIPTION_RETRY_DELAY, httpMisses++),
               );
@@ -1732,6 +1766,7 @@ function threadStateChanges(
           if (resumeCache !== undefined) {
             resumeCache.snapshot = undefined;
             resumeCache.owner = undefined;
+            resumeCache.touch?.();
           }
         }),
       ),
@@ -1751,11 +1786,45 @@ export function createEnvironmentThreadStateAtoms<R, E>(
 ) {
   // Cache definitions must outlive collectible live-atom definitions. The
   // registry retains these nodes without retaining environment or RPC scopes.
+  // Warm thread switching needs only the most recent projections; older ones
+  // restore from IndexedDB or the server instead of accumulating in heap.
+  const MAX_RETAINED_THREAD_RESUME_SNAPSHOTS = 16;
+  const retainedResumeOrder = new Map<string, ThreadResumeCache>();
+  const mountedKeys = new Set<string>();
+  const evictRetainedResumeSnapshots = () => {
+    while (retainedResumeOrder.size > MAX_RETAINED_THREAD_RESUME_SNAPSHOTS) {
+      let evictedKey: string | undefined;
+      let evicted: ThreadResumeCache | undefined;
+      for (const [candidateKey, candidate] of retainedResumeOrder) {
+        if (mountedKeys.has(candidateKey)) continue;
+        evictedKey = candidateKey;
+        evicted = candidate;
+        break;
+      }
+      if (evictedKey === undefined || evicted === undefined) return;
+      evicted.snapshot = undefined;
+      evicted.owner = undefined;
+      retainedResumeOrder.delete(evictedKey);
+    }
+  };
+  const touchRetainedResumeSnapshot = (key: string, cache: ThreadResumeCache) => {
+    if (cache.snapshot === undefined) {
+      retainedResumeOrder.delete(key);
+      return;
+    }
+    retainedResumeOrder.delete(key);
+    retainedResumeOrder.set(key, cache);
+    evictRetainedResumeSnapshots();
+  };
   const resumeFamily = Atom.family((key: string) =>
-    Atom.make((): ThreadResumeCache => ({
-      snapshot: undefined,
-      owner: undefined,
-    })).pipe(
+    Atom.make((): ThreadResumeCache => {
+      const cache: ThreadResumeCache = {
+        snapshot: undefined,
+        owner: undefined,
+        touch: () => touchRetainedResumeSnapshot(key, cache),
+      };
+      return cache;
+    }).pipe(
       Atom.setIdleTTL(THREAD_SNAPSHOT_IDLE_TTL_MS),
       Atom.withLabel(`environment-thread-resume:${key}`),
     ),
@@ -1767,7 +1836,13 @@ export function createEnvironmentThreadStateAtoms<R, E>(
       .atom(
         (get) => {
           get.mount(resumeAtom);
+          mountedKeys.add(key);
+          get.addFinalizer(() => {
+            mountedKeys.delete(key);
+            evictRetainedResumeSnapshots();
+          });
           const resume = get.once(resumeAtom);
+          resume.touch?.();
           const live = threadStateChanges(environmentId, threadId, resume);
           return resume.snapshot === undefined
             ? live

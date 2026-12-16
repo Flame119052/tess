@@ -8,6 +8,7 @@ import { Button } from "../ui/button";
 import { WizardFooter, WizardPanel } from "../ui/wizard";
 import { ProviderAuthenticationSection } from "./ProviderAuthenticationSection";
 import { ProviderSetupSection } from "./ProviderSetupSection";
+import { providerSetupGuidance } from "./providerSetupGuidance";
 import { SettingsGroup } from "./SettingsGroup";
 import { SettingsRow } from "./settingsLayout";
 
@@ -23,12 +24,13 @@ export function ProviderWizardAuthenticationStep({
   readonly onFinish: () => void;
 }) {
   const gt = useGT();
+  const messages = useMessages();
   const providers =
     useAtomValue(serverEnvironment.providersValueAtom(environmentId)) ?? EMPTY_SERVER_PROVIDERS;
   const provider = providers.find((candidate) => candidate.instanceId === instanceId);
   const query = useEnvironmentQuery(
     serverEnvironment.providerAuthState({ environmentId, input: { instanceId } }),
-    useMessages(),
+    messages,
   );
   const auth = query.data;
   const active =
@@ -52,7 +54,6 @@ export function ProviderWizardAuthenticationStep({
               provider={provider}
               enabled={provider.enabled}
               readOnly={false}
-              onEnable={() => undefined}
               displayName={provider.displayName ?? provider.driver}
             />
           ) : provider && (canAuthenticate || signedIn) ? (
@@ -78,7 +79,17 @@ export function ProviderWizardAuthenticationStep({
                   ? gt`Discovering sign-in methods…`
                   : (query.error ??
                     auth?.message ??
-                    gt`No in-app sign-in advertised. Follow the provider's docs to finish setup.`)
+                    (provider
+                      ? providerSetupGuidance(
+                          {
+                            driver: provider.driver,
+                            providerName: provider.displayName ?? provider.driver,
+                            machine: environmentLabel,
+                            installed: provider.installed,
+                          },
+                          messages,
+                        )
+                      : gt`Checking provider setup on ${{ environment: environmentLabel }}.`))
               }
               control={
                 isDiscovering ? (

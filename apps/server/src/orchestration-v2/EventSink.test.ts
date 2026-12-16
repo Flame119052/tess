@@ -25,12 +25,51 @@ import * as Effect from "effect/Effect";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as Layer from "effect/Layer";
 import * as Result from "effect/Result";
+import * as Stream from "effect/Stream";
 
 import * as Sqlite from "../persistence/Sqlite.ts";
 import * as EventSink from "./EventSink.ts";
 import * as EventStore from "./EventStore.ts";
 import { planProjectCommand } from "./ProjectCommands.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+
+const makeThread = (id: ThreadId, now: DateTime.Utc): OrchestrationV2AppThread => ({
+  id,
+  projectId: ProjectId.make("project"),
+  title: "Streamed thread",
+  createdBy: "user",
+  creationSource: "web",
+  providerInstanceId: ProviderInstanceId.make("codex"),
+  modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5" },
+  runtimeMode: "full-access",
+  interactionMode: "default",
+  branch: null,
+  worktreePath: null,
+  activeProviderThreadId: null,
+  lineage: { rootThreadId: id, parentThreadId: null, relationshipToParent: null },
+  forkedFrom: null,
+  createdAt: now,
+  updatedAt: now,
+  archivedAt: null,
+  deletedAt: null,
+  settledOverride: null,
+  settledAt: null,
+  snoozedUntil: null,
+  snoozedAt: null,
+  lastVisitedAt: null,
+});
+
+const visitEvent = (
+  id: string,
+  threadId: ThreadId,
+  occurredAt: DateTime.Utc,
+): OrchestrationV2DomainEvent => ({
+  id: EventId.make(id),
+  type: "thread.visit-recorded",
+  threadId,
+  occurredAt,
+  payload: { lastVisitedAt: occurredAt },
+});
 
 const layer = EventSink.layer.pipe(
   Layer.provideMerge(
@@ -126,6 +165,72 @@ it.effect("rejects a planned fork whose source was deleted before it committed",
     const missing = yield* projections.getThread(targetId).pipe(Effect.flip);
     assert.instanceOf(missing, ProjectionStore.ProjectionStoreThreadNotFoundError);
   }).pipe(Effect.provide(layer)),
+);
+
+it.effect("fans out live events to global, type, and thread subscribers without replay", () =>
+  Effect.gen(function* () {
+    const sink = yield* EventSink.EventSinkV2;
+    const now = yield* DateTime.now;
+    const firstThread = ThreadId.make("live-fanout-first");
+    const secondThread = ThreadId.make("live-fanout-second");
+    yield* sink.write({
+      events: [
+        {
+          id: EventId.make("live-fanout-created"),
+          type: "thread.created",
+          threadId: firstThread,
+          occurredAt: now,
+          payload: makeThread(firstThread, now),
+        },
+      ],
+    });
+
+    const afterSequence = yield* sink.latestSequence();
+    const globalPull = yield* Stream.toPull(sink.stream({ afterSequence }));
+    const typePull = yield* Stream.toPull(
+      sink.stream({ afterSequence, eventType: "thread.visit-recorded" }),
+    );
+    const firstThreadPull = yield* Stream.toPull(
+      sink.stream({ afterSequence, threadId: firstThread }),
+    );
+    const secondThreadPull = yield* Stream.toPull(
+      sink.stream({ afterSequence, threadId: secondThread }),
+    );
+    const ids = (events: ReadonlyArray<{ readonly event: { readonly id: string } }>) =>
+      events.map((stored) => stored.event.id);
+
+    yield* sink.write({ events: [visitEvent("single-visit", firstThread, now)] });
+    assert.deepEqual(ids(yield* globalPull), ["single-visit"]);
+    assert.deepEqual(ids(yield* typePull), ["single-visit"]);
+    assert.deepEqual(ids(yield* firstThreadPull), ["single-visit"]);
+
+    yield* sink.write({
+      events: [
+        visitEvent("same-thread-visit-a", firstThread, now),
+        visitEvent("same-thread-visit-b", firstThread, now),
+      ],
+    });
+    assert.deepEqual(ids(yield* globalPull), ["same-thread-visit-a", "same-thread-visit-b"]);
+    assert.deepEqual(ids(yield* typePull), ["same-thread-visit-a", "same-thread-visit-b"]);
+    assert.deepEqual(ids(yield* firstThreadPull), ["same-thread-visit-a", "same-thread-visit-b"]);
+
+    yield* sink.write({
+      events: [
+        visitEvent("mixed-first-visit", firstThread, now),
+        {
+          id: EventId.make("mixed-second-created"),
+          type: "thread.created",
+          threadId: secondThread,
+          occurredAt: now,
+          payload: makeThread(secondThread, now),
+        },
+      ],
+    });
+    assert.deepEqual(ids(yield* globalPull), ["mixed-first-visit", "mixed-second-created"]);
+    assert.deepEqual(ids(yield* typePull), ["mixed-first-visit"]);
+    assert.deepEqual(ids(yield* firstThreadPull), ["mixed-first-visit"]);
+    assert.deepEqual(ids(yield* secondThreadPull), ["mixed-second-created"]);
+  }).pipe(Effect.provide(layer), Effect.scoped),
 );
 
 it.effect("keeps usage reported after a turn settled over the run's older snapshots", () =>

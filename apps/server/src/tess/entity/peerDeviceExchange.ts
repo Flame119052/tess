@@ -69,6 +69,12 @@ export const exchangeLinkedDeviceKey = Effect.fn("TessEntity.exchangeLinkedDevic
       TESS_ENTITY_PEER_DEVICE_IDENTITY_PATH,
       {},
     );
+    if (identityResponse.status === 401) {
+      yield* input.links.requireRelink(input.environmentId, {
+        expectedLinkedAt: resolved.link.linkedAt,
+      });
+      return false;
+    }
     if (identityResponse.status !== 200) return false;
     const theirs = yield* decodeIdentity(identityResponse.text);
     if (theirs.environmentId !== input.environmentId) return false;
@@ -101,10 +107,18 @@ export const exchangeLinkedDeviceKey = Effect.fn("TessEntity.exchangeLinkedDevic
       },
     ).pipe(Effect.option);
     if (Option.isNone(pushed)) return false;
+    if (pushed.value.status === 401) {
+      yield* input.links.requireRelink(input.environmentId, {
+        expectedLinkedAt: resolved.link.linkedAt,
+      });
+      return false;
+    }
     if (pushed.value.status === 403) {
       const refused = yield* decodeRefusal(pushed.value.text).pipe(Effect.option);
       if (Option.isSome(refused) && refused.value.error === "relink_required") {
-        yield* input.links.requireRelink(input.environmentId);
+        yield* input.links.requireRelink(input.environmentId, {
+          expectedLinkedAt: resolved.link.linkedAt,
+        });
       }
     }
     return pushed.value.status === 200;

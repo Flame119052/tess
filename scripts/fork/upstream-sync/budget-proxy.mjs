@@ -212,8 +212,8 @@ function providerDiagnostic(error) {
 
 export function createProxy({ route, key, save, fetchUpstream = fetch, cap = CAP_USD }) {
   const reservation = upperBound(route);
-  const state = { spend: 0, failure: null };
-  let inFlight = 0;
+  const state = { cap, estimated: 0, reserved: 0, failure: null };
+  let unsettled = 0;
   save(state);
 
   return NodeHttp.createServer(async (req, res) => {
@@ -222,18 +222,25 @@ export function createProxy({ route, key, save, fetchUpstream = fetch, cap = CAP
       res.end(JSON.stringify({ error: { message } }));
     };
     const stop = (message) => {
-      state.failure = message;
+      state.failure ??= message;
       save(state);
     };
     if (req.method !== "POST" || req.url !== route.path)
       return reject(404, "Unknown inference route.");
     if (state.failure) return reject(400, state.failure);
-    if (state.spend + (inFlight + 1) * reservation > cap) {
-      stop(`Inference stopped at the $${cap} per-run cap before starting another request.`);
+    if (state.estimated + (unsettled + 1) * reservation > cap) {
+      stop(
+        `The next request could exceed the $${cap} per-run cap. It was not sent. The API account balance is unknown.`,
+      );
       return reject(400, state.failure);
     }
 
-    inFlight++;
+    // A killed runner can leave a reservation open. Only reported token counts
+    // move that request from the upper bound into the usage estimate.
+    unsettled++;
+    state.reserved = unsettled * reservation;
+    save(state);
+    let sent = false;
     try {
       const chunks = [];
       let size = 0;
@@ -243,6 +250,7 @@ export function createProxy({ route, key, save, fetchUpstream = fetch, cap = CAP
         chunks.push(chunk);
       }
       const payload = providerRequest(route, JSON.parse(Buffer.concat(chunks)));
+      sent = true;
       const upstream = await fetchUpstream(route.url, {
         method: "POST",
         headers: {
@@ -255,9 +263,8 @@ export function createProxy({ route, key, save, fetchUpstream = fetch, cap = CAP
       });
       if (!upstream.ok || !upstream.headers.get("content-type")?.includes("text/event-stream")) {
         const body = await upstream.json().catch(() => null);
-        state.spend += reservation;
         stop(
-          `Inference provider returned HTTP ${upstream.status}${providerDiagnostic(body?.error)} without a usage stream. Check the selected model and API key.`,
+          `Inference provider returned HTTP ${upstream.status}${providerDiagnostic(body?.error)} without a usage stream. The API account balance is unknown.`,
         );
         return reject(400, state.failure);
       }
@@ -269,18 +276,19 @@ export function createProxy({ route, key, save, fetchUpstream = fetch, cap = CAP
         res.write(chunk);
       }
       const amount = measuredCost(route, Buffer.concat(events).toString("utf8"));
-      state.spend += amount ?? reservation;
-      if (amount === null)
+      if (amount === null) {
         stop("The provider did not report usable token counts. Inference stopped.");
-      else save(state);
+      } else {
+        state.estimated += amount;
+        state.reserved = --unsettled * reservation;
+        save(state);
+      }
       res.end();
     } catch {
-      state.spend += reservation;
+      if (!sent) state.reserved = --unsettled * reservation;
       stop("Inference was interrupted or returned an unsupported response. Usage is unknown.");
       if (res.headersSent) res.destroy();
       else reject(400, state.failure);
-    } finally {
-      inFlight--;
     }
   });
 }

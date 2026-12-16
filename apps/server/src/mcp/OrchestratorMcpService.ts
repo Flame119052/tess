@@ -570,6 +570,57 @@ export const requireAdvertisedModel = (provider: ServerProvider, model: string) 
   );
 };
 
+export const confirmDevinHelperModel = Effect.fn("OrchestratorMcpService.confirmDevinHelperModel")(
+  function* (
+    registry: Pick<ProviderRegistry.ProviderRegistry["Service"], "refreshForRouting">,
+    provider: ServerProvider | undefined,
+    model: string,
+    cwd?: string,
+  ) {
+    if (provider?.driver !== "devin") return;
+    const checked = yield* registry.refreshForRouting({
+      instanceId: provider.instanceId,
+      models: [model],
+      ...(cwd === undefined ? {} : { cwd }),
+    });
+    const unscoped = checked.find(
+      (item) => item.instanceId === provider.instanceId && item.driver === "devin",
+    );
+    const live = withWorkspaceModels(unscoped === undefined ? [] : [unscoped], cwd)[0];
+    if (live === undefined) {
+      return yield* failure(
+        "model_unavailable",
+        `Devin could not confirm model ${model} for this session.`,
+      );
+    }
+    const constraints = providerConstraints(live, true);
+    if (constraints.length > 0) {
+      return yield* failure("provider_unavailable", constraints.join(" "));
+    }
+    const runtimeDefault =
+      unscoped?.workspaceSnapshots?.find((snapshot) => snapshot.cwd === cwd)?.runtimeDefaultModel ??
+      live.runtimeDefaultModel;
+    const confirmed =
+      model === "default"
+        ? (live.models.find((candidate) => candidate.slug === runtimeDefault) ??
+          live.models.find((candidate) => candidate.isDefault) ??
+          advertisedModel(live, model))
+        : advertisedModel(live, model);
+    if (confirmed === undefined) {
+      return yield* failure(
+        "model_unavailable",
+        `Devin could not confirm model ${model} for this session.`,
+      );
+    }
+    const blocks = yield* ProviderBlocks;
+    const now = yield* Clock.currentTimeMillis;
+    const refusal =
+      helperStartRefusal(live, model === "default" ? confirmed.slug : model, now, blocks) ??
+      (model === "default" ? helperStartRefusal(live, model, now, blocks) : undefined);
+    if (refusal !== undefined) return yield* failure("provider_unavailable", refusal);
+  },
+);
+
 function providerConstraints(
   provider: ServerProvider | undefined,
   supportsOrchestrationV2: boolean,
@@ -2260,6 +2311,29 @@ const make = Effect.gen(function* () {
         }
       }
       for (const id of ids) {
+        const candidate = input.providers.find((provider) => provider.instanceId === id);
+        const requestedModel =
+          input.target?.model ??
+          (id === input.parent.thread.modelSelection.instanceId
+            ? input.parent.thread.modelSelection.model
+            : undefined);
+        if (candidate?.driver === "devin" && requestedModel !== undefined) {
+          const checked = yield* providerRegistry.refreshForRouting({
+            instanceId: id,
+            models: [requestedModel],
+            ...(input.cwd === undefined ? {} : { cwd: input.cwd }),
+          });
+          const scoped = withWorkspaceModels(checked, input.cwd).find(
+            (provider) => provider.instanceId === id && provider.driver === "devin",
+          );
+          if (scoped && advertisedModel(scoped, requestedModel)) {
+            const retry = yield* resolve([
+              ...input.providers.filter((provider) => provider.instanceId !== id),
+              ...checked,
+            ]);
+            if (Result.isSuccess(retry)) return retry.success;
+          }
+        }
         const refreshed = yield* providerRegistry.refreshInstance(id);
         const retry = yield* resolve(
           input.cwd === undefined ? refreshed : yield* scanWorkspace(id, input.cwd),
@@ -3600,6 +3674,10 @@ const make = Effect.gen(function* () {
         runtimeMode: limits.runtimeMode,
         interactionMode: limits.interactionMode,
         providers: providers.map((provider) => {
+          const listedProvider =
+            provider.driver === "devin"
+              ? { ...provider, models: provider.models.filter((model) => !model.isCustom) }
+              : provider;
           // Snapshots list instances any project enables; delegate_task checks the caller's project.
           const signIn = providerBlocks.find(provider.instanceId, "", now);
           const constraints = [
@@ -3611,7 +3689,7 @@ const make = Effect.gen(function* () {
               ? [`Its last turn here could not sign in: ${signIn.message}`]
               : []),
           ];
-          if (constraints.length === 0 && provider.models.length === 0) {
+          if (constraints.length === 0 && listedProvider.models.length === 0) {
             constraints.push(
               "No available models. Check this account in Settings → Providers and refresh.",
             );
@@ -3622,9 +3700,11 @@ const make = Effect.gen(function* () {
                 favorite.provider === provider.instanceId &&
                 resolveModelFavoriteSlug([provider], favorite) === model.slug,
             );
-          const searchedModel = input.search ? advertisedModel(provider, input.search) : undefined;
+          const searchedModel = input.search
+            ? advertisedModel(listedProvider, input.search)
+            : undefined;
           const { listed, omitted } = listCapabilityModels({
-            provider,
+            provider: listedProvider,
             searchedModel,
             preferences: settings.providerModelPreferences?.[provider.instanceId],
             searchTerms,
@@ -3775,20 +3855,30 @@ const make = Effect.gen(function* () {
           "Delegated tasks require an active run owned by this MCP provider session.",
         );
       }
-      const providers = yield* loadProviders;
       const key = yield* requestKey(input.clientRequestId);
       const commandId = stableCommandId({
         scope,
         requestKey: key,
         operation: "delegate-task",
       });
-      const isRetryOfAcceptedDelegation = yield* threadManagement.hasReceipt(commandId);
       // A retry of a task Tess placed on a linked machine returns that task, not a second one.
       const remoteCommandId =
         input.clientRequestId === undefined
           ? undefined
           : RemoteDelegation.remoteDelegateCommandId(scope.requestNamespace, input.clientRequestId);
-      if (remoteCommandId !== undefined && (yield* threadManagement.hasReceipt(remoteCommandId))) {
+      const [providers, isRetryOfAcceptedDelegation, hasRemoteReceipt, parentCwd] =
+        yield* Effect.all(
+          [
+            loadProviders,
+            threadManagement.hasReceipt(commandId),
+            remoteCommandId === undefined
+              ? Effect.succeed(false)
+              : threadManagement.hasReceipt(remoteCommandId),
+            parentWorkspaceCwd(parent),
+          ],
+          { concurrency: "unbounded" },
+        );
+      if (remoteCommandId !== undefined && hasRemoteReceipt) {
         const taskId = IdAllocator.derive.delegatedTaskNode({ commandId: remoteCommandId });
         return yield* input.mode === "wait"
           ? awaitTask(scope, taskId, taskId, input.timeoutMs)
@@ -3798,14 +3888,24 @@ const make = Effect.gen(function* () {
         ? undefined
         : (automaticReviewerHere ?? (yield* pickReviewer(callerScope, scope, parent, input)));
       if (reviewer?.type === "started") return reviewer.result;
-      const resolved = yield* resolveTargetRechecking({
+      let resolved = yield* resolveTargetRechecking({
         parent,
         target: reviewer?.target ?? input.target,
         providers,
-        cwd: yield* parentWorkspaceCwd(parent),
+        cwd: parentCwd,
         skipProjectEnablementFilter: isRetryOfAcceptedDelegation,
         replaysAcceptedCommand: isRetryOfAcceptedDelegation,
       }).pipe(Effect.result);
+      if (!isRetryOfAcceptedDelegation && Result.isSuccess(resolved)) {
+        const selection = resolved.success.modelSelection;
+        const confirmation = yield* confirmDevinHelperModel(
+          providerRegistry,
+          providers.find((provider) => provider.instanceId === selection.instanceId),
+          selection.model,
+          yield* parentWorkspaceCwd(parent),
+        ).pipe(Effect.result);
+        if (Result.isFailure(confirmation)) resolved = Result.fail(confirmation.failure);
+      }
       // A retry keeps the machine it was accepted on; a worktree only exists here.
       let placement = reviewer?.note;
       if (!isRetryOfAcceptedDelegation && reviewer === undefined) {
@@ -3857,20 +3957,35 @@ const make = Effect.gen(function* () {
           parent.thread.worktreePath === null
             ? root
             : yield* RemoteDelegation.delegationCwd(parent.thread.worktreePath);
-        const base = yield* gitDriver
-          .resolveCommit({
-            cwd,
-            revision: "HEAD",
-          })
-          .pipe(
-            Effect.mapError(() =>
-              failure("invalid_request", "Unable to resolve the parent checkout commit."),
-            ),
-          );
+        // Other repositories in the project can only match a branch name, so resolve
+        // the parent's branch while HEAD is read; when it points at the same commit,
+        // that ref itself proves the project root contains the commit.
+        const branch = parent.thread.branch;
+        const [base, branchResolved] = yield* Effect.all(
+          [
+            gitDriver
+              .resolveCommit({
+                cwd,
+                revision: "HEAD",
+              })
+              .pipe(
+                Effect.mapError(() =>
+                  failure("invalid_request", "Unable to resolve the parent checkout commit."),
+                ),
+              ),
+            branch === null
+              ? Effect.undefined
+              : gitDriver
+                  .resolveCommit({ cwd: root, revision: `refs/heads/${branch}` })
+                  .pipe(Effect.orElseSucceed(() => undefined)),
+          ],
+          { concurrency: "unbounded" },
+        );
+        const branchAtBase = branchResolved?.commitSha === base.commitSha;
         // Launch preparation creates the worktree from the project root, so a
         // parent checkout in another repository (such as a Git folder inside
         // Scratch) would hand it a commit it cannot find.
-        if (parent.thread.worktreePath !== null) {
+        if (parent.thread.worktreePath !== null && !branchAtBase) {
           yield* gitDriver
             .resolveCommit({ cwd: root, revision: base.commitSha })
             .pipe(
@@ -3882,18 +3997,9 @@ const make = Effect.gen(function* () {
               ),
             );
         }
-        // Other repositories in the project can only match a branch name, so name the
-        // parent's branch when it still points at the parent's commit.
-        const branch = parent.thread.branch;
-        const branchAtBase =
-          branch !== null &&
-          (yield* gitDriver.resolveCommit({ cwd: root, revision: `refs/heads/${branch}` }).pipe(
-            Effect.map((resolved) => resolved.commitSha === base.commitSha),
-            Effect.orElseSucceed(() => false),
-          ));
         workspaceStrategy = {
           type: "worktree",
-          baseRef: branchAtBase ? branch : base.commitSha,
+          baseRef: branchAtBase && branch !== null ? branch : base.commitSha,
           startFromOrigin: false,
         };
       }

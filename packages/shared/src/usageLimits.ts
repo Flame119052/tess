@@ -21,8 +21,24 @@ import {
 import * as DateTime from "effect/DateTime";
 
 import { isLocalLoopbackHost, isWildcardHost } from "./hostClassification.ts";
+import { resolveSelectableModel } from "./model.ts";
 
 const MINUTE = 60_000;
+
+export function usageWindowExhausted(
+  driver: ServerProvider["driver"] | undefined,
+  window: Pick<ServerProviderUsageWindow, "usedPercent" | "resetsAt">,
+  now: number,
+): boolean {
+  return (
+    (window.usedPercent ?? 0) >= 100 &&
+    // An exhausted observation without a reset clock can only be rechecked by retrying.
+    ((driver !== "antigravity" && driver !== "mistral") || window.resetsAt !== undefined) &&
+    (!window.resetsAt ||
+      !Number.isFinite(Date.parse(window.resetsAt)) ||
+      Date.parse(window.resetsAt) > now)
+  );
+}
 
 export function exhaustedUsageWindow(
   provider: ServerProvider | undefined,
@@ -32,18 +48,20 @@ export function exhaustedUsageWindow(
   const limits = provider?.usageLimits;
   const windows = limits?.windows ?? [];
   const driver = provider ? usageLimitDriver(provider) : undefined;
+  // Selection may arrive as a display name, alias, or provider default.
+  const resolvedModel =
+    model === undefined || !provider
+      ? model
+      : (resolveSelectableModel(provider.driver, model, provider.models) ?? model);
   const exhausted = windows.filter(
     (window) =>
-      (window.usedPercent ?? 0) >= 100 &&
-      // An exhausted observation without a reset clock can only be rechecked by retrying.
-      ((driver !== "antigravity" && driver !== "mistral") || window.resetsAt !== undefined) &&
-      (model === undefined || window.modelIds === undefined || window.modelIds.includes(model)) &&
-      (model === undefined ||
+      usageWindowExhausted(driver, window, now) &&
+      (resolvedModel === undefined ||
+        window.modelIds === undefined ||
+        window.modelIds.includes(resolvedModel)) &&
+      (resolvedModel === undefined ||
         window.providerIds === undefined ||
-        window.providerIds.includes(model.split("/")[0] ?? "")) &&
-      (!window.resetsAt ||
-        !Number.isFinite(Date.parse(window.resetsAt)) ||
-        Date.parse(window.resetsAt) > now),
+        window.providerIds.includes(resolvedModel.split("/")[0] ?? "")),
   );
   if (driver === "devin" && (limits?.pooledAccounts?.length ?? 0) > 1) {
     // A multi-account Devin pool is only exhausted when every pooled account is exhausted.
@@ -61,18 +79,17 @@ export function exhaustedUsageWindow(
       );
     if (!everyAccountExhausted) return undefined;
   }
-  if (model === undefined) return exhausted[0];
+  if (resolvedModel === undefined) return exhausted[0];
   switch (driver) {
     case "cursor": {
       const api = exhausted.find((window) => window.id === "apiPercentUsed");
       const auto = exhausted.find((window) => window.id === "autoPercentUsed");
-      return /^(auto|default|grok|composer)/.test(model) ? auto && api : api;
+      return /^(auto|default|grok|composer)/.test(resolvedModel) ? auto && api : api;
     }
     case "antigravity": {
       // `agy usage` meters Gemini and Claude/GPT ("3p-") models in separate buckets.
       // A saved default is an alias of the model the instance advertises as its default.
-      const slug = provider?.models.find((entry) => entry.aliases?.includes(model))?.slug ?? model;
-      const family = slug.match(/^(gemini|claude|gpt)-/)?.[1];
+      const family = resolvedModel.match(/^(gemini|claude|gpt)-/)?.[1];
       return exhausted.find((window) => {
         const pool = window.id.match(/^(gemini|3p)-/)?.[1];
         return (
@@ -91,11 +108,27 @@ export function exhaustedUsageWindow(
     }
     case "opencode":
       return exhausted.find(
-        (window) => !window.id.startsWith("go_") || model.startsWith("opencode-go/"),
+        (window) => !window.id.startsWith("go_") || resolvedModel.startsWith("opencode-go/"),
       );
     default:
       return exhausted[0];
   }
+}
+
+/**
+ * Subscription plans are scoped to their exact plan and provider. An automatic
+ * fallback must never turn a Plus-only request into Pro or another subscription.
+ */
+function subscriptionPlanScope(provider: ServerProvider): string | undefined {
+  const reported = provider.usageLimits?.plan;
+  const label = provider.auth.label;
+  const plan = reported ?? (label && /subscription/i.test(label) ? label : undefined);
+  return plan ? `${provider.driver}\u0000${plan}` : undefined;
+}
+
+function fallbackKeepsPlanScope(provider: ServerProvider, fallback: ServerProvider): boolean {
+  const scope = subscriptionPlanScope(provider);
+  return scope === undefined || scope === subscriptionPlanScope(fallback);
 }
 
 export function resolveNewThreadModelSelection(input: {
@@ -122,6 +155,7 @@ export function resolveNewThreadModelSelection(input: {
     !fallback.installed ||
     fallback.auth.status === "unauthenticated" ||
     !isProviderAvailable(fallback) ||
+    !fallbackKeepsPlanScope(provider, fallback) ||
     exhaustedUsageWindow(fallback, input.now, input.fallbackSelection.model) ||
     (input.settings &&
       !resolveProjectProviderInstanceEnabled(

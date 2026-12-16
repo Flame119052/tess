@@ -14,10 +14,11 @@ import {
   VolumeXIcon,
   XIcon,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
 import { useStableCallback } from "../../hooks/useStableCallback";
+import { observeResize } from "../../lib/observeResize";
 import { cn } from "../../lib/utils";
 import { tessVoiceBarMode, tessVoiceTogglePatch } from "../../speech/tessVoiceState";
 import { useTessVoiceCoordinator } from "../../speech/useTessVoiceCoordinator";
@@ -34,6 +35,41 @@ function formatMb(bytes: number): string {
   return `${Math.round(bytes / 1024 / 1024)} MB`;
 }
 
+export function tessVoiceHudBottomOffset(input: {
+  readonly viewportWidth: number;
+  readonly viewportHeight: number;
+  readonly hudWidth: number;
+  readonly hudHeight: number;
+  readonly composer: {
+    readonly left: number;
+    readonly right: number;
+    readonly top: number;
+    readonly bottom: number;
+  } | null;
+  readonly margin?: number;
+  readonly gap?: number;
+}): number {
+  const margin = input.margin ?? 16;
+  const gap = input.gap ?? 12;
+  let bottom = margin;
+  const { composer, hudWidth, hudHeight } = input;
+  if (composer === null || hudWidth <= 0 || hudHeight <= 0) return bottom;
+  const hudLeft = input.viewportWidth - margin - hudWidth;
+  const hudRight = input.viewportWidth - margin;
+  const hudTop = input.viewportHeight - margin - hudHeight;
+  const hudBottom = input.viewportHeight - margin;
+  const overlapsComposer =
+    hudLeft < composer.right &&
+    hudRight > composer.left &&
+    hudTop < composer.bottom &&
+    hudBottom > composer.top;
+  if (!overlapsComposer) return bottom;
+  const aboveComposer = input.viewportHeight - composer.top + gap;
+  const maxBottom = Math.max(margin, input.viewportHeight - hudHeight - margin);
+  bottom = Math.min(Math.max(margin, aboveComposer), maxBottom);
+  return bottom;
+}
+
 /** Floating Voice Coordinator HUD for Tess with mute, talk, barge-in, and pinned thread controls. */
 export function TessVoiceHud({ hidden = false }: { readonly hidden?: boolean }) {
   const gt = useGT();
@@ -43,13 +79,35 @@ export function TessVoiceHud({ hidden = false }: { readonly hidden?: boolean }) 
   const settings = tess.settings;
   const phase = tess.state.phase;
   const barMode = tessVoiceBarMode(phase, settings.tessVoiceHudEnabled);
+  const barModeRef = useRef(barMode);
+  const mountedRef = useRef(true);
+  const hudRef = useRef<HTMLDivElement | null>(null);
+  const [bottomOffset, setBottomOffset] = useState(16);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- mirrors barMode into a ref so an async pop-out check reads the latest state
+  useLayoutEffect(() => {
+    barModeRef.current = barMode;
+  }, [barMode]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tracks mount lifetime so an async pop-out opened during unmount is closed immediately
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const popOut = useStableCallback(async () => {
     const opened = await openTessPopout({
       title: gt`Tess`,
       onClose: () => setPopout(null),
     });
-    if (opened) setPopout(opened);
+    if (!opened) return;
+    if (!mountedRef.current || barModeRef.current === "hidden") {
+      opened.close();
+      return;
+    }
+    setPopout(opened);
   });
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the pop-out window is an external resource this component owns
@@ -66,7 +124,10 @@ export function TessVoiceHud({ hidden = false }: { readonly hidden?: boolean }) 
   const setBarVisible = useStableCallback((show: boolean) => {
     if (!show) {
       setExpanded(false);
-      popout?.close();
+      if (popout) {
+        popout.close();
+        setPopout(null);
+      }
     }
     void tess.updateTessSettings(
       tessVoiceTogglePatch(settings.tessEnvironmentOverrides, "tessVoiceHudEnabled", show),
@@ -89,6 +150,54 @@ export function TessVoiceHud({ hidden = false }: { readonly hidden?: boolean }) 
       popout?.removeEventListener("keydown", onKeyDown);
     };
   }, [settings.tessVoiceHudEnabled, setBarVisible, popout]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- measures the chat composer so the floating bar stays clear of its controls
+  useEffect(() => {
+    if (popout || hidden || barMode === "hidden") return;
+    let frame = 0;
+    let observedStack: HTMLElement | null = null;
+    let stopObserving: (() => void) | undefined;
+
+    function measure() {
+      frame = 0;
+      const hud = hudRef.current;
+      if (!hud) return;
+      const stack = document.querySelector<HTMLElement>('[data-chat-composer-stack="true"]');
+      if (stack !== observedStack) {
+        stopObserving?.();
+        observedStack = stack;
+        stopObserving = observeResize(stack ? [hud, stack] : hud, schedule);
+      }
+      const bottom = tessVoiceHudBottomOffset({
+        viewportWidth: window.innerWidth,
+        viewportHeight: window.innerHeight,
+        hudWidth: hud.offsetWidth,
+        hudHeight: hud.offsetHeight,
+        composer: stack?.getBoundingClientRect() ?? null,
+      });
+      setBottomOffset((current) => (current === bottom ? current : bottom));
+    }
+
+    function schedule() {
+      if (frame !== 0) return;
+      frame = window.requestAnimationFrame(measure);
+    }
+
+    const mutations = new MutationObserver(() => {
+      if (observedStack?.isConnected) return;
+      schedule();
+    });
+    mutations.observe(document.body, { childList: true, subtree: true });
+    window.addEventListener("resize", schedule);
+    schedule();
+
+    return () => {
+      mutations.disconnect();
+      window.removeEventListener("resize", schedule);
+      if (frame !== 0) window.cancelAnimationFrame(frame);
+      stopObserving?.();
+    };
+  }, [barMode, hidden, popout]);
 
   if (barMode === "hidden" || (!popout && hidden)) return null;
 
@@ -450,8 +559,10 @@ export function TessVoiceHud({ hidden = false }: { readonly hidden?: boolean }) 
 
   return (
     <div
+      ref={hudRef}
       data-slot="tess-voice-hud"
-      className="pointer-events-none fixed right-4 bottom-4 z-90 flex max-w-[min(22rem,calc(100vw-2rem))] flex-col items-end gap-2 [-webkit-app-region:no-drag]"
+      style={{ bottom: bottomOffset }}
+      className="pointer-events-none fixed right-4 z-90 flex max-w-[min(22rem,calc(100vw-2rem))] flex-col items-end gap-2 [-webkit-app-region:no-drag]"
     >
       {expanded ? (
         <div className="pointer-events-auto w-80 max-w-full rounded-xl border border-border/80 bg-popover/95 p-3 shadow-xl backdrop-blur-md">

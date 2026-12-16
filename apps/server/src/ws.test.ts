@@ -1667,7 +1667,7 @@ const layerUnusedConfigRpcServices = Layer.mergeAll(
   Layer.mock(OtlpEndpointCheck.OtlpEndpointCheck)({}),
   Layer.mock(PairingGrantStore.PairingGrantStore)({}),
   Layer.mock(PeerLinks.PeerLinks)({}),
-  Layer.mock(SandboxManagement.SandboxManagement)({}),
+  Layer.mock(SandboxManagement.SandboxManagement)({ linkRevisions: Stream.empty }),
   Layer.mock(PeerLinkRequests.PeerLinkRequests)({}),
   Layer.mock(PeerThreadRelay.PeerThreadRelay)({}),
   Layer.mock(PeerClientPairing.PeerClientPairing)({}),
@@ -2350,6 +2350,7 @@ it.effect(
       const finishEditors = yield* Deferred.make<void>();
       const finishRemote = yield* Deferred.make<void>();
       const finishDirect = yield* Deferred.make<void>();
+      const revisions = yield* Queue.unbounded<number>();
       const targets = [{ kind: "mdns" as const, host: "test.local" }];
       const bound = [{ kind: "lan" as const, httpBaseUrl: "http://192.168.1.10:3773/" }];
       const endpoints = [
@@ -2359,6 +2360,9 @@ it.effect(
       const responses = yield* Queue.unbounded<ServerConfigStreamEvent>();
       const configRpcServices = Layer.mergeAll(
         layerUnusedConfigRpcServices,
+        Layer.mock(SandboxManagement.SandboxManagement)({
+          linkRevisions: Stream.fromQueue(revisions),
+        }),
         Layer.mock(ExternalLauncher.ExternalLauncher)({
           resolveAvailableEditors: () =>
             Deferred.await(finishEditors).pipe(Effect.as(["file-manager"] as const)),
@@ -2422,7 +2426,7 @@ it.effect(
               sessionId: AuthSessionId.make("config-delta-test"),
               subject: "config-delta-test",
               method: "browser-session-cookie",
-              scopes: [],
+              scopes: [AuthAccessReadScope],
             },
             yield* ServerBrowser.ServerBrowser,
             () => Effect.void,
@@ -2476,7 +2480,17 @@ it.effect(
       });
       yield* acknowledge;
 
-      const deltaBytes = JSON.stringify([remoteEvent, directEvent, editorsEvent]).length;
+      yield* Queue.offer(revisions, 0);
+      yield* Queue.offer(revisions, 1);
+      const links = yield* Queue.take(responses);
+      assert.deepEqual(links, {
+        version: 1,
+        type: "discoveryUpdated",
+        payload: { peerLinksRevision: 1 },
+      });
+      yield* acknowledge;
+
+      const deltaBytes = JSON.stringify([remoteEvent, directEvent, editorsEvent, links]).length;
       assert.isBelow(deltaBytes, snapshotBytes * 0.25);
 
       yield* server.write(0, { _tag: "Interrupt", requestId, interruptors: [] });
@@ -5669,6 +5683,80 @@ const makeSettingsRpcClient = Effect.fn("test.makeSettingsRpcClient")(function* 
     ),
   );
 });
+
+it.effect("settings RPC applies a replay with its original revision", () =>
+  Effect.gen(function* () {
+    const activeHost: TessActiveHostProxy["Service"] = {
+      events: Stream.empty,
+      postIfInactive: () => Effect.succeed(null),
+      publishLocalState: () => Effect.die("not used"),
+    };
+    const context = yield* Layer.build(ServerSettings.layerTest());
+    const settings = Context.get(context, ServerSettings.ServerSettingsService);
+    const client = yield* makeSettingsRpcClient(activeHost, settings);
+    const revision = { origin: "home-a", timestamp: 10, clock: { "home-a": 1 }, home: true };
+    const result = yield* client[WS_METHODS.serverUpdateSettings]({
+      patch: { sidebarAutoSettleAfterDays: 14 },
+      sharedSettingsReplay: { sidebarAutoSettleAfterDays: revision },
+    });
+    assert.equal(result.sidebarAutoSettleAfterDays, 14);
+    assert.deepEqual(result.sharedSettingsRevisions.sidebarAutoSettleAfterDays, revision);
+  }).pipe(Effect.provide(layerWorkflowRpcTest), Effect.scoped),
+);
+
+it.effect("two isolated settings clients replay an offline change after reconnect and reset", () =>
+  Effect.gen(function* () {
+    const sourceContext = yield* Layer.build(Layer.fresh(layerConfigSources));
+    const targetContext = yield* Layer.build(Layer.fresh(layerConfigSources));
+    const sourceSettings = Context.get(sourceContext, ServerSettings.ServerSettingsService);
+    const targetSettings = Context.get(targetContext, ServerSettings.ServerSettingsService);
+    const activeHost: TessActiveHostProxy["Service"] = {
+      events: Stream.empty,
+      postIfInactive: () => Effect.succeed(null),
+      publishLocalState: () => Effect.die("not used"),
+    };
+    const source = yield* makeSettingsRpcClient(activeHost, sourceSettings);
+    const offlineEdit = yield* source[WS_METHODS.serverUpdateSettings]({
+      patch: { sidebarAutoSettleAfterDays: 14 },
+    });
+    assert.equal((yield* targetSettings.getSettings).sidebarAutoSettleAfterDays, 7);
+    const target = yield* makeSettingsRpcClient(activeHost, targetSettings);
+    const revision = offlineEdit.sharedSettingsRevisions.sidebarAutoSettleAfterDays!;
+    const replay = {
+      patch: { sidebarAutoSettleAfterDays: 14 },
+      sharedSettingsReplay: { sidebarAutoSettleAfterDays: revision },
+    };
+    const received = yield* target[WS_METHODS.serverUpdateSettings](replay);
+    assert.equal(received.sidebarAutoSettleAfterDays, 14);
+    assert.deepEqual(received.sharedSettingsRevisions.sidebarAutoSettleAfterDays, revision);
+    const restarted = yield* Effect.gen(function* () {
+      const service = yield* ServerSettings.ServerSettingsService;
+      return yield* service.getSettings;
+    }).pipe(
+      Effect.provide(
+        Layer.fresh(ServerSettings.layer).pipe(
+          Layer.provide(Layer.merge(ServerSecretStore.layer, ManagedPolicy.layerTest())),
+        ),
+      ),
+      Effect.provide(targetContext),
+    );
+    assert.deepEqual(restarted.sharedSettingsRevisions.sidebarAutoSettleAfterDays, revision);
+    const reset = yield* source[WS_METHODS.serverUpdateSettings]({
+      patch: { sidebarAutoSettleAfterDays: 7 },
+    });
+    const final = yield* target[WS_METHODS.serverUpdateSettings]({
+      patch: { sidebarAutoSettleAfterDays: 7 },
+      sharedSettingsReplay: {
+        sidebarAutoSettleAfterDays: reset.sharedSettingsRevisions.sidebarAutoSettleAfterDays!,
+      },
+    });
+    assert.equal(final.sidebarAutoSettleAfterDays, 7);
+    assert.deepEqual(
+      (yield* target[WS_METHODS.serverUpdateSettings](replay)).sharedSettingsRevisions,
+      final.sharedSettingsRevisions,
+    );
+  }).pipe(Effect.provide(layerWorkflowRpcTest), Effect.scoped),
+);
 
 it.effect("standby settings RPCs read and write Tess settings on her active host only", () =>
   Effect.gen(function* () {

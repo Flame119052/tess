@@ -19,6 +19,7 @@ import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as ProviderLatestVersions from "./ProviderLatestVersions.ts";
 import {
+  CONFIGURED_PROVIDER_UPDATE_COMMAND_ENV,
   createProviderVersionAdvisory,
   makeSelfUpdateProviderMaintenanceCapabilities,
   makeTargetedProviderUpdateAction,
@@ -30,6 +31,7 @@ import {
   makeProviderMaintenanceCapabilities,
   normalizeCommandPath,
   npmGlobalPrefixFromCommandPath,
+  parseConfiguredProviderUpdateCommand,
   parseHomebrewLatestVersion,
   resolveLatestProviderVersion,
   resolvePackageManagedProviderMaintenance,
@@ -1098,6 +1100,232 @@ it.layer(
         });
       }),
   );
+
+  it.effect.skipIf(!symlinksSupported || windowsHost)(
+    "updates a bun global package reached through a symlink in another bin folder",
+    () =>
+      Effect.gen(function* () {
+        const tempDir = yield* makeTempDir("t3-bun-symlink");
+        const bunRoot = NodePath.join(tempDir, ".bun");
+        const realPackage = NodePath.join(
+          bunRoot,
+          "install",
+          "global",
+          "node_modules",
+          "@example",
+          "package-tool",
+          "bin",
+          "package-tool.js",
+        );
+        writeExecutable(realPackage);
+        const otherBinDir = NodePath.join(tempDir, "other-bin");
+        NodeFS.mkdirSync(otherBinDir, { recursive: true });
+        NodeFS.symlinkSync(realPackage, NodePath.join(otherBinDir, "package-tool"));
+
+        const capabilities = yield* resolveProviderMaintenanceCapabilitiesEffect(
+          packageToolUpdate,
+          { binaryPath: "package-tool", env: { PATH: otherBinDir } },
+        ).pipe(
+          Effect.provideService(HostProcess.Platform, "darwin"),
+          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, noSpawn),
+        );
+
+        expect(capabilities.update).toMatchObject({
+          command: "bun i -g @example/package-tool@latest",
+          lockKey: "bun-global",
+          env: { PATH: otherBinDir, BUN_INSTALL: bunRoot },
+        });
+      }),
+  );
+
+  it.effect.skipIf(windowsHost)(
+    "uses a configured BUN_INSTALL root for bun global packages outside ~/.bun",
+    () =>
+      Effect.gen(function* () {
+        const tempDir = yield* makeTempDir("t3-bun-custom-root");
+        const bunRoot = NodePath.join(tempDir, "tools-bun");
+        const bunBinDir = NodePath.join(bunRoot, "bin");
+        writeExecutable(NodePath.join(bunBinDir, "package-tool"));
+
+        const capabilities = yield* resolveProviderMaintenanceCapabilitiesEffect(
+          packageToolUpdate,
+          {
+            binaryPath: "package-tool",
+            env: { PATH: bunBinDir, BUN_INSTALL: bunRoot },
+          },
+        ).pipe(
+          Effect.provideService(HostProcess.Platform, "darwin"),
+          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, noSpawn),
+        );
+
+        expect(capabilities.update).toMatchObject({
+          command: "bun i -g @example/package-tool@latest",
+          lockKey: "bun-global",
+          env: { PATH: bunBinDir, BUN_INSTALL: bunRoot },
+        });
+      }),
+  );
+
+  it("parses an owner-configured provider updater into argv without a shell", () => {
+    expect(
+      parseConfiguredProviderUpdateCommand(
+        `/opt/tools/updater --provider "claude code" --channel 'stable'`,
+      ),
+    ).toEqual({
+      ok: true,
+      command: `/opt/tools/updater --provider "claude code" --channel 'stable'`,
+      executable: "/opt/tools/updater",
+      args: ["--provider", "claude code", "--channel", "stable"],
+    });
+  });
+
+  it.each([
+    ["empty", "   ", /is empty/],
+    ["a newline", "updater --flag\nrm -rf /", /control characters/],
+    ["a control character", "updater --flag\u0007", /control characters/],
+    ["an unquoted pipe", "updater --flag | tee log", /shell syntax/],
+    ["a quoted expansion", 'updater --flag "$(evil)"', /shell syntax/],
+    ["a quoted redirect", "updater '--flag > out'", /shell syntax/],
+    ["an unclosed quote", 'updater --flag "open', /unclosed quote/],
+    ["a leading tilde", "~/bin/updater --flag", /does not expand ~/],
+  ] as const)("refuses a configured updater with %s", (_name, input, reason) => {
+    const parsed = parseConfiguredProviderUpdateCommand(input);
+    expect(parsed.ok).toBe(false);
+    if (!parsed.ok) expect(parsed.reason).toMatch(reason);
+  });
+
+  it.effect("runs a configured provider updater instead of the detected package manager", () =>
+    Effect.gen(function* () {
+      const command = `/opt/tools/updater --provider "claude code"`;
+      const capabilities = yield* resolveInstall({
+        definition: claudeUpdate,
+        resolved: "/opt/custom/bin/claude",
+        real: "/opt/custom/bin/claude",
+        platform: "linux",
+        env: { [CONFIGURED_PROVIDER_UPDATE_COMMAND_ENV]: command },
+      });
+
+      expect(capabilities.update).toMatchObject({
+        command,
+        executable: "/opt/tools/updater",
+        args: ["--provider", "claude code"],
+        lockKey: "configured:claudeAgent",
+      });
+    }),
+  );
+
+  it.effect("keeps the legacy configured updater variable as a fallback", () =>
+    Effect.gen(function* () {
+      const legacy = yield* resolveInstall({
+        definition: claudeUpdate,
+        resolved: "/opt/custom/bin/claude",
+        real: "/opt/custom/bin/claude",
+        platform: "linux",
+        env: { T3CODE_PROVIDER_UPDATE_COMMAND: "/opt/tools/legacy --flag" },
+      });
+      expect(legacy.update).toMatchObject({
+        executable: "/opt/tools/legacy",
+        args: ["--flag"],
+      });
+
+      const preferred = yield* resolveInstall({
+        definition: claudeUpdate,
+        resolved: "/opt/custom/bin/claude",
+        real: "/opt/custom/bin/claude",
+        platform: "linux",
+        env: {
+          [CONFIGURED_PROVIDER_UPDATE_COMMAND_ENV]: "/opt/tools/new --flag",
+          T3CODE_PROVIDER_UPDATE_COMMAND: "/opt/tools/legacy --flag",
+        },
+      });
+      expect(preferred.update).toMatchObject({
+        executable: "/opt/tools/new",
+        args: ["--flag"],
+      });
+
+      const disabled = yield* resolveInstall({
+        definition: claudeUpdate,
+        resolved: "/opt/custom/lib/node_modules/@anthropic-ai/claude-code/cli.js",
+        real: "/opt/custom/lib/node_modules/@anthropic-ai/claude-code/cli.js",
+        platform: "linux",
+        env: {
+          [CONFIGURED_PROVIDER_UPDATE_COMMAND_ENV]: "   ",
+          T3CODE_PROVIDER_UPDATE_COMMAND: "/opt/tools/legacy --flag",
+        },
+      });
+      expect(disabled.update).toMatchObject({
+        executable: "npm",
+        lockKey: "npm-global:/opt/custom",
+      });
+      expect(disabled.configuredUpdateError).toBeUndefined();
+    }),
+  );
+
+  it.effect("refuses an invalid configured updater and explains why", () =>
+    Effect.gen(function* () {
+      const capabilities = yield* resolveInstall({
+        definition: claudeUpdate,
+        resolved: "/opt/custom/bin/claude",
+        real: "/opt/custom/bin/claude",
+        platform: "linux",
+        env: { [CONFIGURED_PROVIDER_UPDATE_COMMAND_ENV]: "updater --flag | tee log" },
+      });
+
+      expect(capabilities.update).toBeNull();
+      expect(capabilities.configuredUpdateError).toMatch(/cannot use shell syntax/);
+    }),
+  );
+
+  it("surfaces a configured updater error in the advisory at every version status", () => {
+    const capabilities: ProviderMaintenanceCapabilities = {
+      ...manualPackageTool,
+      configuredUpdateError: "TESS_PROVIDER_UPDATE_COMMAND cannot use shell syntax.",
+    };
+    for (const [currentVersion, latestVersion, status] of [
+      ["2.0.0", "2.0.0", "current"],
+      [null, "2.0.0", "unknown"],
+      ["1.9.0", null, "unknown"],
+      ["1.9.0", "2.0.0", "behind_latest"],
+    ] as const) {
+      expect(
+        createProviderVersionAdvisory({
+          driver: driver("packageTool"),
+          currentVersion,
+          latestVersion,
+          maintenanceCapabilities: capabilities,
+        }),
+      ).toMatchObject({
+        status,
+        canUpdate: false,
+        canInstallVersion: false,
+        message: "TESS_PROVIDER_UPDATE_COMMAND cannot use shell syntax.",
+      });
+    }
+  });
+
+  it("does not allow a configured updater to install an exact version", () => {
+    expect(
+      createProviderVersionAdvisory({
+        driver: driver("claudeAgent"),
+        currentVersion: "1.0.0",
+        latestVersion: "2.0.0",
+        maintenanceCapabilities: makeProviderMaintenanceCapabilities({
+          provider: driver("claudeAgent"),
+          packageName: "@anthropic-ai/claude-code",
+          updateExecutable: "/opt/tools/updater",
+          updateArgs: ["--flag"],
+          updateLockKey: "configured:claudeAgent",
+          updateCommand: "/opt/tools/updater --flag",
+        }),
+      }),
+    ).toMatchObject({
+      status: "behind_latest",
+      canUpdate: true,
+      canInstallVersion: false,
+      updateCommand: "/opt/tools/updater --flag",
+      message: "Install the update now or review provider settings.",
+    });
+  });
 
   it.effect.skipIf(windowsHost)("switches to native updates and runs the resolved executable", () =>
     Effect.gen(function* () {

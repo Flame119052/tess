@@ -94,21 +94,26 @@ const decodeMuseCliUsageReport = Schema.decodeUnknownOption(
   Schema.fromJsonString(
     Schema.Struct({
       schemaVersion: Schema.Literal(1),
-      allowance: Schema.Struct({
-        asOfMs: usageFields.observedAtMs,
-        source: Schema.Literals(["mint", "subscription"]),
-        tier: usageFields.tier,
-        window: Schema.Struct({
-          ...usageFields.window.fields,
-          windowDurationMins: Schema.optional(usageFields.window.fields.windowDurationMins),
+      allowance: Schema.NullOr(
+        Schema.Struct({
+          asOfMs: usageFields.observedAtMs,
+          source: Schema.Literals(["mint", "subscription"]),
+          tier: usageFields.tier,
+          window: Schema.Struct({
+            ...usageFields.window.fields,
+            windowDurationMins: Schema.optional(usageFields.window.fields.windowDurationMins),
+          }),
+          weekly: usageFields.weekly,
         }),
-        weekly: usageFields.weekly,
-      }),
-      hint: Schema.Null,
-      reason: Schema.Null,
+      ),
+      hint: Schema.NullOr(Schema.String),
+      reason: Schema.NullOr(Schema.String),
     }),
   ),
 );
+
+// The launcher's own reason for a successful read that carries no allowance.
+const NO_USAGE_REASON = "server_sent_no_usage";
 
 interface MuseSubscriptionProbeResult {
   readonly auth: ServerProviderAuth;
@@ -128,6 +133,13 @@ function parseMuseSubscriptionProbe(
   if (output.code !== 0 || output.stderr.includes(MUSE_SIGN_OUT_STDERR)) return undefined;
   const report = Option.getOrUndefined(decodeMuseCliUsageReport(output.stdout));
   if (!report) return undefined;
+  if (report.allowance === null) {
+    // The launcher read successfully but the subscription server sent no usage. Muse does
+    // this before the first use in a new window, so it is missing data: not a sign-out, and
+    // not proof of a signed-in subscription. Stay unknown rather than claim either.
+    return report.reason === NO_USAGE_REASON ? { auth: { status: "unknown" } } : undefined;
+  }
+  if (report.hint !== null || report.reason !== null) return undefined;
   const { asOfMs, tier, window, weekly } = report.allowance;
   const { authLabel, checkedAt, windows } = museUsageToLimits({
     observedAtMs: asOfMs,

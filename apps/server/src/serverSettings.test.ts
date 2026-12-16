@@ -4,6 +4,9 @@ import {
   DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
   type ManagedPolicyDocument,
+  SHARED_SERVER_SETTING_KEYS,
+  type SharedSettingRevision,
+  SharedSettingsRevisions,
   ModelSelection,
   ProjectId,
   ProjectScript,
@@ -20,6 +23,7 @@ import {
 import { createModelSelection } from "@t3tools/shared/model";
 import { assert, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
+import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -40,6 +44,7 @@ import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import { redactConfiguredUrl } from "@t3tools/shared/httpObservability";
 import { followHostProviders } from "./provider/providerFollow.ts";
 import * as ServerSettingsModule from "./serverSettings.ts";
+import { planSharedSettingsReplay } from "../../../packages/client-runtime/src/state/sharedSettings.ts";
 import { SECRET_REDACTED } from "./settingsSecrets.ts";
 import * as ManagedPolicy from "./policy/ManagedPolicy.ts";
 import { resolveProviderInstanceEnabled } from "@t3tools/contracts";
@@ -66,6 +71,7 @@ const recordProviderUsage = (provider: string, instanceId: string | null = provi
   });
 
 const encodeServerSettings = Schema.encodeSync(ServerSettings);
+const decodeSharedSettingsRevisions = Schema.decodeSync(SharedSettingsRevisions);
 // Clients from before HTTP sources decode only "cliproxy" and reject the whole settings payload.
 const decodePreHttpUsageLimitSources = Schema.decodeUnknownSync(
   Schema.Record(
@@ -137,6 +143,542 @@ function strictSecretReferencePaths(
 }
 
 it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings", (it) => {
+  it.effect(
+    "keeps the persisted model selection available when the local provider is disabled",
+    () =>
+      Effect.gen(function* () {
+        const service = yield* ServerSettingsModule.ServerSettingsService;
+        const instanceId = ProviderInstanceId.make("offline_model");
+        yield* service.updateProviderInstance({
+          operation: "upsert",
+          instanceId,
+          instance: { driver: ProviderDriverKind.make("codex"), enabled: false },
+        });
+        const saved = yield* service.updateSettings({
+          textGenerationModelSelection: { instanceId, model: "saved-model", options: [] },
+        });
+        assert.equal(saved.sharedSettingsTextGenerationSelection?.instanceId, instanceId);
+      }).pipe(Effect.provide(layerServerSettings())),
+  );
+
+  it.effect("restores a valid model rival when a later edit supersedes the current winner", () =>
+    Effect.gen(function* () {
+      const service = yield* ServerSettingsModule.ServerSettingsService;
+      const selection = (model: string) => ({
+        instanceId: ProviderInstanceId.make("codex"),
+        model,
+        options: [],
+      });
+      const a = { origin: "a", timestamp: 2, home: false, clock: { a: 1 } };
+      const b = { origin: "b", timestamp: 3, home: false, clock: { b: 1 } };
+      const c = { origin: "c", timestamp: 1, home: false, clock: { b: 1, c: 1 } };
+      yield* service.updateSettings(
+        { textGenerationModelSelection: selection("a") },
+        { sharedReplay: { textGenerationModelSelection: a } },
+      );
+      yield* service.updateSettings(
+        { textGenerationModelSelection: selection("b") },
+        { sharedReplay: { textGenerationModelSelection: b } },
+      );
+      const result = yield* service.updateSettings(
+        { textGenerationModelSelection: selection("c") },
+        { sharedReplay: { textGenerationModelSelection: c } },
+      );
+      assert.equal(result.textGenerationModelSelection.model, "a");
+    }).pipe(Effect.provide(layerServerSettings())),
+  );
+
+  it.effect("chooses the same model rival for every delivery order", () =>
+    Effect.gen(function* () {
+      const selection = (model: string) => ({
+        instanceId: ProviderInstanceId.make("codex"),
+        model,
+        options: [],
+      });
+      const edits = [
+        { model: "a", revision: { origin: "a", timestamp: 2, home: false, clock: { a: 1 } } },
+        { model: "b", revision: { origin: "b", timestamp: 3, home: false, clock: { b: 1 } } },
+        { model: "c", revision: { origin: "c", timestamp: 1, home: false, clock: { b: 1, c: 1 } } },
+      ];
+      for (const order of [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+      ]) {
+        const context = yield* Layer.build(Layer.fresh(ServerSettingsModule.layerTest()));
+        const service = Context.get(context, ServerSettingsModule.ServerSettingsService);
+        for (const index of order) {
+          const edit = edits[index]!;
+          yield* service.updateSettings(
+            { textGenerationModelSelection: selection(edit.model) },
+            { sharedReplay: { textGenerationModelSelection: edit.revision } },
+          );
+        }
+        assert.equal((yield* service.getSettings).textGenerationModelSelection.model, "a");
+      }
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("converges model rivals across all three-machine delivery orders", () =>
+    Effect.gen(function* () {
+      const selection = (model: string) => ({
+        instanceId: ProviderInstanceId.make("codex"),
+        model,
+        options: [],
+      });
+      const edits = [
+        {
+          value: selection("a"),
+          revision: { origin: "a", timestamp: 1, home: true, clock: { a: 1 } },
+        },
+        {
+          value: selection("b"),
+          revision: { origin: "b", timestamp: 2, home: false, clock: { a: 1, b: 1 } },
+        },
+        {
+          value: selection("c"),
+          revision: { origin: "c", timestamp: 3, home: false, clock: { c: 1 } },
+        },
+      ];
+      const pairs = [
+        [0, 1],
+        [1, 0],
+        [0, 2],
+        [2, 0],
+        [1, 2],
+        [2, 1],
+      ];
+      const permutations = (items: ReadonlyArray<number[]>): Array<Array<number[]>> =>
+        items.length === 0
+          ? [[]]
+          : items.flatMap((item, index) =>
+              permutations(items.filter((_, at) => at !== index)).map((tail) => [item, ...tail]),
+            );
+      const orders = permutations(pairs);
+      assert.equal(orders.length, 720);
+      for (const order of orders) {
+        const services = yield* Effect.forEach(edits, ({ value, revision }) =>
+          Layer.build(
+            Layer.fresh(
+              ServerSettingsModule.layerTest({
+                textGenerationModelSelection: value,
+                sharedSettingsRevisions: { textGenerationModelSelection: revision },
+              }),
+            ),
+          ).pipe(
+            Effect.map((context) =>
+              Context.get(context, ServerSettingsModule.ServerSettingsService),
+            ),
+          ),
+        );
+        const deliver = (
+          target: number,
+          source: { value: ModelSelection; revision: SharedSettingRevision },
+        ) =>
+          Effect.gen(function* () {
+            const service = services[target]!;
+            const current = yield* service.getSettings;
+            const patch = planSharedSettingsReplay(
+              {
+                patch: { textGenerationModelSelection: source.value },
+                revisions: { textGenerationModelSelection: source.revision },
+              },
+              {
+                patch: {
+                  textGenerationModelSelection:
+                    current.sharedSettingsTextGenerationSelection ??
+                    current.textGenerationModelSelection,
+                },
+                revisions: current.sharedSettingsRevisions,
+              },
+            );
+            if (Object.keys(patch).length > 0)
+              yield* service.updateSettings(patch, {
+                sharedReplay: { textGenerationModelSelection: source.revision },
+              });
+          });
+        for (const [source, target] of order) yield* deliver(target!, edits[source!]!);
+        for (let round = 0; round < 6; round++) {
+          for (const [source, target] of order) {
+            const state = yield* services[source!]!.getSettings;
+            yield* deliver(target!, {
+              value:
+                state.sharedSettingsTextGenerationSelection ?? state.textGenerationModelSelection,
+              revision: state.sharedSettingsRevisions.textGenerationModelSelection!,
+            });
+          }
+        }
+        for (const service of services)
+          assert.equal((yield* service.getSettings).textGenerationModelSelection.model, "c");
+      }
+    }).pipe(Effect.scoped),
+  );
+  it.effect("does not retain undeclared model fields in shared revisions", () =>
+    Effect.gen(function* () {
+      const service = yield* ServerSettingsModule.ServerSettingsService;
+      const selection = {
+        instanceId: ProviderInstanceId.make("codex"),
+        model: "a",
+        options: [],
+        unexpected: "private",
+      };
+      const a = { origin: "a", timestamp: 1, home: false, clock: { a: 1 } };
+      const b = {
+        origin: "b",
+        timestamp: 2,
+        home: false,
+        clock: { a: 1, b: 1 },
+        editClock: { b: 1 },
+        rivals: [{ ...a, value: selection }],
+      };
+      const merged = yield* service.updateSettings(
+        { textGenerationModelSelection: { ...selection, model: "b" } },
+        { sharedReplay: { textGenerationModelSelection: b } },
+      );
+      assert.notInclude(JSON.stringify(merged.sharedSettingsRevisions), "private");
+      assert.notInclude(JSON.stringify(merged.textGenerationModelSelection), "private");
+    }).pipe(Effect.provide(layerServerSettings())),
+  );
+  it.effect("applies an offline shared edit once and retains its revision", () =>
+    Effect.gen(function* () {
+      const service = yield* ServerSettingsModule.ServerSettingsService;
+      const revision = { origin: "home-a", timestamp: 10, clock: { "home-a": 1 }, home: true };
+      const patch = { sidebarAutoSettleAfterDays: 14 };
+      const replay = { sidebarAutoSettleAfterDays: revision };
+      const received = yield* service.updateSettings(patch, { sharedReplay: replay });
+      assert.equal(received.sidebarAutoSettleAfterDays, 14);
+      assert.deepStrictEqual(received.sharedSettingsRevisions.sidebarAutoSettleAfterDays, revision);
+      const duplicate = yield* service.updateSettings(patch, { sharedReplay: replay });
+      assert.deepStrictEqual(duplicate.sharedSettingsRevisions, received.sharedSettingsRevisions);
+      const afterRestart = yield* Effect.gen(function* () {
+        const fresh = yield* ServerSettingsModule.ServerSettingsService;
+        return yield* fresh.updateSettings(patch, { sharedReplay: replay });
+      }).pipe(
+        Effect.provide(
+          Layer.fresh(ServerSettingsModule.layer).pipe(
+            Layer.provide(Layer.merge(ServerSecretStore.layer, ManagedPolicy.layerTest())),
+          ),
+        ),
+      );
+      assert.deepStrictEqual(
+        afterRestart.sharedSettingsRevisions,
+        received.sharedSettingsRevisions,
+      );
+      const reset = yield* service.updateSettings({ sidebarAutoSettleAfterDays: 7 });
+      const stale = yield* service.updateSettings(patch, { sharedReplay: replay });
+      assert.equal(stale.sidebarAutoSettleAfterDays, 7);
+      assert.deepStrictEqual(stale.sharedSettingsRevisions, reset.sharedSettingsRevisions);
+      const reloaded = yield* Effect.gen(function* () {
+        const fresh = yield* ServerSettingsModule.ServerSettingsService;
+        return yield* fresh.getSettings;
+      }).pipe(
+        Effect.provide(
+          Layer.fresh(ServerSettingsModule.layer).pipe(
+            Layer.provide(Layer.merge(ServerSecretStore.layer, ManagedPolicy.layerTest())),
+          ),
+        ),
+      );
+      assert.deepStrictEqual(reloaded.sharedSettingsRevisions, reset.sharedSettingsRevisions);
+    }).pipe(Effect.provide(layerServerSettings())),
+  );
+  it.effect("converges every shared preference through edit, replay, reset and older edits", () =>
+    Effect.gen(function* () {
+      const service = yield* ServerSettingsModule.ServerSettingsService;
+      const defaults = yield* service.getSettings;
+      const desired = {
+        continueThreadsAfterServerUpdate: false,
+        sidebarAutoSettleAfterDays: null,
+        sidebarAutoSettleOnMerge: false,
+        autoResumeLimitedThreads: true,
+        snoozeLimitedThreads: true,
+        snoozePresets: [{ kind: "after", minutes: 30 }],
+        newWorktreesStartFromOrigin: false,
+        sourceControlWritingStyle: {
+          mode: "custom",
+          customInstructions: "test only",
+          followChangeRequestTemplates: false,
+        },
+        textGenerationModelSelection: {
+          instanceId: ProviderInstanceId.make("codex"),
+          model: "fixture",
+          options: [],
+        },
+      } satisfies ServerSettingsPatch;
+      const keys = SHARED_SERVER_SETTING_KEYS;
+      const pickShared = (settings: ServerSettings): ServerSettingsPatch =>
+        Object.fromEntries(keys.map((key) => [key, settings[key]])) as ServerSettingsPatch;
+      const replay = (timestamp: number) =>
+        decodeSharedSettingsRevisions(
+          Object.fromEntries(
+            keys.map((key) => [
+              key,
+              {
+                origin: "host",
+                timestamp,
+                home: true,
+                clock: { host: timestamp },
+                editClock: { host: timestamp },
+              },
+            ]),
+          ),
+        );
+      const expectShared = (actual: ServerSettings, expected: ServerSettings) => {
+        for (const key of keys) assert.deepStrictEqual(actual[key], expected[key]);
+      };
+      yield* service.updateSettings({ worktreesDirectory: "/synthetic/worker" });
+
+      const changed = yield* service.updateSettings(desired, { sharedReplay: replay(1) });
+      expectShared(changed, { ...defaults, ...desired });
+      assert.deepStrictEqual(Object.keys(changed.sharedSettingsRevisions).sort(), [...keys].sort());
+      assert.equal(changed.worktreesDirectory, "/synthetic/worker");
+
+      const repeated = yield* service.updateSettings(desired, { sharedReplay: replay(1) });
+      assert.deepStrictEqual(repeated.sharedSettingsRevisions, changed.sharedSettingsRevisions);
+
+      const reset = yield* service.updateSettings(pickShared(defaults), {
+        sharedReplay: replay(2),
+      });
+      expectShared(reset, defaults);
+      assert.equal(reset.worktreesDirectory, "/synthetic/worker");
+
+      const older = yield* service.updateSettings(desired, { sharedReplay: replay(1) });
+      expectShared(older, defaults);
+      assert.deepStrictEqual(older.sharedSettingsRevisions, reset.sharedSettingsRevisions);
+    }).pipe(Effect.provide(layerServerSettings())),
+  );
+  it.effect("resolves concurrent replay by home priority without discarding later edits", () =>
+    Effect.gen(function* () {
+      const service = yield* ServerSettingsModule.ServerSettingsService;
+      const worker = { origin: "worker", timestamp: 20, clock: { worker: 1 }, home: false };
+      const home = { origin: "home", timestamp: 10, clock: { home: 1 }, home: true };
+      yield* service.updateSettings(
+        { sidebarAutoSettleAfterDays: 21 },
+        { sharedReplay: { sidebarAutoSettleAfterDays: worker } },
+      );
+      const merged = yield* service.updateSettings(
+        { sidebarAutoSettleAfterDays: 14 },
+        { sharedReplay: { sidebarAutoSettleAfterDays: home } },
+      );
+      assert.equal(merged.sidebarAutoSettleAfterDays, 14);
+      assert.equal(merged.sharedSettingsRevisions.sidebarAutoSettleAfterDays?.origin, "home");
+      const later = { origin: "worker", timestamp: 30, clock: { home: 1, worker: 2 }, home: false };
+      const result = yield* service.updateSettings(
+        { sidebarAutoSettleAfterDays: 7 },
+        { sharedReplay: { sidebarAutoSettleAfterDays: later } },
+      );
+      assert.equal(result.sidebarAutoSettleAfterDays, 7);
+      assert.equal(result.sharedSettingsRevisions.sidebarAutoSettleAfterDays?.origin, "worker");
+    }).pipe(Effect.provide(layerServerSettings())),
+  );
+  it.effect("converges when a causally later edit crosses an independent edit", () =>
+    Effect.gen(function* () {
+      const first = Context.get(
+        yield* Layer.build(Layer.fresh(layerServerSettings())),
+        ServerSettingsModule.ServerSettingsService,
+      );
+      const second = Context.get(
+        yield* Layer.build(Layer.fresh(layerServerSettings())),
+        ServerSettingsModule.ServerSettingsService,
+      );
+      const third = Context.get(
+        yield* Layer.build(Layer.fresh(layerServerSettings())),
+        ServerSettingsModule.ServerSettingsService,
+      );
+      const a = { origin: "a", home: true, timestamp: 1, clock: { a: 1 } };
+      const b = { origin: "b", home: false, timestamp: 2, clock: { a: 1, b: 1 } };
+      const c = { origin: "c", home: false, timestamp: 3, clock: { c: 1 } };
+      const put = (
+        service: ServerSettingsModule.ServerSettingsService["Service"],
+        value: number,
+        revision: SharedSettingRevision,
+      ) =>
+        service.updateSettings(
+          { sidebarAutoSettleAfterDays: value },
+          { sharedReplay: { sidebarAutoSettleAfterDays: revision } },
+        );
+      yield* put(first, 14, a);
+      yield* put(second, 21, b);
+      yield* put(third, 30, c);
+      const thirdAfterA = yield* put(third, 14, a);
+      yield* put(second, 14, thirdAfterA.sharedSettingsRevisions.sidebarAutoSettleAfterDays!);
+      yield* put(first, 21, b);
+      const firstAfterC = yield* put(first, 30, c);
+      yield* put(
+        second,
+        firstAfterC.sidebarAutoSettleAfterDays!,
+        firstAfterC.sharedSettingsRevisions.sidebarAutoSettleAfterDays!,
+      );
+      const actual = yield* second.getSettings;
+      const resolved = yield* put(
+        first,
+        actual.sidebarAutoSettleAfterDays!,
+        actual.sharedSettingsRevisions.sidebarAutoSettleAfterDays!,
+      );
+      assert.equal(resolved.sidebarAutoSettleAfterDays, actual.sidebarAutoSettleAfterDays);
+      assert.equal(resolved.sharedSettingsRevisions.sidebarAutoSettleAfterDays?.origin, "c");
+      const later = yield* first.updateSettings({ sidebarAutoSettleAfterDays: 7 });
+      const propagated = yield* put(
+        second,
+        7,
+        later.sharedSettingsRevisions.sidebarAutoSettleAfterDays!,
+      );
+      assert.equal(propagated.sidebarAutoSettleAfterDays, 7);
+    }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)), Effect.scoped),
+  );
+  it.effect("chooses the same winner for different delivery orders", () =>
+    Effect.gen(function* () {
+      const initial = [
+        { value: 14, revision: { origin: "a", home: true, timestamp: 1, clock: { a: 1 } } },
+        { value: 21, revision: { origin: "b", home: false, timestamp: 2, clock: { a: 1, b: 1 } } },
+        { value: 30, revision: { origin: "c", home: false, timestamp: 3, clock: { c: 1 } } },
+      ];
+      const pairs = [
+        [0, 1],
+        [1, 0],
+        [0, 2],
+        [2, 0],
+        [1, 2],
+        [2, 1],
+      ];
+      const permutations = (items: ReadonlyArray<number[]>): Array<Array<number[]>> =>
+        items.length === 0
+          ? [[]]
+          : items.flatMap((item, index) =>
+              permutations(items.filter((_, at) => at !== index)).map((tail) => [item, ...tail]),
+            );
+      const orders = permutations(pairs);
+      assert.equal(orders.length, 720);
+      for (const order of orders) {
+        const services = yield* Effect.forEach(initial, ({ value, revision }) =>
+          Layer.build(
+            Layer.fresh(
+              ServerSettingsModule.layerTest({
+                sidebarAutoSettleAfterDays: value,
+                sharedSettingsRevisions: { sidebarAutoSettleAfterDays: revision },
+              }),
+            ),
+          ).pipe(
+            Effect.map((context) =>
+              Context.get(context, ServerSettingsModule.ServerSettingsService),
+            ),
+          ),
+        );
+        const deliver = (
+          target: number,
+          source: { value: number; revision: SharedSettingRevision },
+        ) =>
+          Effect.gen(function* () {
+            const service = services[target]!;
+            const current = yield* service.getSettings;
+            const patch = planSharedSettingsReplay(
+              {
+                patch: { sidebarAutoSettleAfterDays: source.value },
+                revisions: { sidebarAutoSettleAfterDays: source.revision },
+              },
+              {
+                patch: { sidebarAutoSettleAfterDays: current.sidebarAutoSettleAfterDays },
+                revisions: current.sharedSettingsRevisions,
+              },
+            );
+            if (Object.keys(patch).length > 0)
+              yield* service.updateSettings(patch, {
+                sharedReplay: { sidebarAutoSettleAfterDays: source.revision },
+              });
+          });
+        for (const [source, target] of order) yield* deliver(target!, initial[source!]!);
+        for (let round = 0; round < 6; round++) {
+          for (const [source, target] of order) {
+            const settings = yield* services[source!]!.getSettings;
+            yield* deliver(target!, {
+              value: settings.sidebarAutoSettleAfterDays!,
+              revision: settings.sharedSettingsRevisions.sidebarAutoSettleAfterDays!,
+            });
+          }
+        }
+        for (const service of services)
+          assert.equal((yield* service.getSettings).sidebarAutoSettleAfterDays, 30);
+      }
+    }).pipe(Effect.scoped),
+  );
+  it.effect("persists revisions only for changed shared preferences", () =>
+    Effect.gen(function* () {
+      const service = yield* ServerSettingsModule.ServerSettingsService;
+      const config = yield* ServerConfig.ServerConfig;
+      const fs = yield* FileSystem.FileSystem;
+      assert.deepStrictEqual((yield* service.getSettings).sharedSettingsRevisions, {});
+      yield* service.updateSettings({ sidebarAutoSettleAfterDays: 14 });
+      const stored = JSON.parse(yield* fs.readFileString(config.settingsPath));
+      assert.isDefined(stored.sharedSettingsRevisions?.sidebarAutoSettleAfterDays);
+      const revision = stored.sharedSettingsRevisions.sidebarAutoSettleAfterDays;
+      yield* service.updateSettings({ sidebarAutoSettleAfterDays: 14 });
+      yield* service.updateSettings({ worktreesDirectory: "/foreign/worktrees" });
+      yield* service.updateProviderInstance({
+        operation: "upsert",
+        instanceId: ProviderInstanceId.make("revision_test"),
+        instance: { driver: ProviderDriverKind.make("codex") },
+      });
+      const after = JSON.parse(yield* fs.readFileString(config.settingsPath));
+      assert.deepStrictEqual(after.sharedSettingsRevisions, {
+        sidebarAutoSettleAfterDays: revision,
+      });
+      const [reloaded, reset] = yield* Effect.gen(function* () {
+        const fresh = yield* ServerSettingsModule.ServerSettingsService;
+        const reloaded = yield* fresh.getSettings;
+        const reset = yield* fresh.updateSettings({ sidebarAutoSettleAfterDays: 7 });
+        return [reloaded, reset] as const;
+      }).pipe(
+        Effect.provide(
+          Layer.fresh(ServerSettingsModule.layer).pipe(
+            Layer.provide(Layer.merge(ServerSecretStore.layer, ManagedPolicy.layerTest())),
+          ),
+        ),
+      );
+      assert.deepStrictEqual(reloaded.sharedSettingsRevisions, after.sharedSettingsRevisions);
+      const next = reset.sharedSettingsRevisions.sidebarAutoSettleAfterDays!;
+      assert.equal(next.origin, revision.origin);
+      assert.equal(next.clock[next.origin], revision.clock[revision.origin] + 1);
+    }).pipe(Effect.provide(layerServerSettings())),
+  );
+  it.effect("retains same-value concurrent edits and rejects invalid rival values", () =>
+    Effect.gen(function* () {
+      const service = yield* ServerSettingsModule.ServerSettingsService;
+      const a = { origin: "a", home: true, timestamp: 1, clock: { a: 1 } };
+      const b = { origin: "b", home: false, timestamp: 2, clock: { b: 1 } };
+      yield* service.updateSettings(
+        { sidebarAutoSettleAfterDays: 14 },
+        { sharedReplay: { sidebarAutoSettleAfterDays: a } },
+      );
+      const merged = yield* service.updateSettings(
+        { sidebarAutoSettleAfterDays: 14 },
+        { sharedReplay: { sidebarAutoSettleAfterDays: b } },
+      );
+      assert.equal(merged.sidebarAutoSettleAfterDays, 14);
+      assert.equal(
+        merged.sharedSettingsRevisions.sidebarAutoSettleAfterDays?.rivals?.[0]?.origin,
+        "b",
+      );
+      const invalid = { ...b, rivals: [{ ...a, value: "/foreign/path" }] };
+      const rejected = yield* service.updateSettings(
+        { sidebarAutoSettleAfterDays: 21 },
+        { sharedReplay: { sidebarAutoSettleAfterDays: invalid } },
+      );
+      assert.deepStrictEqual(rejected.sharedSettingsRevisions, merged.sharedSettingsRevisions);
+      const reloaded = yield* Effect.gen(function* () {
+        const fresh = yield* ServerSettingsModule.ServerSettingsService;
+        return yield* fresh.getSettings;
+      }).pipe(
+        Effect.provide(
+          Layer.fresh(ServerSettingsModule.layer).pipe(
+            Layer.provide(Layer.merge(ServerSecretStore.layer, ManagedPolicy.layerTest())),
+          ),
+        ),
+      );
+      assert.deepStrictEqual(reloaded.sharedSettingsRevisions, merged.sharedSettingsRevisions);
+    }).pipe(Effect.provide(layerServerSettings())),
+  );
   it.effect("grants existing providers usage access once and leaves new providers unasked", () =>
     Effect.gen(function* () {
       const config = yield* ServerConfig.ServerConfig;
@@ -2750,7 +3292,11 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
         });
 
         const rejected = yield* service
-          .updateSettings({ enableAgentDeviceAccess: true, defaultAutoPull: true })
+          .updateSettings({
+            enableAgentDeviceAccess: true,
+            defaultAutoPull: true,
+            sidebarAutoSettleAfterDays: 14,
+          })
           .pipe(Effect.flip);
         assert.equal(rejected.operation, "write-managed-setting");
         assert.equal(rejected.managedSetting, "enableAgentDeviceAccess");
@@ -2759,6 +3305,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
           "enableAgentDeviceAccess is managed by Example Corp and cannot be changed.",
         );
         assert.isFalse((yield* service.getSettings).defaultAutoPull);
+        assert.deepStrictEqual((yield* service.getSettings).sharedSettingsRevisions, {});
 
         const projectRejected = yield* service
           .updateSettings({

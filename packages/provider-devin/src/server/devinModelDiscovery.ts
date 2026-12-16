@@ -291,6 +291,8 @@ export const makeDevinModelCatalogStore = Effect.fn("makeDevinModelCatalogStore"
       stored?.binding === binding ? stored.state : emptyDevinModelCatalogState,
     );
     const lock = yield* Semaphore.make(1);
+    let nextCatalogSession = 0;
+    let catalogSession = 0;
     const persist = (current: DevinModelCatalogState) =>
       writeFileStringAtomically({
         filePath,
@@ -314,6 +316,7 @@ export const makeDevinModelCatalogStore = Effect.fn("makeDevinModelCatalogStore"
     return {
       get: Ref.get(state),
       filePath,
+      beginSession: () => String(++nextCatalogSession),
       refreshNative: (catalog: DevinNativeCatalog) =>
         update((current) => {
           const models = normalizeModels(
@@ -336,19 +339,25 @@ export const makeDevinModelCatalogStore = Effect.fn("makeDevinModelCatalogStore"
             ],
           };
         }),
-      learn: (configuration: DevinLiveConfiguration) =>
+      learn: (configuration: DevinLiveConfiguration, session?: string) =>
         update((current) => {
           if (configuration.models.length === 0 && configuration.configOptions.length === 0) {
             return current;
           }
           // CLI inventory can include models the ACP account cannot select.
           const hasAdvertisedModels = configuration.models.length > 0;
+          const sessionNumber = session === undefined ? undefined : Number(session);
+          if (sessionNumber !== undefined && sessionNumber < catalogSession) return current;
+          const newSession =
+            hasAdvertisedModels && sessionNumber !== undefined && sessionNumber !== catalogSession;
+          if (hasAdvertisedModels && sessionNumber !== undefined) catalogSession = sessionNumber;
           const advertisedIds = configuration.models.map((model) => model.id);
           const confirmedIds = current.selectableModelIds ?? [];
           const confirmedSet = new Set(confirmedIds);
           // A pooled session may advertise a subset plus newly available models.
           // An unchanged list can still bring fresh Thinking and Speed settings.
           const partial =
+            !newSession &&
             advertisedIds.length <= confirmedIds.length &&
             advertisedIds.some((id) => confirmedSet.has(id)) &&
             (advertisedIds.length < confirmedIds.length ||
@@ -358,8 +367,9 @@ export const makeDevinModelCatalogStore = Effect.fn("makeDevinModelCatalogStore"
             : advertisedIds;
           const seen = new Set(current.models.map((model) => model.id));
           const additions = configuration.models.filter((model) => !seen.has(model.id));
-          const currentModelId =
-            partial && current.currentModelId !== null
+          const currentModelId = newSession
+            ? configuration.currentModelId
+            : partial && current.currentModelId !== null
               ? current.currentModelId
               : (configuration.currentModelId ?? current.currentModelId);
           const modelOptionIds = new Set(configuration.modelOptionIds);
@@ -369,16 +379,17 @@ export const makeDevinModelCatalogStore = Effect.fn("makeDevinModelCatalogStore"
           const ownOptions = configuration.configOptions.filter((option) =>
             modelOptionIds.has(option.id),
           );
+          const priorModelOptions = newSession ? {} : current.modelOptions;
           const modelOptions =
             configuration.currentModelId !== null && ownOptions.length > 0
               ? {
-                  ...current.modelOptions,
+                  ...priorModelOptions,
                   [configuration.currentModelId]: mergeOptions(
-                    current.modelOptions[configuration.currentModelId],
+                    priorModelOptions[configuration.currentModelId],
                     ownOptions,
                   ),
                 }
-              : current.modelOptions;
+              : priorModelOptions;
           return {
             ...current,
             models: additions.length > 0 ? [...current.models, ...additions] : current.models,

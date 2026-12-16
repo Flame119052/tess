@@ -1,6 +1,7 @@
 import type { EnvironmentId, UnifiedSettings } from "@t3tools/contracts";
 import { T, useGT, Var } from "gt-react";
 import { PlusIcon } from "lucide-react";
+import { studio } from "../desk/experiment";
 import { useState } from "react";
 
 import { useUpdateEnvironmentSettings } from "../../hooks/useSettings";
@@ -41,9 +42,14 @@ export function UsageProviderSettings({
     <>
       <SettingsSection
         {...searchableSetting("usage-providers")}
+        description={
+          studio && entries.length > 0
+            ? gt`Accounts from these sources appear in Usage limits.`
+            : undefined
+        }
         headerAction={
           !readOnly ? (
-            <div className="flex gap-2">
+            <div className="flex flex-wrap gap-2">
               <Button size="xs" variant="outline" onClick={() => setAdding("cliproxy")}>
                 <PlusIcon className="size-3" aria-hidden />
                 <T>Add hub</T>
@@ -57,7 +63,16 @@ export function UsageProviderSettings({
         }
       >
         {entries.length === 0 ? (
-          <SettingsRow title={gt`No usage sources configured.`} />
+          studio ? (
+            <p className="px-4 pb-2 text-sm text-muted-foreground">
+              <T>
+                Add limits from a CLIProxyAPI hub or an HTTP endpoint. Accounts that report their
+                own limits need no setup here.
+              </T>
+            </p>
+          ) : (
+            <SettingsRow title={gt`No usage sources configured.`} />
+          )
         ) : (
           entries.map(([id, source]) => {
             const kindLabel = source.kind === "http" ? gt`HTTP quota source` : CLI_PROXY_NAME;

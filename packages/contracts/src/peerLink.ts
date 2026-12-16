@@ -17,7 +17,7 @@ export const PeerLink = Schema.Struct({
   access: AuthMcpClientAccess,
   linkedAt: Schema.DateTimeUtc,
   expiresAt: Schema.DateTimeUtc,
-  /** An older grant requires new pairing even before its original expiry. */
+  /** The stored grant cannot be used again; only new pairing brings this link back. */
   relinkRequired: Schema.optionalKey(Schema.Boolean),
   lastReachedAt: Schema.NullOr(Schema.DateTimeUtc),
   lastError: Schema.NullOr(Schema.String),
@@ -163,6 +163,8 @@ export class PeerLinkError extends Schema.TaggedError<PeerLinkError>()("PeerLink
   message: Schema.String,
   /** The environment that answered at the addresses of the one the user picked, when one did. */
   answeredAs: Schema.optionalKey(Schema.String),
+  /** The stored grant whose use failed, when resolving one; late outcomes must not replace its successor. */
+  grantLinkedAt: Schema.optionalKey(Schema.DateTimeUtc),
   cause: Schema.optionalKey(Schema.Defect()),
 }) {}
 

@@ -366,6 +366,115 @@ describe("buildProviderOverview", () => {
     expect(groupFor(overview, "codex").machines[0]!.accounts[0]!.syncExcluded).toBe(true);
   });
 
+  it("explains each account's sharing readiness and names the machines that need something", () => {
+    const overview = buildProviderOverview({
+      machines: [
+        machine(mac, {
+          providers: [provider()],
+          credentialSync: [
+            {
+              instanceId: ProviderInstanceId.make("codex"),
+              driver: ProviderDriverKind.make("codex"),
+              syncEnabled: true,
+              support: "synced",
+              sourceLabel: "Office",
+              fullAccessMachines: 1,
+            },
+          ],
+        }),
+        machine(dell, {
+          providers: [provider({ auth: { status: "unauthenticated" } })],
+          credentialSync: [
+            {
+              instanceId: ProviderInstanceId.make("codex"),
+              driver: ProviderDriverKind.make("codex"),
+              syncEnabled: true,
+              support: "synced",
+              fullAccessMachines: 1,
+            },
+          ],
+        }),
+        machine(vps, {
+          providers: [provider({ installed: false, status: "error" })],
+          instances: { codex: { driver: ProviderDriverKind.make("codex") } },
+          credentialSync: [
+            {
+              instanceId: ProviderInstanceId.make("codex"),
+              driver: ProviderDriverKind.make("codex"),
+              syncEnabled: true,
+              support: "synced",
+              fullAccessMachines: 1,
+            },
+          ],
+        }),
+      ],
+    });
+
+    const codex = groupFor(overview, "codex");
+    expect(codex.machines.map((entry) => entry.accounts[0]?.sharing)).toEqual([
+      "readyToShare",
+      "needsSignIn",
+      "missingCli",
+    ]);
+    expect(codex.machines[0]!.accounts[0]).toMatchObject({
+      syncedFrom: "Office",
+      sharingReason: undefined,
+    });
+    expect(codex.sharing).toEqual({
+      sources: ["MAC"],
+      signInNeeded: ["DELL"],
+      installNeeded: ["VPS"],
+      localOnly: [],
+    });
+  });
+
+  it("keeps sign-in-here and local-only accounts honest instead of calling them ready to share", () => {
+    const driver = ProviderDriverKind.make("devin");
+    const instanceId = ProviderInstanceId.make("devin");
+    const overview = buildProviderOverview({
+      machines: [
+        machine(mac, {
+          providers: [
+            provider(),
+            provider({
+              driver,
+              instanceId,
+              enabled: true,
+              installed: true,
+              auth: { status: "authenticated" },
+            }),
+          ],
+          credentialSync: [
+            {
+              instanceId: ProviderInstanceId.make("codex"),
+              driver: ProviderDriverKind.make("codex"),
+              syncEnabled: false,
+              support: "synced",
+              fullAccessMachines: 1,
+            },
+            {
+              instanceId,
+              driver,
+              syncEnabled: true,
+              support: "sign-in-here",
+              signInReason: "Devin keeps its login on this machine.",
+              fullAccessMachines: 1,
+            },
+          ],
+        }),
+      ],
+    });
+
+    expect(groupFor(overview, "codex").machines[0]!.accounts[0]).toMatchObject({
+      sharing: "localOnly",
+    });
+    expect(groupFor(overview, "codex").sharing.localOnly).toEqual(["MAC"]);
+    expect(groupFor(overview, "devin").machines[0]!.accounts[0]).toMatchObject({
+      sharing: "signInHere",
+      sharingReason: "Devin keeps its login on this machine.",
+    });
+  });
+
   it("carries the tightest pooled usage window for the provider", () => {
     const overview = buildProviderOverview({
       machines: [machine(mac, { providers: [provider()] })],

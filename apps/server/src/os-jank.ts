@@ -12,8 +12,12 @@ import {
   setWindowsPath,
   WindowsShellEnvironment,
 } from "@t3tools/shared/shell";
+import * as Cause from "effect/Cause";
+import * as Clock from "effect/Clock";
+import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
@@ -256,6 +260,40 @@ export const refreshPathFromLoginShell = Effect.fn("refreshPathFromLoginShell")(
   }
 });
 
+const LOGIN_SHELL_VARIABLES_TTL_MS = 10_000;
+const MAX_LOGIN_SHELL_VARIABLE_CACHE_ENTRIES = 64;
+
+type LoginShellVariables = Partial<Record<string, string>>;
+type SharedLoginShellProbe =
+  | { readonly status: "done"; readonly values: LoginShellVariables }
+  | { readonly status: "retry" };
+
+const loginShellVariablesCache = new Map<
+  string,
+  { readonly expiresAt: number; readonly values: LoginShellVariables }
+>();
+const loginShellVariablesInFlight = new Map<
+  string,
+  Deferred.Deferred<SharedLoginShellProbe, never>
+>();
+
+export const clearLoginShellVariablesCache = () => {
+  loginShellVariablesCache.clear();
+  loginShellVariablesInFlight.clear();
+};
+
+const cacheLoginShellVariables = (key: string, values: LoginShellVariables, now: number) => {
+  loginShellVariablesCache.delete(key);
+  loginShellVariablesCache.set(key, {
+    expiresAt: now + LOGIN_SHELL_VARIABLES_TTL_MS,
+    values: { ...values },
+  });
+  for (const oldest of loginShellVariablesCache.keys()) {
+    if (loginShellVariablesCache.size <= MAX_LOGIN_SHELL_VARIABLE_CACHE_ENTRIES) break;
+    loginShellVariablesCache.delete(oldest);
+  }
+};
+
 /**
  * Reads `names` from the user's login shell, where a desktop launch never saw their exports.
  * Gives nothing on Windows or when the shell can't be read.
@@ -267,14 +305,53 @@ export const readLoginShellVariables = Effect.fn("readLoginShellVariables")(func
   if (names.length === 0 || (platform !== "darwin" && platform !== "linux")) return {};
   const [shell] = listLoginShellCandidates(platform, (yield* HostProcess.Environment).SHELL);
   if (!shell) return {};
-  const output = yield* readLoginShellOutput(shell, names).pipe(
-    Effect.catchCause((cause) =>
-      Effect.logWarning(`Failed to read variables from login shell ${shell}.`, cause).pipe(
-        Effect.as(Option.none<string>()),
+  const key = `${platform}\0${shell}\0${[...new Set(names)].sort().join("\0")}`;
+
+  while (true) {
+    const now = yield* Clock.currentTimeMillis;
+    const cached = loginShellVariablesCache.get(key);
+    if (cached !== undefined && now < cached.expiresAt) {
+      return { ...cached.values };
+    }
+    if (cached !== undefined) loginShellVariablesCache.delete(key);
+    const existingProbe = loginShellVariablesInFlight.get(key);
+    if (existingProbe !== undefined) {
+      const shared = yield* Deferred.await(existingProbe);
+      if (shared.status === "retry") continue;
+      return { ...shared.values };
+    }
+
+    const probe = Deferred.makeUnsafe<SharedLoginShellProbe, never>();
+    loginShellVariablesInFlight.set(key, probe);
+    const read = Effect.gen(function* () {
+      const output = yield* readLoginShellOutput(shell, names).pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning(`Failed to read variables from login shell ${shell}.`, cause).pipe(
+            Effect.as(Option.none<string>()),
+          ),
+        ),
+      );
+      if (Option.isNone(output)) return {};
+      const values = extractEnvironmentValues(output.value, names);
+      cacheLoginShellVariables(key, values, yield* Clock.currentTimeMillis);
+      return values;
+    });
+    return yield* read.pipe(
+      Effect.onExit((exit) =>
+        Effect.sync(() => {
+          if (loginShellVariablesInFlight.get(key) === probe) {
+            loginShellVariablesInFlight.delete(key);
+          }
+          const shared: SharedLoginShellProbe = Exit.isSuccess(exit)
+            ? { status: "done", values: { ...exit.value } }
+            : Cause.hasInterrupts(exit.cause)
+              ? { status: "retry" }
+              : { status: "done", values: {} };
+          Deferred.doneUnsafe(probe, Exit.succeed(shared));
+        }),
       ),
-    ),
-  );
-  return Option.isNone(output) ? {} : extractEnvironmentValues(output.value, names);
+    );
+  }
 });
 
 // Installers write PATH to the registry, which the server's launch-time PATH never sees again.

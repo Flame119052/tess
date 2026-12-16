@@ -85,6 +85,8 @@ export type FleetNode =
       readonly outgoing: FleetOutgoingLinks["state"];
       readonly outgoingError: string | null;
       readonly linking: FleetLinking;
+      /** The environment running beside this app, identified by the catalog rather than its route. */
+      readonly thisDevice: boolean;
       /** The client can mint a pairing code there itself, so linking to it asks for none. */
       readonly mintable: boolean;
       readonly canWriteAccess: boolean;
@@ -164,6 +166,8 @@ function linking(environment: FleetEnvironmentInput): FleetLinking {
  */
 export function buildFleetGraph(input: {
   readonly clientLabel: string;
+  /** The environment running on this client machine, when the app has found it. Routes never decide this. */
+  readonly clientHostEnvironmentId?: EnvironmentId | null;
   readonly environments: ReadonlyArray<FleetEnvironmentInput>;
   readonly now: DateTime.Utc;
 }): FleetGraph {
@@ -189,6 +193,7 @@ export function buildFleetGraph(input: {
       outgoing: environment.outgoing.state,
       outgoingError: environment.outgoing.state === "error" ? environment.outgoing.message : null,
       linking: linking(environment),
+      thisDevice: input.clientHostEnvironmentId === environment.environmentId,
       mintable:
         environment.phase === "connected" &&
         environment.canWriteAccess &&

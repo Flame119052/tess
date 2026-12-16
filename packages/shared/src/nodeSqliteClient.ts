@@ -29,6 +29,16 @@ import * as Statement from "effect/sql/Statement";
 
 const ATTR_DB_SYSTEM_NAME = "db.system.name";
 
+const clientWriteGenerations = new WeakMap<
+  Client.SqlClient,
+  { projectionWrites: number; projectWrites: number }
+>();
+
+export const getTableWriteGenerations = (
+  client: Client.SqlClient,
+): { readonly projectionWrites: number; readonly projectWrites: number } =>
+  clientWriteGenerations.get(client) ?? { projectionWrites: 0, projectWrites: 0 };
+
 export interface SqliteClientConfig {
   readonly filename: string;
   readonly readonly?: boolean | undefined;
@@ -218,6 +228,9 @@ try {
     allowExtension: workerData.allowExtension,
   });
   next.exec("PRAGMA busy_timeout = 5000;");
+  if (workerData.readOnly) {
+    next.exec("PRAGMA cache_size = -16384; PRAGMA mmap_size = 268435456;");
+  }
   // Reads the header, so a file that is not a database fails here rather than on first use.
   const mode = String(next.prepare("PRAGMA journal_mode").get().journal_mode).toLowerCase();
   // Without WAL a reader's shared lock blocks the writer's commits, so refuse.
@@ -813,6 +826,68 @@ const make = Effect.fn("makeWithDatabase")(function* (
 
   const compiler = Statement.makeCompilerSqlite();
   const isFileDatabase = options.filename !== ":memory:" && options.filename !== "";
+  const writeGenerations = { projectionWrites: 0, projectWrites: 0 };
+  const readOnlySql = /^(?:SELECT|PRAGMA|EXPLAIN|BEGIN|COMMIT|ROLLBACK|SAVEPOINT|RELEASE)\b/i;
+  const readOnlyCteSql = /^WITH\b/i;
+  const schemaSql = /^(?:CREATE|DROP|ALTER|VACUUM|ANALYZE|REINDEX)\b/i;
+  const writeSqlVerb = /\b(?:INSERT|UPDATE|DELETE|REPLACE)\b/i;
+  const withoutLeadingSqlComments = (sql: string) => {
+    let rest = sql.trimStart();
+    while (true) {
+      if (rest.startsWith("--")) {
+        const end = rest.indexOf("\n");
+        if (end === -1) return "";
+        rest = rest.slice(end + 1).trimStart();
+        continue;
+      }
+      if (rest.startsWith("/*")) {
+        const end = rest.indexOf("*/", 2);
+        if (end === -1) return "";
+        rest = rest.slice(end + 2).trimStart();
+        continue;
+      }
+      return rest;
+    }
+  };
+  const recordWriteSql = (sql: string) => {
+    const significantSql = withoutLeadingSqlComments(sql);
+    if (
+      readOnlySql.test(significantSql) ||
+      schemaSql.test(significantSql) ||
+      (readOnlyCteSql.test(significantSql) && !writeSqlVerb.test(significantSql))
+    ) {
+      return;
+    }
+    if (/\borchestration_v2_projection_/i.test(significantSql)) {
+      writeGenerations.projectionWrites += 1;
+    }
+    if (/\bprojection_projects\b/i.test(significantSql)) writeGenerations.projectWrites += 1;
+  };
+  const trackConnectionWrites = (connection: Connection): Connection => ({
+    execute(sql, params, rowTransform) {
+      recordWriteSql(sql);
+      return connection.execute(sql, params, rowTransform);
+    },
+    executeRaw(sql, params) {
+      recordWriteSql(sql);
+      return connection.executeRaw(sql, params);
+    },
+    executeValues(sql, params) {
+      recordWriteSql(sql);
+      return connection.executeValues(sql, params);
+    },
+    executeValuesUnprepared(sql, params) {
+      recordWriteSql(sql);
+      return connection.executeValuesUnprepared(sql, params);
+    },
+    executeUnprepared(sql, params, rowTransform) {
+      recordWriteSql(sql);
+      return connection.executeUnprepared(sql, params, rowTransform);
+    },
+    executeStream(sql, params, transformRows) {
+      return connection.executeStream(sql, params, transformRows);
+    },
+  });
 
   const makeConnection = Effect.gen(function* () {
     const scope = yield* Effect.scope;
@@ -954,14 +1029,16 @@ const make = Effect.fn("makeWithDatabase")(function* (
   const semaphore = yield* Semaphore.make(1);
   const writerWorker = options.writerWorker === true && isFileDatabase;
   let checkpointAfterWrite: (() => void) | undefined;
-  const writerConnection: Effect.Effect<Connection, SqlError> = writerWorker
-    ? yield* makeWorkerConnection({
-        filename: options.filename,
-        role: "writer",
-        readOnly: options.readonly ?? false,
-        onReply: () => checkpointAfterWrite?.(),
-      })
-    : Effect.succeed(yield* makeConnection);
+  const writerConnection: Effect.Effect<Connection, SqlError> = (
+    writerWorker
+      ? yield* makeWorkerConnection({
+          filename: options.filename,
+          role: "writer",
+          readOnly: options.readonly ?? false,
+          onReply: () => checkpointAfterWrite?.(),
+        })
+      : Effect.succeed(yield* makeConnection)
+  ).pipe(Effect.map(trackConnectionWrites));
   // Opening now fails the layer for a file that is not a database, not its first query.
   const opened = yield* writerConnection;
   // Started after the writer, so it stops first and the writer's close can checkpoint.
@@ -1167,7 +1244,7 @@ const make = Effect.fn("makeWithDatabase")(function* (
     ],
   });
   const withTransaction = client.withTransaction;
-  return Object.assign(client, {
+  const wrappedClient = Object.assign(client, {
     withTransaction: <A, E, R>(effect: Effect.Effect<A, E, R>) =>
       Effect.uninterruptibleMask((restore) => {
         // SqlClient masks setup; acquisition must preserve the caller's interruptibility.
@@ -1189,6 +1266,9 @@ const make = Effect.fn("makeWithDatabase")(function* (
         );
       }),
   });
+  clientWriteGenerations.set(wrappedClient, writeGenerations);
+  clientWriteGenerations.set(client, writeGenerations);
+  return wrappedClient;
 });
 
 export const layer = (config: SqliteClientConfig): Layer.Layer<Client.SqlClient, SqlError> =>

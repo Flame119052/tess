@@ -540,6 +540,29 @@ it.layer(NodeServices.layer)("server self update", (it) => {
     }),
   );
 
+  it.effect("reads TESS_ updater and release variables before the legacy names", () =>
+    Effect.gen(function* () {
+      const { selfUpdate, urls, updaterCalls } = yield* makeHarness({
+        managed: false,
+        env: {
+          TESS_SELF_UPDATE_COMMAND: "t3-machine-update --new",
+          T3CODE_SELF_UPDATE_COMMAND: "t3-machine-update --old",
+          TESS_RELEASE_BASE_URL: "https://mirror.example.com/tess",
+          T3CODE_RELEASE_BASE_URL: "https://legacy.example.com/t3code",
+        },
+        hostEnvironment: { PATH: "", HOME: "/nonexistent-home" },
+      });
+
+      expect(yield* selfUpdate.update({ targetVersion: "1.1.0" })).toEqual({
+        targetVersion: "1.1.0",
+        method: "respawn",
+      });
+      expect(updaterCalls).toEqual([["--new", "1.1.0"]]);
+      expect(urls.length).toBeGreaterThan(0);
+      expect(urls.every((url) => url.startsWith("https://mirror.example.com/tess/"))).toBe(true);
+    }),
+  );
+
   it.effect("refuses a respawn update when the machine's updater fails", () =>
     Effect.gen(function* () {
       const { selfUpdate } = yield* makeHarness({

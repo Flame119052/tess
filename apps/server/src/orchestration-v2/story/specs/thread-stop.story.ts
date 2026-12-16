@@ -92,6 +92,37 @@ describe("Spec: Thread Stop & Held Queues", () => {
   );
 
   it.effect(
+    "an agent auto-send racing Stop starts once the stop settles without releasing the user's held queue",
+    () => {
+      const t1 = Thread.ref("stop-agent-send-in-flight");
+      return story(
+        Story.runningTurn(t1, "first"),
+        Story.when(Thread.queue(t1, "held-item")),
+        Story.when(Thread.stop(t1)),
+        Story.call(Provider.interruptTurn, { threadId: t1 }),
+
+        // An agent auto-send arrives while Stop is still in flight and queues behind the stopping run.
+        Story.when(
+          Thread.send(t1, "agent-followup", {
+            createdBy: "agent",
+            creationSource: "mcp",
+            deliveryIntent: "auto",
+          }),
+        ),
+        Story.runs(t1, ["running", "queued:held", "queued"]),
+
+        Story.succeed(Provider.interruptTurn),
+        Story.emit(Provider.turnInterrupted(t1)),
+        Story.turnStarts(t1, /agent-followup/),
+        Story.runs(t1, ["interrupted", "queued:held", "running"]),
+
+        Story.emit(Provider.turnCompleted(t1)),
+        Story.runs(t1, ["interrupted", "queued:held", "completed"]),
+      );
+    },
+  );
+
+  it.effect(
     "reaches the provider with Stop even while a steer on the same turn is still in flight",
     () => {
       const t1 = Thread.ref("stop-overtakes-steer");

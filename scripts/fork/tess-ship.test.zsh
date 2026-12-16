@@ -28,13 +28,23 @@ PLIST
   chmod 755 "$target/Contents/MacOS/$executable"
 }
 
+seed_userdata() {
+  mkdir -p "$USERDATA/drafts" "$USERDATA/accounts" "$USERDATA/projects"
+  print -r -- 'sqlite-state' >"$USERDATA/statev2.sqlite"
+  print -r -- 'sqlite-wal' >"$USERDATA/statev2.sqlite-wal"
+  print -r -- 'draft-one' >"$USERDATA/drafts/thread-one.json"
+  print -r -- 'account-refs' >"$USERDATA/accounts/accounts.json"
+  print -r -- 'local-overrides' >"$USERDATA/projects/overrides.json"
+  print -r -- 'pending-work' >"$USERDATA/pending-work.json"
+}
+
 setup_case() {
   local root="$1"
   mkdir -p "$root/home" "$root/state" "$root/apps"
   APP="$root/apps/$APP_NAME"
   APP_EXEC="$APP/Contents/MacOS/${APP_NAME:r}"
   USERDATA="$root/home/.t3/userdata"
-  mkdir -p "$USERDATA"
+  seed_userdata
   make_bundle "$APP" "1.0.0"
 }
 
@@ -44,7 +54,7 @@ setup_legacy_case() {
   APP="$root/apps/$APP_NAME"
   APP_EXEC="$APP/Contents/MacOS/${APP_NAME:r}"
   USERDATA="$root/home/.t3/userdata"
-  mkdir -p "$USERDATA"
+  seed_userdata
   make_bundle "$root/apps/$LEGACY_APP_NAME" "1.0.0" "$LEGACY_BUNDLE_ID" "${LEGACY_APP_NAME:r}"
   print -r -- '{"version":1,"verifiedAt":"2026-12-05T00:00:00.000Z"}' >"$USERDATA/.safe-storage-verified"
 }
@@ -424,6 +434,27 @@ case_failed() {
   return 1
 }
 
+kv() { [[ -f "$1" ]] && /usr/bin/sed -n "s/^$2=//p" "$1" | head -1 || true; }
+
+validate_userdata_preserved() {
+  local root="$1" name="$2" USERDATA="$1/home/.t3/userdata"
+  local expected=(sqlite-state sqlite-wal draft-one account-refs local-overrides pending-work)
+  local actual=(
+    "$(cat "$USERDATA/statev2.sqlite" 2>/dev/null)"
+    "$(cat "$USERDATA/statev2.sqlite-wal" 2>/dev/null)"
+    "$(cat "$USERDATA/drafts/thread-one.json" 2>/dev/null)"
+    "$(cat "$USERDATA/accounts/accounts.json" 2>/dev/null)"
+    "$(cat "$USERDATA/projects/overrides.json" 2>/dev/null)"
+    "$(cat "$USERDATA/pending-work.json" 2>/dev/null)"
+  )
+  local i
+  for (( i = 1; i <= ${#expected[@]}; i++ )); do
+    [[ "${actual[$i]}" == "${expected[$i]}" ]] ||
+      { case_failed "$root" "$name" "user data fixture $i changed during the update"; return 1; }
+  done
+  return 0
+}
+
 validate_failure_case() {
   local root="$1" name="$2" case_status="$3"
   (( case_status == 0 )) || { case_failed "$root" "$name" "the waiter exited with status $case_status"; return 1; }
@@ -444,6 +475,19 @@ validate_failure_case() {
     case_failed "$root" "$name" "a rolled-back install left the app running"
     return 1
   fi
+  validate_userdata_preserved "$root" "$name" || return 1
+  local -a archived
+  archived=( "$root/state/failed."*/bundle(N) )
+  [[ ${#archived[@]} -eq 1 ]] ||
+    { case_failed "$root" "$name" "the failed install was not archived exactly once"; return 1; }
+  [[ "$(kv "${archived[1]}/info" version)" == 1.1.0 ]] ||
+    { case_failed "$root" "$name" "the failed install archive does not name the failed version"; return 1; }
+  [[ "$(cat "${archived[1]}/db-before/statev2.sqlite" 2>/dev/null)" == sqlite-state ]] ||
+    { case_failed "$root" "$name" "the pre-update database backup did not survive rollback"; return 1; }
+  [[ ! -e "$root/state/staged" ]] ||
+    { case_failed "$root" "$name" "the failed version was left staged"; return 1; }
+  [[ "$(kv "$root/state/failed-attempts" attempts)" == 1 ]] ||
+    { case_failed "$root" "$name" "the failed launch was not recorded once"; return 1; }
   return 0
 }
 
@@ -472,6 +516,17 @@ validate_success_case() {
     case_failed "$root" "$name" "a successful install did not leave the app running"
     return 1
   fi
+  validate_userdata_preserved "$root" "$name" || return 1
+  [[ "$(plist_value "$root/apps/Tess (Nightly).app" CFBundleShortVersionString)" == 1.1.0 ]] ||
+    { case_failed "$root" "$name" "the healthy upgrade did not leave 1.1.0 installed"; return 1; }
+  [[ "$(kv "$root/state/installed" version)" == 1.1.0 &&
+     "$(kv "$root/state/installed" commit)" == fixture ]] ||
+    { case_failed "$root" "$name" "the healthy upgrade did not record the installed version and commit"; return 1; }
+  [[ ! -e "$root/state/pending" && ! -e "$root/state/staged" && ! -e "$root/state/failed-attempts" ]] ||
+    { case_failed "$root" "$name" "the healthy upgrade left pending, staged or failed state behind"; return 1; }
+  [[ -d "$root/state/previous/Tess (Nightly).app" &&
+     "$(plist_value "$root/state/previous/Tess (Nightly).app" CFBundleShortVersionString)" == 1.0.0 ]] ||
+    { case_failed "$root" "$name" "the healthy upgrade did not keep the rollback bundle"; return 1; }
   return 0
 }
 
@@ -534,6 +589,7 @@ validate_manual_rollback_case() {
     case_failed "$root" "$name" "manual rollback did not reopen the app"
     return 1
   fi
+  validate_userdata_preserved "$root" "$name" || return 1
   return 0
 }
 
@@ -887,6 +943,39 @@ run_download_release_asset_case() {
   return 0
 }
 
+
+run_failed_download_case() {
+  local name="a-failed-download-stages-nothing-and-says-so"
+  local root="$TEST_ROOT/$name"
+  mkdir -p "$root/home" "$root/state" "$root/apps"
+  make_bundle "$root/apps/Tess (Nightly).app" "1.0.0-nightly.20261201.1" "codes.tess.app" "Tess (Nightly)"
+  local release='[{"tag_name":"v1.2.3-nightly.20261209.1","draft":false,"assets":[{"name":"Tess-1.2.3-nightly.20261209.1-arm64.zip","size":1024},{"name":"Tess-1.2.3-nightly.20261209.1-arm64.zip.sha256","size":100}]}]'
+  if HOME="$root/home" TESS_SHIP_STATE="$root/state" TESS_SHIP_STAGE_ROOT="$root/state" \
+      /bin/zsh -c '
+    source "$1"
+    APP="$2"
+    RELEASE_JSON="$3"
+    CASE_ROOT="$4"
+    api_releases() { print -r -- "$RELEASE_JSON"; }
+    download_asset_pair() { return 1; }
+    stage_free_kb() { print 10485760; }
+    notify() { print -r -- "$1" >>"$CASE_ROOT/notifications"; }
+    check_for_update
+  ' zsh "$SCRIPT" "$root/apps/Tess (Nightly).app" "$release" "$root" >"$root/output" 2>&1; then
+    case_failed "$root" "$name" "a failed download was reported as success"
+    return 1
+  fi
+  [[ "$(cat "$root/output")" == *"could not download 1.2.3-nightly.20261209.1; nothing was staged."* ]] ||
+    { case_failed "$root" "$name" "the failed download error was not loud or specific"; return 1; }
+  [[ ! -e "$root/state/staged" && ! -e "$root/state/staged.new" ]] ||
+    { case_failed "$root" "$name" "a failed download left a staged build"; return 1; }
+  [[ -z "$(print -rl -- "$root/state"/download.*(N))" ]] ||
+    { case_failed "$root" "$name" "a failed download left a download directory"; return 1; }
+  [[ "$(cat "$root/notifications" 2>/dev/null)" != *"Updated"* && "$(cat "$root/notifications" 2>/dev/null)" != *"ready"* ]] ||
+    { case_failed "$root" "$name" "a failed download sent a success notification"; return 1; }
+  print -r -- "ok - $name"
+  return 0
+}
 
 run_dellssd_at_risk_case() {
   local name="dellssd-at-risk-blocks-remote-backed-work-before-git"
@@ -1914,6 +2003,7 @@ run_state_env_case || failed=1
 run_newest_release_assets_case || failed=1
 run_download_release_asset_case || failed=1
 run_userdata_resolution_case || failed=1
+run_failed_download_case || failed=1
 run_dellssd_at_risk_case || failed=1
 run_local_stage_case || failed=1
 run_stage_root_case || failed=1

@@ -529,11 +529,12 @@ export interface AcpAdapterV2Flavor {
   readonly onAvailableCommandsUpdate?: (
     commands: ReadonlyArray<EffectAcpSchema.AvailableCommand>,
   ) => Effect.Effect<void>;
+  readonly onSessionConfigurationStart?: () => string;
   readonly onSessionConfigurationUpdate?: (
     configOptions: ReadonlyArray<EffectAcpSchema.SessionConfigOption>,
     modeState: AcpSessionModeState | undefined,
     modelState: EffectAcpSchema.SessionModelState | null | undefined,
-    options?: { readonly lastCatalogKey?: string | null },
+    options?: { readonly lastCatalogKey?: string | null; readonly sessionKey?: string | undefined },
   ) => Effect.Effect<string | null | void>;
   readonly onUrlElicitation?: (input: {
     readonly elicitationId: string;
@@ -556,6 +557,7 @@ export interface AcpAdapterV2Flavor {
     ChildProcessSpawner.ChildProcessSpawner | SecureRandom.SecureRandom | Scope.Scope
   >;
   readonly customModels?: ReadonlyArray<string>;
+  readonly requireOfferedCustomModelsForHelpers?: boolean;
   /** The agent may run another model than session/new reports, so the model is always written. */
   readonly alwaysSetModel?: boolean;
   /** Values the client shows for options a new session's selection leaves unset. */
@@ -2825,6 +2827,8 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
     openSession: Effect.fn("AcpAdapterV2.openSession")(
       function* (input: ProviderAdapter.ProviderAdapterV2OpenSessionInput) {
         const sessionScope = yield* Effect.scope;
+        // Kept for the whole session so a later turn rechecks helper custom offers on the live runtime.
+        const delegatedHelper = input.isDelegatedHelper === true;
         let itemIdentityVersion: 2 | undefined =
           input.initialProviderItemIdentityVersion ??
           (input.initialNativeThreadId === undefined ? 2 : undefined);
@@ -3060,12 +3064,22 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
         const lastPublishedCatalogKey = yield* Ref.make<{
           readonly epoch: number;
           readonly key: string | null;
-        }>({ epoch: 0, key: null });
+          readonly sessionKey: string | undefined;
+        }>({ epoch: 0, key: null, sessionKey: flavor.onSessionConfigurationStart?.() });
         const sessionConfigurationPublishPermit = yield* Semaphore.make(1);
         const resetPublishedCatalogKey = Ref.update(lastPublishedCatalogKey, (current) => ({
+          ...current,
           epoch: current.epoch + 1,
           key: null,
         }));
+        const beginSessionConfiguration = (sessionKey: string | undefined) =>
+          flavor.onSessionConfigurationStart === undefined
+            ? Effect.void
+            : Ref.update(lastPublishedCatalogKey, (current) => ({
+                epoch: current.epoch + 1,
+                key: null,
+                sessionKey,
+              }));
         // Per-update session config publication shares the enclosing session update/config span.
         const publishSessionConfiguration = Effect.fnUntraced(function* (
           targetRuntime: AcpSessionRuntime.AcpSessionRuntime["Service"],
@@ -3074,7 +3088,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           if (onSessionConfigurationUpdate === undefined) return;
           yield* sessionConfigurationPublishPermit.withPermit(
             Effect.gen(function* () {
-              const { epoch, key } = yield* Ref.get(lastPublishedCatalogKey);
+              const { epoch, key, sessionKey } = yield* Ref.get(lastPublishedCatalogKey);
               const configOptions = yield* targetRuntime.getConfigOptions;
               const modeState = yield* targetRuntime.getModeState;
               const modelState = (yield* Ref.get(activeSessionSetup))?.sessionSetupResult.models;
@@ -3082,11 +3096,11 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                 configOptions,
                 modeState,
                 modelState,
-                { lastCatalogKey: key },
+                { lastCatalogKey: key, sessionKey },
               );
               if (nextKey === null || typeof nextKey === "string") {
                 yield* Ref.update(lastPublishedCatalogKey, (current) =>
-                  current.epoch === epoch ? { epoch, key: nextKey } : current,
+                  current.epoch === epoch ? { ...current, key: nextKey } : current,
                 );
               }
             }),
@@ -3111,10 +3125,14 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           rootForegroundWork = undefined;
           agentRequests.clear();
           nativeChildren.clear();
+          configuredModelChoices = undefined;
           yield* Ref.set(activeSessionSetup, setup);
           yield* resetPublishedCatalogKey;
         });
         const activeSelection = yield* Ref.make<ModelSelection | null>(null);
+        // Model choices seen when the selection was last applied. A later live select that
+        // dropped the model cannot be vouched for by the old session setup's model list.
+        let configuredModelChoices: ReadonlyArray<string> | undefined;
         const activeInteractionMode = yield* Ref.make<ProviderInteractionMode | null>(null);
         // Mode values configureSession left the agent in; a later difference is the agent's own change.
         const configuredModes = yield* Ref.make<ReadonlyMap<string, string>>(new Map());
@@ -10321,11 +10339,15 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
         // A new process is only needed when this one is gone or belongs to another thread:
         // replacing it ends the agent's terminals, and with them any dev server it started.
         const startFreshSession = Effect.fnUntraced(function* (threadId: ThreadId | null) {
+          const sessionKey = flavor.onSessionConfigurationStart?.();
           if (threadId !== runtimeThreadId || (yield* Ref.get(runtimeRestartRequired))) {
             return yield* startReplacementAcpRuntime(threadId, (candidate) =>
-              commitReplacementSession(threadId, candidate),
+              beginSessionConfiguration(sessionKey).pipe(
+                Effect.andThen(commitReplacementSession(threadId, candidate)),
+              ),
             );
           }
+          yield* beginSessionConfiguration(sessionKey);
           const started = yield* runtime.newSession(
             acpMcpActivation(yield* readMcpContext(threadId)),
           );
@@ -10358,6 +10380,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           itemIdentityVersion = 2;
           yield* Ref.set(runtimeRestartRequired, false);
           prepareClaimableTerminalEnvironment(yield* readMcpContext(input.threadId));
+          yield* beginSessionConfiguration(flavor.onSessionConfigurationStart?.());
           started = yield* startAcpRuntime(input.threadId);
         }
         yield* Ref.set(activeSessionId, started.sessionId);
@@ -10403,6 +10426,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           if (initialFailure !== undefined) {
             return yield* initialFailure;
           }
+          yield* beginSessionConfiguration(flavor.onSessionConfigurationStart?.());
           const mcpContext = yield* readMcpContext(threadId);
           const activationOptions = acpMcpActivation(mcpContext);
           prepareTerminalEnvironment(mcpContext, sessionId);
@@ -10437,21 +10461,36 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           modelSelection: ModelSelection,
         ) {
           const model = flavor.resolveModelId?.(modelSelection) ?? modelSelection.model;
+          const requireOffer =
+            delegatedHelper &&
+            flavor.requireOfferedCustomModelsForHelpers === true &&
+            flavor.customModels?.includes(model) === true;
           if (
             flavor.applyModelSelection !== undefined ||
             model.length === 0 ||
-            model === "default" ||
-            model === "auto" ||
-            flavor.customModels?.includes(model) === true
+            (!requireOffer &&
+              (model === "default" ||
+                model === "auto" ||
+                flavor.customModels?.includes(model) === true))
           )
             return;
           const option = findModelConfigOption(yield* runtime.getConfigOptions);
           const models = (yield* Ref.get(activeSessionSetup))?.sessionSetupResult.models;
-          const available =
+          const inModelState = models?.availableModels.some((choice) => choice.modelId === model);
+          const optionValues =
             option?.type === "select"
-              ? flattenSelectChoices(option.options).some((choice) => choice.value === model)
-              : models?.availableModels.some((choice) => choice.modelId === model);
-          if (available === false) {
+              ? flattenSelectChoices(option.options).map((choice) => choice.value)
+              : undefined;
+          const liveOffers = optionValues?.includes(model) === true;
+          const droppedFromLiveOption =
+            optionValues !== undefined &&
+            !liveOffers &&
+            configuredModelChoices?.includes(model) === true;
+          const available =
+            optionValues !== undefined
+              ? liveOffers || (requireOffer && !droppedFromLiveOption && inModelState === true)
+              : inModelState;
+          if (available === false || (requireOffer && available !== true)) {
             return yield* new AcpModelSelectionError({
               model: modelSelection.model,
               cause: EffectAcpErrors.AcpRequestError.invalidParams(
@@ -10493,11 +10532,14 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             });
           // Returns false when the live catalog does not offer the model yet.
           const applyCatalogModel = Effect.fnUntraced(function* () {
-            // Stored catalog choices can expire; explicitly configured custom IDs
-            // are validated by the agent instead.
-            const isCustomModel = flavor.customModels?.includes(requestedModel) === true;
-            const modelOption = findModelConfigOption(yield* runtime.getConfigOptions);
             const modelState = startResult.sessionSetupResult.models;
+            // Helpers must see custom IDs in this session; manual custom IDs go to the agent.
+            const isCustomModel =
+              flavor.customModels?.includes(requestedModel) === true &&
+              (!(delegatedHelper && flavor.requireOfferedCustomModelsForHelpers) ||
+                modelState?.availableModels.some((model) => model.modelId === requestedModel) ===
+                  true);
+            const modelOption = findModelConfigOption(yield* runtime.getConfigOptions);
             if (modelOption?.type === "select") {
               if (
                 !isCustomModel &&
@@ -10748,6 +10790,11 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             }
           }
           yield* validateModelSelection(modelSelection);
+          const appliedModelOption = findModelConfigOption(yield* runtime.getConfigOptions);
+          configuredModelChoices =
+            appliedModelOption?.type === "select"
+              ? flattenSelectChoices(appliedModelOption.options).map((choice) => choice.value)
+              : undefined;
           yield* Ref.set(configuredModes, yield* readModes);
           yield* Ref.set(configuredRuntimeMode, runtimePolicy.runtimeMode);
           yield* publishSessionConfiguration(runtime);
@@ -13907,6 +13954,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                     );
                     prepareTerminalEnvironment(mcpContext, sessionId);
                     yield* Ref.set(loadingSessionId, sessionId);
+                    yield* beginSessionConfiguration(flavor.onSessionConfigurationStart?.());
                     const activated = yield* runtime
                       .loadSession(sessionId, acpMcpActivation(mcpContext))
                       .pipe(Effect.onError(() => Ref.set(loadingSessionId, null)));
@@ -14042,6 +14090,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   );
                   const mcpContext = yield* readMcpContext(forkInput.targetThreadId);
                   prepareTerminalEnvironment(mcpContext);
+                  yield* beginSessionConfiguration(flavor.onSessionConfigurationStart?.());
                   const forked = yield* runtime.forkSession(
                     sourceSessionId,
                     acpMcpActivation(mcpContext),

@@ -29,6 +29,7 @@ import {
 import * as RpcHttp from "../rpc/http.ts";
 import type { RpcSession } from "../rpc/session.ts";
 import { createCommandPermissions } from "./commandPermissions.ts";
+import { createPeerLinkEnvironmentAtoms } from "./peerLinks.ts";
 import { createEnvironmentSessionAtoms } from "./session.ts";
 import {
   canAdoptSandbox,
@@ -208,7 +209,12 @@ it.effect("lists, provisions and removes through the typed commands, gated by pe
   Effect.gen(function* () {
     const created = box({ boxId: "box-9", name: "fresh" });
     let boxes: ReadonlyArray<SandboxBox> = [box()];
+    const agentLink = { environmentId: EnvironmentId.make("worker"), label: created.name };
+    let retired = false;
+    const readLinks = () => Effect.sync(() => ({ links: retired ? [] : [agentLink] }));
     const client = {
+      [WS_METHODS.peerLinksList]: vi.fn(readLinks),
+      [WS_METHODS.peerLinksNames]: vi.fn(readLinks),
       [WS_METHODS.sandboxesList]: vi.fn(() => Effect.sync(() => ({ boxes }))),
       [WS_METHODS.sandboxesProvision]: vi.fn(
         ({ name, requestId: _requestId }: { name: string; requestId: string }) =>
@@ -275,7 +281,8 @@ it.effect("lists, provisions and removes through the typed commands, gated by pe
         Layer.succeed(Clock.Clock, yield* Clock.Clock),
       ),
     );
-    const sandboxes = createSandboxEnvironmentAtoms(runtime);
+    const onRetired = vi.fn(() => Effect.void);
+    const sandboxes = createSandboxEnvironmentAtoms(runtime, { onRetired });
     const listPermission = createCommandPermissions(runtime, WS_METHODS.sandboxesList);
     const registry = AtomRegistry.make();
     yield* Effect.addFinalizer(() => Effect.sync(() => registry.dispose()));
@@ -377,5 +384,24 @@ it.effect("lists, provisions and removes through the typed commands, gated by pe
       confirmedName: "fresh",
     });
     expect(yield* readList).toEqual({ boxes: [box()] });
+    expect(onRetired).toHaveBeenCalledExactlyOnceWith(registry, env);
+
+    // The map is already open when the initial unlink fails and the manager retries.
+    const revision = Atom.make(0);
+    const peerLinks = createPeerLinkEnvironmentAtoms(runtime, () => revision);
+    const map = peerLinks.list({ environmentId: env, input: {} });
+    const names = peerLinks.names({ environmentId: env, input: {} });
+    registry.mount(map);
+    registry.mount(names);
+    const readMap = AtomRegistry.getResult(registry, map, { suspendOnWaiting: true });
+    const readNames = AtomRegistry.getResult(registry, names, { suspendOnWaiting: true });
+    expect((yield* readMap).links).toEqual([agentLink]);
+    expect((yield* readNames).links).toEqual([agentLink]);
+    retired = true;
+    registry.set(revision, 1);
+    expect((yield* readMap).links).toEqual([]);
+    expect((yield* readNames).links).toEqual([]);
+    expect(client[WS_METHODS.peerLinksList]).toHaveBeenCalledTimes(2);
+    expect(client[WS_METHODS.peerLinksNames]).toHaveBeenCalledTimes(2);
   }),
 );

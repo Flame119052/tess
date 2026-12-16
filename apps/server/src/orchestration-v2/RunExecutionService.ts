@@ -1201,22 +1201,38 @@ export const layer: Layer.Layer<
           failure,
           threadDisposition: "reusable",
         });
-        const responseStreamingMode = yield* Effect.gen(function* () {
-          const responseStreamingMode = yield* serverSettings.getSettings.pipe(
-            Effect.map(
-              (settings) =>
-                resolveProjectSettings(settings, input.appThread.projectId).settings
-                  .responseStreamingMode,
-            ),
+        // A provider turn is a sign that the session is still alive. Keep
+        // its already-issued MCP credential valid even when the agent goes
+        // a long time between browser-tool calls.
+        const touchMcpCredential = McpSessionRegistry.touchActiveMcpThread(input.run.threadId).pipe(
+          Effect.ignoreCause({
+            log: true,
+            message: "Failed to refresh MCP credential liveness.",
+          }),
+        );
+        const preparation = yield* Effect.gen(function* () {
+          const [responseStreamingMode, appContext] = yield* Effect.all(
+            [
+              serverSettings.getSettings.pipe(
+                Effect.map(
+                  (settings) =>
+                    resolveProjectSettings(settings, input.appThread.projectId).settings
+                      .responseStreamingMode,
+                ),
+              ),
+              McpAppModelContext.forProvider(mcpAppModelContext, input.run.threadId),
+              input.baseline ?? captureRunBaseline(input),
+              touchMcpCredential,
+            ],
+            { concurrency: "unbounded" },
           );
-          yield* input.baseline ?? captureRunBaseline(input);
           if (
             input.shouldStartProviderTurn !== undefined &&
             !(yield* input.shouldStartProviderTurn())
           ) {
             return null;
           }
-          return responseStreamingMode;
+          return { responseStreamingMode, appContext };
         }).pipe(
           Effect.catchCause((cause) =>
             Effect.gen(function* () {
@@ -1260,9 +1276,10 @@ export const layer: Layer.Layer<
               }),
           ),
         );
-        if (responseStreamingMode === null) {
+        if (preparation === null) {
           return;
         }
+        const { responseStreamingMode, appContext } = preparation;
         const terminalEvent = yield* Ref.make<ProviderTerminalEvent | null>(null);
         const latestTurnItemOrdinal = yield* Ref.make(input.providerTurnOrdinal * 100);
         const latestProviderThread = yield* Ref.make(input.providerThread);
@@ -2307,20 +2324,6 @@ export const layer: Layer.Layer<
             Effect.forkDetach,
           );
 
-        // A provider turn is a sign that the session is still alive. Keep
-        // its already-issued MCP credential valid even when the agent goes
-        // a long time between browser-tool calls.
-        const touchMcpCredential = McpSessionRegistry.touchActiveMcpThread(input.run.threadId).pipe(
-          Effect.ignoreCause({
-            log: true,
-            message: "Failed to refresh MCP credential liveness.",
-          }),
-        );
-        yield* touchMcpCredential;
-        const appContext = yield* McpAppModelContext.forProvider(
-          mcpAppModelContext,
-          input.run.threadId,
-        );
         const turnInput = {
           appThread: input.appThread,
           threadId: input.run.threadId,

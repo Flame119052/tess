@@ -1,6 +1,8 @@
 import {
+  type AuthMcpClientAccess,
   type EnvironmentId,
   ExecutionEnvironmentDescriptor,
+  type PeerLink,
   type PeerLinkError,
   peerLinkFailureKind,
   SandboxOperationError,
@@ -8,6 +10,7 @@ import {
 } from "@t3tools/contracts";
 import { compareSemverVersions } from "@t3tools/shared/semver";
 import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -28,7 +31,8 @@ const sandboxOrigin = (boxId: string) =>
   boxId.length <= 58 && /^(?:m_[a-z0-9]{26}|[a-z0-9]+(?:-[a-z0-9]+)*)$/.test(boxId)
     ? `https://${port}-${boxId.replace(/^m_/, "")}.instabox.tech`
     : undefined;
-const isSandboxOrigin = (boxId: string, candidate: string) => {
+/** Whether an address is the one this box's own Tess serves: the managed link's address. */
+export const isSandboxOrigin = (boxId: string, candidate: string) => {
   const url = sandboxOrigin(boxId);
   return url !== undefined && (candidate === url || candidate === url + "/");
 };
@@ -138,14 +142,34 @@ const decodePorts = Schema.decodeUnknownEffect(
   ),
 );
 
+export interface SandboxConnectOptions {
+  /** The target environment the box was known under, when reconnecting. */
+  readonly expectedEnvironmentId?: string;
+  /** The link `linkedAt` this sandbox record proved before, kept only on exact reuse. */
+  readonly previousLinkedAt?: string;
+  /** Access chosen for the link; omitted keeps Auto for older callers. */
+  readonly access?: AuthMcpClientAccess;
+  /** Explicit opt-in to share provider sign-ins; requires full access. */
+  readonly shareProviderLogins?: boolean;
+}
+
 export class SandboxConnection extends Context.Service<
   SandboxConnection,
   {
     readonly connect: (
       box: SandboxBox,
       operation: "adopt" | "provision",
-      expected?: string,
-    ) => Effect.Effect<EnvironmentId, SandboxOperationError>;
+      options?: SandboxConnectOptions,
+    ) => Effect.Effect<
+      {
+        readonly environmentId: EnvironmentId;
+        /** Present only when this flow made the link, or reused the one it already proved. */
+        readonly linkedAt?: DateTime.Utc;
+        readonly access: AuthMcpClientAccess;
+        readonly providerLoginSync: boolean;
+      },
+      SandboxOperationError
+    >;
   }
 >()("t3/peer/SandboxConnection") {}
 
@@ -159,10 +183,17 @@ const make = Effect.gen(function* () {
   const connect = Effect.fn("SandboxConnection.connect")(function* (
     box: SandboxBox,
     operation: "adopt" | "provision",
-    expected?: string,
+    options?: SandboxConnectOptions,
   ) {
     const fail = (stage: SandboxOperationError["stage"]) =>
       new SandboxOperationError({ operation, stage });
+    const access = options?.access ?? "auto";
+    const shareProviderLogins = options?.shareProviderLogins === true;
+    const expected = options?.expectedEnvironmentId;
+    const previousLinkedAt = options?.previousLinkedAt;
+    if (shareProviderLogins && access !== "full-access") {
+      return yield* fail("invalid-input");
+    }
     const url = sandboxOrigin(box.boxId);
     if (url === undefined || box.provider !== "instabox") {
       return yield* fail("invalid-input");
@@ -215,6 +246,15 @@ const make = Effect.gen(function* () {
       if (kind === "code_refused") return fail("pairing-failed");
       return mismatch();
     };
+    const syncFailure = (error: PeerLinkError) => {
+      const kind = peerLinkFailureKind(error);
+      if (kind === "unreachable") return fail("link-unreachable");
+      if (error.reason === "disabled") return fail("not-allowed");
+      if (error.reason === "storage") return fail("state-unavailable");
+      if (kind === "code_refused" || error.reason === "expired" || error.reason === "unknown_link")
+        return fail("pairing-failed");
+      return mismatch();
+    };
     const details = yield* run("setup-failed", execArgs(box), setupScript(url)).pipe(
       Effect.flatMap(decodeEnvironment),
       Effect.catchTags({ SchemaError: () => Effect.fail(fail("invalid-output")) }),
@@ -235,6 +275,8 @@ const make = Effect.gen(function* () {
 
     const matches = (candidate: string) => isSandboxOrigin(box.boxId, candidate);
     const existing = yield* links.get(id).pipe(Effect.mapError(mismatch));
+    let replaceExisting = false;
+    let replaceExistingOwned = false;
     if (Option.isSome(existing)) {
       if (existing.value.environmentId !== id || !existing.value.urls.some(matches)) {
         return yield* mismatch();
@@ -243,7 +285,26 @@ const make = Effect.gen(function* () {
       if (Option.isSome(live)) {
         if (live.value.link.environmentId !== id || !matches(live.value.url))
           return yield* mismatch();
-        return id;
+        const liveLinkedAt = live.value.link.linkedAt;
+        // Someone may have paired this address by hand: reuse alone proves nothing.
+        const owned =
+          previousLinkedAt !== undefined && DateTime.formatIso(liveLinkedAt) === previousLinkedAt;
+        if (live.value.link.access === access) {
+          const shared = live.value.link.providerLoginSync === true;
+          if (shared !== shareProviderLogins) {
+            yield* links
+              .setProviderLoginSync(id, shareProviderLogins, liveLinkedAt)
+              .pipe(Effect.mapError(syncFailure));
+          }
+          return {
+            environmentId: id,
+            ...(owned ? { linkedAt: liveLinkedAt } : {}),
+            access,
+            providerLoginSync: shareProviderLogins,
+          };
+        }
+        replaceExisting = true;
+        replaceExistingOwned = owned;
       }
     }
     // A compatible, verified link can survive a Nightly upgrade. New pairings require the exact build.
@@ -277,21 +338,46 @@ const make = Effect.gen(function* () {
       );
       if (!verified(opened)) return yield* mismatch();
     }
-    const result = yield* links
-      .linkUnlessLinked({
-        url,
-        expectedEnvironmentId: id,
-        expectedLabel: box.name,
-        pairingCode,
-        access: "auto",
-      })
-      .pipe(Effect.mapError(linkFailure));
-    if (result.link.environmentId !== id || !result.link.urls.some(matches)) {
+    const linkInput = {
+      url,
+      expectedEnvironmentId: id,
+      expectedLabel: box.name,
+      pairingCode,
+      access,
+    };
+    let linked: PeerLink;
+    let owned: boolean;
+    if (replaceExisting) {
+      linked = yield* links.link(linkInput).pipe(Effect.mapError(linkFailure));
+      owned = replaceExistingOwned;
+    } else {
+      const result = yield* links.linkUnlessLinked(linkInput).pipe(Effect.mapError(linkFailure));
+      linked = result.link;
+      if (linked.access !== access) return yield* fail("pairing-failed");
+      // Renewing a manual or pre-upgrade pairing never transfers ownership to the sandbox.
+      const prior = result.alreadyLinked
+        ? DateTime.formatIso(result.link.linkedAt)
+        : result.replacedLinkedAt;
+      owned = prior === undefined ? Option.isNone(existing) : prior === previousLinkedAt;
+    }
+    if (linked.environmentId !== id || !linked.urls.some(matches)) {
       return yield* mismatch();
     }
     const live = yield* links.resolve(id).pipe(Effect.mapError(linkFailure));
     if (live.link.environmentId !== id || !matches(live.url)) return yield* mismatch();
-    return id;
+    const pairedAt = DateTime.formatIso(linked.linkedAt);
+    if (DateTime.formatIso(live.link.linkedAt) !== pairedAt) return yield* mismatch();
+    if ((live.link.providerLoginSync === true) !== shareProviderLogins) {
+      yield* links
+        .setProviderLoginSync(id, shareProviderLogins, live.link.linkedAt)
+        .pipe(Effect.mapError(syncFailure));
+    }
+    return {
+      environmentId: id,
+      ...(owned ? { linkedAt: live.link.linkedAt } : {}),
+      access,
+      providerLoginSync: shareProviderLogins,
+    };
   });
 
   return SandboxConnection.of({ connect });

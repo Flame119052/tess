@@ -527,7 +527,8 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
     if (lockKey === null || targetKey === null || (!update && !selfUpdate && !managedUpdate)) {
       return yield* new ServerProviderUpdateError({
         provider,
-        reason: "This provider does not support one-click updates.",
+        reason:
+          capabilities.configuredUpdateError ?? "This provider does not support one-click updates.",
       });
     }
     // Enabled siblings on the same installation show this update's progress; disabled ones are

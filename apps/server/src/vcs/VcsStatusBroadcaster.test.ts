@@ -102,6 +102,7 @@ function layerTestFor(state: {
   branchRead?: () => Effect.Effect<string | null, GitCommandError>;
   fileSystem?: FileSystem.FileSystem;
   headPath?: string;
+  headPathForCwd?: (cwd: string) => string | null;
   headPathCalls?: number;
   beforeHeadPath?: Effect.Effect<void>;
   failLocalStatus?: boolean;
@@ -240,12 +241,12 @@ function layerTestFor(state: {
             state.localInvalidationCalls += 1;
             state.remoteInvalidationCalls += 1;
           }),
-        headPath: () =>
+        headPath: (cwd) =>
           (state.beforeHeadPath ?? Effect.void).pipe(
             Effect.andThen(
               Effect.sync(() => {
                 state.headPathCalls = (state.headPathCalls ?? 0) + 1;
-                return state.headPath ?? null;
+                return state.headPathForCwd?.(cwd) ?? state.headPath ?? null;
               }),
             ),
           ),
@@ -1690,6 +1691,72 @@ describe("VcsStatusBroadcaster", () => {
         assert.strictEqual(branchReads, 0);
       }).pipe(Effect.provide(layerTestFor(state)), Effect.scoped);
     }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("worktrees share one common reftable watch until the last subscriber leaves", () =>
+    Effect.gen(function* () {
+      const commonGit = "/git";
+      const commonReftable = `${commonGit}/reftable`;
+      const worktreeGitDirs = [`${commonGit}/worktrees/one`, `${commonGit}/worktrees/two`];
+      const watchCalls: Array<string> = [];
+      const commonEvents = yield* Queue.unbounded<FileSystem.WatchEvent>();
+      const commonWatchClosed = yield* Deferred.make<void>();
+      const watchedQueues = new Map<string, Queue.Queue<FileSystem.WatchEvent>>([
+        [commonReftable, commonEvents],
+      ]);
+      for (const gitDir of [commonGit, ...worktreeGitDirs]) {
+        watchedQueues.set(gitDir, yield* Queue.unbounded<FileSystem.WatchEvent>());
+      }
+      for (const gitDir of worktreeGitDirs) {
+        watchedQueues.set(`${gitDir}/reftable`, yield* Queue.unbounded<FileSystem.WatchEvent>());
+      }
+      const directory = { type: "Directory" } as FileSystem.File.Info;
+      const state: Parameters<typeof layerTestFor>[0] = {
+        currentLocalStatus: { ...baseLocalStatus, refName: "main" },
+        currentRemoteStatus: null,
+        localStatusCalls: 0,
+        remoteStatusCalls: 0,
+        localInvalidationCalls: 0,
+        remoteInvalidationCalls: 0,
+        headPathForCwd: (cwd) =>
+          cwd === "/repo-one" ? `${worktreeGitDirs[0]}/HEAD` : `${worktreeGitDirs[1]}/HEAD`,
+        branchRead: () => Effect.succeed(state.currentLocalStatus.refName),
+        fileSystem: FileSystem.makeNoop({
+          realPath: (target) => Effect.succeed(target),
+          exists: () => Effect.succeed(true),
+          stat: () => Effect.succeed(directory),
+          readFileString: (target) => Effect.succeed(target.endsWith("commondir") ? "../.." : ""),
+          watch: (target, options) => {
+            const watched = String(target);
+            watchCalls.push(watched);
+            const events = watchedQueues.get(watched);
+            if (events === undefined) return Stream.empty;
+            return Stream.fromQueue(events).pipe(
+              Stream.onStart(Effect.sync(() => options?.onReady?.())),
+              watched === commonReftable
+                ? Stream.ensuring(Deferred.succeed(commonWatchClosed, undefined))
+                : (stream) => stream,
+            );
+          },
+        }),
+      };
+
+      yield* Effect.gen(function* () {
+        const broadcaster = yield* VcsStatusBroadcaster.VcsStatusBroadcaster;
+        const first = yield* Stream.toPull(broadcaster.streamBranchStatus({ cwd: "/repo-one" }));
+        const second = yield* Stream.toPull(broadcaster.streamBranchStatus({ cwd: "/repo-two" }));
+        assert.deepEqual(yield* first, [{ refName: "main", isRepo: true }]);
+        assert.deepEqual(yield* second, [{ refName: "main", isRepo: true }]);
+        assert.strictEqual(watchCalls.filter((target) => target === commonReftable).length, 1);
+
+        state.currentLocalStatus = { ...baseLocalStatus, refName: "repro" };
+        yield* Queue.offer(commonEvents, { _tag: "Update", path: "tables.list" });
+        assert.deepEqual(yield* first, [{ refName: "repro", isRepo: true }]);
+        assert.deepEqual(yield* second, [{ refName: "repro", isRepo: true }]);
+        assert.strictEqual(watchCalls.filter((target) => target === commonReftable).length, 1);
+      }).pipe(Effect.provide(layerTestFor(state)), Effect.scoped);
+      yield* Deferred.await(commonWatchClosed);
+    }),
   );
 
   it.effect("a HEAD watch ends when its git directory is removed", () =>

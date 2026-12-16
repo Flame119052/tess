@@ -17,7 +17,17 @@ import {
   environmentPresentations,
 } from "./presentation";
 import { useEnvironmentQuery } from "./query";
-export const peerLinkEnvironment = createPeerLinkEnvironmentAtoms(connectionAtomRuntime);
+
+export const peerLinkEnvironment = createPeerLinkEnvironmentAtoms(
+  connectionAtomRuntime,
+  Atom.family((environmentId: EnvironmentId) =>
+    Atom.make(
+      (get) =>
+        get(environmentPresentations.presentationAtom(environmentId))?.serverConfig
+          ?.peerLinksRevision ?? 0,
+    ),
+  ),
+);
 
 const offersLinkedEnvironmentsAtom = Atom.family((environmentId: EnvironmentId) =>
   Atom.make((get) =>

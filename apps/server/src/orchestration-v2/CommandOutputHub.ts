@@ -40,6 +40,7 @@ const MAX_LIVE_COMMANDS = 64;
 /** Retain finished tails for settlements that omit output. */
 const MAX_FINISHED_COMMANDS = 16;
 const MAX_FINAL_SOURCE_CHARS = TERMINAL_OUTPUT_TAIL_CHARS * 4;
+const LAZY_ANSI_FOLD_THRESHOLD_CHARS = 32_768;
 
 interface Subscriber {
   pendingAppend: string;
@@ -48,6 +49,21 @@ interface Subscriber {
   overflowed: boolean;
   readonly wake: Queue.Queue<void>;
 }
+
+interface TailEntry {
+  screen: TerminalOutputScreenState;
+  pendingRaw: Array<string>;
+  pendingRawChars: number;
+}
+
+const flushEntry = (entry: TailEntry): TerminalOutputScreenState => {
+  if (entry.pendingRaw.length > 0) {
+    entry.screen = appendTerminalOutputScreen(entry.screen, entry.pendingRaw.join(""));
+    entry.pendingRaw.length = 0;
+    entry.pendingRawChars = 0;
+  }
+  return entry.screen;
+};
 
 export type CommandOutputTarget = OrchestrationV2SubscribeCommandOutputInput;
 
@@ -109,13 +125,15 @@ function setBounded<V>(
 export const make = Effect.gen(function* () {
   const eventSink = yield* EventSink.EventSinkV2;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
-  const tails = new Map<string, TerminalOutputScreenState>();
-  const finished = new Map<string, TerminalOutputScreenState>();
+  const tails = new Map<string, TailEntry>();
+  const finished = new Map<string, TailEntry>();
   const subscribers = new Map<string, Set<Subscriber>>();
 
-  const wakeAll = (key: string, chunk: string) =>
-    Effect.forEach(
-      subscribers.get(key) ?? [],
+  const wakeAll = (key: string, chunk: string) => {
+    const keySubscribers = subscribers.get(key);
+    if (keySubscribers === undefined || keySubscribers.size === 0) return Effect.void;
+    return Effect.forEach(
+      keySubscribers,
       (subscriber) => {
         if (!subscriber.needsReplace) {
           subscriber.pendingAppend += chunk;
@@ -129,22 +147,35 @@ export const make = Effect.gen(function* () {
       },
       { discard: true },
     );
+  };
 
   const append: CommandOutputHubShape["append"] = ({ chunk, ...target }) =>
     Effect.suspend(() => {
       if (chunk.length === 0) return Effect.void;
       const key = commandKey(target);
-      const tail = appendTerminalOutputScreen(
-        tails.get(key) ?? EMPTY_TERMINAL_OUTPUT_SCREEN,
-        chunk,
-      );
-      setBounded(tails, key, tail, MAX_LIVE_COMMANDS, (oldest) => {
+      let entry = tails.get(key);
+      if (entry === undefined) {
+        entry = {
+          screen: EMPTY_TERMINAL_OUTPUT_SCREEN,
+          pendingRaw: [],
+          pendingRawChars: 0,
+        };
+      }
+      entry.pendingRaw.push(chunk);
+      entry.pendingRawChars += chunk.length;
+      setBounded(tails, key, entry, MAX_LIVE_COMMANDS, (oldest) => {
         // Eviction invalidates viewers' state; resync on their next frame.
         for (const subscriber of subscribers.get(oldest) ?? []) {
           subscriber.needsReplace = true;
           subscriber.pendingAppend = "";
         }
       });
+      if (
+        (subscribers.get(key)?.size ?? 0) > 0 ||
+        entry.pendingRawChars >= LAZY_ANSI_FOLD_THRESHOLD_CHARS
+      ) {
+        flushEntry(entry);
+      }
       return wakeAll(key, chunk);
     });
 
@@ -255,7 +286,8 @@ export const make = Effect.gen(function* () {
           }
           lastFrameAt = yield* Clock.currentTimeMillis;
           throttle = COMMAND_OUTPUT_FRAME_INTERVAL_MS;
-          const tail = tails.get(key) ?? finished.get(key);
+          const tailEntry = tails.get(key) ?? finished.get(key);
+          const tail = tailEntry === undefined ? undefined : flushEntry(tailEntry);
           if (settled !== undefined) {
             if (settled.output === undefined && tail !== undefined) {
               const formatted = formatTerminalOutput(tail);

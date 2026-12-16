@@ -43,6 +43,11 @@ import {
   withLegacyUltracodeEffort,
 } from "@t3tools/shared/model";
 import { unsentManualContinuationSource } from "@t3tools/shared/orchestrationV2ManualContinuation";
+import {
+  getStreamedVisibleRowLink,
+  recordStreamedVisibleRowLink,
+  replaceProjectionArrayItem,
+} from "./orchestrationV2Projection.ts";
 import { formatDuration } from "@t3tools/shared/orchestrationTimingCopy";
 import * as DateTime from "effect/DateTime";
 
@@ -656,6 +661,18 @@ export function deriveUsageLimitNoticeRows(
   return { itemIds, providerNoticeItemId: providerNotice?.id ?? null };
 }
 
+type UsageLimitRowsCacheEntry<Row> = {
+  readonly notice: UsageLimitNoticeRows;
+  readonly rows: ReadonlyArray<Row>;
+  readonly output: ReadonlyArray<Row>;
+  readonly outputIndexByInputIndex: ReadonlyArray<number>;
+};
+
+// The usage-limit filter is stable across streaming chunks. Cache its row-index
+// mapping per input array so a single streamed replacement only re-evaluates
+// the replaced row instead of filtering the whole timeline again.
+const usageLimitRowsCache = new WeakMap<ReadonlyArray<object>, UsageLimitRowsCacheEntry<unknown>>();
+
 export function withoutUsageLimitNoticeRows<
   Row extends OrchestrationV2ThreadProjection["visibleTurnItems"][number],
 >(rows: ReadonlyArray<Row>, notice: UsageLimitNoticeRows | null): ReadonlyArray<Row> {
@@ -665,7 +682,66 @@ export function withoutUsageLimitNoticeRows<
     (item.id === notice.providerNoticeItemId &&
       item.type === "assistant_message" &&
       PROVIDER_LIMIT_NOTICE.test(item.text.trim()));
-  return rows.some(hidden) ? rows.filter((row) => !hidden(row)) : rows;
+
+  const cached = usageLimitRowsCache.get(rows as ReadonlyArray<object>) as
+    | UsageLimitRowsCacheEntry<Row>
+    | undefined;
+  if (cached?.notice === notice && cached.rows === rows) return cached.output;
+
+  const streamedLink = getStreamedVisibleRowLink(rows);
+  if (streamedLink !== undefined) {
+    const previousCached = usageLimitRowsCache.get(
+      streamedLink.previous as ReadonlyArray<object>,
+    ) as UsageLimitRowsCacheEntry<Row> | undefined;
+    if (previousCached?.notice === notice && previousCached.rows === streamedLink.previous) {
+      const previousOutputIndex = previousCached.outputIndexByInputIndex[streamedLink.index];
+      const nextRow = rows[streamedLink.index];
+      if (previousOutputIndex !== undefined && nextRow !== undefined) {
+        const wasHidden = previousOutputIndex === -1;
+        const isHidden = hidden(nextRow);
+        if (wasHidden === isHidden) {
+          const output = isHidden
+            ? previousCached.output
+            : previousCached.output === previousCached.rows
+              ? rows
+              : replaceProjectionArrayItem(previousCached.output, previousOutputIndex, nextRow);
+          usageLimitRowsCache.set(rows as ReadonlyArray<object>, {
+            notice,
+            rows,
+            output,
+            outputIndexByInputIndex: previousCached.outputIndexByInputIndex,
+          });
+          if (!isHidden && output !== rows) {
+            recordStreamedVisibleRowLink(previousCached.output, output, {
+              itemType: streamedLink.itemType,
+              index: previousOutputIndex,
+              emptinessUnchanged: streamedLink.emptinessUnchanged,
+            });
+          }
+          return output;
+        }
+      }
+    }
+  }
+
+  const outputIndexByInputIndex: number[] = [];
+  const output: Row[] = [];
+  for (const row of rows) {
+    if (hidden(row)) {
+      outputIndexByInputIndex.push(-1);
+    } else {
+      outputIndexByInputIndex.push(output.length);
+      output.push(row);
+    }
+  }
+  const result = output.length === rows.length ? rows : output;
+  usageLimitRowsCache.set(rows as ReadonlyArray<object>, {
+    notice,
+    rows,
+    output: result,
+    outputIndexByInputIndex,
+  });
+  return result;
 }
 
 /** Whether a usage-limit recovery holds the thread's snooze, so its notice offers Wake now. */

@@ -635,4 +635,99 @@ describe("RemoteEnvironmentAuthorization", () => {
       expect(renewed.accessToken).toBe("renewed-direct-token");
     }),
   );
+
+  it.effect(
+    "renews a direct DPoP socket across two expiry cycles and sleep, then stops on revocation",
+    () =>
+      Effect.gen(function* () {
+        const subjectTokens: Array<string | null> = [];
+        const connection = { connectionId: "direct-sleep", httpBaseUrl: ENDPOINT.httpBaseUrl };
+        const recordTokenExchange = (init: RequestInit, nextToken: string) => {
+          const fields = new URLSearchParams(
+            init.body instanceof Uint8Array
+              ? new TextDecoder().decode(init.body)
+              : String(init.body),
+          );
+          subjectTokens.push(fields.get("subject_token"));
+          return accessToken(nextToken);
+        };
+        const harness = yield* makeHarness({
+          responses: [
+            (init) => recordTokenExchange(init, "direct-token-2"),
+            (init) => recordTokenExchange(init, "direct-token-3"),
+            (init) => {
+              const fields = new URLSearchParams(
+                init.body instanceof Uint8Array
+                  ? new TextDecoder().decode(init.body)
+                  : String(init.body),
+              );
+              subjectTokens.push(fields.get("subject_token"));
+              return Response.json(
+                {
+                  _tag: "EnvironmentAuthInvalidError",
+                  code: "auth_invalid",
+                  reason: "invalid_credential",
+                  credentialFailureReason: "session_revoked",
+                  traceId: "trace-revoked-after-renewals",
+                },
+                { status: 401 },
+              );
+            },
+          ],
+          credentials: [
+            [
+              "direct-sleep",
+              new DpopConnectionCredential({
+                accessToken: "direct-token-1",
+                expiresAtEpochMs: 3_600_000,
+              }),
+            ],
+          ],
+        });
+
+        const result = yield* Effect.gen(function* () {
+          const remote = yield* RemoteEnvironmentAuthorization.RemoteEnvironmentAuthorization;
+          const credentials = yield* ConnectionCredentialStore.ConnectionCredentialStore;
+          const renewalFiber = yield* remote
+            .renewDpopBeforeExpiry({
+              expectedEnvironmentId: ENVIRONMENT_ID,
+              expiresAtEpochMs: 3_600_000,
+              directConnection: connection,
+            })
+            .pipe(Effect.flip, Effect.forkScoped);
+
+          yield* TestClock.adjust("60 minutes");
+          const afterCycle1 = Option.getOrThrow(yield* credentials.get("direct-sleep"));
+          expect(afterCycle1).toMatchObject({
+            _tag: "DpopConnectionCredential",
+            accessToken: "direct-token-2",
+          });
+          expect(renewalFiber.pollUnsafe()).toBeUndefined();
+
+          yield* TestClock.adjust("60 minutes");
+          const afterCycle2 = Option.getOrThrow(yield* credentials.get("direct-sleep"));
+          expect(afterCycle2).toMatchObject({
+            _tag: "DpopConnectionCredential",
+            accessToken: "direct-token-3",
+          });
+          // Stale rejection for an earlier token after renewal reuses the renewed token without another exchange.
+          const afterStaleRefusal = yield* remote.authorizeDirectDpopHttp(
+            connection,
+            "direct-token-1",
+          );
+          expect(afterStaleRefusal.accessToken).toBe("direct-token-3");
+
+          yield* TestClock.adjust("60 minutes");
+          return yield* Fiber.join(renewalFiber);
+        }).pipe(Effect.scoped, Effect.provide(Layer.merge(harness.layer, TestClock.layer())));
+
+        expect(subjectTokens).toEqual(["direct-token-1", "direct-token-2", "direct-token-3"]);
+        expect(result).toMatchObject({
+          _tag: "ConnectionBlockedError",
+          reason: "authentication",
+          failureCause: "session_revoked",
+          traceId: "trace-revoked-after-renewals",
+        });
+      }),
+  );
 });

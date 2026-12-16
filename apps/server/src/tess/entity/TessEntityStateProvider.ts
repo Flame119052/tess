@@ -1,9 +1,13 @@
 // oxlint-disable effecttsgo/node-builtin-import -- migration artifacts are byte-for-byte files, so their checksums use Node crypto.
 import {
+  isSecretReference,
   resolveProviderInstanceSyncToLinkedMachines,
   TESS_ENTITY_HOME_TOTAL_LIMIT_BYTES,
   TESS_ENTITY_PERSONALITY_ARTIFACTS,
   TESS_ENTITY_VOICE_STORE_ARTIFACT_PREFIX,
+  type ProviderInstanceConfig,
+  type ProviderInstanceId,
+  type ServerSettings as ServerSettingsValue,
   type TessEntityArtifact,
   type TessEntityPartialReply,
   type TessEntityPortableState,
@@ -34,6 +38,7 @@ import {
 } from "../../provider/providerCredentialSync.ts";
 import * as ServerSettings from "../../serverSettings.ts";
 import {
+  mapSettingsSecrets,
   mapSettingsSecretValues,
   SECRET_REDACTED,
   tessRuntimeSecretName,
@@ -57,6 +62,58 @@ const providerError = (
 const isTessStateProviderError = Schema.is(TessEntityStateProviderError);
 const isStateProviderError = (cause: unknown): cause is TessEntityStateProviderError =>
   isTessStateProviderError(cause);
+
+const isSecretMarker = (value: unknown): boolean =>
+  value === SECRET_REDACTED ||
+  (value !== null &&
+    typeof value === "object" &&
+    !Array.isArray(value) &&
+    Object.keys(value).length > 0 &&
+    Object.values(value).every((entry) => entry === SECRET_REDACTED));
+
+const isRecord = (value: unknown): value is Readonly<Record<string, unknown>> =>
+  value !== null && typeof value === "object" && !Array.isArray(value);
+
+/** Complete an existing account whose portable copy has a stored-secret field it lacks. */
+function missingProviderSecretMarkers(
+  current: ServerSettingsValue,
+  portable: Readonly<Record<string, ProviderInstanceConfig>>,
+): ReadonlyArray<{
+  readonly instanceId: ProviderInstanceId;
+  readonly instance: ProviderInstanceConfig;
+}> {
+  const updates: Array<{
+    readonly instanceId: ProviderInstanceId;
+    readonly instance: ProviderInstanceConfig;
+  }> = [];
+  for (const [rawId, portableInstance] of Object.entries(portable)) {
+    const instanceId = rawId as ProviderInstanceId;
+    const local = current.providerInstances[instanceId];
+    if (
+      local === undefined ||
+      local.driver !== portableInstance.driver ||
+      !resolveProviderInstanceSyncToLinkedMachines(local) ||
+      (local.config !== undefined && !isRecord(local.config)) ||
+      !isRecord(portableInstance.config)
+    ) {
+      continue;
+    }
+    const localConfig = local.config ?? {};
+    const missing = Object.entries(portableInstance.config).filter(
+      ([field, value]) =>
+        isSecretMarker(value) && (localConfig[field] === undefined || localConfig[field] === ""),
+    );
+    if (missing.length === 0) continue;
+    updates.push({
+      instanceId,
+      instance: {
+        ...local,
+        config: { ...localConfig, ...Object.fromEntries(missing) },
+      } as ProviderInstanceConfig,
+    });
+  }
+  return updates;
+}
 const isoNow = Effect.map(Clock.currentTimeMillis, (ms) =>
   DateTime.formatIso(DateTime.makeUnsafe(ms)),
 );
@@ -485,7 +542,12 @@ export const layerRuntimeStateProvider = Layer.effect(
       const settings = yield* serverSettings.getSettings.pipe(
         Effect.mapError((cause) => providerError("capture", cause)),
       );
-      const followedProviders = followHostProviders(settings.providerInstances);
+      const secretMarked = mapSettingsSecrets(settings, (secret) =>
+        secret.sensitive
+          ? { value: "", redacted: secret.redacted || secret.value.length > 0 }
+          : { value: secret.value, redacted: false },
+      );
+      const followedProviders = followHostProviders(secretMarked.providerInstances);
       const portableConnectors = mapSettingsSecretValues(settings, (value, name) =>
         name.startsWith("tess-connector-") && typeof value === "string" && value.length > 0
           ? SECRET_REDACTED
@@ -824,6 +886,23 @@ export const layerRuntimeStateProvider = Layer.effect(
               { restoreReplayReceipts: state.settings.replayReceipts ?? {} },
             )
             .pipe(Effect.mapError((cause) => providerError("restore", cause)));
+          if (state.settings.providerInstances !== undefined) {
+            const current = yield* serverSettings.getSettings.pipe(
+              Effect.mapError((cause) => providerError("restore", cause)),
+            );
+            const completions = missingProviderSecretMarkers(
+              current,
+              state.settings.providerInstances,
+            );
+            yield* Effect.forEach(
+              completions,
+              ({ instanceId, instance }) =>
+                serverSettings
+                  .updateProviderInstance({ operation: "upsert", instanceId, instance }, {})
+                  .pipe(Effect.mapError((cause) => providerError("restore", cause))),
+              { discard: true, concurrency: 1 },
+            );
+          }
         }
       },
       (effect) => snapshotLock.withPermit(effect),
@@ -915,6 +994,12 @@ export const layerRuntimeStateProvider = Layer.effect(
           const instanceIds = Option.isSome(current)
             ? Object.keys(current.value.providerInstances)
             : [];
+          const removedInstanceIds = new Set<string>(
+            Option.isSome(current) ? current.value.removedProviderInstanceIds : [],
+          );
+          const knownInstanceIds = Option.isSome(current)
+            ? [...instanceIds, ...current.value.removedProviderInstanceIds]
+            : [];
           const optedOutInstanceIds = new Set(
             Option.isSome(current)
               ? instanceIds.filter(
@@ -927,22 +1012,37 @@ export const layerRuntimeStateProvider = Layer.effect(
                 )
               : [],
           );
-          yield* Effect.forEach(
+          const referencedSecretSlots = new Set<string>();
+          if (Option.isSome(current)) {
+            mapSettingsSecretValues(current.value, (value, secretName) => {
+              if (isSecretReference(value)) referencedSecretSlots.add(secretName);
+              return value;
+            });
+          }
+          const written = yield* Effect.forEach(
             secrets,
             (secret) => {
-              const instanceId = providerSecretSlotInstanceId(secret.secretName, instanceIds);
+              const instanceId = providerSecretSlotInstanceId(secret.secretName, knownInstanceIds);
+              const providerSlot = isProviderSecretSlot(secret.secretName);
+              const withheld =
+                providerSlot &&
+                instanceId !== undefined &&
+                (removedInstanceIds.has(instanceId) ||
+                  optedOutInstanceIds.has(instanceId) ||
+                  referencedSecretSlots.has(secret.secretName));
               const allowed =
                 secret.secretName === tessRuntimeSecretName("apiKey") ||
                 secret.secretName.startsWith("tess-connector-") ||
-                (isProviderSecretSlot(secret.secretName) &&
-                  (instanceId === undefined || !optedOutInstanceIds.has(instanceId)));
+                providerSlot;
               const bytes = Buffer.from(secret.valueBase64, "base64");
               // An empty incoming value never overwrites a stored credential.
-              if (bytes.length === 0) return Effect.void;
+              if (bytes.length === 0) return Effect.succeed(false);
+              if (withheld) return Effect.succeed(false);
               return allowed
-                ? secretStore
-                    .set(secret.secretName, bytes)
-                    .pipe(Effect.mapError((cause) => providerError("restore", cause)))
+                ? secretStore.set(secret.secretName, bytes).pipe(
+                    Effect.mapError((cause) => providerError("restore", cause)),
+                    Effect.as(true),
+                  )
                 : providerError("restore", `Refused non-Tess secret slot ${secret.secretName}`);
             },
             { concurrency: 1 },
@@ -951,6 +1051,11 @@ export const layerRuntimeStateProvider = Layer.effect(
             yield* serverSettings
               .updateSettings({ tessRuntime: { apiKey: SECRET_REDACTED } })
               .pipe(Effect.mapError((cause) => providerError("restore", cause)));
+          }
+          if (written.some(Boolean)) {
+            yield* serverSettings.refreshSettingsSecrets.pipe(
+              Effect.mapError((cause) => providerError("restore", cause)),
+            );
           }
         },
       ),
