@@ -19,3 +19,4 @@ Mention a model such as `@opus` or `@opus:opencode` in the prompt to suggest a m
 - The parent's [permission mode](./permission-modes.md) is the ceiling on a delegated task.
 - Watch a pull request from the parent thread. Child tasks cannot watch it.
 - A task on a linked host uses a thread there and wakes the parent when done. Follow it read-only before pairing with the other host. [Read a linked machine's threads](./remote-access.md#read-a-linked-machines-threads)
+- A linked helper can reuse commits from the project's Git remote. If a branch disappeared or moved backward, Tess tries to identify a shared commit and send the missing changes. If the helper still reports a missing base, make sure the branch is available to both machines before trying again.

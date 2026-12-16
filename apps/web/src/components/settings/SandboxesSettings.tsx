@@ -718,14 +718,14 @@ export function SandboxesSettingsView({
 
   return (
     <>
-      <SettingsSection id="sandboxes" title={gt`Sandboxes`}>
+      <SettingsSection id="sandboxes" title={gt`Sandboxes`} hideTitle={!opened}>
         {!opened ? (
           <SettingsRow
             title={gt`Cloud sandboxes`}
             description={
               environmentId === null
                 ? gt`No primary environment is available on this device.`
-                : gt`Cloud sandboxes through ${{ provider: SANDBOX_PROVIDER }} on this machine. Nothing is loaded until you open this section.`
+                : gt`Load sandboxes from ${{ provider: SANDBOX_PROVIDER }} on this machine.`
             }
             control={
               environmentId === null ? null : (

@@ -55,6 +55,8 @@ export function TessMachinesSettings() {
   const [status, setStatus] = useState<TessEntityStatus | null>(null);
   const [hosts, setHosts] = useState<TessEntityHost[]>([]);
   const [nodes, setNodes] = useState<TessEntityTailscaleNode[]>([]);
+  const [showComputers, setShowComputers] = useState(false);
+  const computersId = useId();
   const [tailscaleConnected, setTailscaleConnected] = useState<boolean | null>(null);
   const [auth, setAuth] = useState<TessEntityAuthStatus | null>(null);
   const [auditEntries, setAuditEntries] = useState<TessEntityAuditEntry[]>([]);
@@ -278,6 +280,11 @@ export function TessMachinesSettings() {
     );
 
   const knownNodeIds = new Set(hosts.map((host) => host.tailscaleNodeId).filter(Boolean));
+  const choices = studio
+    ? nodes
+        .filter((node) => !knownNodeIds.has(node.nodeId))
+        .sort((a, b) => Number(b.online) - Number(a.online))
+    : nodes;
   const failoverCandidates = hosts.filter(
     (host) => host.voter !== false && tessEntityMachineReady(host.machineSetup),
   );
@@ -487,7 +494,7 @@ export function TessMachinesSettings() {
         <div
           className={
             studio
-              ? "mb-3 flex items-center gap-3 px-3 text-sm sm:px-4"
+              ? "flex flex-wrap items-center justify-between gap-3 px-3 py-2 text-sm sm:px-4"
               : "mb-3 flex items-center gap-3 text-sm"
           }
         >
@@ -501,6 +508,19 @@ export function TessMachinesSettings() {
               <T>Unavailable</T>
             )}
           </span>
+          {studio && choices.length > 0 ? (
+            <Button
+              size="sm"
+              variant="outline"
+              aria-expanded={showComputers}
+              aria-controls={computersId}
+              onClick={() => setShowComputers((open) => !open)}
+            >
+              {showComputers
+                ? gt`Hide computers`
+                : gt`Show computers (${{ count: choices.length }})`}
+            </Button>
+          ) : null}
           {tailscaleConnected === false ? (
             <Button
               size="sm"
@@ -518,14 +538,21 @@ export function TessMachinesSettings() {
             </Button>
           ) : null}
         </div>
-        <div className={studio ? "space-y-2 px-3 sm:px-4" : "space-y-2"}>
-          {nodes.map((node) => {
+        <div
+          id={computersId}
+          className={studio ? "divide-y divide-border/60 px-3 sm:px-4" : "space-y-2"}
+          hidden={studio && choices.length > 0 && !showComputers}
+        >
+          {choices.map((node) => {
             const paired = knownNodeIds.has(node.nodeId);
             const notice = pairingNotices[node.nodeId];
             return (
-              <div key={node.nodeId} className="rounded-md border p-3 text-sm">
-                <div className="flex items-center justify-between gap-3">
-                  <div>
+              <div
+                key={node.nodeId}
+                className={studio ? "pt-3 pb-1 text-sm" : "rounded-md border p-3 text-sm"}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="min-w-0 [overflow-wrap:anywhere]">
                     <div className="font-medium">{node.hostName}</div>
                     <div className="text-xs text-muted-foreground">
                       {node.platform} · {node.online ? gt`online` : gt`offline`} ·{" "}
@@ -630,10 +657,12 @@ export function TessMachinesSettings() {
               </div>
             );
           })}
-          {nodes.length === 0 ? (
+          {choices.length === 0 ? (
             <p className="text-sm text-muted-foreground">
               {studio ? (
-                tailscaleConnected !== true ? null : (
+                tailscaleConnected !== true ? null : nodes.length > 0 ? (
+                  gt`All discovered computers are paired.`
+                ) : (
                   gt`No other computers are on your tailnet.`
                 )
               ) : (

@@ -802,7 +802,7 @@ function HomeMapStatus({
   const linkable = model.gaps.filter((gap) => gap.reason === "ready");
   const firstGap = linkable[0];
   return (
-    <div className="space-y-1 border-b border-border/60 px-3 py-2 text-xs sm:px-4">
+    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-b border-border/60 px-3 py-3 text-xs leading-5 sm:px-4">
       <p className="text-foreground">
         {gt`${plural(
           { homes: summary.homes },
@@ -824,7 +824,7 @@ function HomeMapStatus({
         </span>
       </p>
       {attention > 0 && firstAttention !== null ? (
-        <p className="text-warning">
+        <p className="flex items-center gap-2 font-medium text-warning">
           {gt({
             context: "after a count of links: how many of those links have a problem",
           })`${plural(
@@ -844,10 +844,10 @@ function HomeMapStatus({
         </p>
       ) : null}
       {summary.unknownLinks.length > 0 ? (
-        <p className="text-muted-foreground">
-          {gt`Links held by ${{
+        <p className="order-last w-full break-words text-muted-foreground">
+          {gt`Some links may be hidden. Can’t read links from ${{
             machines: summary.unknownLinks.map(labelOf).join(", "),
-          }} are not shown: this app cannot list them right now, so a missing line there is not proof of no link.`}
+          }}.`}
         </p>
       ) : null}
       {summary.missingHomes.length > 0 ? (
@@ -1447,7 +1447,7 @@ export function EnvironmentsHomeMap(
           }
           onAddWithCode={addWithCode}
         />
-        <HomeMapLegend />
+        {model.connections.length > 0 ? <HomeMapLegend /> : null}
       </div>
       <SettingsSearchTarget id={props.footerId}>
         {present !== null ? (

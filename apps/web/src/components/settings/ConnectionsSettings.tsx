@@ -441,10 +441,17 @@ function ConnectionsSettingsContent({
   const [pickedEnvironmentsView, setPickedEnvironmentsView] = useState<
     "home" | "map" | "list" | null
   >(null);
+  const singleServer =
+    !hasHomes &&
+    listedEnvironments.length === 0 &&
+    peerLinkHosts.length === 0 &&
+    primaryEnvironment?.connection.phase === "connected";
   const environmentsView =
     pickedEnvironmentsView !== null && environmentsViews.includes(pickedEnvironmentsView)
       ? pickedEnvironmentsView
-      : (environmentsViews[0] ?? "list");
+      : singleServer
+        ? "list"
+        : (environmentsViews[0] ?? "list");
   const showLinkedEnvironmentsSettings =
     environmentsView === "list" ||
     ((linkedEnvironmentsTargeted || linkedEnvironmentsOpened) && peerLinkHosts.length > 0);
@@ -1928,6 +1935,23 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
           />
         ) : (
           <>
+            {singleServer ? (
+              <SettingsRow
+                title={primaryEnvironment.label}
+                description={gt`Connected`}
+                control={
+                  roomForMap ? (
+                    <Button
+                      variant="ghost-muted"
+                      size="xs"
+                      onClick={() => setPickedEnvironmentsView("map")}
+                    >
+                      {gt`View route`}
+                    </Button>
+                  ) : null
+                }
+              />
+            ) : null}
             {listedEnvironments.map((environment, index) => {
               const showPinnedHeading = hasPinnedListedEnvironments && index === 0;
               const showOtherHeading =
@@ -2110,14 +2134,14 @@ function SharingActions({
           ? gt`Sharing off`
           : gt`Choose a home to start`;
   const action =
-    "group flex min-w-0 cursor-pointer items-center gap-3 px-3 py-3 text-left hover:bg-accent/50 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring sm:px-4";
+    "group flex min-w-0 cursor-pointer items-center gap-3 px-3 py-3 text-start hover:bg-accent/50 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring sm:px-4";
   return (
     <div className="grid grid-cols-1 divide-y divide-border/60 border-b border-border/60 lg:grid-cols-2 lg:divide-x lg:divide-y-0">
       <button type="button" className={action} onClick={() => onOpen({ section: "homes" })}>
         <HouseIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden />
         <span className="min-w-0 flex-1">
           <span className="block text-sm font-medium">{gt`Home machines`}</span>
-          <span className="block truncate text-xs text-muted-foreground">
+          <span className="block text-xs leading-5 break-words text-muted-foreground">
             {homeNames.length ? homeNames.join(", ") : gt`Choose the machines you work from`}
           </span>
         </span>
@@ -2132,8 +2156,8 @@ function SharingActions({
         <KeyRoundIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden />
         <span className="min-w-0 flex-1">
           <span className="block text-sm font-medium">{gt`Provider sign-ins`}</span>
-          <span className="flex gap-1.5 text-xs text-muted-foreground">
-            <span className="truncate">{summary}</span>
+          <span className="flex flex-wrap items-baseline gap-x-2 text-xs leading-5 text-muted-foreground">
+            <span className="min-w-0 break-words">{summary}</span>
             {expired > 0 && homes.length > 0 ? (
               <span className="shrink-0 text-warning">
                 {gt`Reconnect`} · {expired}
