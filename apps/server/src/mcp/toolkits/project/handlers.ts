@@ -1,5 +1,8 @@
 import {
   CommandId,
+  type ComputeOutboxAckInput,
+  type ComputeOutboxPullInput,
+  type ComputeOutboxRetryInput,
   type EnvironmentId,
   linkOriginIsFenced,
   MessageId,
@@ -927,6 +930,89 @@ const launchesThread = McpToolAccess.startsThreads(
   "stamped",
 );
 
+const requireComputeOutboxCaller = Effect.fn("mcp.requireComputeOutboxCaller")(function* (
+  action: string,
+) {
+  const scope = yield* McpInvocationContext.McpInvocationContext;
+  if (scope.client?.linked !== true) {
+    return yield* new OrchestratorMcpFailure({
+      code: "capability_denied",
+      message: `Only the linked environment this machine delegated a compute result to can ${action}.`,
+    });
+  }
+  if (scope.client.access !== "full-access") {
+    return yield* new OrchestratorMcpFailure({
+      code: "capability_denied",
+      message: `You need the delegating peer at full access to ${action}; this link is below it.`,
+    });
+  }
+  const peerEnvironmentId = scope.client.peerEnvironmentId;
+  if (peerEnvironmentId === undefined) {
+    return yield* new OrchestratorMcpFailure({
+      code: "capability_denied",
+      message:
+        "A compute outbox call must come from its peer link session, which names no environment.",
+    });
+  }
+  return { peerEnvironmentId };
+});
+
+const requireComputeOutbox = Effect.gen(function* () {
+  const compute = yield* Effect.serviceOption(ComputeService.ComputeService);
+  if (Option.isNone(compute)) {
+    return yield* new OrchestratorMcpFailure({
+      code: "orchestration_error",
+      message: "The compute outbox is not available on this machine.",
+    });
+  }
+  return compute.value;
+});
+
+const computeOutboxFailure = (message: string) =>
+  new OrchestratorMcpFailure({
+    code:
+      message === "This result was delegated to another environment."
+        ? "capability_denied"
+        : message.startsWith("No pending result") || message.startsWith("The pull offset")
+          ? "invalid_request"
+          : "orchestration_error",
+    message,
+  });
+
+/** Shared by the MCP tool and in-process callers with a linked invocation scope. */
+export const computeOutboxPull = Effect.fn("computeOutboxPull")(function* (
+  input: ComputeOutboxPullInput,
+) {
+  const { peerEnvironmentId } = yield* requireComputeOutboxCaller("pull a compute result");
+  const compute = yield* requireComputeOutbox;
+  return yield* compute
+    .pullOutboxEntry({
+      resultId: input.resultId,
+      hostEnvironmentId: peerEnvironmentId,
+      ...(input.offset === undefined ? {} : { offset: input.offset }),
+      ...(input.maxBytes === undefined ? {} : { maxBytes: input.maxBytes }),
+    })
+    .pipe(Effect.mapError(computeOutboxFailure));
+});
+
+export const computeOutboxAck = Effect.fn("computeOutboxAck")(function* (
+  input: ComputeOutboxAckInput,
+) {
+  const { peerEnvironmentId } = yield* requireComputeOutboxCaller("acknowledge a compute result");
+  const compute = yield* requireComputeOutbox;
+  const acknowledged = yield* compute
+    .ackOutboxEntry({ resultId: input.resultId, hostEnvironmentId: peerEnvironmentId })
+    .pipe(Effect.mapError(computeOutboxFailure));
+  return { resultId: input.resultId, acknowledged };
+});
+
+export const computeOutboxRetry = Effect.fn("computeOutboxRetry")(function* (
+  input: ComputeOutboxRetryInput,
+) {
+  const compute = yield* requireComputeOutbox;
+  return yield* compute.deliver(input.resultId);
+});
+
 export const layer = McpToolAccess.toLayer(ProjectToolkit, {
   t3_thread_launch: McpToolAccess.afterForwarding(
     launchesThread,
@@ -1246,25 +1332,13 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
       }),
     { linkedCallers: "allowed" },
   ),
-  t3_compute_outbox_retry: McpToolAccess.writes((input) =>
-    Effect.gen(function* () {
-      const compute = yield* Effect.serviceOption(ComputeService.ComputeService).pipe(
-        Effect.flatMap(
-          Option.match({
-            onNone: () =>
-              Effect.fail(
-                new OrchestratorMcpFailure({
-                  code: "orchestration_error",
-                  message: "The compute outbox is not available on this machine.",
-                }),
-              ),
-            onSome: Effect.succeed,
-          }),
-        ),
-      );
-      return yield* compute.deliver(input.resultId);
-    }),
-  ),
+  t3_compute_outbox_pull: McpToolAccess.writes((input) => computeOutboxPull(input), {
+    linkedCallers: "allowed",
+  }),
+  t3_compute_outbox_ack: McpToolAccess.writes((input) => computeOutboxAck(input), {
+    linkedCallers: "allowed",
+  }),
+  t3_compute_outbox_retry: McpToolAccess.writes((input) => computeOutboxRetry(input)),
   t3_compute_outbox_list: McpToolAccess.reads(() =>
     Effect.gen(function* () {
       const compute = yield* Effect.serviceOption(ComputeService.ComputeService).pipe(

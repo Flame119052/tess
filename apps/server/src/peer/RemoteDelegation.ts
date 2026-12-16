@@ -14,6 +14,7 @@ import {
   type OrchestrationV2RemoteTaskChild,
   type ComputeFork,
   type ComputeLandedResult,
+  type ComputeOutboxEntry,
   type OrchestrationV2Subagent,
   type ProjectId,
   type ProviderInstanceId,
@@ -30,6 +31,7 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Result from "effect/Result";
 import * as Schedule from "effect/Schedule";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
@@ -73,6 +75,7 @@ import * as PeerForwarding from "./PeerForwarding.ts";
 import * as ComputeService from "./ComputeService.ts";
 import * as CloudBuildService from "./CloudBuildService.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import * as Base64 from "effect/encoding/Base64";
 import * as Digest from "effect/crypto/Digest";
 import * as Hex from "effect/encoding/Hex";
 import { pickComputeEnvironment, type ComputeCandidate } from "./ComputePlacement.ts";
@@ -380,6 +383,9 @@ const make = Effect.gen(function* () {
   // requestId -> the in-flight delegateCloud producing its task. Bounded by
   // the number of concurrent cloud requests; entries die with their flight.
   const cloudFlights = new Map<string, Deferred.Deferred<NodeId, OrchestratorMcpFailure>>();
+  // A pending result may not be packed yet just as its thread's run ends; give
+  // that race a couple of retries before treating a missing entry as final.
+  const computePullMisses = new Map<string, number>();
 
   // One follower runs per open task and holds what it read across a wait of
   // up to FOLLOW_WAIT_MS, so it reads its own task, never the parent's whole
@@ -1751,25 +1757,33 @@ const make = Effect.gen(function* () {
    * stopped there, and done once that stop is recorded here.
    */
   /**
-   * A forked task's result text, once it has landed here. Nudges the remote
-   * outbox (its watcher may already be delivering); a result still pending
-   * there fails transiently so the follower backs off and tries again, and
-   * a discarded one completes the task with that said.
+   * A forked task's result note once it has landed here: nudge the remote
+   * outbox, or pull the pending result over this machine's link to the worker
+   * and land it here when the worker cannot deliver back. Only transport
+   * failures are retried; permanent failures and discards end the task.
    */
   const computeLandNote = Effect.fn("RemoteDelegation.computeLandNote")(function* (
     scope: ThreadScope,
     remote: OrchestrationV2RemoteTaskChild,
     text: string,
     startedAt: DateTime.DateTime | null,
+    parentProjectId: ProjectId,
   ) {
     if (remote.computeId === undefined || Option.isNone(computeSvc)) {
-      return { text, expired: false };
+      return { text, failed: false };
     }
     const resultId = remote.computeId;
     const landedNow = () =>
       computeSvc.value.landed(resultId).pipe(Effect.orElseSucceed(() => null));
     const note = (branch: string) =>
       `${text}\n\nLanded on this machine as ${branch} (from ${remote.label}).`;
+    const failedNote = (detail: string) => {
+      computePullMisses.delete(resultId);
+      return {
+        text: `${text}\n\n${detail}`,
+        failed: true,
+      };
+    };
     const valid = (record: Option.Option<ComputeLandedResult> | null) =>
       record !== null &&
       Option.isSome(record) &&
@@ -1780,7 +1794,7 @@ const make = Effect.gen(function* () {
     const first = valid(yield* landedNow());
     if (first !== null) {
       yield* computeSvc.value.deleteLanded(resultId).pipe(Effect.ignore);
-      return { text: note(first.branch), expired: false };
+      return { text: note(first.branch), failed: false };
     }
     const nudged = yield* forwarding
       .call(scope, ProjectToolkit.tools.t3_compute_outbox_retry, remote.environmentId, {
@@ -1790,23 +1804,23 @@ const make = Effect.gen(function* () {
     const second = valid(yield* landedNow());
     if (second !== null) {
       yield* computeSvc.value.deleteLanded(resultId).pipe(Effect.ignore);
-      return { text: note(second.branch), expired: false };
+      return { text: note(second.branch), failed: false };
     }
     if (Option.isSome(nudged)) {
       if (nudged.value.delivered && nudged.value.branch === remote.resultBranch) {
         yield* computeSvc.value.deleteLanded(resultId).pipe(Effect.ignore);
-        return { text: note(nudged.value.branch), expired: false };
+        return { text: note(nudged.value.branch), failed: false };
       }
       if (nudged.value.error?.startsWith("Discarded result")) {
         return {
           text: `${text}\n\nThe result in ${remote.label} was discarded before it could land here.`,
-          expired: false,
+          failed: false,
         };
       }
       if (nudged.value.error?.startsWith("Expired result")) {
         return {
           text: `${text}\n\nThe result in ${remote.label} expired in its outbox before it could land here.`,
-          expired: false,
+          failed: false,
         };
       }
     }
@@ -1814,16 +1828,236 @@ const make = Effect.gen(function* () {
       startedAt === null
         ? 0
         : DateTime.toEpochMillis(yield* DateTime.now) - DateTime.toEpochMillis(startedAt);
-    if (ageMs > 24 * 60 * 60 * 1000) {
+    const tooOldNote = () => {
+      computePullMisses.delete(resultId);
       return {
         text: `${text}\n\nThe result from ${remote.label} did not land within a day; it remains pending in that machine's outbox (t3_compute_outbox_list there) until it lands or is discarded.`,
-        expired: true,
+        failed: true,
       };
+    };
+    const retryableFailure = (error: OrchestratorMcpFailure) =>
+      Effect.suspend(() =>
+        ageMs > 24 * 60 * 60 * 1000 ? Effect.succeed(tooOldNote()) : Effect.fail(error),
+      );
+    const transientFailure = (error: OrchestratorMcpFailure) =>
+      error.code === "orchestration_error" &&
+      !error.message.startsWith("The result bundle could not be read.") &&
+      !error.message.startsWith("The compute outbox is not available on this machine.");
+
+    const delegation = yield* computeSvc.value
+      .delegationById(resultId)
+      .pipe(Effect.orElseSucceed(() => Option.none<ComputeService.DelegatedComputeRecord>()));
+    if (Option.isNone(delegation)) {
+      return failedNote(
+        `This machine has no delegation record for compute result ${resultId}, so it could not be pulled from ${remote.label}.`,
+      );
     }
-    return yield* new OrchestratorMcpFailure({
-      code: "orchestration_error",
-      message: `The compute result ${resultId} has not landed yet; still waiting for ${remote.label}.`,
-    });
+    if (
+      delegation.value.environmentId !== remote.environmentId ||
+      delegation.value.resultBranch !== remote.resultBranch
+    ) {
+      return failedNote(
+        `The delegation record for compute result ${resultId} does not match the task from ${remote.label}, so it was not pulled.`,
+      );
+    }
+    const branch = delegation.value.resultBranch;
+    if (!branch.startsWith("remote/")) {
+      return failedNote(
+        `Compute result ${resultId} names branch ${branch}, which is not a remote/… branch this machine can land on.`,
+      );
+    }
+    if (Option.isNone(computeFs)) {
+      return failedNote(
+        `This machine cannot pull compute result ${resultId} from ${remote.label} because its file system is not wired.`,
+      );
+    }
+    const fs = computeFs.value;
+    const project = yield* projects.getById(parentProjectId).pipe(
+      Effect.map(Option.getOrUndefined),
+      Effect.orElseSucceed(() => undefined),
+    );
+    if (project === undefined) {
+      return failedNote(
+        `This machine no longer has the project for compute result ${resultId}, so it was not pulled from ${remote.label}; the result remains in that machine's outbox (t3_compute_outbox_list there).`,
+      );
+    }
+    const reachableRepo = yield* delegationCwd(project.workspaceRoot).pipe(
+      Effect.map((path) => ({ ok: true as const, path })),
+      Effect.catch((error) => Effect.succeed({ ok: false as const, detail: error.message })),
+    );
+    if (!reachableRepo.ok) {
+      return failedNote(
+        `The project for compute result ${resultId} cannot be reached: ${reachableRepo.detail}`,
+      );
+    }
+    const repoRoot = reachableRepo.path;
+    const localKey =
+      project.repositoryIdentity?.canonicalKey ??
+      (yield* repositoryIdentities.resolve(repoRoot).pipe(Effect.orElseSucceed(() => null)))
+        ?.canonicalKey;
+
+    const chunks: Array<Uint8Array> = [];
+    let entry: ComputeOutboxEntry | undefined;
+    let offset = 0;
+    let bundleBytes = 0;
+    while (true) {
+      const pulledCall = yield* forwarding
+        .call(scope, ProjectToolkit.tools.t3_compute_outbox_pull, remote.environmentId, {
+          resultId,
+          offset,
+        })
+        .pipe(Effect.result);
+      if (Result.isFailure(pulledCall)) {
+        if (transientFailure(pulledCall.failure)) {
+          return yield* retryableFailure(pulledCall.failure);
+        }
+        if (pulledCall.failure.message.startsWith("No pending result")) {
+          const misses = (computePullMisses.get(resultId) ?? 0) + 1;
+          if (misses < 3) {
+            computePullMisses.set(resultId, misses);
+            return yield* retryableFailure(pulledCall.failure);
+          }
+        }
+        return failedNote(
+          `Pulling compute result ${resultId} from ${remote.label} failed: ${pulledCall.failure.message}`,
+        );
+      }
+      const pulled = pulledCall.success;
+      if (pulled.resultId !== resultId || pulled.entry.resultId !== resultId) {
+        return failedNote(
+          `Pulling compute result ${resultId} from ${remote.label} returned another result.`,
+        );
+      }
+      if (pulled.offset !== offset) {
+        return failedNote(
+          `Pulling compute result ${resultId} from ${remote.label} returned chunk offset ${pulled.offset} instead of ${offset}.`,
+        );
+      }
+      if (entry === undefined) {
+        if (
+          pulled.entry.hostEnvironmentId !== hereId ||
+          pulled.entry.threadId !== remote.threadId ||
+          pulled.entry.resultBranch !== branch
+        ) {
+          return failedNote(
+            `The compute result ${resultId} in ${remote.label} does not match this task's host, thread, or result branch, so it was not pulled.`,
+          );
+        }
+        if (pulled.entry.repositoryKey === null || pulled.entry.repositoryKey !== localKey) {
+          return failedNote(
+            pulled.entry.repositoryKey === null
+              ? `The compute result ${resultId} in ${remote.label} names no repository, so it was not pulled; it remains in that machine's outbox.`
+              : `No project here has this repository (${pulled.entry.repositoryKey}), so compute result ${resultId} was not pulled; it remains in ${remote.label}'s outbox.`,
+          );
+        }
+        entry = pulled.entry;
+        bundleBytes = pulled.bundleBytes;
+      } else if (
+        pulled.entry.snapshot !== entry.snapshot ||
+        pulled.entry.tip !== entry.tip ||
+        pulled.entry.resultBranch !== entry.resultBranch ||
+        pulled.bundleBytes !== bundleBytes
+      ) {
+        return yield* retryableFailure(
+          new OrchestratorMcpFailure({
+            code: "orchestration_error",
+            message: `The compute result ${resultId} from ${remote.label} changed while it was being pulled; trying again.`,
+          }),
+        );
+      }
+      const expectedChunk = pulled.nextOffset - offset;
+      if (!Number.isInteger(expectedChunk) || expectedChunk < 0) {
+        return failedNote(
+          `Pulling compute result ${resultId} from ${remote.label} returned an invalid chunk range.`,
+        );
+      }
+      const decoded = Base64.decode(pulled.chunkBase64);
+      if (Result.isFailure(decoded) || decoded.success.byteLength !== expectedChunk) {
+        return failedNote(
+          `Pulling compute result ${resultId} from ${remote.label} returned an unreadable bundle chunk.`,
+        );
+      }
+      chunks.push(decoded.success);
+      if (pulled.complete) {
+        if (pulled.nextOffset !== bundleBytes || pulled.nextOffset !== pulled.bundleBytes) {
+          return failedNote(
+            `Pulling compute result ${resultId} from ${remote.label} ended before its bundle was complete.`,
+          );
+        }
+        break;
+      }
+      if (pulled.nextOffset <= offset) {
+        return failedNote(
+          `Pulling compute result ${resultId} from ${remote.label} made no progress through its bundle.`,
+        );
+      }
+      offset = pulled.nextOffset;
+    }
+    const metadata = entry;
+    if (metadata === undefined) {
+      return failedNote(
+        `Pulling compute result ${resultId} from ${remote.label} returned no metadata.`,
+      );
+    }
+    const bytes = new Uint8Array(bundleBytes);
+    let writtenBytes = 0;
+    for (const chunk of chunks) {
+      bytes.set(chunk, writtenBytes);
+      writtenBytes += chunk.byteLength;
+    }
+    const landed = yield* Effect.scoped(
+      Effect.gen(function* () {
+        const temp = yield* fs
+          .makeTempFileScoped({ prefix: "t3-compute-pull-", suffix: ".bundle" })
+          .pipe(Effect.result);
+        if (Result.isFailure(temp)) {
+          return {
+            ok: false as const,
+            detail: "This machine could not create a temporary file for the compute result bundle.",
+          };
+        }
+        const wroteTemp = yield* fs.writeFile(temp.success, bytes).pipe(Effect.result);
+        if (Result.isFailure(wroteTemp)) {
+          return {
+            ok: false as const,
+            detail: "This machine could not write the compute result bundle to a temporary file.",
+          };
+        }
+        const result = yield* computeSvc.value
+          .landOnHost({
+            repoRoot,
+            bundlePath: temp.success,
+            resultId,
+            branch,
+            tip: metadata.tip,
+            snapshot: metadata.snapshot,
+            status: metadata.status,
+            summary: metadata.summary,
+            senderEnvironmentId: remote.environmentId,
+          })
+          .pipe(Effect.result);
+        if (Result.isFailure(result)) {
+          return {
+            ok: false as const,
+            detail: `Could not land compute result ${resultId} on ${branch}: ${result.failure.message}`,
+          };
+        }
+        return { ok: true as const, branch: result.success.branch };
+      }),
+    );
+    if (!landed.ok) return failedNote(landed.detail);
+    computePullMisses.delete(resultId);
+    yield* computeSvc.value.deleteLanded(resultId).pipe(Effect.ignore);
+    const acked = yield* forwarding
+      .call(scope, ProjectToolkit.tools.t3_compute_outbox_ack, remote.environmentId, { resultId })
+      .pipe(Effect.result);
+    if (Result.isFailure(acked)) {
+      yield* Effect.logWarning("compute outbox ack failed after pulling and landing the result", {
+        resultId,
+        error: acked.failure.message,
+      });
+    }
+    return { text: note(landed.branch), failed: false };
   });
 
   const followOnce = Effect.fn("RemoteDelegation.followOnce")(function* (
@@ -2003,11 +2237,12 @@ const make = Effect.gen(function* () {
         remote,
         reply.text ?? "The thread in the linked environment has no run to follow.",
         task.startedAt,
+        thread.projectId,
       );
       yield* complete(
         parentThreadId,
         taskId,
-        landedNote.expired ? "failed" : reply.text === undefined ? "failed" : "completed",
+        landedNote.failed ? "failed" : reply.text === undefined ? "failed" : "completed",
         landedNote.text,
         "ran-out",
       );
@@ -2068,11 +2303,12 @@ const make = Effect.gen(function* () {
       remote,
       result.text ?? noReply,
       task.startedAt,
+      thread.projectId,
     );
     yield* complete(
       parentThreadId,
       taskId,
-      landedNote.expired ? "failed" : terminalStatus(resultRun.status),
+      landedNote.failed ? "failed" : terminalStatus(resultRun.status),
       landedNote.text,
       "ran-out",
       undefined,

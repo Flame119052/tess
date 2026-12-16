@@ -4,9 +4,13 @@ import {
   ComputeFork,
   ComputeLandInput,
   ComputeLandResult,
+  ComputeOutboxAckInput,
+  ComputeOutboxAckResult,
   ComputeOutboxDiscardInput,
   ComputeOutboxDiscardResult,
   ComputeOutboxListResult,
+  ComputeOutboxPullInput,
+  ComputeOutboxPullResult,
   ComputeOutboxRetryInput,
   ComputeOutboxRetryResult,
   NonNegativeInt,
@@ -258,6 +262,28 @@ const ComputeLandTool = Tool.make("t3_compute_land", {
   .annotate(Tool.Idempotent, true)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.linkedCallersOnly);
 
+const ComputeOutboxPullTool = Tool.make("t3_compute_outbox_pull", {
+  ...shared,
+  description:
+    "Read one pending compute result from the peer this machine delegated it to, at full access only: its metadata and a bounded base64 chunk of its bundle starting at `offset`. Call again with `nextOffset` until `complete`.",
+  parameters: ComputeOutboxPullInput,
+  success: ComputeOutboxPullResult,
+})
+  .annotate(Tool.Readonly, true)
+  .annotate(Tool.Destructive, false)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.linkedCallersOnly);
+
+const ComputeOutboxAckTool = Tool.make("t3_compute_outbox_ack", {
+  ...shared,
+  description:
+    "Acknowledge a compute result from the peer this machine delegated it to, at full access only, after landing it: removes its worktree, branch, bundle, and outbox entry here. Repeating it is harmless.",
+  parameters: ComputeOutboxAckInput,
+  success: ComputeOutboxAckResult,
+})
+  .annotate(Tool.Destructive, true)
+  .annotate(Tool.Idempotent, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.linkedCallersOnly);
+
 const ComputeOutboxRetryTool = Tool.make("t3_compute_outbox_retry", {
   ...shared,
   description:
@@ -289,6 +315,8 @@ export const ProjectToolkit = Toolkit.make(
   ThreadLaunchTool,
   ThreadImportTool,
   ComputeLandTool,
+  ComputeOutboxPullTool,
+  ComputeOutboxAckTool,
   ComputeOutboxRetryTool,
   ComputeOutboxListTool,
   ComputeOutboxDiscardTool,

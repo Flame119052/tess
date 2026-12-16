@@ -3,6 +3,7 @@ import * as Schema from "effect/Schema";
 import {
   EnvironmentId,
   NonNegativeInt,
+  PositiveInt,
   ProjectId,
   ThreadId,
   TrimmedNonEmptyString,
@@ -122,6 +123,47 @@ export const ComputeOutboxDiscardResult = Schema.Struct({
   discarded: Schema.Boolean,
 });
 export type ComputeOutboxDiscardResult = typeof ComputeOutboxDiscardResult.Type;
+
+export const MAX_COMPUTE_OUTBOX_PULL_BYTES = 1024 * 1024;
+
+/**
+ * The delegating host pulling one pending result from this machine's outbox
+ * when it cannot be delivered the other way (the worker has no link back).
+ * Reads the bundle in bounded base64 chunks from `offset`.
+ */
+export const ComputeOutboxPullInput = Schema.Struct({
+  environmentId: OrchestratorMcpEnvironmentTarget,
+  resultId: TrimmedNonEmptyString,
+  offset: Schema.optional(NonNegativeInt),
+  maxBytes: Schema.optional(
+    PositiveInt.check(Schema.isLessThanOrEqualTo(MAX_COMPUTE_OUTBOX_PULL_BYTES)),
+  ),
+});
+export type ComputeOutboxPullInput = typeof ComputeOutboxPullInput.Type;
+
+export const ComputeOutboxPullResult = Schema.Struct({
+  resultId: TrimmedNonEmptyString,
+  entry: ComputeOutboxEntry,
+  bundleBytes: NonNegativeInt,
+  offset: NonNegativeInt,
+  nextOffset: NonNegativeInt,
+  complete: Schema.Boolean,
+  chunkBase64: Schema.String,
+});
+export type ComputeOutboxPullResult = typeof ComputeOutboxPullResult.Type;
+
+/** The host acknowledges a pulled result so the worker removes its worktree and entry. */
+export const ComputeOutboxAckInput = Schema.Struct({
+  environmentId: OrchestratorMcpEnvironmentTarget,
+  resultId: TrimmedNonEmptyString,
+});
+export type ComputeOutboxAckInput = typeof ComputeOutboxAckInput.Type;
+
+export const ComputeOutboxAckResult = Schema.Struct({
+  resultId: TrimmedNonEmptyString,
+  acknowledged: Schema.Boolean,
+});
+export type ComputeOutboxAckResult = typeof ComputeOutboxAckResult.Type;
 
 /** The host's record of a landed result, read by the task's follower. */
 export const ComputeLandedResult = Schema.Struct({

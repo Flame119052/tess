@@ -4,6 +4,12 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   CommandId,
+  ComputeOutboxAckInput,
+  ComputeOutboxAckResult,
+  ComputeOutboxPullInput,
+  ComputeOutboxPullResult,
+  ComputeOutboxRetryInput,
+  ComputeOutboxRetryResult,
   EnvironmentId,
   EventId,
   MessageId,
@@ -33,6 +39,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as HandoffTestkit from "./handoff/ThreadHandoff.testkit.ts";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Schedule from "effect/Schedule";
@@ -41,11 +48,14 @@ import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as Tracer from "effect/Tracer";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as SqlClient from "effect/sql/SqlClient";
-import { McpSchema, McpServer } from "effect/ai";
+import { McpSchema, McpServer, Tool, Toolkit } from "effect/ai";
 
 import * as ServerConfig from "../config.ts";
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as McpHttpServer from "../mcp/McpHttpServer.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
+import * as McpToolAccess from "../mcp/McpToolAccess.ts";
+import * as ProjectHandlers from "../mcp/toolkits/project/handlers.ts";
 import { idleThreadProjection, liveThreadShell } from "../mcp/McpToolAccess.testkit.ts";
 import { CodexProviderCapabilitiesV2 } from "../orchestration-v2/Adapters/CodexAdapterV2.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
@@ -70,7 +80,10 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as CommandReceiptStore from "../orchestration-v2/CommandReceiptStore.ts";
 import * as SourceControlRepositoryService from "../sourceControl/SourceControlRepositoryService.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as CloudBuildService from "./CloudBuildService.ts";
+import * as ComputeService from "./ComputeService.ts";
+import * as HandoffGit from "./handoff/HandoffGit.ts";
 import * as PeerForwarding from "./PeerForwarding.ts";
 import * as PeerLinks from "./PeerLinks.ts";
 import { descriptorOf, layerLinkingEnvironment, linkTo, servePeer } from "./PeerLinks.testkit.ts";
@@ -255,9 +268,56 @@ const serveBox = (
   thread: BoxThread,
   helpersHere: "always" | "whenAsked" = "always",
   providers: ReadonlyArray<ServerProvider> = [boxClaude],
+  computeOutbox?: ComputeService.ComputeService["Service"],
 ) => {
-  return servePeer(box, boxToolkitLayer(thread, helpersHere, providers));
+  return servePeer(box, boxToolkitLayer(thread, helpersHere, providers, computeOutbox));
 };
+
+const ComputeOutboxTestToolkit = Toolkit.make(
+  Tool.make("t3_compute_outbox_pull", {
+    parameters: ComputeOutboxPullInput,
+    success: ComputeOutboxPullResult,
+    failure: OrchestratorMcpFailure,
+    failureMode: "return" as const,
+    dependencies: [McpInvocationContext.McpInvocationContext],
+  }),
+  Tool.make("t3_compute_outbox_ack", {
+    parameters: ComputeOutboxAckInput,
+    success: ComputeOutboxAckResult,
+    failure: OrchestratorMcpFailure,
+    failureMode: "return" as const,
+    dependencies: [McpInvocationContext.McpInvocationContext],
+  }),
+  Tool.make("t3_compute_outbox_retry", {
+    parameters: ComputeOutboxRetryInput,
+    success: ComputeOutboxRetryResult,
+    failure: OrchestratorMcpFailure,
+    failureMode: "return" as const,
+    dependencies: [McpInvocationContext.McpInvocationContext],
+  }),
+);
+
+const computeOutboxToolkitLayer = (compute: ComputeService.ComputeService["Service"]) =>
+  McpHttpServer.toolkitRegistration(
+    ComputeOutboxTestToolkit,
+    McpToolAccess.toLayer(ComputeOutboxTestToolkit, {
+      t3_compute_outbox_pull: McpToolAccess.reads((input) =>
+        ProjectHandlers.computeOutboxPull(input).pipe(
+          Effect.provideService(ComputeService.ComputeService, compute),
+        ),
+      ),
+      t3_compute_outbox_ack: McpToolAccess.reads((input) =>
+        ProjectHandlers.computeOutboxAck(input).pipe(
+          Effect.provideService(ComputeService.ComputeService, compute),
+        ),
+      ),
+      t3_compute_outbox_retry: McpToolAccess.reads((input) =>
+        ProjectHandlers.computeOutboxRetry(input).pipe(
+          Effect.provideService(ComputeService.ComputeService, compute),
+        ),
+      ),
+    }),
+  );
 
 const boxRunId = RunId.make("run:box");
 const boxLaterRunId = RunId.make("run:box-later");
@@ -269,6 +329,7 @@ const boxToolkitLayer = (
   thread: BoxThread,
   helpersHere: "always" | "whenAsked",
   providers: ReadonlyArray<ServerProvider>,
+  computeOutbox?: ComputeService.ComputeService["Service"],
 ) => {
   const runId = boxRunId;
   const interrupts = new Set<string>();
@@ -683,7 +744,9 @@ const boxToolkitLayer = (
   return Layer.mergeAll(
     McpHttpServer.layerOrchestratorToolkit,
     McpHttpServer.layerThreadToolkit,
-    McpHttpServer.layerProjectRegistration,
+    computeOutbox === undefined
+      ? McpHttpServer.layerProjectRegistration
+      : computeOutboxToolkitLayer(computeOutbox),
   ).pipe(
     Layer.provide(DocumentText.layer.pipe(Layer.provideMerge(NodeServices.layer))),
     Layer.provide(NodeCrypto.layer),
@@ -800,6 +863,13 @@ const adapter = {
  * its own scope so a test can tear it down and build it again on the same
  * database, as a restart does.
  */
+interface LaptopCompute {
+  readonly compute: ComputeService.ComputeService["Service"];
+  readonly handoffGit: HandoffGit.HandoffGit["Service"];
+  readonly projectWorkspaceRoot: string;
+  readonly repositoryKey: string;
+}
+
 const makeLaptop = (
   database: Context.Context<SqlClient.SqlClient>,
   offers: SubscriptionRef.SubscriptionRef<
@@ -811,6 +881,8 @@ const makeLaptop = (
   beforeFollow: Effect.Effect<void, Orchestrator.OrchestratorV2Error> = Effect.void,
   /** Optional cloud build service mock for cloud delegation tests. */
   cloud?: CloudBuildService.CloudBuildService["Service"],
+  /** Optional compute services for compute delegation tests. */
+  compute?: LaptopCompute,
 ) =>
   Effect.gen(function* () {
     const linking = kept ?? (yield* layerLinkingEnvironment(laptop).pipe(Layer.build));
@@ -861,7 +933,7 @@ const makeLaptop = (
               // A cold enrichment cache: the project itself reports no identity yet.
               getById: () =>
                 Effect.succeedSome({
-                  workspaceRoot: "/home/me/app",
+                  workspaceRoot: compute?.projectWorkspaceRoot ?? "/home/me/app",
                   repositoryIdentity: null,
                 } as never),
             }),
@@ -870,8 +942,10 @@ const makeLaptop = (
             Layer.mock(RepositoryIdentityResolver.RepositoryIdentityResolver)({
               resolve: (cwd) =>
                 Effect.succeed(
-                  cwd === "/home/me/app"
-                    ? ({ canonicalKey: "github.com/acme/app" } as RepositoryIdentity)
+                  cwd === (compute?.projectWorkspaceRoot ?? "/home/me/app")
+                    ? ({
+                        canonicalKey: compute?.repositoryKey ?? "github.com/acme/app",
+                      } as RepositoryIdentity)
                     : null,
                 ),
             }),
@@ -880,6 +954,14 @@ const makeLaptop = (
             cloud === undefined
               ? Layer.empty
               : Layer.succeed(CloudBuildService.CloudBuildService, cloud),
+          ),
+          Layer.provide(
+            compute === undefined
+              ? Layer.empty
+              : Layer.mergeAll(
+                  Layer.succeed(ComputeService.ComputeService, compute.compute),
+                  Layer.succeed(HandoffGit.HandoffGit, compute.handoffGit),
+                ),
           ),
         ),
       ),
@@ -1118,6 +1200,97 @@ const taskResult = (laptopEnv: Effect.Success<ReturnType<typeof makeLaptop>>, ta
           ? stored.value.event.payload
           : undefined,
       ),
+    );
+
+const makeComputeEnv = (prefix: string, environmentId: EnvironmentId, label: string) =>
+  Effect.gen(function* () {
+    const configLayer = ServerConfig.layerTest(process.cwd(), { prefix }).pipe(
+      Layer.provide(NodeServices.layer),
+    );
+    const base = Layer.mergeAll(
+      configLayer,
+      NodeServices.layer,
+      NodeCrypto.layer,
+      Layer.succeed(ServerEnvironment.ServerEnvironment, {
+        getDescriptor: Effect.succeed(descriptorOf(environmentId, label)),
+        getEnvironmentId: Effect.succeed(environmentId),
+      }),
+      Layer.succeed(RepositoryIdentityResolver.RepositoryIdentityResolver, {
+        resolve: () => Effect.succeed({ canonicalKey: "github.com/acme/app" }) as never,
+      }),
+    );
+    const withVcs = Layer.mergeAll(base, VcsProcess.layer.pipe(Layer.provide(base)));
+    const withGit = Layer.mergeAll(withVcs, HandoffGit.layer.pipe(Layer.provide(withVcs)));
+    const withCompute = Layer.mergeAll(withGit, ComputeService.layer.pipe(Layer.provide(withGit)));
+    const ctx = yield* Layer.build(withCompute);
+    return {
+      compute: Context.get(ctx, ComputeService.ComputeService),
+      handoffGit: Context.get(ctx, HandoffGit.HandoffGit),
+      vcs: Context.get(ctx, VcsProcess.VcsProcess),
+    };
+  });
+
+type ComputeEnv = Effect.Success<ReturnType<typeof makeComputeEnv>>;
+
+const computeGit = (env: ComputeEnv, cwd: string, args: ReadonlyArray<string>) =>
+  env.vcs
+    .run({
+      operation: "RemoteDelegation.computeTest",
+      command: "git",
+      cwd,
+      args,
+      env: {
+        ...process.env,
+        GIT_AUTHOR_NAME: "Test",
+        GIT_AUTHOR_EMAIL: "test@example.com",
+        GIT_COMMITTER_NAME: "Test",
+        GIT_COMMITTER_EMAIL: "test@example.com",
+      },
+    })
+    .pipe(
+      Effect.map((result) => result.stdout.trim()),
+      Effect.orDie,
+    );
+
+const seedRemoteComputeTask = (
+  laptopEnv: Effect.Success<ReturnType<typeof makeLaptop>>,
+  input: {
+    readonly threadId: ThreadId;
+    readonly commandId: string;
+    readonly computeId: string;
+    readonly resultBranch: string;
+  },
+) =>
+  laptopEnv.threads
+    .dispatch({
+      type: "delegated_task.remote.request",
+      commandId: CommandId.make(input.commandId),
+      parentThreadId,
+      parentRunId,
+      parentNodeId: parentRootNode,
+      task: "Run compute work on the box.",
+      driver: ProviderDriverKind.make("remote"),
+      modelSelection,
+      remoteChild: {
+        environmentId: box.environmentId,
+        threadId: input.threadId,
+        label: "Box",
+        title: "Compute task",
+        runId: boxRunId,
+        computeId: input.computeId,
+        resultBranch: input.resultBranch,
+      },
+      completionWake: "always",
+    })
+    .pipe(
+      Effect.map((recorded) => {
+        const event = recorded.storedEvents.find(
+          (stored) => stored.event.type === "subagent.updated",
+        );
+        return event?.event.type === "subagent.updated"
+          ? event.event.payload.id
+          : NodeId.make("missing");
+      }),
     );
 
 const captureThreadReads = (
@@ -3675,6 +3848,185 @@ it.effect(
         yield* after.remote.start();
         yield* stoppedThere(after, cloudTaskId, null);
         expect(yield* Ref.get(cancelAttempts)).toBeGreaterThan(attemptsBeforeRestart);
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect(
+  "a compute result on a box that cannot reach the laptop is pulled over the laptop's link and lands",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const root = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-remote-compute-" });
+        const origin = path.join(root, "origin.git");
+        const seed = path.join(root, "seed");
+        const hostRepo = path.join(root, "host");
+        const boxRepo = path.join(root, "box");
+        const outDir = path.join(root, "out");
+        yield* fileSystem.makeDirectory(seed);
+        yield* fileSystem.makeDirectory(outDir);
+        const hostEnv = yield* makeComputeEnv("t3-laptop-compute-", laptop.environmentId, "Laptop");
+        const workerEnv = yield* makeComputeEnv("t3-box-compute-", box.environmentId, "Box");
+        yield* computeGit(hostEnv, root, [
+          "init",
+          "--quiet",
+          "--bare",
+          "--initial-branch=main",
+          origin,
+        ]);
+        yield* computeGit(hostEnv, seed, ["init", "--quiet", "--initial-branch=main"]);
+        yield* fileSystem.writeFileString(path.join(seed, "app.ts"), "export const v = 1;\n");
+        yield* computeGit(hostEnv, seed, ["add", "."]);
+        yield* computeGit(hostEnv, seed, ["commit", "--quiet", "-m", "base"]);
+        yield* computeGit(hostEnv, seed, ["remote", "add", "origin", origin]);
+        yield* computeGit(hostEnv, seed, ["push", "--quiet", "origin", "main"]);
+        yield* computeGit(hostEnv, root, ["clone", "--quiet", origin, hostRepo]);
+        yield* computeGit(hostEnv, root, ["clone", "--quiet", origin, boxRepo]);
+        yield* fileSystem.writeFileString(path.join(hostRepo, "app.ts"), "export const v = 2;\n");
+        yield* computeGit(hostEnv, hostRepo, ["commit", "--quiet", "-am", "host base v2"]);
+        const basePacked = yield* hostEnv.handoffGit.pack({
+          cwd: hostRepo,
+          handoffId: "compute-base",
+          outDir,
+        });
+        const computeId = "computed-1";
+        const resultBranch = "remote/box/computed-1";
+        const taskThreadId = ThreadId.make("thread:box-compute-task");
+        const worktreePath = path.join(root, "box-compute-worktree");
+        yield* workerEnv.handoffGit.applyCommit({
+          repoRoot: boxRepo,
+          worktreePath,
+          branch: `compute/${computeId}`,
+          bundlePath: basePacked.bundlePath,
+          tip: basePacked.tip,
+        });
+        yield* fileSystem.writeFileString(
+          path.join(worktreePath, ".tess-compute-worktree"),
+          `${computeId}\n`,
+        );
+        yield* fileSystem.writeFileString(
+          path.join(worktreePath, "app.ts"),
+          "export const v = 3;\n",
+        );
+        yield* computeGit(workerEnv, worktreePath, ["commit", "--quiet", "-am", "worker v3"]);
+        const record: ComputeService.ComputeForkRecord = {
+          computeId,
+          threadId: taskThreadId,
+          projectId: boxProject,
+          repoRoot: boxRepo,
+          worktreePath,
+          branch: `compute/${computeId}`,
+          baseCommit: basePacked.tip,
+          baseBranch: "main",
+          hostEnvironmentId: laptop.environmentId,
+          hostThreadId: parentThreadId,
+          resultBranch,
+          createdAt: "2026-01-01T00:00:00.000Z",
+        };
+        yield* workerEnv.compute.registerFork(record);
+        const prepared = yield* workerEnv.compute.prepareResult(
+          record,
+          "completed",
+          "worker summary",
+        );
+        yield* hostEnv.compute.registerDelegation({
+          computeId,
+          environmentId: box.environmentId,
+          resultBranch,
+        });
+        const thread = yield* makeBoxThread;
+        const b = yield* serveBox(thread, "always", [boxClaude], workerEnv.compute);
+        const offers = yield* SubscriptionRef.make<
+          ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+        >([]);
+        const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+        const a = yield* makeLaptop(database, offers, undefined, Effect.void, undefined, {
+          compute: hostEnv.compute,
+          handoffGit: hostEnv.handoffGit,
+          projectWorkspaceRoot: hostRepo,
+          repositoryKey: "github.com/acme/app",
+        });
+        yield* linkTo(a.links, b, "full-access");
+        yield* seedParent(a);
+        yield* Ref.set(thread.launched, taskThreadId);
+        yield* Ref.set(thread.reply, "Worker done.");
+        yield* Ref.set(thread.status, "completed");
+        yield* Deferred.succeed(thread.finished, undefined);
+        const taskId = yield* seedRemoteComputeTask(a, {
+          threadId: taskThreadId,
+          commandId: "command:seed-compute-task",
+          computeId,
+          resultBranch,
+        });
+        yield* a.remote.start();
+        const task = yield* taskResult(a, taskId);
+        expect(task?.status).toBe("completed");
+        expect(task?.result).toContain(`Landed on this machine as ${resultBranch} (from Box).`);
+        expect(
+          yield* computeGit(hostEnv, hostRepo, ["rev-parse", `refs/heads/${resultBranch}`]),
+        ).toBe(prepared.snapshot);
+        expect(yield* computeGit(hostEnv, hostRepo, ["show", `${resultBranch}:app.ts`])).toBe(
+          "export const v = 3;",
+        );
+        expect(yield* workerEnv.compute.listOutbox()).toEqual([]);
+        expect(yield* fileSystem.exists(worktreePath)).toBe(false);
+        expect(Option.isNone(yield* workerEnv.compute.forkById(computeId))).toBe(true);
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect(
+  "a compute result with no local delegation fails the task instead of staying running",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const root = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "t3-remote-compute-fail-",
+        });
+        const hostRepo = path.join(root, "host");
+        yield* fileSystem.makeDirectory(hostRepo);
+        const hostEnv = yield* makeComputeEnv(
+          "t3-laptop-compute-fail-",
+          laptop.environmentId,
+          "Laptop",
+        );
+        yield* computeGit(hostEnv, hostRepo, ["init", "--quiet", "--initial-branch=main"]);
+        yield* fileSystem.writeFileString(path.join(hostRepo, "app.ts"), "export const v = 1;\n");
+        yield* computeGit(hostEnv, hostRepo, ["add", "."]);
+        yield* computeGit(hostEnv, hostRepo, ["commit", "--quiet", "-m", "base"]);
+        const thread = yield* makeBoxThread;
+        const b = yield* serveBox(thread);
+        const offers = yield* SubscriptionRef.make<
+          ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+        >([]);
+        const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+        const a = yield* makeLaptop(database, offers, undefined, Effect.void, undefined, {
+          compute: hostEnv.compute,
+          handoffGit: hostEnv.handoffGit,
+          projectWorkspaceRoot: hostRepo,
+          repositoryKey: "github.com/acme/app",
+        });
+        yield* linkTo(a.links, b, "full-access");
+        yield* seedParent(a);
+        const taskThreadId = ThreadId.make("thread:box-compute-unlanded");
+        yield* Ref.set(thread.launched, taskThreadId);
+        yield* Ref.set(thread.reply, "Worker done.");
+        yield* Ref.set(thread.status, "completed");
+        yield* Deferred.succeed(thread.finished, undefined);
+        const taskId = yield* seedRemoteComputeTask(a, {
+          threadId: taskThreadId,
+          commandId: "command:seed-compute-task-no-delegation",
+          computeId: "missing-compute",
+          resultBranch: "remote/box/missing-compute",
+        });
+        yield* a.remote.start();
+        const task = yield* taskResult(a, taskId);
+        expect(task?.status).toBe("failed");
+        expect(task?.result).toContain("no delegation record for compute result missing-compute");
       }),
     ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
