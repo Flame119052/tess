@@ -595,10 +595,11 @@ export const layer: Layer.Layer<
             yield* Cache.set(captureTimeouts, key, previous + 1);
             yield* noteCapture(input.scope.cwd, true);
           });
+          const trustedFreshHead = trustFreshInitialWorktree ? freshHead : undefined;
           if (input.excludePaths === undefined || input.excludePaths.length === 0) {
             const cleanHead =
-              freshHead !== undefined
-                ? Exit.succeed(freshHead)
+              trustedFreshHead !== undefined
+                ? Exit.succeed(trustedFreshHead)
                 : yield* Effect.exit(
                     checkpointStore
                       .resolveCleanHead(input.scope.cwd)
@@ -1374,11 +1375,17 @@ export const layer: Layer.Layer<
               scope.cwd,
               Effect.gen(function* () {
                 repositoryStates.delete(scope.id);
+                const checkpointRefs = yield* Effect.forEach(input.ordinals, (ordinalWithinScope) =>
+                  checkpointRefFor({ scopeId: scope.id, ordinalWithinScope }),
+                );
+                yield* Effect.forEach(
+                  checkpointRefs,
+                  (checkpointRef) => awaitInFlightHeadCapture(scope.cwd, checkpointRef),
+                  { discard: true },
+                );
                 yield* checkpointStore.deleteCheckpointRefs({
                   cwd: scope.cwd,
-                  checkpointRefs: yield* Effect.forEach(input.ordinals, (ordinalWithinScope) =>
-                    checkpointRefFor({ scopeId: scope.id, ordinalWithinScope }),
-                  ),
+                  checkpointRefs,
                 });
               }),
             ).pipe(
@@ -1446,9 +1453,17 @@ export const layer: Layer.Layer<
       const scope = resolvedScope.scope;
       return withWorkspaceLock(
         scope.cwd,
-        checkpointStore.deleteCheckpointRefs({
-          cwd: scope.cwd,
-          checkpointRefs: input.checkpoints.map((checkpoint) => checkpoint.ref),
+        Effect.gen(function* () {
+          const checkpointRefs = input.checkpoints.map((checkpoint) => checkpoint.ref);
+          yield* Effect.forEach(
+            checkpointRefs,
+            (checkpointRef) => awaitInFlightHeadCapture(scope.cwd, checkpointRef),
+            { discard: true },
+          );
+          yield* checkpointStore.deleteCheckpointRefs({
+            cwd: scope.cwd,
+            checkpointRefs,
+          });
         }),
       ).pipe(
         Effect.mapError(

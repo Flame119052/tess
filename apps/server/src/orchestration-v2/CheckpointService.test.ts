@@ -2,6 +2,8 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
+  CheckpointId,
+  CheckpointRef,
   CheckpointScopeId,
   NodeId,
   ProjectId,
@@ -721,5 +723,125 @@ it.effect(
         { workspaceCaptures, headCaptures },
         { workspaceCaptures: 1, headCaptures: 0 },
       );
+
+      // Non-initial baselines must never trust an unconsumed fresh-worktree head.
+      const nonInitialScope = makeScope("non-initial-fresh-head");
+      let nonInitialResolveCalls = 0;
+      let nonInitialWorkspaceCaptures = 0;
+      let nonInitialHeadCaptures = 0;
+      const nonInitialLayer = CheckpointService.layer.pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            layerNoTrackedFolders,
+            Layer.mock(CheckpointStore.CheckpointStore)({
+              isGitRepository: () => Effect.succeed(true),
+              resolveCleanHead: () =>
+                Effect.sync(() => {
+                  nonInitialResolveCalls += 1;
+                  return null;
+                }),
+              captureHeadCheckpoint: () =>
+                Effect.sync(() => {
+                  nonInitialHeadCaptures += 1;
+                }),
+              hasCheckpointRef: () => Effect.succeed(false),
+              captureCheckpoint: () =>
+                Effect.sync(() => {
+                  nonInitialWorkspaceCaptures += 1;
+                  return null;
+                }),
+            }),
+          ),
+        ),
+        Layer.provideMerge(NodeCrypto.layer),
+      );
+      yield* Effect.gen(function* () {
+        const checkpoints = yield* CheckpointService.CheckpointServiceV2;
+        yield* (
+          checkpoints.noteFreshWorktreeHead?.({
+            cwd: nonInitialScope.cwd,
+            head: "b".repeat(40),
+          }) ?? Effect.void
+        );
+        yield* checkpoints.captureBaseline({ scope: nonInitialScope, ordinalWithinScope: 1 });
+      }).pipe(Effect.provide(nonInitialLayer));
+      assert.deepEqual(
+        {
+          nonInitialResolveCalls,
+          nonInitialWorkspaceCaptures,
+          nonInitialHeadCaptures,
+        },
+        {
+          nonInitialResolveCalls: 1,
+          nonInitialWorkspaceCaptures: 1,
+          nonInitialHeadCaptures: 0,
+        },
+      );
+
+      // deleteStaleRefs must wait for an in-flight detached head capture before deleting the ref.
+      const staleScope = makeScope("stale-ref-in-flight-head");
+      const staleRefs = yield* Ref.make<ReadonlySet<string>>(new Set());
+      const staleHeadStarted = yield* Deferred.make<void>();
+      const staleReleaseHead = yield* Deferred.make<void>();
+      let capturedStaleRef = CheckpointRef.make("refs/t3/checkpoints/placeholder");
+      const staleLayer = CheckpointService.layer.pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            layerNoTrackedFolders,
+            Layer.mock(CheckpointStore.CheckpointStore)({
+              isGitRepository: () => Effect.succeed(true),
+              resolveCleanHead: () => Effect.succeed("c".repeat(40)),
+              captureHeadCheckpoint: ({ checkpointRef }) =>
+                Effect.gen(function* () {
+                  capturedStaleRef = checkpointRef;
+                  yield* Deferred.succeed(staleHeadStarted, undefined);
+                  yield* Deferred.await(staleReleaseHead);
+                  yield* Ref.update(staleRefs, (current) => new Set([...current, checkpointRef]));
+                }),
+              hasCheckpointRef: ({ checkpointRef }) =>
+                Effect.map(Ref.get(staleRefs), (current) => current.has(checkpointRef)),
+              deleteCheckpointRefs: ({ checkpointRefs }) =>
+                Ref.update(staleRefs, (current) => {
+                  const next = new Set(current);
+                  for (const ref of checkpointRefs) next.delete(ref);
+                  return next;
+                }),
+            }),
+          ),
+        ),
+        Layer.provideMerge(NodeCrypto.layer),
+      );
+      yield* Effect.gen(function* () {
+        const checkpoints = yield* CheckpointService.CheckpointServiceV2;
+        yield* checkpoints.captureBaseline({ scope: staleScope, ordinalWithinScope: 0 });
+        yield* Deferred.await(staleHeadStarted);
+        const deleting = yield* checkpoints
+          .deleteStaleRefs({
+            scope: staleScope,
+            checkpoints: [
+              {
+                id: CheckpointId.make("cp-stale"),
+                threadId: staleScope.threadId,
+                scopeId: staleScope.id,
+                runId: null,
+                nodeId: staleScope.nodeId,
+                parentCheckpointId: null,
+                ordinalWithinScope: 0,
+                appRunOrdinal: null,
+                ref: capturedStaleRef,
+                status: "ready",
+                files: [],
+                capturedAt: staleScope.createdAt,
+              },
+            ],
+          })
+          .pipe(Effect.forkChild);
+        yield* Effect.yieldNow;
+        yield* Deferred.succeed(staleReleaseHead, undefined);
+        yield* Fiber.join(deleting);
+        assert.strictEqual((yield* Ref.get(staleRefs)).has(capturedStaleRef), false);
+      }).pipe(Effect.provide(staleLayer));
     }),
 );
