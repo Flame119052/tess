@@ -2150,6 +2150,47 @@ it.layer(layer)("handing a thread's git work to another checkout", (it) => {
       ),
   );
 
+  it.effect("a deleted tip still finds a shared base after 250 unrelated branches", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const path = yield* Path.Path;
+        const handoff = yield* HandoffGit.HandoffGit;
+        const { root, laptop, box, outDir } = yield* repos;
+        const base = yield* sh(laptop, ["rev-parse", "HEAD"]);
+        const unrelated = Array.from(
+          { length: 250 },
+          (_, index) =>
+            `commit refs/heads/archive-${index}\ncommitter Test <test@example.com> 1700000000 +0000\ndata 4\n${String(index).padStart(4, "0")}\n\n`,
+        ).join("");
+        const processes = yield* VcsProcess.VcsProcess;
+        yield* processes
+          .run({
+            operation: "HandoffGit.test",
+            command: "git",
+            cwd: laptop,
+            args: ["fast-import", "--quiet"],
+            stdin: unrelated,
+          })
+          .pipe(Effect.orDie);
+        yield* sh(laptop, ["checkout", "-qb", "temporary"]);
+        yield* sh(laptop, ["commit", "-qm", "feature", "--allow-empty"]);
+        yield* sh(laptop, ["push", "--quiet", "--all", "origin"]);
+        yield* sh(box, ["push", "--quiet", "origin", ":temporary"]);
+        const packed = yield* handoff.packCommit({ cwd: laptop, name: "stale", outDir });
+        const worktreePath = path.join(root, "stale");
+        yield* handoff.applyCommit({
+          repoRoot: box,
+          worktreePath,
+          branch: "compute/shared",
+          bundlePath: packed.bundlePath,
+          tip: packed.tip,
+        });
+        assert.equal(yield* sh(worktreePath, ["rev-parse", "HEAD"]), packed.tip);
+        assert.equal(yield* sh(worktreePath, ["rev-parse", "HEAD~"]), base);
+      }),
+    ),
+  );
+
   it.effect(
     "a shared compute tip sends no Git objects and fetches a missing base only from origin",
     () =>

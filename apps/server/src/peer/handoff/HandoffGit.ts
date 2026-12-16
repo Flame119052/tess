@@ -2435,16 +2435,24 @@ const make = Effect.gen(function* () {
     const local = yield* git(cwd, ["cat-file", "--batch-check=%(objectname) %(objecttype)"], {
       stdin: `${[...advertised].join("\n")}\n`,
       env: { GIT_NO_LAZY_FETCH: "1" },
-    });
-    // Keep the revision argument list small enough for Windows.
-    const confirmed = local.stdout
+      outputMode: "error",
+    }).pipe(Effect.option);
+    if (Option.isNone(local)) return null;
+    const confirmed = local.value.stdout
       .split("\n")
       .filter((line) => line.endsWith(" commit"))
-      .slice(0, 250)
       .map((line) => line.slice(0, tip.length));
-    if (confirmed.length === 0) return null;
-    const base = yield* git(cwd, ["merge-base", tip, ...confirmed], { allowNonZeroExit: true });
-    return base.exitCode === 0 ? base.stdout.trim() : null;
+    // Limit each argument list for Windows without excluding later branches.
+    for (let offset = 0; offset < confirmed.length; offset += 250) {
+      const candidates = confirmed.slice(offset, offset + 250);
+      const base = yield* git(cwd, ["merge-base", tip, ...candidates], {
+        allowNonZeroExit: true,
+        env: { GIT_NO_LAZY_FETCH: "1" },
+      });
+      const oid = base.stdout.trim();
+      if (base.exitCode === 0 && oid.length === tip.length && /^[0-9a-f]+$/.test(oid)) return oid;
+    }
+    return null;
   });
 
   const packCommit: HandoffGit["Service"]["packCommit"] = Effect.fn("HandoffGit.packCommit")(
