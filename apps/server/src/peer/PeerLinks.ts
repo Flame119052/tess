@@ -941,7 +941,11 @@ const make = Effect.gen(function* () {
           last_reached_at = excluded.last_reached_at,
           last_error = NULL,
           auto_via_environment_id = excluded.auto_via_environment_id,
-          auto_via_label = excluded.auto_via_label
+          auto_via_label = excluded.auto_via_label,
+          provider_login_sync = CASE
+            WHEN excluded.access = 'full-access' THEN peer_environment_links.provider_login_sync
+            ELSE 0
+          END
         ${
           keepLinked
             ? sql`WHERE peer_environment_links.secret_name = ${Option.isSome(previous) ? previous.value.secret_name : null}
@@ -975,7 +979,10 @@ const make = Effect.gen(function* () {
         yield* Effect.forkDetach(autoLinkRef.introduce(linked.environmentId)).pipe(Effect.ignore);
       }
     }
-    const providerLoginSync = Option.isSome(previous) && previous.value.provider_login_sync === 1;
+    const providerLoginSync =
+      linked.access === "full-access" &&
+      Option.isSome(previous) &&
+      previous.value.provider_login_sync === 1;
     return {
       link: { ...linked, providerLoginSync },
       alreadyLinked: false,

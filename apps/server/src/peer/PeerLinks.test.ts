@@ -476,6 +476,42 @@ it.effect("keeps the renewed link green when the previous call finishes late", (
       expect(final?.status).toBe("reachable");
       expect(final?.lastError).toBeNull();
       expect(final?.providerLoginSync).toBe(true);
+
+      // Revoking the replacement grant still takes effect immediately and is not swallowed.
+      const [replacementSession] = yield* linkedSessions(b);
+      yield* b.auth.revokeSession(replacementSession!.sessionId);
+      const revoked = yield* probe(a).pipe(Effect.flip);
+      expect(revoked.code).toBe("capability_denied");
+      expect((yield* a.links.list)[0]).toMatchObject({
+        status: "expired",
+        relinkRequired: true,
+      });
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("clears provider login sync when replacing a full-access link with lower access", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const b = yield* serveB(box);
+      const a = yield* makeA(laptop);
+      const first = yield* linkTo(a.links, b, "full-access");
+      yield* a.links.setProviderLoginSync(first.environmentId, true);
+      expect((yield* a.links.list)[0]?.providerLoginSync).toBe(true);
+
+      const pairing = yield* b.auth.issuePairingCredential({
+        access: "auto",
+        purpose: "peer-link",
+      });
+      const downgraded = yield* a.links.link({
+        url: b.url,
+        pairingCode: pairing.credential,
+        access: "auto",
+      });
+      expect(downgraded.access).toBe("auto");
+      expect(downgraded.providerLoginSync).toBe(false);
+      expect((yield* a.links.list)[0]?.providerLoginSync).toBe(false);
+      expect((yield* a.links.storedLinks)[0]?.providerLoginSync).toBe(false);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
