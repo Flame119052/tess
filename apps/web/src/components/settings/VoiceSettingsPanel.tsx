@@ -1,3 +1,5 @@
+import { Link } from "@tanstack/react-router";
+import { studio } from "../desk/experiment";
 import { ReadAloudSettingsSection } from "./ReadAloudSettingsSection";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { m } from "~/i18n/messages";
@@ -45,6 +47,7 @@ import {
 import {
   AudioLinesIcon,
   CheckIcon,
+  ChevronRightIcon,
   DownloadIcon,
   LanguagesIcon,
   KeyRoundIcon,
@@ -1552,6 +1555,32 @@ export function VoiceSettingsPanel() {
         "speech-correction-word": cleanupEnabled ? undefined : "speech-post-processing",
       }}
     >
+      {studio ? (
+        <nav
+          aria-label={gt`Related voice settings`}
+          className="flex flex-wrap items-center gap-x-4 gap-y-2 px-3 text-sm text-muted-foreground sm:px-4"
+        >
+          <span>{gt`Also in Tess:`}</span>
+          <Link
+            to="/settings/tess"
+            hash="tess-runtime"
+            search={true}
+            className="inline-flex items-center gap-0.5 rounded-sm text-foreground underline decoration-border underline-offset-4 hover:decoration-current focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
+          >
+            {gt`Tess’s voice model`}
+            <ChevronRightIcon aria-hidden className="size-3.5 text-muted-foreground" />
+          </Link>
+          <Link
+            to="/settings/tess"
+            hash="tess-privacy"
+            search={true}
+            className="inline-flex items-center gap-0.5 rounded-sm text-foreground underline decoration-border underline-offset-4 hover:decoration-current focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
+          >
+            {gt`Voice history and interruptions`}
+            <ChevronRightIcon aria-hidden className="size-3.5 text-muted-foreground" />
+          </Link>
+        </nav>
+      ) : null}
       <SettingsSection id="voice-transcription" title={gt`Transcription`}>
         <SettingsRow
           {...setting("voice-transcription-destination")}
@@ -2058,8 +2087,12 @@ export function VoiceSettingsPanel() {
         prepared={tessHost.prepared}
         enginePrepared={tessHost.prepared ?? enginePrepared}
       />
-      <TessPrivacySettingsSection prepared={tessHost.prepared ?? enginePrepared} />
-      <TessRuntimeSettingsSection prepared={tessHost.prepared ?? enginePrepared} />
+      {studio ? null : (
+        <>
+          <TessPrivacySettingsSection prepared={tessHost.prepared ?? enginePrepared} />
+          <TessRuntimeSettingsSection prepared={tessHost.prepared ?? enginePrepared} />
+        </>
+      )}
     </SettingsPageContainer>
   );
 }

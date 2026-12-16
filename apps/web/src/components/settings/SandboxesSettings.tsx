@@ -718,7 +718,7 @@ export function SandboxesSettingsView({
 
   return (
     <>
-      <SettingsSection title={gt`Sandboxes`}>
+      <SettingsSection id="sandboxes" title={gt`Sandboxes`}>
         {!opened ? (
           <SettingsRow
             title={gt`Cloud sandboxes`}

@@ -1,3 +1,4 @@
+import { TESS_INK_THEME, TESS_JADE_THEME, TESS_CLAY_THEME } from "@t3tools/shared/themePalettes";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import indexHtml from "../index.html?raw";
@@ -146,6 +147,45 @@ const CHARCOAL_DARK_ONLY = {
   appearance: "dark",
   colors: { canvas: "#1c1210", text: "#ffe8d9", accent: "#ff7a45" },
 };
+
+describe("Tess startup palettes", () => {
+  it.each([TESS_INK_THEME, TESS_JADE_THEME, TESS_CLAY_THEME])(
+    "paints $id before the app in both modes",
+    (theme) => {
+      for (const mode of ["light", "dark"] as const) {
+        const colors = getThemeColorsForMode(theme, mode)!;
+        const boot = runBootScript({
+          storage: { [THEME_STORAGE_KEY]: theme.id, [THEME_APPEARANCE_MODE_STORAGE_KEY]: mode },
+          prefersDark: false,
+        });
+        expect(boot.themeId).toBe(theme.id);
+        expect(boot.bootVariables["--boot-background"]).toBe(colors.canvas);
+        expect(boot.bootVariables["--boot-foreground"]).toBe(colors.text);
+        expect(boot.bootVariables["--boot-accent"]).toBe(colors.accent);
+        expect(boot.metaContent).toBe(colors.chrome);
+      }
+    },
+  );
+  it("paints a pre-existing custom palette that shares a new ID", () => {
+    const boot = runBootScript({
+      storage: {
+        [THEME_STORAGE_KEY]: "tess-ink",
+        [CUSTOM_THEMES_STORAGE_KEY]: JSON.stringify([
+          { id: "tess-ink", label: "My ink", appearance: "light", colors: { canvas: "#abcdef" } },
+        ]),
+      },
+      prefersDark: false,
+    });
+    expect(boot.bootVariables["--boot-background"]).toBe("#abcdef");
+  });
+  it("uses Tess Ink and follows the system for a fresh client", () => {
+    for (const mode of ["light", "dark"] as const) {
+      const boot = runBootScript({ prefersDark: mode === "dark" });
+      expect(boot.themeId).toBe(TESS_INK_THEME.id);
+      expect(boot.backgroundColor).toBe(getThemeColorsForMode(TESS_INK_THEME, mode)!.chrome);
+    }
+  });
+});
 
 describe("index.html boot script", () => {
   const parityCases: ReadonlyArray<{

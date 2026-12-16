@@ -1,4 +1,13 @@
-export const BUILT_IN_THEME_IDS = ["t3-chat", "grove", "ocean", "ember", "iris"] as const;
+export const BUILT_IN_THEME_IDS = [
+  "tess-ink",
+  "tess-jade",
+  "tess-clay",
+  "t3-chat",
+  "grove",
+  "ocean",
+  "ember",
+  "iris",
+] as const;
 
 export const MOBILE_DEFAULT_THEME_ID = "t3-code";
 
@@ -918,7 +927,234 @@ export const IRIS_THEME: ThemeDefinition = {
   sidebarArtwork: true,
 };
 
+type TessPalette = {
+  canvas: string;
+  surface: string;
+  raised: string;
+  overlay: string;
+  text: string;
+  muted: string;
+  border: string;
+  input: string;
+  accent: string;
+  accentText: string;
+  tint: string;
+  selected: string;
+  sidebar: string;
+  error: string;
+  errorSurface: string;
+  warning: string;
+  warningSurface: string;
+};
+
+function tessColors(p: TessPalette): ThemeColors {
+  return {
+    canvas: p.canvas,
+    chrome: p.canvas,
+    toolbar: p.canvas,
+    toolbarForeground: p.text,
+    toolbarBorder: p.border,
+    toolbarControl: p.surface,
+    toolbarControlForeground: p.text,
+    toolbarControlHover: p.tint,
+    surface: p.surface,
+    surfaceRaised: p.raised,
+    surfaceOverlay: p.overlay,
+    text: p.text,
+    textMuted: p.muted,
+    border: p.border,
+    input: p.input,
+    focus: p.accent,
+    accent: p.accent,
+    accentForeground: p.accentText,
+    secondary: p.tint,
+    secondaryForeground: p.text,
+    muted: p.tint,
+    mutedForeground: p.muted,
+    placeholder: p.muted,
+    secondaryLabel: p.muted,
+    iconMuted: p.muted,
+    error: p.error,
+    errorForeground: p.error,
+    errorSurface: p.errorSurface,
+    warning: p.warning,
+    warningForeground: p.warning,
+    warningSurface: p.warningSurface,
+    update: p.accent,
+    updateForeground: p.accent,
+    updateSurface: p.tint,
+    accentSurface: p.tint,
+    accentSurfaceForeground: p.text,
+    messageSurface: p.tint,
+    messageForeground: p.text,
+    messageAction: p.accent,
+    messageActionForeground: p.accentText,
+    messageActionHover: p.accent,
+    codeBackground: p.surface,
+    codeForeground: p.text,
+    searchMatchBackground: p.selected,
+    searchMatchForeground: p.text,
+    searchMatchActiveBackground: p.accent,
+    searchMatchActiveForeground: p.accentText,
+    sidebar: p.sidebar,
+    sidebarForeground: p.text,
+    sidebarMutedForeground: p.muted,
+    sidebarControlSurface: p.surface,
+    sidebarRowHover: p.tint,
+    sidebarRowActive: p.selected,
+    sidebarRowSelected: p.selected,
+    sidebarBorder: p.border,
+    terminalBackground: p.canvas,
+    terminalForeground: p.text,
+    terminalCursor: p.accent,
+    terminalSelection: p.selected,
+    terminalScrollbar: p.input,
+    terminalScrollbarHover: p.muted,
+  };
+}
+
+export const TESS_INK_THEME: ThemeDefinition = {
+  id: "tess-ink",
+  label: "Tess Ink",
+  appearance: "light",
+  colors: tessColors({
+    canvas: "#f8f5ef",
+    surface: "#fffdf8",
+    raised: "#f3eee5",
+    overlay: "#fffdf9",
+    text: "#302721",
+    muted: "#6d5d51",
+    border: "#dfd4c7",
+    input: "#b8a797",
+    accent: "#99502f",
+    accentText: "#ffffff",
+    tint: "#eee4d8",
+    selected: "#e4d1bd",
+    sidebar: "#f1ebe1",
+    error: "#a1332c",
+    errorSurface: "#f9e7e2",
+    warning: "#85510b",
+    warningSurface: "#f7edd8",
+  }),
+  variants: {
+    dark: tessColors({
+      canvas: "#1c1916",
+      surface: "#25211d",
+      raised: "#2c2722",
+      overlay: "#302a24",
+      text: "#f4ece1",
+      muted: "#c4b3a2",
+      border: "#4c4036",
+      input: "#806c5d",
+      accent: "#dca077",
+      accentText: "#24160f",
+      tint: "#382e27",
+      selected: "#514034",
+      sidebar: "#171512",
+      error: "#f09b8d",
+      errorSurface: "#402522",
+      warning: "#e5bb72",
+      warningSurface: "#403320",
+    }),
+  },
+};
+
+export const TESS_JADE_THEME: ThemeDefinition = {
+  id: "tess-jade",
+  label: "Tess Jade",
+  appearance: "light",
+  colors: tessColors({
+    canvas: "#f4f6ee",
+    surface: "#fcfdf8",
+    raised: "#eaf0e4",
+    overlay: "#fcfdf8",
+    text: "#25352a",
+    muted: "#536a59",
+    border: "#cbd8c8",
+    input: "#96ad99",
+    accent: "#386c50",
+    accentText: "#ffffff",
+    tint: "#e0ebdc",
+    selected: "#c8ddca",
+    sidebar: "#e9efe4",
+    error: "#a1332c",
+    errorSurface: "#f9e7e2",
+    warning: "#80530c",
+    warningSurface: "#f6edd9",
+  }),
+  variants: {
+    dark: tessColors({
+      canvas: "#18211b",
+      surface: "#202c23",
+      raised: "#28372c",
+      overlay: "#2e3e32",
+      text: "#e9f1e5",
+      muted: "#b0c5b0",
+      border: "#405747",
+      input: "#718d77",
+      accent: "#9acaa4",
+      accentText: "#14291a",
+      tint: "#304337",
+      selected: "#425d49",
+      sidebar: "#141c16",
+      error: "#f09b8d",
+      errorSurface: "#402522",
+      warning: "#e5bb72",
+      warningSurface: "#403320",
+    }),
+  },
+};
+
+export const TESS_CLAY_THEME: ThemeDefinition = {
+  id: "tess-clay",
+  label: "Tess Clay",
+  appearance: "light",
+  colors: tessColors({
+    canvas: "#f8f2ed",
+    surface: "#fffaf6",
+    raised: "#f2e7df",
+    overlay: "#fffaf6",
+    text: "#392b27",
+    muted: "#735c55",
+    border: "#e0cec4",
+    input: "#bca59a",
+    accent: "#995447",
+    accentText: "#ffffff",
+    tint: "#f0e0d7",
+    selected: "#e6cbbd",
+    sidebar: "#f2e8e1",
+    error: "#a1332c",
+    errorSurface: "#f9e7e2",
+    warning: "#85510b",
+    warningSurface: "#f7edd8",
+  }),
+  variants: {
+    dark: tessColors({
+      canvas: "#211b1a",
+      surface: "#2c2321",
+      raised: "#362b28",
+      overlay: "#3c302c",
+      text: "#f5ebe5",
+      muted: "#cbb3a8",
+      border: "#55413b",
+      input: "#8a7064",
+      accent: "#e1a596",
+      accentText: "#2b1915",
+      tint: "#43312c",
+      selected: "#5d433a",
+      sidebar: "#1a1615",
+      error: "#f09b8d",
+      errorSurface: "#402522",
+      warning: "#e5bb72",
+      warningSurface: "#403320",
+    }),
+  },
+};
+
 export const BUILT_IN_THEMES: ReadonlyArray<ThemeDefinition> = [
+  TESS_INK_THEME,
+  TESS_JADE_THEME,
+  TESS_CLAY_THEME,
   T3_CHAT_THEME,
   GROVE_THEME,
   OCEAN_THEME,

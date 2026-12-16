@@ -1,3 +1,4 @@
+import { studio } from "../desk/experiment";
 import type { PreparedConnection } from "@t3tools/client-runtime/connection";
 import {
   EnvironmentId,
@@ -108,8 +109,9 @@ async function withTessSettings(
     return route(url, request, init) ?? fetch(request, init);
   });
   await using screen = await render(<TessRuntimeSettingsSection prepared={preparedConnection()} />);
-  await expect.element(screen.getByText("Tess Runtime & Models")).toBeVisible();
-  await expect.element(screen.getByRole("combobox", { name: "Dreaming provider" })).toBeVisible();
+  await expect
+    .element(screen.getByText(studio ? "Conversation" : "Tess Runtime & Models", { exact: true }))
+    .toBeVisible();
   await body(screen);
 }
 
@@ -136,6 +138,16 @@ it("saves a role back to the brain fallback from its provider picker", async () 
       return null;
     },
     async (screen) => {
+      if (studio) {
+        await expect
+          .element(screen.getByText("Pinned to acpRegistry_devin / swe-2.1"))
+          .not.toBeVisible();
+        await screen.getByText("Model overrides for individual jobs").click();
+        await expect.element(screen.getByRole("link", { name: "Open Providers" })).toBeVisible();
+        await screen.getByText("How Tess uses each provider").click();
+        await expect.element(screen.getByText("Lean", { exact: true })).not.toBeInTheDocument();
+        await expect.element(screen.getByText("Enabled", { exact: true }).first()).toBeVisible();
+      }
       await expect.element(screen.getByText("Pinned to acpRegistry_devin / swe-2.1")).toBeVisible();
       await expect.element(screen.getByText("Claude Code")).toBeVisible();
       await expect.element(screen.getByText("ACP providers")).toBeVisible();
@@ -143,7 +155,7 @@ it("saves a role back to the brain fallback from its provider picker", async () 
       const picker = screen.getByRole("combobox", { name: "Dreaming provider" });
       await expect.element(picker).toBeVisible();
       await picker.click();
-      await page.getByRole("option", { name: "Follow brain" }).click();
+      await page.getByRole("option", { name: studio ? "Use voice model" : "Follow brain" }).click();
       await vi.waitFor(() => expect(writes).toHaveLength(1));
       expect(writes[0]).toEqual({ role: "dreaming", selection: null });
     },

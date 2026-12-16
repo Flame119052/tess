@@ -1,3 +1,5 @@
+import { studio } from "../desk/experiment";
+import "../desk/settings.css";
 import { SettingsGroup } from "./SettingsGroup";
 import { AuthSettingsWriteScope } from "@t3tools/contracts";
 import { usePrimaryEnvironmentId, usePrimaryEnvironment } from "../../state/environments";
@@ -44,6 +46,7 @@ const EMPTY_MANAGED_PATHS: readonly string[] = [];
 declare module "@tanstack/react-router" {
   interface HistoryState {
     settingsTargetHighlight?: boolean;
+    fromTessSettingsIndex?: boolean;
   }
 }
 
@@ -753,8 +756,9 @@ export function SettingsPageContainer({
       <div
         className="topbar-scroll-fade scrollbar-gutter-both flex-1 overflow-y-auto"
         data-settings-page-scroll
+        data-studio-settings={studio ? "" : undefined}
       >
-        <WorkspacePageContainer width={width} className={cn("gap-8", className)}>
+        <WorkspacePageContainer width={width} className={cn(studio ? "gap-7" : "gap-8", className)}>
           <SettingsScopeSentence />
           {children}
         </WorkspacePageContainer>

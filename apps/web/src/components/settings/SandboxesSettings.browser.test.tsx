@@ -185,6 +185,9 @@ describe("SandboxesSettings", () => {
     await using _screen = await render(<SandboxesHarness boundary={boundary} />);
 
     await expect.element(page.getByRole("button", { name: "Show sandboxes" })).toBeVisible();
+    expect(
+      page.getByRole("button", { name: "Show sandboxes" }).element().closest("section")?.id,
+    ).toBe("sandboxes");
     await expect.element(page.getByText("alpha")).not.toBeInTheDocument();
 
     await userEvent.click(page.getByRole("button", { name: "Show sandboxes" }));

@@ -52,6 +52,48 @@
         // Keep this small boot-time copy in sync with the built-in palettes so
         // the selected theme is visible before the app has mounted.
         const BUILT_IN_THEME_PALETTES = {
+          "tess-ink": {
+            light: {
+              background: "#f8f5ef",
+              foreground: "#302721",
+              accent: "#99502f",
+              chrome: "#f8f5ef",
+            },
+            dark: {
+              background: "#1c1916",
+              foreground: "#f4ece1",
+              accent: "#dca077",
+              chrome: "#1c1916",
+            },
+          },
+          "tess-jade": {
+            light: {
+              background: "#f4f6ee",
+              foreground: "#25352a",
+              accent: "#386c50",
+              chrome: "#f4f6ee",
+            },
+            dark: {
+              background: "#18211b",
+              foreground: "#e9f1e5",
+              accent: "#9acaa4",
+              chrome: "#18211b",
+            },
+          },
+          "tess-clay": {
+            light: {
+              background: "#f8f2ed",
+              foreground: "#392b27",
+              accent: "#995447",
+              chrome: "#f8f2ed",
+            },
+            dark: {
+              background: "#211b1a",
+              foreground: "#f5ebe5",
+              accent: "#e1a596",
+              chrome: "#211b1a",
+            },
+          },
           "t3-chat": {
             light: {
               background: "oklch(0.982446 0.010114 325.653)",
@@ -133,6 +175,9 @@
           "system",
           "light",
           "dark",
+          "tess-ink",
+          "tess-jade",
+          "tess-clay",
           "t3-chat",
           "grove",
           "ocean",
@@ -144,6 +189,7 @@
           "t3-ember",
           "t3-iris",
         ];
+        const NEW_TESS_THEME_IDS = ["tess-ink", "tess-jade", "tess-clay"];
         const setThemeColor = (color) => {
           for (const meta of document.querySelectorAll('meta[name="theme-color"]')) {
             meta.setAttribute("content", color);
@@ -183,7 +229,7 @@
           if (
             !isRecord(value) ||
             !isThemeId(value.id) ||
-            RESERVED_THEME_IDS.includes(value.id) ||
+            (RESERVED_THEME_IDS.includes(value.id) && !NEW_TESS_THEME_IDS.includes(value.id)) ||
             !isThemeLabel(value.label) ||
             !isThemeAppearance(value.appearance) ||
             !isRecord(value.colors)
@@ -215,7 +261,8 @@
         };
         // Same precedence as getThemeDefinition: saved custom themes, then published ones.
         const findCustomTheme = (themeId) => {
-          if (RESERVED_THEME_IDS.includes(themeId)) return null;
+          if (RESERVED_THEME_IDS.includes(themeId) && !NEW_TESS_THEME_IDS.includes(themeId))
+            return null;
           return (
             findStoredTheme(CUSTOM_THEMES_STORAGE_KEY, themeId) ??
             findStoredTheme(ENVIRONMENT_THEMES_STORAGE_KEY, themeId)
@@ -224,6 +271,13 @@
 
         try {
           const storedTheme = getStoredItem("tess:theme");
+          let hasStoredHalves = false;
+          try {
+            const halves = JSON.parse(getStoredItem(THEME_HALVES_STORAGE_KEY) ?? "null");
+            hasStoredHalves =
+              isRecord(halves) &&
+              ["light", "dark"].some((mode) => typeof halves[mode] === "string");
+          } catch {}
           const prefersDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
           const LEGACY_THEME_IDS = {
             "t3-chat-dark": "t3-chat",
@@ -234,10 +288,14 @@
           };
           const isLegacyT3ChatDark = storedTheme === "t3-chat-dark";
           const themeId =
-            storedTheme === null ? "" : (LEGACY_THEME_IDS[storedTheme] ?? storedTheme);
+            storedTheme === null
+              ? hasStoredHalves
+                ? "system"
+                : "tess-ink"
+              : (LEGACY_THEME_IDS[storedTheme] ?? storedTheme);
           const legacyMode = isLegacyT3ChatDark ? "dark" : null;
-          const builtInModes = BUILT_IN_THEME_MODES[themeId] ?? null;
-          const customTheme = builtInModes ? null : findCustomTheme(themeId);
+          const customTheme = findCustomTheme(themeId);
+          const builtInModes = customTheme ? null : (BUILT_IN_THEME_MODES[themeId] ?? null);
           const themeModes =
             builtInModes ??
             (customTheme
@@ -250,7 +308,14 @@
             storedTheme === "dark" ||
             storedTheme === "system" ||
             themeModes !== null;
-          const theme = isKnownTheme && storedTheme ? storedTheme : "system";
+          const theme =
+            storedTheme === null
+              ? hasStoredHalves
+                ? "system"
+                : "tess-ink"
+              : isKnownTheme
+                ? storedTheme
+                : "system";
           const isThemed = isKnownTheme && themeModes !== null;
           const baseAppearance = customTheme ? customTheme.appearance : "light";
           const systemMode = prefersDark ? "dark" : "light";
@@ -264,7 +329,7 @@
               ? "system"
               : storedFollowSystem === "false"
                 ? preferenceMode
-                : theme === "system"
+                : theme === "system" || storedTheme === null
                   ? "system"
                   : preferenceMode;
           // A valid mix half for the wanted appearance takes over: it decides
@@ -278,8 +343,8 @@
             const candidate = isRecord(halvesRaw) ? halvesRaw[wantedMode] : null;
             if (typeof candidate === "string") {
               const halfId = LEGACY_THEME_IDS[candidate] ?? candidate;
-              const halfBuiltIn = BUILT_IN_THEME_MODES[halfId] ?? null;
-              const halfCustom = halfBuiltIn ? null : findCustomTheme(halfId);
+              const halfCustom = findCustomTheme(halfId);
+              const halfBuiltIn = halfCustom ? null : (BUILT_IN_THEME_MODES[halfId] ?? null);
               const halfModes =
                 halfBuiltIn ??
                 (halfCustom
@@ -354,7 +419,7 @@
           }
           // A resolved half is a selection even when the base theme is gone
           // (deleting the base leaves the mix pointing at a real theme).
-          const hasSelection = halfThemeId !== null || (isKnownTheme && storedTheme !== null);
+          const hasSelection = halfThemeId !== null || isKnownTheme;
           if (hasSelection) {
             document.documentElement.dataset.themeSelected = "true";
           } else {

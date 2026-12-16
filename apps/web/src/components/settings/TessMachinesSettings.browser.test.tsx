@@ -1,3 +1,4 @@
+import { studio } from "../desk/experiment";
 import { expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
 import "~/index.css";
@@ -57,6 +58,35 @@ it("marks move and failover as not ready while keeping machine controls usable",
   const failover = screen.getByRole("combobox", { name: "Always-on failover box" });
   const approve = screen.getByRole("button", { name: "Approve and set up" });
 
+  if (studio) {
+    await expect.element(screen.getByText("Coming soon", { exact: true }).first()).toBeVisible();
+    await expect.element(move).not.toBeInTheDocument();
+    await expect.element(automaticMove).not.toBeInTheDocument();
+    await expect.element(failover).not.toBeInTheDocument();
+    await expect
+      .element(screen.getByRole("heading", { name: "Machines Tess can use" }))
+      .toBeVisible();
+    await expect.element(screen.getByText("Ready for Tess")).toBeVisible();
+    await expect.element(screen.getByText("Tailscale · Unavailable")).toBeVisible();
+    await expect
+      .element(screen.getByText("No other computers are on your tailnet."))
+      .not.toBeInTheDocument();
+    await expect
+      .element(screen.getByText("Compatible", { exact: false }).first())
+      .not.toBeVisible();
+    const shutdown = screen.getByRole("switch", { name: "Delay shutdown while Tess is active" });
+    await expect.element(shutdown).toBeEnabled();
+    await shutdown.click();
+    await expect.element(approve).toBeEnabled();
+    await approve.click();
+    await vi.waitFor(() =>
+      expect(requests).toEqual([
+        { path: "policy", body: { shutdownGuardEnabled: false } },
+        { path: "host/approve", body: { hostId: "local" } },
+      ]),
+    );
+    return;
+  }
   await expect.element(screen.getByText("Not ready yet", { exact: true }).first()).toBeVisible();
   await expect.element(move).toHaveAccessibleDescription("Not ready yet");
   await expect.element(automaticMove).toHaveAccessibleDescription("Not ready yet");

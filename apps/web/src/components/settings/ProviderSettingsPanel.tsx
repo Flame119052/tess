@@ -1,3 +1,4 @@
+import { studio } from "../desk/experiment";
 import { SettingsGroup } from "./SettingsGroup";
 import { RefreshIcon } from "~/components/ui/refresh-icon";
 import {
@@ -252,7 +253,10 @@ function ProviderListColumn({ children }: { readonly children: ReactNode }) {
       <ScrollArea
         scrollFade
         chainVerticalScroll
-        className="@min-[48rem]/providers:min-h-0 @min-[48rem]/providers:flex-1"
+        className={cn(
+          "@min-[48rem]/providers:min-h-0 @min-[48rem]/providers:flex-1",
+          studio && "@max-[48rem]/providers:max-h-[min(32dvh,16rem)]",
+        )}
       >
         {children}
       </ScrollArea>

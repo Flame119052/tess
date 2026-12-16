@@ -1,0 +1,153 @@
+import { useMessages, useGT } from "gt-react";
+import { useEffect, useRef } from "react";
+import { useNavigate } from "@tanstack/react-router";
+import {
+  ChevronRightIcon,
+  FingerprintIcon,
+  LaptopIcon,
+  NotebookTextIcon,
+  SlidersHorizontalIcon,
+} from "lucide-react";
+import { useTessEntityHost } from "~/state/tessEntity";
+import { usePrimaryEnvironmentId } from "~/state/environments";
+import { usePreparedConnection } from "~/state/session";
+import * as Option from "effect/Option";
+import { TessControlCenter } from "../TessControlCenter";
+import { TessMindSettingsPanel } from "../settings/TessMindSettingsPanel";
+import { SettingsPageContainer, SettingsSection } from "../settings/settingsLayout";
+import { TessPrivacySettingsSection } from "../settings/TessPrivacySettingsSection";
+import { TessRuntimeSettingsSection } from "../settings/TessRuntimeSettingsSection";
+import { tessSections } from "./settingsMap";
+import { useRenderedTessTarget } from "./useRenderedTessTarget";
+import { ProjectPreferences } from "./PreviewPreferences";
+
+function Operations({ section }: { section: "privacy" | "runtime" }) {
+  const host = useTessEntityHost();
+  const local = Option.getOrNull(usePreparedConnection(usePrimaryEnvironmentId()));
+  const prepared = host.prepared ?? local;
+  return section === "privacy" ? (
+    <TessPrivacySettingsSection prepared={prepared} />
+  ) : (
+    <TessRuntimeSettingsSection prepared={prepared} />
+  );
+}
+
+export function DeskSettings() {
+  const gt = useGT();
+  const m = useMessages();
+  const target = useRenderedTessTarget();
+  const section = target?.key;
+  const navigate = useNavigate();
+  const sectionRef = useRef<HTMLSpanElement>(null);
+  const indexRef = useRef<HTMLDivElement>(null);
+  const previousSection = useRef<typeof section>(undefined);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- move keyboard focus to the newly opened settings page
+  useEffect(() => {
+    if (section) {
+      sectionRef.current?.focus({ preventScroll: true });
+    } else if (previousSection.current) {
+      indexRef.current
+        ?.querySelector<HTMLButtonElement>(`[data-tess-option="${previousSection.current}"]`)
+        ?.focus();
+    }
+    previousSection.current = section;
+  }, [section]);
+  if (!target) {
+    const marks = [FingerprintIcon, LaptopIcon, NotebookTextIcon, SlidersHorizontalIcon];
+    return (
+      <SettingsPageContainer>
+        <div className="@container/tess-options">
+          <div
+            data-tess-index=""
+            ref={indexRef}
+            className="grid gap-x-12 gap-y-7 @min-[43rem]/tess-options:grid-cols-2"
+          >
+            {tessSections.map(({ title, entries }, i) => {
+              const Mark = marks[i] ?? SlidersHorizontalIcon;
+              return (
+                <section key={title} className="min-w-0">
+                  <h2 className="mb-1.5 flex items-center gap-2 px-2 font-semibold">
+                    <Mark aria-hidden="true" className="size-4 text-muted-foreground" />
+                    {m(title)}
+                  </h2>
+                  {entries.map(([id, name, detail]) => (
+                    <button
+                      type="button"
+                      key={id}
+                      data-tess-option={id}
+                      onClick={() => {
+                        void navigate({
+                          to: "/settings/tess",
+                          hash: `tess-${id}`,
+                          hashScrollIntoView: false,
+                          search: true,
+                          state: { fromTessSettingsIndex: true },
+                        });
+                      }}
+                      className="group/option flex min-h-11 w-full cursor-pointer items-center gap-1.5 rounded-md px-2 py-2 text-left hover:bg-muted/55 focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
+                    >
+                      <span className="min-w-0 flex-1 text-sm">{m(name)}</span>
+                      <span className="hidden max-w-[54%] text-end text-xs text-muted-foreground @min-[22rem]/tess-options:block">
+                        {m(detail)}
+                      </span>
+                      <ChevronRightIcon
+                        aria-hidden
+                        className="size-3.5 shrink-0 text-muted-foreground/65 group-hover/option:text-foreground"
+                      />
+                    </button>
+                  ))}
+                </section>
+              );
+            })}
+          </div>
+        </div>
+      </SettingsPageContainer>
+    );
+  }
+  const focus = (
+    <span
+      id={target.id}
+      ref={sectionRef}
+      tabIndex={-1}
+      className="sr-only"
+      role="heading"
+      aria-level={1}
+    >
+      {m(target.title)}
+    </span>
+  );
+  if (
+    section === "memory" ||
+    section === "profile" ||
+    section === "context" ||
+    section === "dreams" ||
+    section === "home" ||
+    section === "improve" ||
+    section === "models"
+  )
+    return <TessMindSettingsPanel header={focus} section={section} key={section} />;
+  return (
+    <SettingsPageContainer key={section}>
+      {focus}
+      {section === "personal" || section === "coordinators" ? (
+        <SettingsSection variant="plain" title={m(target.title)}>
+          <ProjectPreferences coordinators={section === "coordinators"} />
+        </SettingsSection>
+      ) : section === "runtime" || section === "privacy" ? (
+        <Operations section={section} />
+      ) : section === "approvals" ||
+        section === "computer" ||
+        section === "workspace" ||
+        section === "browser" ? (
+        <>
+          <TessControlCenter section={section} />
+          {section === "computer" || section === "browser" ? (
+            <p className="px-3 text-xs leading-relaxed text-muted-foreground sm:px-4">
+              {gt`Applies to the primary machine.`}
+            </p>
+          ) : null}
+        </>
+      ) : null}
+    </SettingsPageContainer>
+  );
+}

@@ -1,3 +1,4 @@
+import { studio } from "../desk/experiment";
 import { Spinner } from "~/components/ui/spinner";
 
 import {
@@ -1480,10 +1481,12 @@ export function ProviderInstanceCard({
     />
   );
 
+  const needsSetup = studio && !resolveProviderInstanceEnabled(instance);
   return (
     <>
       <SettingsSection title={displayName} icon={titleIconNode} headerAction={editorHeaderAction}>
         <SettingsRow title={gt`Status`} status={statusContent} />
+        {needsSetup ? setup : null}
         <SettingsRow
           title={gt`Display name`}
           control={
@@ -1562,9 +1565,9 @@ export function ProviderInstanceCard({
         ) : null}
       </SettingsSection>
 
-      {setup || environmentFields.length > 0 ? (
+      {(setup && !needsSetup) || environmentFields.length > 0 ? (
         <SettingsSection title={gt`Setup`}>
-          {setup}
+          {needsSetup ? null : setup}
           {environmentFields.length > 0 ? (
             <div
               inert={readOnly}

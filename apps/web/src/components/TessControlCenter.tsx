@@ -1,3 +1,5 @@
+import { studio } from "./desk/experiment";
+import { SettingsDetails } from "./desk/SettingsDetails";
 import { useAtomValue } from "@effect/atom-react";
 import type { PreparedConnection } from "@t3tools/client-runtime/connection";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
@@ -58,9 +60,13 @@ import { SidebarMenuButton, SidebarMenuItem } from "./ui/sidebar";
 type ControlCenterTab = "computer" | "workspace" | "browser" | "approvals";
 type ModeChoice = ComputerUseMode | "auto";
 
-const sectionClass = "space-y-3 rounded-xl border bg-background/70 p-4";
-const sectionTitleClass = "text-sm font-semibold";
-const mutedTextClass = "text-sm text-muted-foreground";
+const sectionClass = studio
+  ? "@container/computer min-w-0 space-y-3 px-3 pb-4 not-first:border-t not-first:border-border/60 not-first:pt-5 sm:px-4"
+  : "space-y-3 rounded-xl border bg-background/70 p-4";
+const sectionTitleClass = studio ? "text-base font-semibold" : "text-sm font-semibold";
+const mutedTextClass = studio
+  ? "mt-1 max-w-[62ch] text-sm leading-relaxed text-muted-foreground"
+  : "text-sm text-muted-foreground";
 const labelClass = "mb-1 block text-xs font-medium text-muted-foreground";
 
 const commandFailed = (result: { readonly _tag: string }) => result._tag !== "Success";
@@ -79,6 +85,7 @@ const modeChoice = (value: string): ModeChoice => {
 };
 
 function EmptyState({ children }: { readonly children: string }) {
+  if (studio) return <p className="text-sm text-muted-foreground">{children}</p>;
   return (
     <div className="rounded-lg border border-dashed p-4 text-sm text-muted-foreground">
       {children}
@@ -95,6 +102,13 @@ function PermissionCard({
   readonly detail: string;
   readonly tone?: "outline" | "success" | "warning" | "info";
 }) {
+  if (studio)
+    return (
+      <div className="space-y-1 py-2.5">
+        <h4 className="text-sm font-medium">{title}</h4>
+        <p className="text-xs leading-relaxed text-muted-foreground">{detail}</p>
+      </div>
+    );
   return (
     <div className="rounded-lg border p-3">
       <div className="flex items-center gap-2">
@@ -108,8 +122,16 @@ function PermissionCard({
 function ComputerUsePanel({ environmentId }: { readonly environmentId: EnvironmentId }) {
   const gt = useGT();
   const modeLabelId = useId();
+  const help: Record<ModeChoice, string> = {
+    auto: gt`Tess can prepare work in private or delegate it to an agent. Using your screen requires a separate request and confirmation.`,
+    privateBrowser: gt`Tess opens an isolated browser without your signed-in tabs.`,
+    pairedBrowser: gt`Tess can use the sites you allow in a paired browser. Take control at any time.`,
+    backgroundWorkspace: gt`Tess can arrange windows for later. Choose an agent to run code or tests.`,
+    delegatedAgent: gt`An agent works in its own thread with separate approvals and stop controls.`,
+    realScreen: gt`This lets Tess use your visible screen. You’ll need to confirm and have the required system permissions.`,
+  };
   const modeOptions = [
-    { value: "auto" as const, label: gt`Choose safely` },
+    { value: "auto" as const, label: studio ? gt`Automatic` : gt`Choose safely` },
     { value: "privateBrowser" as const, label: gt`Private browser` },
     { value: "pairedBrowser" as const, label: gt`My paired browser` },
     { value: "backgroundWorkspace" as const, label: gt`Hidden preparation` },
@@ -216,208 +238,252 @@ function ComputerUsePanel({ environmentId }: { readonly environmentId: Environme
       });
   };
 
+  const controls = (
+    <>
+      {!studio || targets.length > 0 ? (
+        <Button
+          size="sm"
+          variant="destructive-outline"
+          onClick={stopAll}
+          disabled={busy || targets.length === 0}
+        >
+          <OctagonXIcon />
+          {gt`Stop all computer control`}
+        </Button>
+      ) : null}
+      <Button size="sm" variant="ghost" onClick={refresh} disabled={busy}>
+        <RefreshCwIcon />
+        {gt`Refresh`}
+      </Button>
+    </>
+  );
+  const feedback = (
+    <>
+      {notice ? <div className="rounded-lg bg-muted px-3 py-2 text-sm">{notice}</div> : null}
+      {status.error ? (
+        <div className="rounded-lg bg-destructive/10 px-3 py-2 text-sm text-destructive">
+          {status.error}
+        </div>
+      ) : null}
+    </>
+  );
+  const active = (
+    <section className={sectionClass}>
+      <div className="flex items-center justify-between gap-3">
+        <h3 className={sectionTitleClass}>{studio ? gt`Computer use` : gt`Active targets`}</h3>
+        {studio ? (
+          <div className="flex flex-wrap justify-end gap-2">{controls}</div>
+        ) : (
+          <Badge variant={targets.length === 0 ? "outline" : "warning"}>{targets.length}</Badge>
+        )}
+      </div>
+      {studio ? feedback : null}
+      {studio && !status.data ? (
+        <EmptyState>
+          {status.error
+            ? gt`Couldn’t check the current session.`
+            : gt`Checking for active sessions…`}
+        </EmptyState>
+      ) : targets.length === 0 ? (
+        <EmptyState>
+          {studio
+            ? gt`Tess isn’t controlling a computer.`
+            : gt`No computer-control target is active.`}
+        </EmptyState>
+      ) : (
+        <div className="space-y-2">
+          {targets.map((target) => (
+            <div key={`${target.mode}:${target.targetId}`} className="rounded-lg border p-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <Badge
+                  variant={
+                    target.state === "failed"
+                      ? "error"
+                      : target.mode === "realScreen"
+                        ? "warning"
+                        : "outline"
+                  }
+                >
+                  {target.mode}
+                </Badge>
+                <Badge variant="secondary">{target.state}</Badge>
+                <span className="text-sm font-medium">{target.label ?? target.targetId}</span>
+              </div>
+              {target.detail ? (
+                <p className="mt-1 truncate text-xs text-muted-foreground">{target.detail}</p>
+              ) : null}
+            </div>
+          ))}
+        </div>
+      )}
+      {lastRoute ? (
+        <div className="rounded-lg bg-muted/70 p-3 text-sm">
+          <div className="font-medium">{gt`Last routing decision`}</div>
+          <div className="mt-1 text-muted-foreground">{lastRoute.reason}</div>
+          {lastRoute.delegation?._tag === "clarification" ? (
+            <div className="mt-3 space-y-3">
+              <div className="text-warning">{lastRoute.delegation.question}</div>
+              <div className="space-y-2">
+                {lastRoute.delegation.candidates.map((candidate) => (
+                  <button
+                    key={candidate.repo}
+                    type="button"
+                    onClick={() => answerDelegation(candidate.repo)}
+                    disabled={busy}
+                    className="w-full rounded-lg border bg-background p-3 text-left hover:bg-accent disabled:opacity-50"
+                  >
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-sm font-medium">{candidate.repo}</span>
+                      <Badge variant="outline">{Math.round(candidate.confidence * 100)}%</Badge>
+                    </div>
+                    {candidate.machines.length > 0 ? (
+                      <div className="mt-1 text-xs text-muted-foreground">
+                        {gt`Machines`}: {candidate.machines.join(", ")}
+                      </div>
+                    ) : null}
+                    {candidate.evidence.length > 0 ? (
+                      <div className="mt-1 text-xs text-muted-foreground">
+                        {candidate.evidence.join(" · ")}
+                      </div>
+                    ) : null}
+                  </button>
+                ))}
+              </div>
+              <div className="flex flex-col gap-2 sm:flex-row">
+                <Input
+                  value={delegationAnswer}
+                  onChange={(event) => setDelegationAnswer(event.target.value)}
+                  placeholder={gt`Type the repo or machine`}
+                  nativeInput
+                />
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => answerDelegation(delegationAnswer)}
+                  disabled={busy || delegationAnswer.trim().length === 0}
+                >
+                  {gt`Send answer`}
+                </Button>
+              </div>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+    </section>
+  );
   return (
     <div className="space-y-4">
+      {studio ? active : null}
       <section className={sectionClass}>
         <div>
-          <h3 className={sectionTitleClass}>{gt`Start computer use`}</h3>
+          <h3 className={sectionTitleClass}>
+            {studio ? gt`Where Tess can work` : gt`Start computer use`}
+          </h3>
           <p className={mutedTextClass}>
-            {gt`Preparation stays in Tess's hidden workspace. Real background work is delegated to a T3 coding agent. Only explicit screen requests touch the visible screen.`}
+            {studio
+              ? help[mode]
+              : gt`Preparation stays in Tess's hidden workspace. Real background work is delegated to a T3 coding agent. Only explicit screen requests touch the visible screen.`}
           </p>
         </div>
-        <div className="grid gap-3 md:grid-cols-[11rem_1fr]">
-          <div>
-            <span id={modeLabelId} className={labelClass}>
-              {gt`Mode`}
-            </span>
-            <Select
-              value={mode}
-              onValueChange={(next) => {
-                if (next !== null) setMode(modeChoice(String(next)));
-              }}
-            >
-              <SelectTrigger aria-labelledby={modeLabelId}>
-                <SelectValue>
-                  {modeOptions.find((option) => option.value === mode)?.label}
-                </SelectValue>
-              </SelectTrigger>
-              <SelectPopup>
-                {modeOptions.map((option) => (
-                  <SelectItem key={option.value} value={option.value} hideIndicator>
-                    {option.label}
-                  </SelectItem>
-                ))}
-              </SelectPopup>
-            </Select>
+        <SettingsDetails label={gt`Start a task`}>
+          <div
+            className={
+              studio
+                ? "grid gap-4 @min-[34rem]/computer:grid-cols-[12rem_1fr]"
+                : "grid gap-3 md:grid-cols-[11rem_1fr]"
+            }
+          >
+            <div>
+              <span id={modeLabelId} className={labelClass}>
+                {gt`Mode`}
+              </span>
+              <Select
+                value={mode}
+                onValueChange={(next) => {
+                  if (next !== null) setMode(modeChoice(String(next)));
+                }}
+              >
+                <SelectTrigger aria-labelledby={modeLabelId}>
+                  <SelectValue>
+                    {modeOptions.find((option) => option.value === mode)?.label}
+                  </SelectValue>
+                </SelectTrigger>
+                <SelectPopup>
+                  {modeOptions.map((option) => (
+                    <SelectItem key={option.value} value={option.value} hideIndicator>
+                      {option.label}
+                    </SelectItem>
+                  ))}
+                </SelectPopup>
+              </Select>
+            </div>
+            <label>
+              <span className={labelClass}>{gt`Task`}</span>
+              <Textarea
+                value={task}
+                onChange={(event) => setTask(event.target.value)}
+                placeholder={gt`Example: open the release notes I will need later`}
+                rows={2}
+              />
+            </label>
           </div>
-          <label>
-            <span className={labelClass}>{gt`Task`}</span>
-            <Textarea
-              value={task}
-              onChange={(event) => setTask(event.target.value)}
-              placeholder={gt`Example: open the release notes I will need later`}
-              rows={2}
+          <label className={studio ? "block" : undefined}>
+            <span className={labelClass}>{gt`Optional starting URL`}</span>
+            <Input
+              value={url}
+              onChange={(event) => setUrl(event.target.value)}
+              placeholder="https://example.com"
+              nativeInput
             />
           </label>
-        </div>
-        <label>
-          <span className={labelClass}>{gt`Optional starting URL`}</span>
-          <Input
-            value={url}
-            onChange={(event) => setUrl(event.target.value)}
-            placeholder="https://example.com"
-            nativeInput
-          />
-        </label>
-        <div className="flex flex-wrap items-center gap-2">
-          <Button size="sm" onClick={route} disabled={busy || task.trim().length === 0}>
-            <MonitorDotIcon />
-            {gt`Route task`}
-          </Button>
-          <Button
-            size="sm"
-            variant="destructive-outline"
-            onClick={stopAll}
-            disabled={busy || targets.length === 0}
-          >
-            <OctagonXIcon />
-            {gt`Stop all computer control`}
-          </Button>
-          <Button size="sm" variant="ghost" onClick={refresh} disabled={busy}>
-            <RefreshCwIcon />
-            {gt`Refresh`}
-          </Button>
-        </div>
-        {notice ? <div className="rounded-lg bg-muted px-3 py-2 text-sm">{notice}</div> : null}
-        {status.error ? (
-          <div className="rounded-lg bg-destructive/10 px-3 py-2 text-sm text-destructive">
-            {status.error}
+          <div className="flex flex-wrap items-center gap-2">
+            <Button size="sm" onClick={route} disabled={busy || task.trim().length === 0}>
+              <MonitorDotIcon />
+              {studio ? gt`Start task` : gt`Route task`}
+            </Button>
+            {!studio ? controls : null}
           </div>
-        ) : null}
+        </SettingsDetails>
+        {!studio ? feedback : null}
       </section>
 
       <section className={sectionClass}>
-        <h3 className={sectionTitleClass}>{gt`Mode permissions`}</h3>
-        <div className="grid gap-3 md:grid-cols-2">
-          <PermissionCard
-            title={gt`Private browser`}
-            detail={gt`Tess uses its own isolated Chromium. It cannot see your signed-in browser tabs.`}
-            tone="info"
-          />
-          <PermissionCard
-            title={gt`Paired browser`}
-            detail={gt`Tess can use only a browser you paired, only on the sites listed for that session. Handoff gives control back to you.`}
-            tone="warning"
-          />
-          <PermissionCard
-            title={gt`Hidden preparation`}
-            detail={gt`Tess may open and arrange pages, documents, apps, and windows for later. It must not do real background work here.`}
-            tone="success"
-          />
-          <PermissionCard
-            title={gt`Delegated work`}
-            detail={gt`Real tasks run as T3 coding agents with their own thread, project, approval state, and stop controls.`}
-            tone="info"
-          />
-          <PermissionCard
-            title={gt`Real screen`}
-            detail={
-              screen.data == null
-                ? gt`Visible-screen control starts only after an explicit request and strong confirmation. Permissions are checked when it starts.`
-                : `${gt`Screen recording`}: ${screen.data.permissions.screenRecording} · ${gt`Accessibility`}: ${screen.data.permissions.accessibility}`
-            }
-            tone="warning"
-          />
-        </div>
-      </section>
-
-      <section className={sectionClass}>
-        <div className="flex items-center justify-between gap-3">
-          <h3 className={sectionTitleClass}>{gt`Active targets`}</h3>
-          <Badge variant={targets.length === 0 ? "outline" : "warning"}>{targets.length}</Badge>
-        </div>
-        {targets.length === 0 ? (
-          <EmptyState>{gt`No computer-control target is active.`}</EmptyState>
-        ) : (
-          <div className="space-y-2">
-            {targets.map((target) => (
-              <div key={`${target.mode}:${target.targetId}`} className="rounded-lg border p-3">
-                <div className="flex flex-wrap items-center gap-2">
-                  <Badge
-                    variant={
-                      target.state === "failed"
-                        ? "error"
-                        : target.mode === "realScreen"
-                          ? "warning"
-                          : "outline"
-                    }
-                  >
-                    {target.mode}
-                  </Badge>
-                  <Badge variant="secondary">{target.state}</Badge>
-                  <span className="text-sm font-medium">{target.label ?? target.targetId}</span>
-                </div>
-                {target.detail ? (
-                  <p className="mt-1 truncate text-xs text-muted-foreground">{target.detail}</p>
-                ) : null}
-              </div>
-            ))}
+        <SettingsDetails label={gt`Compare modes and permissions`}>
+          {!studio ? <h3 className={sectionTitleClass}>{gt`Mode permissions`}</h3> : null}
+          <div className={studio ? "divide-y divide-border/50" : "grid gap-3 md:grid-cols-2"}>
+            <PermissionCard
+              title={gt`Private browser`}
+              detail={gt`Tess uses its own isolated Chromium. It cannot see your signed-in browser tabs.`}
+              tone="info"
+            />
+            <PermissionCard
+              title={gt`Paired browser`}
+              detail={gt`Tess can use only a browser you paired, only on the sites listed for that session. Handoff gives control back to you.`}
+              tone="warning"
+            />
+            <PermissionCard
+              title={gt`Hidden preparation`}
+              detail={gt`Tess may open and arrange pages, documents, apps, and windows for later. It must not do real background work here.`}
+              tone="success"
+            />
+            <PermissionCard
+              title={gt`Delegated work`}
+              detail={gt`Real tasks run as T3 coding agents with their own thread, project, approval state, and stop controls.`}
+              tone="info"
+            />
+            <PermissionCard
+              title={gt`Real screen`}
+              detail={
+                screen.data == null
+                  ? gt`Visible-screen control starts only after an explicit request and strong confirmation. Permissions are checked when it starts.`
+                  : `${gt`Screen recording`}: ${screen.data.permissions.screenRecording} · ${gt`Accessibility`}: ${screen.data.permissions.accessibility}`
+              }
+              tone="warning"
+            />
           </div>
-        )}
-        {lastRoute ? (
-          <div className="rounded-lg bg-muted/70 p-3 text-sm">
-            <div className="font-medium">{gt`Last routing decision`}</div>
-            <div className="mt-1 text-muted-foreground">{lastRoute.reason}</div>
-            {lastRoute.delegation?._tag === "clarification" ? (
-              <div className="mt-3 space-y-3">
-                <div className="text-warning">{lastRoute.delegation.question}</div>
-                <div className="space-y-2">
-                  {lastRoute.delegation.candidates.map((candidate) => (
-                    <button
-                      key={candidate.repo}
-                      type="button"
-                      onClick={() => answerDelegation(candidate.repo)}
-                      disabled={busy}
-                      className="w-full rounded-lg border bg-background p-3 text-left hover:bg-accent disabled:opacity-50"
-                    >
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="text-sm font-medium">{candidate.repo}</span>
-                        <Badge variant="outline">{Math.round(candidate.confidence * 100)}%</Badge>
-                      </div>
-                      {candidate.machines.length > 0 ? (
-                        <div className="mt-1 text-xs text-muted-foreground">
-                          {gt`Machines`}: {candidate.machines.join(", ")}
-                        </div>
-                      ) : null}
-                      {candidate.evidence.length > 0 ? (
-                        <div className="mt-1 text-xs text-muted-foreground">
-                          {candidate.evidence.join(" · ")}
-                        </div>
-                      ) : null}
-                    </button>
-                  ))}
-                </div>
-                <div className="flex flex-col gap-2 sm:flex-row">
-                  <Input
-                    value={delegationAnswer}
-                    onChange={(event) => setDelegationAnswer(event.target.value)}
-                    placeholder={gt`Type the repo or machine`}
-                    nativeInput
-                  />
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    onClick={() => answerDelegation(delegationAnswer)}
-                    disabled={busy || delegationAnswer.trim().length === 0}
-                  >
-                    {gt`Send answer`}
-                  </Button>
-                </div>
-              </div>
-            ) : null}
-          </div>
-        ) : null}
+        </SettingsDetails>
       </section>
+      {!studio ? active : null}
     </div>
   );
 }
@@ -500,34 +566,44 @@ function WorkspacePanel({ environmentId }: { readonly environmentId: Environment
   return (
     <div className="space-y-4">
       <section className={sectionClass}>
-        <h3 className={sectionTitleClass}>{gt`Prepare a hidden workspace`}</h3>
+        <h3 className={sectionTitleClass}>
+          {studio ? gt`Private workspace` : gt`Prepare a hidden workspace`}
+        </h3>
         <p className={mutedTextClass}>
-          {gt`Use this only to open or arrange something for later. Running tasks, editing code, tests, and long jobs belong to a delegated T3 agent.`}
+          {studio
+            ? gt`Open pages or arrange windows for later. To run code or tests, delegate the task to an agent.`
+            : gt`Use this only to open or arrange something for later. Running tasks, editing code, tests, and long jobs belong to a delegated T3 agent.`}
         </p>
-        <div className="grid gap-3 md:grid-cols-2">
-          <label>
-            <span className={labelClass}>{gt`Label`}</span>
-            <Input
-              value={label}
-              onChange={(event) => setLabel(event.target.value)}
-              placeholder={gt`Release notes`}
-              nativeInput
-            />
-          </label>
-          <label>
-            <span className={labelClass}>{gt`Optional page`}</span>
-            <Input
-              value={url}
-              onChange={(event) => setUrl(event.target.value)}
-              placeholder="https://example.com"
-              nativeInput
-            />
-          </label>
-        </div>
-        <Button size="sm" onClick={start} disabled={busy}>
-          <MonitorDotIcon />
-          {gt`Start preparation workspace`}
-        </Button>
+        <SettingsDetails label={gt`Prepare a workspace`}>
+          <div
+            className={
+              studio ? "grid gap-3 @min-[32rem]/computer:grid-cols-2" : "grid gap-3 md:grid-cols-2"
+            }
+          >
+            <label>
+              <span className={labelClass}>{gt`Label`}</span>
+              <Input
+                value={label}
+                onChange={(event) => setLabel(event.target.value)}
+                placeholder={gt`Release notes`}
+                nativeInput
+              />
+            </label>
+            <label>
+              <span className={labelClass}>{gt`Optional page`}</span>
+              <Input
+                value={url}
+                onChange={(event) => setUrl(event.target.value)}
+                placeholder="https://example.com"
+                nativeInput
+              />
+            </label>
+          </div>
+          <Button size="sm" onClick={start} disabled={busy}>
+            <MonitorDotIcon />
+            {studio ? gt`Prepare workspace` : gt`Start preparation workspace`}
+          </Button>
+        </SettingsDetails>
         {(notice ?? status.error) ? (
           <div className="rounded-lg bg-destructive/10 px-3 py-2 text-sm text-destructive">
             {notice ?? status.error}
@@ -543,7 +619,11 @@ function WorkspacePanel({ environmentId }: { readonly environmentId: Environment
             {gt`Refresh`}
           </Button>
         </div>
-        {sessions.length === 0 ? (
+        {studio && !status.data ? (
+          <EmptyState>
+            {status.error ? gt`Workspace status is unavailable.` : gt`Checking workspaces…`}
+          </EmptyState>
+        ) : sessions.length === 0 ? (
           <EmptyState>{gt`No hidden workspace exists yet.`}</EmptyState>
         ) : (
           <div className="grid gap-3 lg:grid-cols-[15rem_1fr]">
@@ -627,7 +707,7 @@ function WorkspacePanel({ environmentId }: { readonly environmentId: Environment
                   )}
                   <Button size="sm" variant="destructive" onClick={stop} disabled={busy}>
                     <OctagonXIcon />
-                    {gt`Kill workspace`}
+                    {studio ? gt`Stop workspace` : gt`Kill workspace`}
                   </Button>
                 </div>
               </div>
@@ -734,7 +814,9 @@ function BrowserPanel({ environmentId }: { readonly environmentId: EnvironmentId
       <section className={sectionClass}>
         <h3 className={sectionTitleClass}>{gt`Pair your browser`}</h3>
         <p className={mutedTextClass}>
-          {gt`Nothing is installed automatically. If you choose to use it, load the Tess extension yourself, then enter this one-time code in its popup.`}
+          {studio
+            ? gt`Load the Tess extension in the browser you want to use. Enter a one-time code in the extension to connect it.`
+            : gt`Nothing is installed automatically. If you choose to use it, load the Tess extension yourself, then enter this one-time code in its popup.`}
         </p>
         <div className="flex flex-col gap-2 sm:flex-row">
           <Input
@@ -769,7 +851,11 @@ function BrowserPanel({ environmentId }: { readonly environmentId: EnvironmentId
 
       <section className={sectionClass}>
         <h3 className={sectionTitleClass}>{gt`Paired browsers`}</h3>
-        {browsers.length === 0 ? (
+        {studio && !status.data ? (
+          <EmptyState>
+            {status.error ? gt`Browser status is unavailable.` : gt`Checking browsers…`}
+          </EmptyState>
+        ) : browsers.length === 0 ? (
           <EmptyState>{gt`No browser is paired.`}</EmptyState>
         ) : (
           <div className="space-y-2">
@@ -806,17 +892,23 @@ function BrowserPanel({ environmentId }: { readonly environmentId: EnvironmentId
       <section className={sectionClass}>
         <div className="flex items-center justify-between gap-2">
           <h3 className={sectionTitleClass}>{gt`Browser control sessions`}</h3>
-          <Button
-            size="xs"
-            variant="destructive-outline"
-            onClick={() => stop()}
-            disabled={busy || sessions.length === 0}
-          >
-            <OctagonXIcon />
-            {gt`Stop all browser control`}
-          </Button>
+          {!studio || sessions.length > 0 ? (
+            <Button
+              size="xs"
+              variant="destructive-outline"
+              onClick={() => stop()}
+              disabled={busy || sessions.length === 0}
+            >
+              <OctagonXIcon />
+              {gt`Stop all browser control`}
+            </Button>
+          ) : null}
         </div>
-        {sessions.length === 0 ? (
+        {studio && !status.data ? (
+          <EmptyState>
+            {status.error ? gt`Session status is unavailable.` : gt`Checking browser sessions…`}
+          </EmptyState>
+        ) : sessions.length === 0 ? (
           <EmptyState>{gt`Tess is not controlling a paired browser.`}</EmptyState>
         ) : (
           <div className="space-y-2">
@@ -923,7 +1015,9 @@ function ApprovalsPanel({
           <div>
             <h3 className={sectionTitleClass}>{gt`Tool approvals`}</h3>
             <p className={mutedTextClass}>
-              {gt`Destructive tools pause here until you approve or deny them. High-risk real-browser actions are marked for voice, face, or Touch ID assurance.`}
+              {studio
+                ? gt`Review actions before they run. Some browser actions also require voice, face or Touch ID verification.`
+                : gt`Destructive tools pause here until you approve or deny them. High-risk real-browser actions are marked for voice, face, or Touch ID assurance.`}
             </p>
           </div>
           <Button
@@ -938,6 +1032,10 @@ function ApprovalsPanel({
         </div>
         {connection === null ? (
           <EmptyState>{gt`Connect to this environment before approving Tess tools.`}</EmptyState>
+        ) : studio && !runtimeStatus ? (
+          <EmptyState>
+            {runtimeError ? gt`Requests are unavailable.` : gt`Checking for requests…`}
+          </EmptyState>
         ) : pending.length === 0 ? (
           <EmptyState>{gt`No Tess tool is waiting for approval.`}</EmptyState>
         ) : (
@@ -988,53 +1086,55 @@ function ApprovalsPanel({
       </section>
 
       <section className={sectionClass}>
-        <h3 className={sectionTitleClass}>{gt`Fast runtime status`}</h3>
-        {runtimeStatus === null ? (
-          <EmptyState>{gt`The Tess fast runtime status is not available yet.`}</EmptyState>
-        ) : (
-          <div className="grid gap-2 text-sm md:grid-cols-2">
-            <div className="rounded-lg border p-3">
-              <div className="text-xs text-muted-foreground">{gt`Runtime`}</div>
-              <div className="mt-1 flex gap-2">
-                <Badge variant={runtimeStatus.enabled ? "success" : "outline"}>
-                  {runtimeStatus.enabled ? gt`enabled` : gt`disabled`}
-                </Badge>
-                <Badge variant={runtimeStatus.configured ? "success" : "warning"}>
-                  {runtimeStatus.configured ? gt`configured` : gt`not configured`}
-                </Badge>
+        <SettingsDetails label={gt`Service details`}>
+          {!studio ? <h3 className={sectionTitleClass}>{gt`Fast runtime status`}</h3> : null}
+          {runtimeStatus === null ? (
+            <EmptyState>{gt`The Tess fast runtime status is not available yet.`}</EmptyState>
+          ) : (
+            <div className="grid gap-2 text-sm md:grid-cols-2">
+              <div className="rounded-lg border p-3">
+                <div className="text-xs text-muted-foreground">{gt`Runtime`}</div>
+                <div className="mt-1 flex gap-2">
+                  <Badge variant={runtimeStatus.enabled ? "success" : "outline"}>
+                    {runtimeStatus.enabled ? gt`enabled` : gt`disabled`}
+                  </Badge>
+                  <Badge variant={runtimeStatus.configured ? "success" : "warning"}>
+                    {runtimeStatus.configured ? gt`configured` : gt`not configured`}
+                  </Badge>
+                </div>
+              </div>
+              <div className="rounded-lg border p-3">
+                <div className="text-xs text-muted-foreground">{gt`Provider`}</div>
+                <div className="mt-1 font-medium">
+                  {runtimeStatus.providerMode} · {runtimeStatus.model || runtimeStatus.fastModel}
+                </div>
+                <div className="mt-1 text-xs text-muted-foreground">
+                  {runtimeStatus.subscription.detail ??
+                    (runtimeStatus.providerMode === "subscription-cli"
+                      ? gt`Subscription provider is ready.`
+                      : gt`API provider mode is in use.`)}
+                </div>
+              </div>
+              <div className="rounded-lg border p-3">
+                <div className="text-xs text-muted-foreground">{gt`Session`}</div>
+                <div className="mt-1 font-medium">{runtimeStatus.session.state}</div>
+                <div className="mt-1 text-xs text-muted-foreground">
+                  {gt`Messages`}: {runtimeStatus.messageCount}
+                </div>
+              </div>
+              <div className="rounded-lg border p-3">
+                <div className="text-xs text-muted-foreground">{gt`Registered tools`}</div>
+                <div className="mt-1 font-medium">{runtimeStatus.toolNames.length}</div>
               </div>
             </div>
-            <div className="rounded-lg border p-3">
-              <div className="text-xs text-muted-foreground">{gt`Provider`}</div>
-              <div className="mt-1 font-medium">
-                {runtimeStatus.providerMode} · {runtimeStatus.model || runtimeStatus.fastModel}
-              </div>
-              <div className="mt-1 text-xs text-muted-foreground">
-                {runtimeStatus.subscription.detail ??
-                  (runtimeStatus.providerMode === "subscription-cli"
-                    ? gt`Subscription provider is ready.`
-                    : gt`API provider mode is in use.`)}
-              </div>
-            </div>
-            <div className="rounded-lg border p-3">
-              <div className="text-xs text-muted-foreground">{gt`Session`}</div>
-              <div className="mt-1 font-medium">{runtimeStatus.session.state}</div>
-              <div className="mt-1 text-xs text-muted-foreground">
-                {gt`Messages`}: {runtimeStatus.messageCount}
-              </div>
-            </div>
-            <div className="rounded-lg border p-3">
-              <div className="text-xs text-muted-foreground">{gt`Registered tools`}</div>
-              <div className="mt-1 font-medium">{runtimeStatus.toolNames.length}</div>
-            </div>
-          </div>
-        )}
+          )}
+        </SettingsDetails>
       </section>
     </div>
   );
 }
 
-export function TessControlCenter() {
+export function TessControlCenter({ section }: { section?: ControlCenterTab } = {}) {
   const gt = useGT();
   const environmentId = useAtomValue(primaryEnvironmentIdAtom);
   const prepared = Option.getOrNull(usePreparedConnection(environmentId));
@@ -1056,7 +1156,7 @@ export function TessControlCenter() {
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- approval state is available only by polling the runtime HTTP service while this dialog is open
   useEffect(() => {
-    if (prepared === null || !open) return;
+    if (prepared === null || (!open && section !== "approvals")) return;
     const initialLoad = window.setTimeout(() => {
       void reloadRuntime();
     }, 0);
@@ -1067,10 +1167,30 @@ export function TessControlCenter() {
       window.clearTimeout(initialLoad);
       window.clearInterval(interval);
     };
-  }, [open, prepared, reloadRuntime]);
+  }, [open, prepared, reloadRuntime, section]);
 
-  if (environmentId === null) return null;
+  if (environmentId === null)
+    return section ? (
+      <EmptyState>{gt`Connect to a machine to use these controls.`}</EmptyState>
+    ) : null;
   const pendingCount = runtimeStatus?.pendingConfirmations.length ?? 0;
+  const shown = section ?? tab;
+  const content = (
+    <>
+      {shown === "computer" ? <ComputerUsePanel environmentId={environmentId} /> : null}
+      {shown === "workspace" ? <WorkspacePanel environmentId={environmentId} /> : null}
+      {shown === "browser" ? <BrowserPanel environmentId={environmentId} /> : null}
+      {shown === "approvals" ? (
+        <ApprovalsPanel
+          connection={prepared}
+          runtimeStatus={runtimeStatus}
+          runtimeError={runtimeError}
+          reload={reloadRuntime}
+        />
+      ) : null}
+    </>
+  );
+  if (section) return content;
   const tabs: Array<{ id: ControlCenterTab; label: string; icon: LucideIcon }> = [
     { id: "computer", label: gt`Computer use`, icon: MonitorDotIcon },
     { id: "workspace", label: gt`Workspace`, icon: BotIcon },
@@ -1122,17 +1242,7 @@ export function TessControlCenter() {
                 );
               })}
             </div>
-            {tab === "computer" ? <ComputerUsePanel environmentId={environmentId} /> : null}
-            {tab === "workspace" ? <WorkspacePanel environmentId={environmentId} /> : null}
-            {tab === "browser" ? <BrowserPanel environmentId={environmentId} /> : null}
-            {tab === "approvals" ? (
-              <ApprovalsPanel
-                connection={prepared}
-                runtimeStatus={runtimeStatus}
-                runtimeError={runtimeError}
-                reload={reloadRuntime}
-              />
-            ) : null}
+            {content}
           </DialogPanel>
         </DialogPopup>
       </Dialog>

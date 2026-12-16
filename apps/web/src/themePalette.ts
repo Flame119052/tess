@@ -224,9 +224,15 @@ function parseThemeSyntax(value: unknown): ThemeDefinition["syntax"] {
   return Object.keys(syntax).length > 0 ? syntax : undefined;
 }
 
+const NEW_TESS_THEME_IDS = new Set(["tess-ink", "tess-jade", "tess-clay"]);
+
 function parseStoredTheme(value: unknown): ThemeDefinition | null {
   if (!isRecord(value)) return null;
-  if (!isThemeId(value.id) || RESERVED_THEME_IDS.has(value.id)) return null;
+  if (
+    !isThemeId(value.id) ||
+    (RESERVED_THEME_IDS.has(value.id) && !NEW_TESS_THEME_IDS.has(value.id))
+  )
+    return null;
   if (!isThemeLabel(value.label) || !isThemeAppearance(value.appearance)) return null;
   const colors = parseStoredThemeColors(value.colors, value.appearance);
   if (!colors) return null;
@@ -363,7 +369,7 @@ export function publishedThemeDefinitions(
 ): ReadonlyArray<ThemeDefinition> {
   return themes
     .filter((theme) => {
-      if (isReservedThemeId(theme.id)) return false;
+      if (isReservedThemeId(theme.id) && !NEW_TESS_THEME_IDS.has(theme.id)) return false;
       if (theme.canvas !== undefined && theme.accent !== undefined) return true;
       const otherAppearance = theme.appearance === "dark" ? "light" : "dark";
       return [theme.colors, theme.variants?.[otherAppearance]].some(
@@ -1276,9 +1282,23 @@ export function updateThemeColorFamily(
 
 const BUILT_IN_THEME_DEFINITIONS: ReadonlyArray<ThemeDefinition> = BUILT_IN_THEMES;
 
+export function visibleBuiltInThemes(
+  custom: ReadonlyArray<ThemeDefinition>,
+  published: ReadonlyArray<ThemeDefinition>,
+) {
+  return BUILT_IN_THEME_DEFINITIONS.filter(
+    ({ id }) =>
+      !custom.some((theme) => theme.id === id) && !published.some((theme) => theme.id === id),
+  );
+}
+
 export function getThemeDefinition(theme: ThemePreference): ThemeDefinition | null {
   const themeId = themeIdFromPreference(theme);
   return (
+    (NEW_TESS_THEME_IDS.has(themeId)
+      ? (getCustomThemes().find((definition) => definition.id === themeId) ??
+        getEnvironmentThemes().find((definition) => definition.id === themeId))
+      : null) ??
     BUILT_IN_THEME_DEFINITIONS.find((definition) => definition.id === themeId) ??
     getCustomThemes().find((definition) => definition.id === themeId) ??
     getEnvironmentThemes().find((definition) => definition.id === themeId) ??
@@ -1427,7 +1447,7 @@ export function installCustomTheme(theme: ThemeDefinition): ThemeDefinition {
 }
 
 export function updateCustomTheme(theme: ThemeDefinition): ThemeDefinition {
-  if (RESERVED_THEME_IDS.has(theme.id)) {
+  if (reservedForNewThemes(theme.id)) {
     throw new Error(m(msg`The theme id "${{ id: theme.id }}" is reserved.`));
   }
 
@@ -1482,7 +1502,7 @@ export function replaceCustomThemeCollection(
       m(msg("Your installed themes changed while this package was downloading. Try again.")),
     );
   }
-  const occupiedIds = new Set(BUILT_IN_THEME_DEFINITIONS.map((theme) => theme.id));
+  const occupiedIds = new Set<string>();
   for (const storedTheme of library.storedThemes) {
     if (
       !storedThemeHasCollectionId(storedTheme, collectionId) &&
@@ -1493,7 +1513,7 @@ export function replaceCustomThemeCollection(
     }
   }
   const conflictingTheme = replacement.find(
-    (theme) => RESERVED_THEME_IDS.has(theme.id) || occupiedIds.has(theme.id),
+    ({ id }) => occupiedIds.has(id) || reservedForNewThemes(id, currentCollection),
   );
   if (conflictingTheme) {
     throw new Error(
@@ -1569,6 +1589,15 @@ function parseThemeSeedColor(name: string, value: unknown): string {
   return value;
 }
 
+function reservedForNewThemes(id: string, existing?: ReadonlyArray<ThemeDefinition>) {
+  return (
+    RESERVED_THEME_IDS.has(id) &&
+    !(
+      NEW_TESS_THEME_IDS.has(id) && (existing ?? getCustomThemes()).some((theme) => theme.id === id)
+    )
+  );
+}
+
 export function parseThemeFile(value: unknown): ThemeDefinition {
   if (!isRecord(value)) {
     throw new Error(m(msg("Theme files must contain a JSON object.")));
@@ -1595,7 +1624,7 @@ export function parseThemeFile(value: unknown): ThemeDefinition {
   if (!isThemeId(id)) {
     throw new Error(m(msg("Theme ids may only contain lowercase letters, numbers, and hyphens.")));
   }
-  if (RESERVED_THEME_IDS.has(id)) {
+  if (reservedForNewThemes(id)) {
     throw new Error(m(msg`The theme id "${{ id }}" is reserved.`));
   }
 

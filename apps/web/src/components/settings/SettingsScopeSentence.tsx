@@ -1,3 +1,4 @@
+import { studio } from "../desk/experiment";
 import { useAtomValue } from "@effect/atom-react";
 import { resolveEnvironmentMachineKind } from "@t3tools/contracts";
 import { fileDisplayName, foldSearchText } from "@t3tools/shared/path";
@@ -86,7 +87,12 @@ export function SettingsScopeSentence() {
   const scope = useOptionalSettingsScope();
   const pathname = useRenderedSettingsPathname();
   const { environments } = useEnvironments();
-  if (scope === null || SETTINGS_DEVICE_ONLY_PATHS.has(pathname)) return null;
+  if (
+    (studio && (pathname === "/settings/tess" || pathname === "/settings/tess-machines")) ||
+    scope === null ||
+    SETTINGS_DEVICE_ONLY_PATHS.has(pathname)
+  )
+    return null;
   const props: SettingsScopeMenuProps = {
     value: scope.search,
     singleEnvironment: scope.singleEnvironment,

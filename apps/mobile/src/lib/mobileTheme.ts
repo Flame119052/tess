@@ -1,4 +1,4 @@
-import { APP_NAME } from "./branding";
+import { APP_NAME } from "./branding.ts";
 import {
   BUILT_IN_THEMES,
   T3_CHAT_THEME,
@@ -50,7 +50,8 @@ export function resolveMobileThemeIds(preferences: {
   readonly lightThemeId?: unknown;
   readonly darkThemeId?: unknown;
 }): MobileThemeIds {
-  const legacyThemeId = normalizeMobileThemeId(preferences.themeId);
+  const legacyThemeId =
+    preferences.themeId === undefined ? "tess-ink" : normalizeMobileThemeId(preferences.themeId);
   return {
     light:
       preferences.lightThemeId === undefined
