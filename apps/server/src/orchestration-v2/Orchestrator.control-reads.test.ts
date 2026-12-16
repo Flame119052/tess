@@ -3312,3 +3312,135 @@ it.effect(
     }).pipe(Effect.provide(layer));
   },
 );
+
+it.effect(
+  "replays a lost-ack message.dispatch with the same commandId and messageId without starting a duplicate turn",
+  () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const outbox = yield* EffectOutbox.EffectOutboxV2;
+      const threadId = ThreadId.make("thread:lost-ack-send");
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("create-lost-ack-send"),
+        threadId,
+        projectId: ProjectId.make("project:lost-ack-send"),
+        title: "Lost ack send",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        createdBy: "user",
+        creationSource: "web",
+      });
+      const sendCommand = {
+        type: "message.dispatch",
+        commandId: CommandId.make("send:lost-ack-1"),
+        threadId,
+        messageId: MessageId.make("message:lost-ack-1"),
+        text: "Run once",
+        attachments: [],
+        dispatchMode: { type: "start_immediately" },
+        createdBy: "user",
+        creationSource: "web",
+      } as const;
+
+      const original = yield* orchestrator.dispatch(sendCommand);
+      assert.isUndefined(original.replayed);
+      const before = yield* projections.getThreadProjection(threadId);
+      assert.lengthOf(before.messages, 1);
+      assert.lengthOf(before.runs, 1);
+      const originalEffects = yield* outbox.listByCommandId(sendCommand.commandId);
+      assert.isAtLeast(originalEffects.length, 1);
+
+      // Client lost the ack on the wire and retried the exact same commandId + messageId.
+      const replayed = yield* orchestrator.dispatch(sendCommand);
+      assert.equal(replayed.replayed, true);
+      assert.equal(replayed.sequence, original.sequence);
+      assert.deepEqual(replayed.storedEvents, original.storedEvents);
+
+      const after = yield* projections.getThreadProjection(threadId);
+      assert.lengthOf(after.messages, 1);
+      assert.lengthOf(after.runs, 1);
+      assert.equal(after.messages[0]?.id, sendCommand.messageId);
+      assert.equal(after.runs[0]?.id, before.runs[0]?.id);
+      assert.deepEqual(yield* outbox.listByCommandId(sendCommand.commandId), originalEffects);
+    }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect(
+  "replaying thread.stop with the same commandId after a lost ack does not interrupt a later run",
+  () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const outbox = yield* EffectOutbox.EffectOutboxV2;
+      const threadId = ThreadId.make("thread:lost-ack-stop");
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("create-lost-ack-stop"),
+        threadId,
+        projectId: ProjectId.make("project:lost-ack-stop"),
+        title: "Lost ack stop",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        createdBy: "user",
+        creationSource: "web",
+      });
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("send:lost-ack-stop-1"),
+        threadId,
+        messageId: MessageId.make("message:lost-ack-stop-1"),
+        text: "First run",
+        attachments: [],
+        dispatchMode: { type: "start_immediately" },
+        createdBy: "user",
+        creationSource: "web",
+      });
+
+      const stopCommand = {
+        type: "thread.stop",
+        commandId: CommandId.make("stop:lost-ack-1"),
+        threadId,
+      } as const;
+      const stopped = yield* orchestrator.dispatch(stopCommand);
+      assert.isUndefined(stopped.replayed);
+      const afterStop = yield* projections.getThreadProjection(threadId);
+      assert.equal(afterStop.runs[0]?.status, "interrupted");
+
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("send:lost-ack-stop-2"),
+        threadId,
+        messageId: MessageId.make("message:lost-ack-stop-2"),
+        text: "Second run",
+        attachments: [],
+        dispatchMode: { type: "start_immediately" },
+        createdBy: "user",
+        creationSource: "web",
+      });
+      const beforeReplay = yield* projections.getThreadProjection(threadId);
+      assert.lengthOf(beforeReplay.runs, 2);
+      assert.equal(beforeReplay.runs[1]?.status, "starting");
+
+      const replayedStop = yield* orchestrator.dispatch(stopCommand);
+      assert.equal(replayedStop.replayed, true);
+      assert.equal(replayedStop.sequence, stopped.sequence);
+
+      const afterReplay = yield* projections.getThreadProjection(threadId);
+      assert.equal(afterReplay.runs[0]?.status, "interrupted");
+      assert.equal(afterReplay.runs[1]?.status, "starting");
+      assert.equal(
+        (yield* outbox.listByCommandId(stopCommand.commandId)).filter(
+          (effect) => effect.request.type === "provider-turn.interrupt",
+        ).length,
+        0,
+      );
+    }).pipe(Effect.provide(layerTest)),
+);

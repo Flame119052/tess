@@ -1009,58 +1009,97 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
   );
 });
 
+const waitWhileReconnecting = Effect.fnUntraced(function* () {
+  const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
+  if (Option.isSome(yield* SubscriptionRef.get(supervisor.session))) return;
+  const currentState = yield* SubscriptionRef.get(supervisor.state);
+  if (
+    currentState.phase === "available" ||
+    currentState.phase === "blocked" ||
+    currentState.phase === "offline"
+  ) {
+    return;
+  }
+  yield* Effect.raceFirst(
+    SubscriptionRef.changes(supervisor.session).pipe(Stream.filter(Option.isSome), Stream.runHead),
+    SubscriptionRef.changes(supervisor.state).pipe(
+      Stream.filter(
+        (state) =>
+          state.phase === "available" || state.phase === "blocked" || state.phase === "offline",
+      ),
+      Stream.runHead,
+    ),
+  );
+});
+
+const resendStopAcrossReconnect = <A, E, R>(attempt: Effect.Effect<A, E, R>) =>
+  waitWhileReconnecting().pipe(Effect.andThen(resendAfterSocketLoss(attempt)));
+
 export const interruptThreadTurn = Effect.fn("EnvironmentCommands.interruptThreadTurn")(function* (
   input: InterruptThreadTurnInput,
 ) {
   let threadId = input.threadId;
   if (input.subagentId !== undefined) {
-    const projection = yield* getProjection(input.threadId, {
-      fields: ["subagents"],
-      subagentId: input.subagentId,
-    });
+    const projection = yield* resendStopAcrossReconnect(
+      getProjection(input.threadId, {
+        fields: ["subagents"],
+        subagentId: input.subagentId,
+      }),
+    );
     const subagent = projection.subagents.find((agent) => agent.id === input.subagentId);
     if (subagent?.origin === "app_owned" && subagent.childThreadId !== null) {
       // The parent ends the task even when its child lost track of it. Older
       // servers reject this for app-owned tasks, so the child stop below still runs.
       if (subagent.runId !== null) {
-        yield* dispatch({
-          type: "subagent.stop",
-          commandId: yield* allocateCommandId({}),
-          threadId: input.threadId,
-          runId: subagent.runId,
-          subagentId: subagent.id,
-        }).pipe(Effect.ignore);
+        const parentStopCommandId = yield* allocateCommandId({});
+        yield* resendStopAcrossReconnect(
+          dispatch({
+            type: "subagent.stop",
+            commandId: parentStopCommandId,
+            threadId: input.threadId,
+            runId: subagent.runId,
+            subagentId: subagent.id,
+          }),
+        ).pipe(Effect.ignore);
       }
       threadId = subagent.childThreadId;
     } else {
       if (subagent?.runId == null) return { sequence: 0 };
-      return yield* dispatch({
-        type: "subagent.stop",
-        commandId: yield* allocateCommandId(input),
-        threadId: input.threadId,
-        runId: subagent.runId,
-        subagentId: subagent.id,
-      });
+      const commandId = yield* allocateCommandId(input);
+      return yield* resendStopAcrossReconnect(
+        dispatch({
+          type: "subagent.stop",
+          commandId,
+          threadId: input.threadId,
+          runId: subagent.runId,
+          subagentId: subagent.id,
+        }),
+      );
     }
   }
   // A run named by the caller belongs to the parent, not the rerouted child.
   let runId =
     threadId === input.threadId ? (input.runId ?? (input.turnId as RunId | undefined)) : undefined;
   if (runId === undefined) {
-    const config = yield* getInitialServerConfig();
+    const config = yield* resendStopAcrossReconnect(getInitialServerConfig());
     if (config.environment.capabilities.threadStop === true) {
       // A paginated projection can omit commands still running from earlier turns.
-      return yield* dispatch({
-        type: "thread.stop",
-        commandId: yield* allocateCommandId(input),
-        threadId,
-      });
+      const commandId = yield* allocateCommandId(input);
+      return yield* resendStopAcrossReconnect(
+        dispatch({
+          type: "thread.stop",
+          commandId,
+          threadId,
+        }),
+      );
     }
   }
   if (runId === undefined) {
-    const projection = yield* getProjection(threadId, {
-      fields: ["runs", "providerThreads", "turnItems"],
-    });
+    const projection = yield* resendStopAcrossReconnect(
+      getProjection(threadId, {
+        fields: ["runs", "providerThreads", "turnItems"],
+      }),
+    );
     runId = projection.runs.findLast(
       (run) =>
         run.status === "preparing" ||
@@ -1086,27 +1125,33 @@ export const interruptThreadTurn = Effect.fn("EnvironmentCommands.interruptThrea
       let result = { sequence: 0 };
       for (const link of visibleThreadPullRequests(projection.thread.pullRequests ?? [])) {
         if (link.watch === undefined) continue;
-        result = yield* dispatch({
-          type: "thread.pull-request.watch",
-          commandId: yield* allocateCommandId(result.sequence === 0 ? input : {}),
-          threadId,
-          host: link.host,
-          repository: link.repository,
-          number: link.number,
-          watching: false,
-        });
+        const commandId = yield* allocateCommandId(result.sequence === 0 ? input : {});
+        result = yield* resendStopAcrossReconnect(
+          dispatch({
+            type: "thread.pull-request.watch",
+            commandId,
+            threadId,
+            host: link.host,
+            repository: link.repository,
+            number: link.number,
+            watching: false,
+          }),
+        );
       }
       return result;
     }
   }
   if (runId === undefined) return { sequence: 0 };
-  return yield* dispatch({
-    type: "run.interrupt",
-    commandId: yield* allocateCommandId(input),
-    threadId,
-    runId,
-    holdQueue: true,
-  });
+  const commandId = yield* allocateCommandId(input);
+  return yield* resendStopAcrossReconnect(
+    dispatch({
+      type: "run.interrupt",
+      commandId,
+      threadId,
+      runId,
+      holdQueue: true,
+    }),
+  );
 });
 
 export const respondToThreadApproval = Effect.fn("EnvironmentCommands.respondToThreadApproval")(
