@@ -1322,6 +1322,513 @@ describe("pools", () => {
     ]);
   });
 
+  it("merges one verified Devin account across bare CLI, single pool, and multi pool machines", () => {
+    const ada = "a".repeat(32);
+    const bob = "b".repeat(32);
+    const dailyReset = "2026-09-03T14:30:00.000Z";
+    const devinLimits = (input: {
+      readonly accounts: ReadonlyArray<{
+        readonly id: string;
+        readonly label: string;
+        readonly at: string;
+        readonly daily: number;
+        readonly weekly: number;
+        readonly dailyReset: string;
+        readonly weeklyReset?: string;
+      }>;
+      readonly resetCredits?: { readonly availableCount: number };
+    }): ServerProviderUsageLimits => {
+      const accounts = input.accounts.map((account) => ({
+        ...account,
+        dailyId: `devin-${account.id}-daily`,
+        weeklyId: `devin-${account.id}-weekly`,
+      }));
+      return {
+        checkedAt: accounts
+          .map((account) => account.at)
+          .sort()
+          .at(-1)!,
+        usageDriver: devinDriver,
+        plan: "Pro",
+        credentialFingerprint:
+          accounts.length === 1
+            ? accounts[0]!.id
+            : `set:${accounts
+                .map((account) => account.id)
+                .sort()
+                .join(",")}`,
+        ...(input.resetCredits ? { resetCredits: input.resetCredits } : {}),
+        windows: accounts.flatMap((account) => [
+          {
+            id: account.dailyId,
+            kind: "session" as const,
+            label: "Daily",
+            usedPercent: account.daily,
+            windowDurationMins: 1440,
+            resetsAt: account.dailyReset,
+          },
+          {
+            id: account.weeklyId,
+            kind: "weekly" as const,
+            label: "Weekly",
+            usedPercent: account.weekly,
+            windowDurationMins: 10_080,
+            resetsAt: account.weeklyReset ?? "2026-09-06T12:00:00.000Z",
+          },
+        ]),
+        pooledAccounts: accounts.map((account) => ({
+          id: account.id,
+          label: account.label,
+          checkedAt: account.at,
+          windowIds: [account.dailyId, account.weeklyId],
+        })),
+      };
+    };
+    const machine = (
+      accountId: string,
+      label: string,
+      at: string,
+      daily: number,
+      weekly: number,
+      options?: {
+        readonly dailyReset?: string;
+        readonly resetCredits?: { readonly availableCount: number };
+      },
+    ) =>
+      devinPoolProvider(
+        devinLimits({
+          accounts: [
+            {
+              id: accountId,
+              label,
+              at,
+              daily,
+              weekly,
+              dailyReset: options?.dailyReset ?? "2026-09-03T14:00:00.000Z",
+            },
+          ],
+          ...(options?.resetCredits ? { resetCredits: options.resetCredits } : {}),
+        }),
+      );
+    const multiv = devinPoolProvider(
+      devinLimits({
+        accounts: [
+          {
+            id: ada,
+            label: "Ada",
+            at: "2026-09-03T11:15:00.000Z",
+            daily: 45,
+            weekly: 35,
+            dailyReset: "2026-09-03T13:45:00.000Z",
+          },
+          {
+            id: bob,
+            label: "Devin 2",
+            at: "2026-09-03T11:15:00.000Z",
+            daily: 50,
+            weekly: 20,
+            dailyReset: "2026-09-03T13:45:00.000Z",
+          },
+        ],
+      }),
+    );
+    const bare = machine(ada, "Devin", checkedAt, 20, 30, {
+      dailyReset: "2026-09-03T13:00:00.000Z",
+      resetCredits: { availableCount: 1 },
+    });
+    const single = machine(ada, "Ada", "2026-09-03T11:30:00.000Z", 25, 31, { dailyReset });
+    const entries = [
+      [EnvironmentId.make("env-a"), "Laptop", bare],
+      [EnvironmentId.make("env-b"), "VPS", single],
+      [EnvironmentId.make("env-c"), "Desktop", multiv],
+    ] as const;
+    for (const order of [
+      entries,
+      [entries[1]!, entries[2]!, entries[0]!],
+      [entries[2]!, entries[0]!, entries[1]!],
+    ]) {
+      const collections = collectLimitAccounts(
+        new Map(
+          order.map(([environmentId, label, entry]) => [
+            environmentId,
+            { entry: { target: { label } }, serverConfig: { providers: [entry] } },
+          ]),
+        ),
+      );
+      expect(collections).toHaveLength(2);
+      const row = collections.find((account) => account.displayName === "Ada");
+      expect(row?.key).toBe(`devin:pool:${ada}`);
+      expect(row?.environments.map((environment) => environment.label).toSorted()).toEqual([
+        "Desktop",
+        "Laptop",
+        "VPS",
+      ]);
+      expect(row?.limits.checkedAt).toBe("2026-09-03T11:30:00.000Z");
+      expect(row?.limits.windows.find((window) => window.kind === "session")).toMatchObject({
+        id: `devin-${ada}-daily`,
+        usedPercent: 25,
+        resetsAt: dailyReset,
+      });
+      expect(row?.limits.windows.find((window) => window.kind === "weekly")).toMatchObject({
+        id: `devin-${ada}-weekly`,
+        usedPercent: 31,
+      });
+      expect(row?.limits.resetCredits?.availableCount).toBe(1);
+      expect(row?.redeem).toEqual({
+        environmentId: "env-a",
+        input: { instanceId: bare.instanceId },
+      });
+      const other = collections.find((account) => account.displayName === "Devin 2");
+      expect(other?.key).toBe(`devin:pool:${bob}`);
+      expect(other?.environments).toEqual([{ environmentId: "env-c", label: "Desktop" }]);
+      const [pool] = collectLimitPools(collections, now);
+      expect(
+        pool?.windows.map((window) => [window.kind, window.label, window.members.length]),
+      ).toEqual([
+        ["session", "Daily", 2],
+        ["weekly", "Weekly", 2],
+      ]);
+      const adaLimits = pool?.windows[0]?.members.find(
+        (member) => member.account.key === `devin:pool:${ada}`,
+      );
+      expect(adaLimits?.window).toMatchObject({ usedPercent: 25, resetsAt: dailyReset });
+    }
+  });
+
+  it("deduplicates repeated Devin pool entries and keeps their reported windows", () => {
+    const ada = "a".repeat(32);
+    const dailyId = `devin-${ada}-daily`;
+    const weeklyId = `devin-${ada}-weekly`;
+    const input = new Map([
+      [
+        EnvironmentId.make("env-a"),
+        {
+          ...laptop,
+          serverConfig: {
+            providers: [
+              devinPoolProvider({
+                checkedAt: "2026-09-03T11:30:00.000Z",
+                usageDriver: devinDriver,
+                plan: "Pro",
+                credentialFingerprint: `set:${ada}`,
+                windows: [
+                  {
+                    id: dailyId,
+                    kind: "session",
+                    label: "Daily",
+                    usedPercent: 30,
+                    windowDurationMins: 1440,
+                    resetsAt: "2026-09-03T14:30:00.000Z",
+                    checkedAt: "2026-09-03T11:30:00.000Z",
+                  },
+                  {
+                    id: weeklyId,
+                    kind: "weekly",
+                    label: "Weekly",
+                    usedPercent: 40,
+                    windowDurationMins: 10_080,
+                    resetsAt: "2026-09-06T12:00:00.000Z",
+                    checkedAt: "2026-09-03T11:00:00.000Z",
+                  },
+                ],
+                pooledAccounts: [
+                  {
+                    id: ada,
+                    label: "Ada",
+                    checkedAt: "2026-09-03T11:30:00.000Z",
+                    windowIds: [dailyId],
+                  },
+                  {
+                    id: ada,
+                    label: "Ada",
+                    checkedAt: "2026-09-03T11:00:00.000Z",
+                    windowIds: [dailyId, weeklyId],
+                  },
+                ],
+              }),
+            ],
+          },
+        },
+      ],
+    ]);
+
+    const accounts = collectLimitAccounts(input);
+    expect(accounts).toHaveLength(1);
+    expect(accounts[0]?.key).toBe(`devin:pool:${ada}`);
+    expect(accounts[0]?.limits.checkedAt).toBe("2026-09-03T11:30:00.000Z");
+    expect(
+      accounts[0]?.limits.windows.map((window) => [window.id, window.usedPercent, window.resetsAt]),
+    ).toEqual([
+      [dailyId, 30, "2026-09-03T14:30:00.000Z"],
+      [weeklyId, 40, "2026-09-06T12:00:00.000Z"],
+    ]);
+    const [pool] = collectLimitPools(accounts, now);
+    expect(pool?.windows.every((window) => window.members.length === 1)).toBe(true);
+  });
+
+  it("keeps distinct Devin pools apart when their labels, plans, and windows match", () => {
+    const ada = "a".repeat(32);
+    const bob = "b".repeat(32);
+    const reading = (id: string) =>
+      devinPoolProvider({
+        checkedAt,
+        usageDriver: devinDriver,
+        plan: "Pro",
+        credentialFingerprint: `set:${id}`,
+        windows: [
+          {
+            id: `devin-${id}-daily`,
+            kind: "session",
+            label: "Daily",
+            usedPercent: 50,
+            windowDurationMins: 1440,
+            resetsAt: "2026-09-03T14:00:00.000Z",
+          },
+          {
+            id: `devin-${id}-weekly`,
+            kind: "weekly",
+            label: "Weekly",
+            usedPercent: 25,
+            windowDurationMins: 10_080,
+            resetsAt: "2026-09-06T12:00:00.000Z",
+          },
+        ],
+        pooledAccounts: [
+          {
+            id,
+            label: "Ada",
+            checkedAt,
+            windowIds: [`devin-${id}-daily`, `devin-${id}-weekly`],
+          },
+        ],
+      });
+    const input = new Map([
+      [EnvironmentId.make("env-a"), { ...laptop, serverConfig: { providers: [reading(ada)] } }],
+      [
+        EnvironmentId.make("env-b"),
+        {
+          entry: { target: { label: "VPS" } },
+          serverConfig: { providers: [reading(bob)] },
+        },
+      ],
+    ]);
+
+    const accounts = collectLimitAccounts(input);
+    expect(accounts.map((account) => account.key)).toEqual([
+      `devin:pool:${ada}`,
+      `devin:pool:${bob}`,
+    ]);
+    expect(accounts.map((account) => account.environments)).toEqual([
+      [{ environmentId: "env-a", label: "Laptop" }],
+      [{ environmentId: "env-b", label: "VPS" }],
+    ]);
+    const [pool] = collectLimitPools(accounts, now);
+    expect(pool?.windows.map((window) => window.members.length)).toEqual([2, 2]);
+  });
+
+  it("does not guess legacy Devin identity from equal windows, plans, or labels", () => {
+    const legacy = provider({
+      instanceId: ProviderInstanceId.make("devin"),
+      driver: devinDriver,
+      displayName: "Devin",
+      usageLimits: {
+        checkedAt,
+        usageDriver: devinDriver,
+        plan: "Pro",
+        windows: [
+          {
+            id: "devin-direct-daily",
+            kind: "session",
+            label: "Daily",
+            usedPercent: 50,
+            windowDurationMins: 1440,
+            resetsAt: "2026-09-03T14:00:00.000Z",
+          },
+          {
+            id: "devin-direct-weekly",
+            kind: "weekly",
+            label: "Weekly",
+            usedPercent: 25,
+            windowDurationMins: 10_080,
+            resetsAt: "2026-09-06T12:00:00.000Z",
+          },
+        ],
+      },
+    });
+    const input = new Map([
+      [EnvironmentId.make("env-a"), { ...laptop, serverConfig: { providers: [legacy] } }],
+      [
+        EnvironmentId.make("env-b"),
+        {
+          entry: { target: { label: "VPS" } },
+          serverConfig: { providers: [structuredClone(legacy)] },
+        },
+      ],
+    ]);
+
+    const accounts = collectLimitAccounts(input);
+    expect(accounts).toHaveLength(2);
+    expect(accounts.map((account) => account.environments)).toEqual([
+      [{ environmentId: "env-a", label: "Laptop" }],
+      [{ environmentId: "env-b", label: "VPS" }],
+    ]);
+  });
+
+  it("keeps the last usable allowance through a newer failed or unsupported provider check", () => {
+    const active = provider({
+      auth: { status: "authenticated", email: "account@example.com" },
+      usageLimits: { checkedAt, windows: [{ ...window, usedPercent: 32 }] },
+    });
+    for (const reason of ["unsupported", "probeFailed"] as const) {
+      const unavailable = provider({
+        instanceId: ProviderInstanceId.make("other"),
+        auth: active.auth,
+        usageLimits: {
+          checkedAt: "2026-09-03T11:30:00.000Z",
+          unavailable: { reason },
+          windows: [],
+        },
+      });
+      for (const providers of [
+        [active, unavailable],
+        [unavailable, active],
+      ]) {
+        const rows = collectProviderUsageLimits(active.instanceId, providers, [], now)?.accounts;
+        expect(rows).toHaveLength(1);
+        expect(rows?.[0]?.limits.windows).toEqual(active.usageLimits?.windows);
+      }
+    }
+  });
+
+  it("does not show or route on superseded windows from a single provider reading", () => {
+    const daily = { ...window, usedPercent: 100, checkedAt };
+    const latest = { ...daily, checkedAt: "2026-09-03T11:30:00.000Z", usedPercent: 31 };
+    for (const windows of [
+      [daily, latest],
+      [latest, daily],
+    ]) {
+      for (const item of [
+        provider({ usageLimits: { checkedAt, windows } }),
+        devinPoolProvider({
+          checkedAt,
+          windows,
+          pooledAccounts: [{ id: "ada", label: "Ada", windowIds: [daily.id], checkedAt }],
+        }),
+      ]) {
+        const rows = collectLimitAccounts(
+          new Map([[EnvironmentId.make("a"), { ...laptop, serverConfig: { providers: [item] } }]]),
+        );
+        expect(rows[0]?.limits.windows).toEqual([latest]);
+        expect(exhaustedUsageWindow(item, now)).toBeUndefined();
+        expect(
+          collectProviderUsageLimits(item.instanceId, [item], [], now)?.accounts[0]?.limits.windows,
+        ).toEqual([latest]);
+      }
+    }
+  });
+
+  it("shows an overlapping pool member once in chat and preserves the individual account controls", () => {
+    const later = "2026-09-03T11:30:00.000Z";
+    const limits = devinPooledUsageLimits({
+      adaDaily: 23,
+      adaWeekly: 11,
+      bobDaily: 75,
+      bobWeekly: 53,
+    });
+    const multi = provider({
+      ...devinPoolProvider({
+        ...limits,
+        checkedAt: later,
+        pooledAccounts: limits.pooledAccounts?.map((row) => ({ ...row, checkedAt: later })),
+      }),
+      auth: { status: "authenticated", label: "Devin account pool (2)" },
+    });
+    const single = provider({
+      ...devinPoolProvider({
+        checkedAt,
+        plan: "Pro",
+        resetCredits: { availableCount: 1 },
+        windows: limits.windows.slice(0, 2).map((w) => ({ ...w, usedPercent: 15 })),
+        pooledAccounts: [
+          {
+            id: "ada",
+            label: "Devin",
+            checkedAt,
+            windowIds: ["devin-ada-daily", "devin-ada-weekly"],
+          },
+        ],
+      }),
+      instanceId: ProviderInstanceId.make("direct"),
+      auth: { status: "authenticated", email: "ada@example.com" },
+    });
+    for (const pair of [
+      [multi, single],
+      [single, multi],
+    ]) {
+      const accounts = collectProviderUsageLimits(single.instanceId, pair, [], now)?.accounts;
+      expect(accounts).toHaveLength(2);
+      const ada = accounts?.find((a) => a.displayName === "Ada");
+      expect(ada).toMatchObject({
+        plan: "Pro",
+        email: "ada@example.com",
+        resetCreditInput: { instanceId: single.instanceId },
+        limits: { resetCredits: { availableCount: 1 } },
+      });
+      expect(ada?.limits.windows.map((w) => w.usedPercent)).toEqual([23, 11]);
+      expect(accounts?.find((a) => a.displayName === "Devin 2")?.resetCreditInput).toBeUndefined();
+      const rows = collectLimitAccounts(
+        new Map(
+          pair.map((item, i) => [
+            EnvironmentId.make(String(i)),
+            { ...laptop, serverConfig: { providers: [item] } },
+          ]),
+        ),
+      );
+      expect(rows.find((a) => a.displayName === "Ada")?.plan).toBe("Pro");
+      expect(rows.find((a) => a.displayName === "Devin 2")?.plan).toBeUndefined();
+    }
+  });
+
+  it("keeps direct Devin controls and credits when a single pooled account identifies it", () => {
+    const ada = "a".repeat(32);
+    const entry = devinPoolProvider({
+      checkedAt,
+      usageDriver: devinDriver,
+      plan: "Pro",
+      credentialFingerprint: ada,
+      resetCredits: { availableCount: 1 },
+      windows: [
+        {
+          id: `devin-${ada}-daily`,
+          kind: "session",
+          label: "Daily",
+          usedPercent: 30,
+          windowDurationMins: 1440,
+          resetsAt: "2026-09-03T14:00:00.000Z",
+        },
+      ],
+      pooledAccounts: [
+        {
+          id: ada,
+          label: "Devin",
+          checkedAt,
+          windowIds: [`devin-${ada}-daily`],
+        },
+      ],
+    });
+    const report = collectProviderUsageLimits(entry.instanceId, [entry], [], now);
+    expect(report?.accounts).toHaveLength(1);
+    expect(report?.accounts[0]).toMatchObject({
+      displayName: "Devin",
+      instanceId: entry.instanceId,
+      resetCreditInput: { instanceId: entry.instanceId },
+      limits: { plan: "Pro", resetCredits: { availableCount: 1 } },
+    });
+    expect(report?.accounts[0]?.limits.windows.map((window) => window.id)).toEqual([
+      `devin-${ada}-daily`,
+    ]);
+  });
+
   it("keeps pooled Devin accounts visible at zero remaining and pools their Daily and Weekly bars", () => {
     const input = new Map([
       [
@@ -1652,6 +2159,785 @@ describe("pools", () => {
         expect(pooled?.windows[0]).toMatchObject({ usedPercent: used, remainingPercent: left });
       }
     }
+  });
+
+  it("merges one known account and its freshest multiple windows across machines for every provider", () => {
+    type WindowSpec = {
+      readonly id: string;
+      readonly kind: "session" | "weekly" | "monthly" | "other";
+      readonly label: string;
+      readonly duration?: number;
+      readonly oldUsed: number;
+      readonly newUsed: number;
+      readonly oldReset: string;
+      readonly newReset: string;
+    };
+    const freshAt = "2026-09-03T11:30:00.000Z";
+    const oldReset = "2026-09-03T13:00:00.000Z";
+    const newReset = "2026-09-03T15:00:00.000Z";
+    const windowsFor = (
+      specs: readonly WindowSpec[],
+      variant: "old" | "new" | "distinct",
+    ): NonNullable<ServerProvider["usageLimits"]>["windows"] =>
+      specs.map((spec) => ({
+        id: spec.id,
+        kind: spec.kind,
+        label: spec.label,
+        usedPercent:
+          variant === "old" ? spec.oldUsed : variant === "new" ? spec.newUsed : spec.newUsed + 5,
+        resetsAt: variant === "old" ? spec.oldReset : spec.newReset,
+        ...(spec.duration === undefined ? {} : { windowDurationMins: spec.duration }),
+      }));
+    const cases: ReadonlyArray<{
+      readonly name: string;
+      readonly driver: ReturnType<typeof ProviderDriverKind.make>;
+      readonly usageDriver?: ReturnType<typeof ProviderDriverKind.make>;
+      readonly auth: ServerProvider["auth"];
+      readonly distinctAuth?: ServerProvider["auth"];
+      readonly credentialFingerprint?: string;
+      readonly distinctCredentialFingerprint?: string;
+      readonly specs: readonly WindowSpec[];
+    }> = [
+      {
+        name: "Claude workspace",
+        driver: ProviderDriverKind.make("claudeAgent"),
+        auth: {
+          status: "authenticated",
+          email: "same@example.com",
+          workspaceId: "org-work",
+          label: "Claude Subscription",
+        },
+        distinctAuth: {
+          status: "authenticated",
+          email: "same@example.com",
+          workspaceId: "org-personal",
+          label: "Claude Subscription",
+        },
+        specs: [
+          {
+            id: "five_hour",
+            kind: "session",
+            label: "Session",
+            duration: 300,
+            oldUsed: 40,
+            newUsed: 12,
+            oldReset,
+            newReset,
+          },
+          {
+            id: "seven_day",
+            kind: "weekly",
+            label: "Weekly",
+            duration: 10_080,
+            oldUsed: 80,
+            newUsed: 25,
+            oldReset: "2026-09-06T12:00:00.000Z",
+            newReset: "2026-09-07T12:00:00.000Z",
+          },
+        ],
+      },
+      {
+        name: "Codex ChatGPT account",
+        driver: ProviderDriverKind.make("codex"),
+        auth: {
+          status: "authenticated",
+          email: "same@example.com",
+          workspaceId: "chatgpt-account-work",
+          label: "ChatGPT Plus Subscription",
+        },
+        distinctAuth: {
+          status: "authenticated",
+          email: "same@example.com",
+          workspaceId: "chatgpt-account-personal",
+          label: "ChatGPT Plus Subscription",
+        },
+        specs: [
+          {
+            id: "primary",
+            kind: "session",
+            label: "Session",
+            duration: 300,
+            oldUsed: 40,
+            newUsed: 12,
+            oldReset,
+            newReset,
+          },
+          {
+            id: "secondary",
+            kind: "weekly",
+            label: "Weekly",
+            duration: 10_080,
+            oldUsed: 80,
+            newUsed: 25,
+            oldReset: "2026-09-06T12:00:00.000Z",
+            newReset: "2026-09-07T12:00:00.000Z",
+          },
+        ],
+      },
+      {
+        name: "Grok Build account",
+        driver: ProviderDriverKind.make("cursor"),
+        auth: {
+          status: "authenticated",
+          email: "same@example.com",
+          label: "Grok Build API key (work)",
+        },
+        distinctAuth: {
+          status: "authenticated",
+          email: "other@example.com",
+          label: "Grok Build API key (work)",
+        },
+        specs: [
+          {
+            id: "totalPercentUsed",
+            kind: "monthly",
+            label: "Overall",
+            oldUsed: 40,
+            newUsed: 12,
+            oldReset,
+            newReset,
+          },
+          {
+            id: "apiPercentUsed",
+            kind: "monthly",
+            label: "Other Models",
+            oldUsed: 80,
+            newUsed: 25,
+            oldReset,
+            newReset,
+          },
+        ],
+      },
+      {
+        name: "Mistral Vibe and API spending",
+        driver: ProviderDriverKind.make("mistral"),
+        auth: { status: "authenticated", label: "Mistral API key" },
+        credentialFingerprint: "mistral-customer-1",
+        distinctCredentialFingerprint: "mistral-customer-2",
+        specs: [
+          {
+            id: "vibe-monthly",
+            kind: "monthly",
+            label: "Vibe monthly budget",
+            oldUsed: 40,
+            newUsed: 12,
+            oldReset,
+            newReset,
+          },
+          {
+            id: "api-spending-monthly",
+            kind: "monthly",
+            label: "API spending",
+            oldUsed: 80,
+            newUsed: 25,
+            oldReset,
+            newReset,
+          },
+        ],
+      },
+      {
+        name: "OpenCode Go key",
+        driver: ProviderDriverKind.make("opencode"),
+        auth: { status: "authenticated" },
+        credentialFingerprint: "opencode-go-key",
+        distinctCredentialFingerprint: "opencode-go-other-key",
+        specs: [
+          {
+            id: "go_rolling",
+            kind: "session",
+            label: "Go · Session",
+            duration: 300,
+            oldUsed: 40,
+            newUsed: 12,
+            oldReset,
+            newReset,
+          },
+          {
+            id: "go_weekly",
+            kind: "weekly",
+            label: "Go · Weekly",
+            duration: 10_080,
+            oldUsed: 80,
+            newUsed: 25,
+            oldReset: "2026-09-06T12:00:00.000Z",
+            newReset: "2026-09-07T12:00:00.000Z",
+          },
+          {
+            id: "go_monthly",
+            kind: "monthly",
+            label: "Go · Monthly",
+            oldUsed: 60,
+            newUsed: 18,
+            oldReset: "2026-10-01T00:00:00.000Z",
+            newReset: "2026-10-02T00:00:00.000Z",
+          },
+        ],
+      },
+      {
+        name: "OpenCode workspace",
+        driver: ProviderDriverKind.make("opencode"),
+        auth: { status: "authenticated" },
+        credentialFingerprint: "workspace:ws-1",
+        distinctCredentialFingerprint: "workspace:ws-2",
+        specs: [
+          {
+            id: "budget_1",
+            kind: "other",
+            label: "Console · Individual · All spend",
+            oldUsed: 40,
+            newUsed: 12,
+            oldReset,
+            newReset,
+          },
+          {
+            id: "budget_2",
+            kind: "other",
+            label: "Console · Shared · All spend",
+            oldUsed: 80,
+            newUsed: 25,
+            oldReset,
+            newReset,
+          },
+        ],
+      },
+      {
+        name: "Antigravity Google login",
+        driver: ProviderDriverKind.make("antigravity"),
+        auth: { status: "authenticated" },
+        credentialFingerprint: "google-key",
+        distinctCredentialFingerprint: "google-other-key",
+        specs: [
+          {
+            id: "gemini-5h",
+            kind: "session",
+            label: "Gemini · 5-hour",
+            duration: 300,
+            oldUsed: 40,
+            newUsed: 12,
+            oldReset,
+            newReset,
+          },
+          {
+            id: "gemini-weekly",
+            kind: "weekly",
+            label: "Gemini · Weekly",
+            duration: 10_080,
+            oldUsed: 80,
+            newUsed: 25,
+            oldReset: "2026-09-06T12:00:00.000Z",
+            newReset: "2026-09-07T12:00:00.000Z",
+          },
+        ],
+      },
+      {
+        name: "Copilot ACP account",
+        driver: ProviderDriverKind.make("acpRegistry"),
+        usageDriver: ProviderDriverKind.make("github-copilot-cli"),
+        auth: { status: "authenticated" },
+        credentialFingerprint: "copilot-account",
+        distinctCredentialFingerprint: "copilot-other-account",
+        specs: [
+          {
+            id: "copilot-premium_interactions",
+            kind: "monthly",
+            label: "Premium interactions",
+            oldUsed: 40,
+            newUsed: 12,
+            oldReset,
+            newReset,
+          },
+          {
+            id: "copilot-chat",
+            kind: "monthly",
+            label: "Chat",
+            oldUsed: 80,
+            newUsed: 25,
+            oldReset,
+            newReset,
+          },
+        ],
+      },
+      {
+        name: "GLM ACP account",
+        driver: ProviderDriverKind.make("acpRegistry"),
+        usageDriver: ProviderDriverKind.make("glm-acp-agent"),
+        auth: { status: "authenticated" },
+        credentialFingerprint: "glm-key",
+        distinctCredentialFingerprint: "glm-other-key",
+        specs: [
+          {
+            id: "glm-tokens-session-0",
+            kind: "session",
+            label: "5-hour tokens",
+            duration: 300,
+            oldUsed: 40,
+            newUsed: 12,
+            oldReset,
+            newReset,
+          },
+          {
+            id: "glm-mcp-monthly",
+            kind: "monthly",
+            label: "MCP tool usage",
+            duration: 30 * 24 * 60,
+            oldUsed: 80,
+            newUsed: 25,
+            oldReset,
+            newReset,
+          },
+        ],
+      },
+    ];
+
+    for (const testCase of cases) {
+      const makeProvider = (variant: "old" | "new" | "distinct", at: string): ServerProvider => {
+        const fingerprint =
+          testCase.credentialFingerprint && variant === "distinct"
+            ? testCase.distinctCredentialFingerprint
+            : testCase.credentialFingerprint;
+        const auth =
+          variant === "distinct" && testCase.distinctAuth ? testCase.distinctAuth : testCase.auth;
+        return provider({
+          driver: testCase.driver,
+          instanceId: ProviderInstanceId.make("shared-instance"),
+          displayName: "Shared login",
+          auth,
+          checkedAt: at,
+          usageLimits: {
+            checkedAt: at,
+            ...(testCase.usageDriver ? { usageDriver: testCase.usageDriver } : {}),
+            ...(fingerprint ? { credentialFingerprint: fingerprint } : {}),
+            plan: "Pro",
+            windows: windowsFor(testCase.specs, variant),
+          },
+        });
+      };
+      const oldEntry = makeProvider("old", checkedAt);
+      const newEntry = makeProvider("new", freshAt);
+      const distinctEntry = makeProvider("distinct", freshAt);
+      const entries = [
+        [EnvironmentId.make("env-a"), "Laptop", oldEntry],
+        [EnvironmentId.make("env-b"), "VPS", newEntry],
+        [EnvironmentId.make("env-c"), "Desktop", distinctEntry],
+      ] as const;
+      for (const order of [entries, [...entries].reverse()]) {
+        const accounts = collectLimitAccounts(
+          new Map(
+            order.map(([environmentId, label, entry]) => [
+              environmentId,
+              { entry: { target: { label } }, serverConfig: { providers: [entry] } },
+            ]),
+          ),
+        );
+        expect(accounts, testCase.name).toHaveLength(2);
+        const merged = accounts.find((account) => account.environments.length === 2);
+        expect(merged, testCase.name).toBeDefined();
+        expect(merged?.environments.map((environment) => environment.label).toSorted()).toEqual([
+          "Laptop",
+          "VPS",
+        ]);
+        expect(merged?.limits.checkedAt, testCase.name).toBe(freshAt);
+        expect(merged?.limits.windows, testCase.name).toEqual(windowsFor(testCase.specs, "new"));
+        expect(merged?.plan, testCase.name).toBe("Pro");
+        const distinct = accounts.find((account) => account.environments.length === 1);
+        expect(distinct?.environments, testCase.name).toEqual([
+          { environmentId: "env-c", label: "Desktop" },
+        ]);
+        expect(distinct?.limits.windows, testCase.name).toEqual(
+          windowsFor(testCase.specs, "distinct"),
+        );
+      }
+    }
+  });
+
+  it("keeps one account for aliases of the same credential and picks labels, plans and windows independent of order", () => {
+    const reading = (name: string, authLabel: string, at: string, usedPercent: number) =>
+      provider({
+        driver: ProviderDriverKind.make("opencode"),
+        instanceId: ProviderInstanceId.make("go"),
+        displayName: name,
+        auth: { status: "authenticated", label: authLabel },
+        checkedAt: at,
+        usageLimits: {
+          checkedAt: at,
+          credentialFingerprint: "shared-go-key",
+          windows: [{ ...window, id: "go_rolling", usedPercent }],
+        },
+      });
+    const older = [
+      EnvironmentId.make("env-a"),
+      reading("Older Key", "Pro Plan A", checkedAt, 30),
+    ] as const;
+    const alias = [
+      EnvironmentId.make("env-b"),
+      reading("Alias", "Pro Plan B", "2026-09-03T11:30:00.000Z", 12),
+    ] as const;
+    const neutral = [
+      EnvironmentId.make("env-c"),
+      reading("OpenCode", "Pro Plan C", "2026-09-03T11:45:00.000Z", 8),
+    ] as const;
+    const entries = [older, alias, neutral] as const;
+    const permutations = <T>(items: readonly T[]): T[][] =>
+      items.length <= 1
+        ? [[...items]]
+        : items.flatMap((item, index) =>
+            permutations([...items.slice(0, index), ...items.slice(index + 1)]).map((rest) => [
+              item,
+              ...rest,
+            ]),
+          );
+    for (const order of permutations(entries)) {
+      const accounts = collectLimitAccounts(
+        new Map(
+          order.map(([environmentId, entry]) => [
+            environmentId,
+            {
+              entry: { target: { label: String(environmentId) } },
+              serverConfig: { providers: [entry] },
+            },
+          ]),
+        ),
+      );
+      expect(accounts).toHaveLength(1);
+      expect(accounts[0]?.displayName).toBe("Alias");
+      expect(accounts[0]?.plan).toBe("Pro Plan C");
+      expect(accounts[0]?.limits.windows[0]?.usedPercent).toBe(8);
+      expect(accounts[0]?.limits.checkedAt).toBe("2026-09-03T11:45:00.000Z");
+      expect(accounts[0]?.redeem).toEqual({
+        environmentId: "env-c",
+        input: { instanceId: "go" },
+      });
+    }
+  });
+
+  it("deduplicates repeated pooled entries using the freshest real account label", () => {
+    const ada = "a".repeat(32);
+    const dailyId = `devin-${ada}-daily`;
+    const weeklyId = `devin-${ada}-weekly`;
+    for (const pooledAccounts of [
+      [
+        { id: ada, label: "Older Ada", checkedAt, windowIds: [weeklyId] },
+        {
+          id: ada,
+          label: "Ada",
+          checkedAt: "2026-09-03T11:30:00.000Z",
+          windowIds: [dailyId],
+        },
+      ],
+      [
+        {
+          id: ada,
+          label: "Ada",
+          checkedAt: "2026-09-03T11:30:00.000Z",
+          windowIds: [dailyId],
+        },
+        { id: ada, label: "Older Ada", checkedAt, windowIds: [weeklyId] },
+      ],
+    ]) {
+      const accounts = collectLimitAccounts(
+        new Map([
+          [
+            EnvironmentId.make("env-a"),
+            {
+              ...laptop,
+              serverConfig: {
+                providers: [
+                  devinPoolProvider({
+                    checkedAt: "2026-09-03T11:30:00.000Z",
+                    usageDriver: devinDriver,
+                    plan: "Pro",
+                    windows: [
+                      {
+                        id: dailyId,
+                        kind: "session",
+                        label: "Daily",
+                        usedPercent: 30,
+                        windowDurationMins: 1440,
+                        resetsAt: "2026-09-03T14:30:00.000Z",
+                      },
+                      {
+                        id: weeklyId,
+                        kind: "weekly",
+                        label: "Weekly",
+                        usedPercent: 40,
+                        windowDurationMins: 10_080,
+                        resetsAt: "2026-09-06T12:00:00.000Z",
+                      },
+                    ],
+                    pooledAccounts,
+                  }),
+                ],
+              },
+            },
+          ],
+        ]),
+      );
+      expect(accounts).toHaveLength(1);
+      expect(accounts[0]?.displayName).toBe("Ada");
+      expect(accounts[0]?.limits.windows.map((candidate) => candidate.id)).toEqual([
+        dailyId,
+        weeklyId,
+      ]);
+    }
+  });
+
+  it("merges the freshest reading of each window and reset for one account", () => {
+    const snapshot = (
+      sessionAt: string,
+      sessionUsed: number,
+      sessionReset: string,
+      weeklyAt: string,
+      weeklyUsed: number,
+      weeklyReset: string,
+    ) =>
+      provider({
+        driver: claude,
+        instanceId: ProviderInstanceId.make("shared"),
+        displayName: "Claude",
+        auth: { status: "authenticated", email: "same@example.com" },
+        usageLimits: {
+          checkedAt: "2026-09-03T11:30:00.000Z",
+          windows: [
+            {
+              ...window,
+              id: "five_hour",
+              usedPercent: sessionUsed,
+              resetsAt: sessionReset,
+              checkedAt: sessionAt,
+            },
+            {
+              ...weekly,
+              id: "seven_day",
+              usedPercent: weeklyUsed,
+              resetsAt: weeklyReset,
+              checkedAt: weeklyAt,
+            },
+          ],
+        },
+      });
+    const left = snapshot(
+      "2026-09-03T11:30:00.000Z",
+      10,
+      "2026-09-03T15:00:00.000Z",
+      checkedAt,
+      80,
+      "2026-09-06T12:00:00.000Z",
+    );
+    const right = snapshot(
+      checkedAt,
+      50,
+      "2026-09-03T13:00:00.000Z",
+      "2026-09-03T11:30:00.000Z",
+      20,
+      "2026-09-07T12:00:00.000Z",
+    );
+    for (const order of [
+      [left, right],
+      [right, left],
+    ]) {
+      const accounts = collectLimitAccounts(
+        new Map(
+          order.map((entry, index) => [
+            EnvironmentId.make(`env-${index}`),
+            { ...laptop, serverConfig: { providers: [entry] } },
+          ]),
+        ),
+      );
+      expect(accounts).toHaveLength(1);
+      expect(accounts[0]?.limits.checkedAt).toBe("2026-09-03T11:30:00.000Z");
+      expect(
+        accounts[0]?.limits.windows.map((candidate) => [
+          candidate.id,
+          candidate.usedPercent,
+          candidate.resetsAt,
+        ]),
+      ).toEqual([
+        ["five_hour", 10, "2026-09-03T15:00:00.000Z"],
+        ["seven_day", 20, "2026-09-07T12:00:00.000Z"],
+      ]);
+    }
+  });
+
+  it("merges duplicate native reports for /usage-limits with freshest windows, credits and stable labels", () => {
+    const older = provider({
+      driver: ProviderDriverKind.make("codex"),
+      instanceId: ProviderInstanceId.make("codex-a"),
+      displayName: "Work",
+      auth: {
+        status: "authenticated",
+        email: "same@example.com",
+        workspaceId: "chatgpt-account",
+        label: "ChatGPT Plus Subscription",
+      },
+      usageLimits: {
+        checkedAt,
+        plan: "ChatGPT Plus Subscription",
+        resetCredits: { availableCount: 2 },
+        windows: [
+          {
+            ...window,
+            id: "primary",
+            usedPercent: 40,
+            resetsAt: "2026-09-03T13:00:00.000Z",
+            checkedAt,
+          },
+          {
+            ...weekly,
+            id: "secondary",
+            usedPercent: 77,
+            resetsAt: "2026-09-03T17:00:00.000Z",
+            checkedAt: "2026-09-03T11:45:00.000Z",
+          },
+        ],
+      },
+    });
+    const newer = provider({
+      driver: ProviderDriverKind.make("codex"),
+      instanceId: ProviderInstanceId.make("codex-b"),
+      displayName: "Codex",
+      auth: {
+        status: "authenticated",
+        workspaceId: "chatgpt-account",
+      },
+      usageLimits: {
+        checkedAt: "2026-09-03T11:30:00.000Z",
+        windows: [
+          {
+            ...window,
+            id: "primary",
+            usedPercent: 10,
+            resetsAt: "2026-09-03T15:00:00.000Z",
+            checkedAt: "2026-09-03T11:30:00.000Z",
+          },
+          {
+            ...weekly,
+            id: "secondary",
+            usedPercent: 20,
+            resetsAt: "2026-09-07T12:00:00.000Z",
+            checkedAt: "2026-09-03T11:30:00.000Z",
+          },
+        ],
+      },
+    });
+    for (const providers of [
+      [older, newer],
+      [newer, older],
+    ]) {
+      const report = collectProviderUsageLimits(older.instanceId, providers, [], now);
+      expect(report?.accounts).toHaveLength(1);
+      expect(report?.accounts[0]).toMatchObject({
+        displayName: "Work",
+        label: "Work [codex-b]",
+        plan: "ChatGPT Plus Subscription",
+        email: "same@example.com",
+        resetCreditInput: { instanceId: "codex-a" },
+        limits: {
+          checkedAt: "2026-09-03T11:30:00.000Z",
+          resetCredits: { availableCount: 2 },
+        },
+      });
+      expect(
+        report?.accounts[0]?.limits.windows.map((candidate) => [
+          candidate.id,
+          candidate.usedPercent,
+          candidate.resetsAt,
+        ]),
+      ).toEqual([
+        ["primary", 10, "2026-09-03T15:00:00.000Z"],
+        ["secondary", 77, "2026-09-03T17:00:00.000Z"],
+      ]);
+    }
+  });
+
+  it("keeps separate services and ambiguous credential owners apart despite matching windows, plans and labels", () => {
+    const sharedLimits = (
+      driver: ReturnType<typeof ProviderDriverKind.make>,
+      fingerprint: string,
+      usageDriver?: ReturnType<typeof ProviderDriverKind.make>,
+    ) =>
+      provider({
+        driver,
+        instanceId: ProviderInstanceId.make("service"),
+        displayName: "Shared login",
+        auth: { status: "authenticated" },
+        usageLimits: {
+          checkedAt,
+          ...(usageDriver ? { usageDriver } : {}),
+          credentialFingerprint: fingerprint,
+          plan: "Pro",
+          windows: [{ ...weekly, usedPercent: 50 }],
+        },
+      });
+    const accounts = collectLimitAccounts(
+      new Map([
+        [
+          EnvironmentId.make("env-a"),
+          {
+            ...laptop,
+            serverConfig: {
+              providers: [
+                sharedLimits(ProviderDriverKind.make("opencode"), "go-key"),
+                sharedLimits(ProviderDriverKind.make("opencode"), "workspace:ws-1"),
+              ],
+            },
+          },
+        ],
+        [
+          EnvironmentId.make("env-b"),
+          {
+            entry: { target: { label: "VPS" } },
+            serverConfig: {
+              providers: [
+                sharedLimits(
+                  ProviderDriverKind.make("acpRegistry"),
+                  "shared-fingerprint",
+                  ProviderDriverKind.make("github-copilot-cli"),
+                ),
+                sharedLimits(
+                  ProviderDriverKind.make("acpRegistry"),
+                  "shared-fingerprint",
+                  ProviderDriverKind.make("glm-acp-agent"),
+                ),
+              ],
+            },
+          },
+        ],
+      ]),
+    );
+    expect(accounts).toHaveLength(4);
+    expect(accounts.map((account) => account.environments)).toEqual([
+      [{ environmentId: "env-a", label: "Laptop" }],
+      [{ environmentId: "env-a", label: "Laptop" }],
+      [{ environmentId: "env-b", label: "VPS" }],
+      [{ environmentId: "env-b", label: "VPS" }],
+    ]);
+
+    const ambiguous = (email?: string) =>
+      provider({
+        driver: ProviderDriverKind.make("opencode"),
+        instanceId: ProviderInstanceId.make("go"),
+        auth: { status: "authenticated", email },
+        usageLimits: {
+          checkedAt,
+          credentialFingerprint: "ambiguous-key",
+          plan: "Pro",
+          windows: [{ ...weekly, usedPercent: 50 }],
+        },
+      });
+    const rows = collectLimitAccounts(
+      new Map([
+        [
+          EnvironmentId.make("env-c"),
+          {
+            entry: { target: { label: "Desktop" } },
+            serverConfig: {
+              providers: [ambiguous("same@example.com"), ambiguous("other@example.com")],
+            },
+          },
+        ],
+      ]),
+    );
+    expect(rows).toHaveLength(2);
   });
 });
 

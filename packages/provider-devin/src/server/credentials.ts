@@ -105,14 +105,14 @@ export const readDevinPoolAccounts = Effect.fn("DevinCredentials.readPoolAccount
   return accounts.filter((account) => account !== undefined);
 });
 
-/** The `key = "string"` pairs of Devin's `credentials.toml`. */
 function parseDevinCredentialsToml(text: string): ReadonlyMap<string, string> {
   const values = new Map<string, string>();
   for (const line of text.split("\n")) {
-    const match = /^\s*([a-z_]+)\s*=\s*("(?:[^"\\]|\\.)*")\s*(?:#.*)?$/.exec(line);
+    const match = /^\s*([a-z_]+)\s*=\s*("(?:[^"\\]|\\.)*"|'[^']*')\s*(?:#.*)?$/.exec(line);
     if (!match) continue;
     try {
-      const value: unknown = JSON.parse(match[2]!);
+      const literal = match[2]!;
+      const value: unknown = literal.startsWith("'") ? literal.slice(1, -1) : JSON.parse(literal);
       if (typeof value === "string") values.set(match[1]!, value);
     } catch {}
   }
