@@ -1,4 +1,5 @@
 import { assert, describe, it } from "@effect/vitest";
+import type { UsageInfo } from "@qoder-ai/qoder-agent-sdk";
 import * as Effect from "effect/Effect";
 import * as TestClock from "effect/testing/TestClock";
 
@@ -32,6 +33,55 @@ const usageInfoResponse = {
 };
 
 describe("Qoder usage", () => {
+  it.effect("identifies a shared personal allowance even when Qoder omits the account id", () =>
+    Effect.gen(function* () {
+      const personal = { userQuota: usageInfoResponse.usage.userQuota };
+      const read = Effect.fnUntraced(function* (usage: UsageInfo, token?: string) {
+        const report = yield* readQoderControlReport(
+          {
+            command: "/fake/qodercli",
+            environment: token ? { QODER_PERSONAL_ACCESS_TOKEN: token } : {},
+          },
+          async () => ({
+            async getUsageInfo() {
+              return usage;
+            },
+            async getModels() {
+              return [];
+            },
+            async stop() {},
+          }),
+        );
+        const reader = yield* makeQoderAccountReader({ readReport: Effect.succeed(report) });
+        const limits = (yield* reader.read).usageLimits;
+        if (token) assert.notInclude(JSON.stringify({ report, limits }), token);
+        return limits.credentialFingerprint;
+      });
+      const token = "test-only-personal-access";
+      const first = yield* read(personal, token);
+      assert.match(first ?? "", /^[a-f0-9]{32}$/);
+      assert.equal(first, yield* read(personal, token));
+      assert.equal(
+        first,
+        yield* read({ addOnQuota: { total: 10, used: 1, percentage: 10 } }, token),
+      );
+      assert.notEqual(first, yield* read(personal, "second-test-access"));
+      const known = { ...personal, userId: "verified-account" };
+      assert.isDefined(yield* read(known));
+      assert.equal(yield* read(known, token), yield* read(known));
+      assert.isUndefined(
+        yield* read({ ...known, dedicatedResourcePackages: [{ id: "team" }] }, token),
+      );
+      assert.isUndefined(yield* read({ userQuota: {} }, token));
+      assert.isUndefined(yield* read(personal));
+      assert.isUndefined(yield* read(usageInfoResponse.usage, token));
+      assert.isUndefined(
+        yield* read({ ...personal, dedicatedResourcePackages: [{ id: "test" }] }, token),
+      );
+      assert.isUndefined(yield* read({}, token));
+    }),
+  );
+
   it("counts cache reads and writes as input, as T3 does", () => {
     assert.deepEqual(
       normalizeQoderPromptUsage({

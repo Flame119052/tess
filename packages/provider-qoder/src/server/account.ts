@@ -1,3 +1,5 @@
+import { sha256 } from "@noble/hashes/sha2";
+import { bytesToHex } from "@noble/hashes/utils";
 import type { ServerProviderModel, ServerProviderUsageLimits } from "@t3tools/contracts";
 import { makeUnavailableUsageLimits } from "@t3tools/provider-core/server/usageLimits";
 import * as DateTime from "effect/DateTime";
@@ -17,6 +19,7 @@ export class QoderControlError extends Schema.TaggedError<QoderControlError>()(
 export interface QoderControlReport {
   readonly models: ReadonlyArray<unknown>;
   readonly usageInfo: unknown;
+  readonly personalFingerprint?: string;
 }
 
 type AccountApi = Pick<
@@ -55,7 +58,20 @@ export const readQoderControlReport = Effect.fn("QoderAccount.readControlReport"
             daemon.getUsageInfo().catch(() => null),
             daemon.getModels({ fetchStrategy: "live" }).catch(() => []),
           ]);
-          return { models, usageInfo: { usage } };
+          // Without a user id, an identical personal token identifies copies across machines.
+          // Organization and dedicated allowances can differ under the same login.
+          const token = input.environment.QODER_PERSONAL_ACCESS_TOKEN;
+          return {
+            models,
+            usageInfo: { usage },
+            ...(token?.trim() &&
+            (usage?.userQuota || usage?.addOnQuota) &&
+            !usage.userId?.trim() &&
+            !usage.orgResourcePackage &&
+            !usage.dedicatedResourcePackages?.length
+              ? { personalFingerprint: bytesToHex(sha256(`qoder-personal\0${token}`)).slice(0, 32) }
+              : {}),
+          };
         } finally {
           signal.removeEventListener("abort", stop);
           await stop();
@@ -114,7 +130,7 @@ export const makeQoderAccountReader = Effect.fn("QoderAccount.makeReader")(funct
               reason: "probeFailed",
               message: "Qoder CLI reported no Credits quota.",
             })
-          : qoderUsageLimits(info, checkedAt),
+          : qoderUsageLimits(info, checkedAt, result.value.personalFingerprint),
       models: qoderModelsFromModelInfo(result.value.models, checkedAt),
     };
     if (info !== undefined) lastGood = report;
