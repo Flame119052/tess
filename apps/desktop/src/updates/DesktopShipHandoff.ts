@@ -198,6 +198,9 @@ const make = Effect.gen(function* () {
       Effect.gen(function* () {
         const handle = yield* spawner.spawn(
           ChildProcess.make(tool, ["install", "--from-app", version], {
+            // Older apps start the helper before the quit dialog and cannot signal cancellation.
+            env: { TESS_SHIP_CONFIRMED_QUIT: version },
+            extendEnv: true,
             stdin: "ignore",
             stdout: "ignore",
             stderr: "pipe",

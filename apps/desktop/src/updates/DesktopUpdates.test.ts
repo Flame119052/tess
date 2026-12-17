@@ -806,6 +806,50 @@ describe("DesktopUpdates with the tess-ship handoff", () => {
     ).pipe(Effect.provide(harness.layer));
   });
 
+  it.effect(
+    "a long quit decision cannot expire the install or leave a cancelled update armed",
+    () => {
+      const decision = Deferred.makeUnsafe<boolean>();
+      let attempts = 0;
+      const harness = makeHarness({
+        shipHandoff: {
+          stagedVersion: "1.2.4",
+          confirm: Effect.suspend(() =>
+            ++attempts === 1 ? Deferred.await(decision) : Effect.succeed(true),
+          ),
+        },
+      });
+      return Effect.scoped(
+        Effect.gen(function* () {
+          const updates = yield* DesktopUpdates.DesktopUpdates;
+          const desktop = yield* DesktopState.DesktopState;
+          yield* updates.configure;
+          yield* updates.download;
+          const first = yield* Effect.forkChild(updates.installPrepared("1.2.4"));
+          yield* TestClock.adjust("245 seconds");
+          assert.isFalse(yield* Ref.get(desktop.quitting));
+          assert.deepEqual(harness.shipSteps, ["stage 1.2.4"]);
+          assert.equal(harness.updateRestartMarkers.size, 0);
+          assert.isUndefined(harness.updateInProgressMarker());
+          assert.equal(harness.installRecords.size, 0);
+          assert.isTrue(yield* updates.isInstallActive);
+          assert.isFalse((yield* updates.install).accepted);
+          yield* Deferred.succeed(decision, false);
+          assert.isFalse((yield* Fiber.join(first)).accepted);
+          assert.isFalse(yield* Ref.get(desktop.quitting));
+          assert.isFalse(yield* updates.isInstallActive);
+          assert.notInclude(harness.installSteps, "appQuit");
+          assert.equal((yield* updates.getState).downloadedVersion, "1.2.4");
+          assert.isTrue((yield* updates.install).accepted);
+          assert.deepEqual(harness.shipSteps, ["stage 1.2.4", "install 1.2.4"]);
+          assert.equal(harness.updateRestartMarkers.size, 1);
+          assert.equal(harness.installRecords.size, 1);
+          assert.include(harness.installSteps, "appQuit");
+        }),
+      ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
+    },
+  );
+
   it.effect("requests installation of the staged version before quitting", () => {
     const harness = makeHarness({ shipHandoff: { stagedVersion: "1.2.4" } });
 

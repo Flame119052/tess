@@ -34,7 +34,6 @@ import * as DesktopConfig from "../app/DesktopConfig.ts";
 import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
 import * as DesktopObservability from "../app/DesktopObservability.ts";
 import * as DesktopState from "../app/DesktopState.ts";
-import * as ElectronApp from "../electron/ElectronApp.ts";
 import * as ElectronPowerMonitor from "../electron/ElectronPowerMonitor.ts";
 import * as ElectronUpdater from "../electron/ElectronUpdater.ts";
 import * as ElectronWindow from "../electron/ElectronWindow.ts";
@@ -404,7 +403,6 @@ export const make = Effect.gen(function* () {
   const sshEnvironment = yield* DesktopSshEnvironment.DesktopSshEnvironment;
   const desktopState = yield* DesktopState.DesktopState;
   const electronUpdater = yield* ElectronUpdater.ElectronUpdater;
-  const electronApp = yield* ElectronApp.ElectronApp;
   const shipHandoff = yield* DesktopShipHandoff.DesktopShipHandoff;
   const powerMonitor = yield* ElectronPowerMonitor.ElectronPowerMonitor;
   const electronWindow = yield* ElectronWindow.ElectronWindow;
@@ -1027,24 +1025,40 @@ export const make = Effect.gen(function* () {
           return { accepted: false, completed: false, failed: false };
         }
 
-        yield* Ref.set(desktopState.quitting, true);
         yield* Ref.set(installRunningBackendsRef, []);
 
         return yield* Effect.gen(function* () {
-          yield* writeUpdateRestartMarker;
-          yield* writeUpdateInProgressMarker;
           const { downloadedVersion } = yield* Ref.get(updateStateRef);
-          if (downloadedVersion !== null) yield* writeInstallRecord(downloadedVersion);
-          // tess-ship installs the staged build the moment this app quits, and reopens it. Quitting
-          // through the app's own path stops backends and tunnels before the swap.
+          const recordInstall = Effect.gen(function* () {
+            yield* Ref.set(desktopState.quitting, true);
+            yield* writeUpdateRestartMarker;
+            yield* writeUpdateInProgressMarker;
+            if (downloadedVersion !== null) yield* writeInstallRecord(downloadedVersion);
+          });
           if (useStagedSource && downloadedVersion !== null) {
-            yield* shipHandoff.install(downloadedVersion);
-            yield* logUpdaterInfo("quitting so tess-ship can install the staged update", {
-              version: downloadedVersion,
-            });
-            yield* electronApp.quit;
+            const quit = yield* Ref.get(desktopState.stagedUpdateQuit);
+            if (!quit) {
+              return yield* new DesktopShipHandoff.DesktopShipHandoffError({
+                step: "install",
+                detail: "The desktop quit handler is not ready. Try the update again.",
+              });
+            }
+            const approved = yield* quit(
+              Effect.gen(function* () {
+                yield* recordInstall;
+                yield* shipHandoff.install(downloadedVersion);
+                yield* logUpdaterInfo("quitting so tess-ship can install the staged update", {
+                  version: downloadedVersion,
+                });
+              }),
+            );
+            if (!approved) {
+              yield* finishUpdateAction("install");
+              return { accepted: false, completed: false, failed: false };
+            }
             return { accepted: true, completed: false, failed: false };
           }
+          yield* recordInstall;
           // Stop pooled backends and SSH tunnels before quitAndInstall can outrun their scope finalizers.
           const instances = yield* pool.list;
           // stop clears desiredRunning, so retain the recovery set beforehand.

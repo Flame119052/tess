@@ -289,6 +289,14 @@ button_tests_failed=0
   [[ "$(cat "$tmp/waiters")" == "$good fixture-commit 12345" ]] ||
     die "the button's install was not bound to the staged build and running app"
   print 'PASS only a button request for the current stage arms a bounded install'
+  print -r -- "$$" >"$STATE/waiter.pid"
+  (main install --from-app "$good") >>"$tmp/install.log" 2>&1 && die "superseded a confirmed install"
+  print -r -- "$$" >"$STATE/waiter.retryable"
+  (main install --from-app "$late") >>"$tmp/install.log" 2>&1 && die "retried a superseded stage"
+  (main install --from-app "$good") >>"$tmp/install.log" 2>&1 || die "Cancel blocked an immediate retry"
+  [[ "$(wc -l <"$tmp/waiters" | tr -d ' ')" == 2 ]] || die "the retry did not get its own deadline"
+  rm -f "$STATE/waiter.pid" "$STATE/waiter.retryable"
+  print 'PASS an older app can retry immediately after cancelling the quit choice'
 ) || button_tests_failed=1
 (
   repo="$tmp/changelog"
@@ -444,6 +452,7 @@ launch_fixture() (
   PENDING="$STATE/pending"
   FAILED_ATTEMPTS="$STATE/failed-attempts"
   mkdir -p "$STAGED/$APP_NAME" "$PREPARED/$APP_NAME"
+  print -r -- "$$" >"$STATE/waiter.pid"
   printf '%s\n' "version=$stubborn" 'commit=fixture-commit' >"$STAGED/info"
   app_pids() { :; }
   take_lock() { :; }
@@ -470,7 +479,7 @@ launch_fixture() (
   }
   finish_install() { fixture_finished=1; }
   restore_previous() { fixture_restored=1; }
-  cmd_wait_and_install "$stubborn" fixture-commit 42 >>"$STATE/log" 2>&1
+  TESS_SHIP_CONFIRMED_QUIT="$stubborn" cmd_wait_and_install "$stubborn" fixture-commit 42 >>"$STATE/log" 2>&1
   fixture_elapsed=$((SECONDS - fixture_launch))
   if [[ "$scenario" == slow ]]; then
     (( fixture_finished && fixture_elapsed >= 740 && fixture_elapsed < 750 )) ||
