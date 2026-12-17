@@ -135,6 +135,7 @@ import {
   type TerminalMetadataStreamEvent,
   type PullRequestRef,
   WS_METHODS,
+  homeOffersProviderSignIns,
   WsRpcGroup,
 } from "@t3tools/contracts";
 import {
@@ -3593,12 +3594,23 @@ export const layerWsRpc = (
           if (
             Option.isNone(current) ||
             current.value.access !== "full-access" ||
-            current.value.providerLoginSync !== true ||
             current.value.relinkRequired ||
             !DateTime.Equivalence(current.value.linkedAt, expectedLinkedAt) ||
             DateTime.isLessThanOrEqualTo(current.value.expiresAt, yield* DateTime.now)
           )
             return {};
+          if (current.value.providerLoginSync !== true) {
+            const homeGrant = yield* Effect.all([
+              serverSettings.getSettings,
+              serverEnvironment.getDescriptor,
+            ]).pipe(
+              Effect.map(([settings, source]) =>
+                homeOffersProviderSignIns(settings, source.environmentId, environmentId),
+              ),
+              Effect.orElseSucceed(() => false),
+            );
+            if (!homeGrant) return {};
+          }
           const receipt = yield* providerCredentialSync.value
             .syncNowToLinkedMachine(environmentId, expectedLinkedAt)
             .pipe(Effect.catchDefect(() => Effect.succeedNone));

@@ -227,6 +227,10 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   peerAutoLink: Schema.optionalKey(Schema.Boolean),
   peerLinkChecks: Schema.optionalKey(Schema.Boolean),
   providerSignInSource: Schema.optionalKey(Schema.Boolean),
+  /** Honors `providerSignInsToWorkers`; absent on servers that would ignore it. */
+  providerSignInsToWorkers: Schema.optionalKey(Schema.Boolean),
+  /** Honors `providerSignInBackups` and a home source's `backups`; absent on servers that drop them. */
+  providerSignInBackups: Schema.optionalKey(Schema.Boolean),
   /** `t3_thread_wait` with `untilDelegatedWorkSettled` names the waited run's own answer as
       `resultRun`, never a run another send started or its restart. */
   runScopedThreadWait: Schema.optionalKey(Schema.Boolean),

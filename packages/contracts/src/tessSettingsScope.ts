@@ -209,6 +209,8 @@ export const TESS_SETTING_SCOPE_ENTRIES: ReadonlyArray<TessSettingScopeEntry> = 
       "autoLinkEnvironmentsEnabled",
       "homeEnvironmentIds",
       "providerSignInSource",
+      "providerSignInsToWorkers",
+      "providerSignInBackups",
       "threadGroupsEnabled",
       "dismissedMcpSignIns",
       "disabledAgentMcpServers",

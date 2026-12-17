@@ -202,6 +202,8 @@ export const make = Effect.gen(function* () {
       peerAutoLink: true,
       peerLinkChecks: true,
       providerSignInSource: true,
+      providerSignInsToWorkers: true,
+      providerSignInBackups: true,
       threadImport: true,
       runScopedThreadWait: true,
       mcpApprovalCodes: true,

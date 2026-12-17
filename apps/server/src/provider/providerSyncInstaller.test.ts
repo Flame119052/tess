@@ -10,6 +10,7 @@ import * as NodePath from "node:path";
 import { providerSyncEntryFor } from "./providerCredentialMap.ts";
 import type { ManagedPeerCliDriver } from "./managedPeerCli.ts";
 import {
+  detectProviderBinary,
   makeNodeProviderCredentialFs,
   type ProviderCredentialFs,
   type ProviderSyncPaths,
@@ -395,8 +396,8 @@ describe("provider sync install orchestration", () => {
       const root = tempDir();
       try {
         const paths = pathsFor(root);
-        // Mistral's map entry is manual: no automatic install, ever.
-        const mistral = providerSyncEntryFor("mistral");
+        // Kiro's map entry is manual: no automatic install, ever.
+        const mistral = providerSyncEntryFor("kiro");
         const { hooks, seen, managedRuns } = recordingHooks(() => Effect.succeed(true));
         const outcome = yield* withInstaller(root, (installer) =>
           installer.ensure({
@@ -437,6 +438,86 @@ describe("provider sync install orchestration", () => {
       }
     }),
   );
+
+  it.effect("installs Qoder with npm and Vibe with uv, and a missing uv fails the install", () =>
+    Effect.gen(function* () {
+      const root = tempDir();
+      try {
+        const paths = pathsFor(root);
+        const qoder = providerSyncEntryFor("qoder");
+        const vibe = providerSyncEntryFor("mistral");
+        // `false` is what the command hook answers when the program is not on PATH.
+        const { hooks, seen } = recordingHooks((argv) => Effect.succeed(argv[0] !== "uv"));
+        yield* withInstaller(root, (installer) =>
+          Effect.gen(function* () {
+            for (const entry of [qoder, vibe]) {
+              yield* installer.ensure({
+                entry,
+                detection: paths,
+                resolved: resolveFor(entry, hooks),
+              });
+            }
+            yield* installer.settled;
+            expect(seen).toEqual([
+              ["npm", "install", "-g", "@qoder-ai/qodercli"],
+              ["uv", "tool", "install", "--python", "3.14", "mistral-vibe"],
+            ]);
+            const retry = yield* installer.ensure({
+              entry: vibe,
+              detection: paths,
+              resolved: resolveFor(vibe, hooks),
+            });
+            expect(retry).toEqual({
+              installed: false,
+              installAttempted: true,
+              installFailed: true,
+            });
+            yield* installer.settled;
+          }),
+        );
+      } finally {
+        cleanup(root);
+      }
+    }),
+  );
+
+  it("requires Vibe's ACP executable even when its interactive CLI is already installed", () => {
+    const root = tempDir();
+    try {
+      const bin = NodePath.join(root, "bin");
+      const paths = pathsFor(root, { pathEnv: bin });
+      const detect = () =>
+        detectProviderBinary(providerSyncEntryFor("mistral"), paths, rootedFs(root)).found;
+      writeExecutable(NodePath.join(bin, "vibe"));
+      expect(detect()).toBeNull();
+      writeExecutable(NodePath.join(bin, "vibe-acp"));
+      expect(detect()).toBe(NodePath.join(bin, "vibe-acp"));
+    } finally {
+      cleanup(root);
+    }
+  });
+
+  it("finds Tess's managed Qoder copy", () => {
+    const root = tempDir();
+    try {
+      const paths = pathsFor(root);
+      const managed = NodePath.join(
+        paths.baseDir,
+        "tools",
+        "qoder",
+        "1.4.0",
+        "npm",
+        "bin",
+        "qodercli",
+      );
+      writeExecutable(managed);
+      expect(
+        detectProviderBinary(providerSyncEntryFor("qoder"), paths, rootedFs(root)).found,
+      ).not.toBeNull();
+    } finally {
+      cleanup(root);
+    }
+  });
 
   it.effect("treats a provider with no CLI as installed", () =>
     Effect.gen(function* () {

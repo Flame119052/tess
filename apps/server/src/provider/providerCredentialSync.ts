@@ -428,6 +428,31 @@ export const shouldEnsureInstalledOnPeer = (input: {
 export const credentialDigest = (bytes: Uint8Array): string =>
   NodeCrypto.createHash("sha256").update(bytes).digest("hex");
 
+/**
+ * A one-way digest of the account an instance is signed in to, equal across machines holding the
+ * same account; undefined when the provider names no account.
+ */
+export const providerAccountKey = (
+  driver: string,
+  auth:
+    | {
+        readonly status: string;
+        readonly email?: string | undefined;
+        readonly profileId?: string | undefined;
+        readonly workspaceId?: string | undefined;
+      }
+    | undefined,
+): string | undefined => {
+  if (auth?.status !== "authenticated") return undefined;
+  const email = auth.email?.trim().toLowerCase() ?? "";
+  const profileId = auth.profileId?.trim() ?? "";
+  if (email === "" && profileId === "") return undefined;
+  const workspaceId = auth.workspaceId?.trim() ?? "";
+  return credentialDigest(
+    Buffer.from(JSON.stringify(["tess-account-v1", driver, workspaceId, profileId, email])),
+  );
+};
+
 const parseJsonObject = (bytes: Uint8Array): Readonly<Record<string, unknown>> | null => {
   try {
     const parsed: unknown = JSON.parse(Buffer.from(bytes).toString("utf8"));
@@ -597,9 +622,13 @@ export const localCredentialChangedAtMs = (input: {
   readonly digest: string;
   readonly changedAtMs: number | null;
   readonly record: SyncedCredentialRecord | undefined;
+  /** Bytes still as a lower-ranked home wrote them give way to any copy from a higher one. */
+  readonly yieldSynced?: boolean | undefined;
 }): number =>
   input.record !== undefined && input.record.digest === input.digest
-    ? input.record.updatedAtMs
+    ? input.yieldSynced === true
+      ? 0
+      : input.record.updatedAtMs
     : (input.changedAtMs ?? 0);
 
 // A Vibe .env mtime describes every setting in the file. The cache records
@@ -807,6 +836,8 @@ export interface ApplyCredentialsOutcome {
   /** Provenance records for those identical items: byte equality is ownership evidence. */
   readonly unchangedRecords: ReadonlyArray<SyncedCredentialRecord>;
   readonly appliedKeychain: ReadonlyArray<string>;
+  /** Keychain items the Keychain itself refused to read or write; also listed in `rejectedFiles`. */
+  readonly rejectedKeychain: ReadonlyArray<string>;
   /** What was written, to record as coming from the sender. */
   readonly written: ReadonlyArray<SyncedCredentialRecord>;
 }
@@ -823,6 +854,7 @@ export const applyProviderCredentials = (input: {
   readonly fs: ProviderCredentialFs;
   readonly keychain: KeychainAccess;
   readonly synced: ReadonlyArray<SyncedCredentialRecord> | undefined;
+  readonly yieldSynced?: boolean;
 }): ApplyCredentialsOutcome => {
   const appliedFiles: Array<string> = [];
   const skippedNewerLocalFiles: Array<string> = [];
@@ -830,6 +862,7 @@ export const applyProviderCredentials = (input: {
   const unchanged: Array<string> = [];
   const unchangedRecords: Array<SyncedCredentialRecord> = [];
   const appliedKeychain: Array<string> = [];
+  const rejectedKeychain: Array<string> = [];
   const written: Array<SyncedCredentialRecord> = [];
 
   const specsByRelativePath = new Map<string, ProviderSyncCredentialFile>();
@@ -868,17 +901,20 @@ export const applyProviderCredentials = (input: {
     const digest = credentialDigest(incoming);
     const localDigest = local === null ? null : credentialDigest(local);
     const fileChangedAtMs = input.fs.mtimeMs(absolute);
+    const record = findSyncedRecord(input.synced, location);
     const localChangedAtMs =
-      localDigest !== null && isMistral
-        ? trackedFileCredentialChangedAtMs({
-            paths: input.paths,
-            fs: input.fs,
-            path: absolute,
-            digest: localDigest,
-            changedAtMs: fileChangedAtMs,
-            record: findSyncedRecord(input.synced, location),
-          })
-        : (fileChangedAtMs ?? 0);
+      localDigest !== null && input.yieldSynced === true && record?.digest === localDigest
+        ? 0
+        : localDigest !== null && isMistral
+          ? trackedFileCredentialChangedAtMs({
+              paths: input.paths,
+              fs: input.fs,
+              path: absolute,
+              digest: localDigest,
+              changedAtMs: fileChangedAtMs,
+              record: findSyncedRecord(input.synced, location),
+            })
+          : (fileChangedAtMs ?? 0);
     const decision = shouldApplyIncomingCredential({
       local: localDigest === null ? null : { digest: localDigest, changedAtMs: localChangedAtMs },
       incoming: {
@@ -938,6 +974,7 @@ export const applyProviderCredentials = (input: {
     const existingRead = input.keychain.read(spec.service, account);
     if (existingRead.status === "error") {
       rejectedFiles.push(key);
+      rejectedKeychain.push(key);
       return;
     }
     const existing = existingRead.status === "found" ? existingRead.item : null;
@@ -954,6 +991,7 @@ export const applyProviderCredentials = (input: {
                 digest: existingDigest,
                 changedAtMs: existing.modifiedAtMs,
                 record: findSyncedRecord(input.synced, location),
+                yieldSynced: input.yieldSynced,
               }),
             },
       incoming: {
@@ -974,6 +1012,7 @@ export const applyProviderCredentials = (input: {
       written.push({ location, digest, updatedAtMs });
     } else {
       rejectedFiles.push(key);
+      rejectedKeychain.push(key);
     }
   };
 
@@ -1041,6 +1080,7 @@ export const applyProviderCredentials = (input: {
     unchanged,
     unchangedRecords,
     appliedKeychain,
+    rejectedKeychain,
     written,
   };
 };
@@ -1154,6 +1194,10 @@ const ProviderSyncProvenanceEntry = Schema.Struct({
   /** The link session the sender pushed over; once it ends and no link remains, the sender is gone. */
   senderSessionId: Schema.optionalKey(Schema.String),
   synced: Schema.Array(SyncedCredentialRecord),
+  /** The sender's account digest, so a backup home can prove it holds the same account. */
+  accountKey: Schema.optionalKey(Schema.String),
+  /** A worker can retire a backup mid-outage, before the main home takes its copy back. */
+  stoodInFor: Schema.optionalKey(Schema.Array(Schema.String)),
 });
 export type ProviderSyncProvenanceEntry = typeof ProviderSyncProvenanceEntry.Type;
 

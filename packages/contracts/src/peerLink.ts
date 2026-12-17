@@ -29,16 +29,32 @@ export const PeerLink = Schema.Struct({
   autoLinkedViaEnvironmentId: Schema.optionalKey(EnvironmentId),
   autoLinkedViaLabel: Schema.optionalKey(Schema.String),
   /**
-   * Whether provider sign-ins may be sent to this machine. Unset means no.
+   * A grant for this link alone. A home may also offer sign-ins to all its workers.
    * Off still lets this machine be told which CLIs to install.
    */
   providerLoginSync: Schema.optionalKey(Schema.Boolean),
 });
 export type PeerLink = typeof PeerLink.Type;
 
-/** Whether provider sign-ins may be sent to this linked machine. */
+/** Whether this link has its own grant, independent of any home-wide choice. */
 export const peerLinkProviderLoginSync = (link: Pick<PeerLink, "providerLoginSync">): boolean =>
   link.providerLoginSync === true;
+
+/** Sender-side eligibility only. A worker must still confirm it lists the home before delivery. */
+export function homeOffersProviderSignIns(
+  settings: {
+    readonly providerSignInsToWorkers?: boolean;
+    readonly homeEnvironmentIds: readonly EnvironmentId[];
+  },
+  source: EnvironmentId,
+  target: EnvironmentId,
+) {
+  return (
+    settings.providerSignInsToWorkers === true &&
+    settings.homeEnvironmentIds.includes(source) &&
+    !settings.homeEnvironmentIds.includes(target)
+  );
+}
 
 /** Whether a link can be used now, as worked out when it is listed. */
 export const PeerLinkStatus = Schema.Literals(["reachable", "unreachable", "expired"]);

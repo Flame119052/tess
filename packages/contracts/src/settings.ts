@@ -1774,7 +1774,16 @@ export type TessEnvironmentOverrideMutation = typeof TessEnvironmentOverrideMuta
 export const ProviderSignInSource = Schema.Union([
   Schema.Struct({ mode: Schema.Literal("linked") }),
   Schema.Struct({ mode: Schema.Literal("off") }),
-  Schema.Struct({ mode: Schema.Literal("home"), environmentId: EnvironmentId }),
+  Schema.Struct({
+    mode: Schema.Literal("home"),
+    environmentId: EnvironmentId,
+    /**
+     * Homes, in order, that may stand in while every home ranked above them is out of reach and
+     * silent here, for the same account only. An explicit empty list pins this worker to one
+     * home even when the group enables backups. Older servers drop this and keep the one home.
+     */
+    backups: Schema.optionalKey(Schema.Array(EnvironmentId).check(Schema.isMaxLength(8))),
+  }),
 ]);
 export type ProviderSignInSource = typeof ProviderSignInSource.Type;
 
@@ -1989,6 +1998,17 @@ export const ServerSettings = Schema.Struct({
     Schema.check(Schema.isUnique()),
     Schema.withDecodingDefault(Effect.succeed([])),
   ),
+  /**
+   * On a listed home: send provider sign-ins to every full-access worker that lists this home,
+   * including workers linked later, as if each link's sharing were on. Off leaves each link's own
+   * choice. Workers keep their own opt-outs either way.
+   */
+  providerSignInsToWorkers: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  /**
+   * On a home: its workers take sign-ins from the first home in `homeEnvironmentIds`, with the
+   * others standing in, in order, while it is down. Off leaves each worker's own source.
+   */
+  providerSignInBackups: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   /**
    * Beta: thread groups, for this machine's threads on every client and for its agents. Off hides
    * groups and refuses agent edits; threads keep their group.
@@ -2794,6 +2814,8 @@ export const ServerSettingsPatch = Schema.Struct({
   autoLinkEnvironmentsEnabled: Schema.optionalKey(Schema.Boolean),
   providerSignInSource: Schema.optionalKey(ProviderSignInSource),
   homeEnvironmentIds: Schema.optionalKey(Schema.Array(EnvironmentId).check(Schema.isUnique())),
+  providerSignInsToWorkers: Schema.optionalKey(Schema.Boolean),
+  providerSignInBackups: Schema.optionalKey(Schema.Boolean),
   threadGroupsEnabled: Schema.optionalKey(Schema.Boolean),
   workflowsEnabled: Schema.optionalKey(Schema.Boolean),
   workflowSkippedRunsKept: Schema.optionalKey(WorkflowSkippedRunsKept),
@@ -2940,7 +2962,12 @@ export function requiredScopesForServerSettingsPatch(
   // A reference can name any secret the store holds; choosing where one goes is provider authority.
   if (containsSecretReference(patch)) changesProviders = true;
   // Home enrollment decides whose sign-ins may sync here, so changing it needs access authority too.
-  if (patch.homeEnvironmentIds !== undefined || patch.providerSignInSource !== undefined) {
+  if (
+    patch.homeEnvironmentIds !== undefined ||
+    patch.providerSignInSource !== undefined ||
+    patch.providerSignInsToWorkers !== undefined ||
+    patch.providerSignInBackups !== undefined
+  ) {
     changesSettings = true;
     changesAccess = true;
     changesProviders = true;
