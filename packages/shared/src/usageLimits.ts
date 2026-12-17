@@ -120,10 +120,22 @@ export function exhaustedUsageWindow(
  * fallback must never turn a Plus-only request into Pro or another subscription.
  */
 function subscriptionPlanScope(provider: ServerProvider): string | undefined {
-  const reported = provider.usageLimits?.plan;
-  const label = provider.auth.label;
-  const plan = reported ?? (label && /subscription/i.test(label) ? label : undefined);
-  return plan ? `${provider.driver}\u0000${plan}` : undefined;
+  const reported = provider.usageLimits?.plan?.trim();
+  const label = provider.auth.label?.trim();
+  const plan = reported || (label && /subscription/i.test(label) ? label : undefined);
+  if (plan && !/^ChatGPT(?: Subscription)?$/i.test(plan)) {
+    return `plan\u0000${provider.driver}\u0000${plan}`;
+  }
+  // Managed sign-ins can report an exhausted window before identifying the tier.
+  if (
+    plan ||
+    provider.auth.type === "chatgpt" ||
+    provider.auth.subscriptionSharing ||
+    label === "ChatGPT"
+  ) {
+    return `account\u0000${provider.instanceId}`;
+  }
+  return undefined;
 }
 
 function fallbackKeepsPlanScope(provider: ServerProvider, fallback: ServerProvider): boolean {
