@@ -428,6 +428,49 @@ it.effect("removeComputeWorktree refuses dirty, detached, mismatched, and moved 
       assert.isTrue(Result.isFailure(dirtyResult));
       assert.isTrue(yield* fileSystem.exists(dirtyWt));
       assert.isTrue(yield* branchExists(repo, "compute/gd1"));
+      yield* sh(dirtyWt, ["add", ".tess-compute-worktree"]);
+      const result = yield* git.pack({
+        cwd: dirtyWt,
+        handoffId: "gd1",
+        outDir: root,
+        computeResult: {},
+      });
+      const receipt = {
+        repoRoot: repo,
+        worktreePath: dirtyWt,
+        branch: "compute/gd1",
+        expectedTip: baseSha,
+        expectedMarker: "gd1",
+        deliveredSnapshot: result.snapshot,
+      };
+      assert.equal(yield* git.removeComputeWorktree(receipt), "kept");
+      assert.equal(
+        yield* sh(dirtyWt, ["show", `${result.snapshot}:app.ts`]),
+        "export const v = 2;",
+      );
+      assert.equal(yield* sh(dirtyWt, ["ls-tree", "--name-only", result.snapshot]), "app.ts");
+      for (const ref of (yield* sh(dirtyWt, ["bundle", "list-heads", result.bundlePath])).split(
+        "\n",
+      )) {
+        assert.notInclude(
+          yield* sh(dirtyWt, ["ls-tree", "--name-only", ref.split(" ")[0]!]),
+          ".tess-compute-worktree",
+        );
+      }
+      assert.equal(
+        yield* sh(dirtyWt, ["diff", "--cached", "--name-only"]),
+        ".tess-compute-worktree",
+      );
+      yield* sh(dirtyWt, ["restore", "--staged", ".tess-compute-worktree"]);
+      assert.isTrue(yield* fileSystem.exists(dirtyWt));
+      assert.isTrue(yield* branchExists(repo, "compute/gd1"));
+      yield* fileSystem.writeFileString(path.join(dirtyWt, "later.txt"), "after the result landed");
+      assert.isTrue(Result.isFailure(yield* attempt(receipt)));
+      assert.equal(
+        yield* fileSystem.readFileString(path.join(dirtyWt, "later.txt")),
+        "after the result landed",
+      );
+      yield* fileSystem.remove(path.join(dirtyWt, "later.txt"));
       yield* fileSystem.writeFileString(path.join(dirtyWt, "app.ts"), "export const v = 1;\n");
       const cleanedResult = yield* attempt({
         repoRoot: repo,
@@ -439,6 +482,26 @@ it.effect("removeComputeWorktree refuses dirty, detached, mismatched, and moved 
       assert.isTrue(Result.isSuccess(cleanedResult));
       assert.isFalse(yield* fileSystem.exists(dirtyWt));
       assert.isFalse(yield* branchExists(repo, "compute/gd1"));
+
+      const committed = yield* makeWorktree("wt-committed", "compute/committed");
+      yield* sh(committed, ["add", "-A"]);
+      yield* sh(committed, ["commit", "-qm", "save all files"]);
+      const packed = yield* git.pack({
+        cwd: committed,
+        handoffId: "committed",
+        outDir: root,
+        computeResult: {},
+      });
+      assert.equal(yield* sh(committed, ["ls-tree", "--name-only", packed.snapshot]), "app.ts");
+      yield* git.removeComputeWorktree({
+        repoRoot: repo,
+        worktreePath: committed,
+        branch: "compute/committed",
+        expectedTip: packed.tip,
+        expectedMarker: "committed",
+        deliveredSnapshot: packed.snapshot,
+      });
+      assert.isFalse(yield* fileSystem.exists(committed));
 
       // Detached HEAD in the worktree: refused until back on the branch.
       const detachedWt = yield* makeWorktree("wt-gd2", "compute/gd2");

@@ -2150,12 +2150,104 @@ it.layer(layer)("handing a thread's git work to another checkout", (it) => {
       ),
   );
 
-  it.effect("a deleted tip still finds a shared base after 250 unrelated branches", () =>
+  it.effect("a local commit above a deleted remote branch still carries the missing commits", () =>
     Effect.scoped(
       Effect.gen(function* () {
         const path = yield* Path.Path;
         const handoff = yield* HandoffGit.HandoffGit;
         const { root, laptop, box, outDir } = yield* repos;
+        const base = yield* sh(laptop, ["rev-parse", "HEAD"]);
+        yield* sh(laptop, ["checkout", "--quiet", "-b", "temporary"]);
+        yield* sh(laptop, ["commit", "-qm", "first", "--allow-empty"]);
+        yield* sh(laptop, ["commit", "-qm", "second", "--allow-empty"]);
+        yield* sh(laptop, ["push", "--quiet", "origin", "temporary"]);
+        yield* sh(box, ["push", "--quiet", "origin", ":temporary"]);
+        const stale = yield* sh(laptop, ["rev-parse", "origin/temporary"]);
+        yield* sh(laptop, ["commit", "-qm", "local", "--allow-empty"]);
+        const tip = yield* sh(laptop, ["rev-parse", "HEAD"]);
+        const packed = yield* handoff.packCommit({ cwd: laptop, name: "stale", outDir });
+        const worktreePath = path.join(root, "stale");
+        yield* handoff.applyCommit({
+          repoRoot: box,
+          worktreePath,
+          branch: "compute/stale",
+          bundlePath: packed.bundlePath,
+          tip,
+        });
+        assert.equal(yield* sh(worktreePath, ["rev-parse", "HEAD"]), tip);
+        assert.equal(yield* sh(worktreePath, ["rev-parse", "HEAD^"]), stale);
+        assert.equal(yield* sh(worktreePath, ["rev-parse", "HEAD~3"]), base);
+        assert.equal(yield* sh(laptop, ["rev-parse", "origin/temporary"]), stale);
+      }),
+    ),
+  );
+
+  it.effect("a newly advanced main does not bring back a deleted tracking branch", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const path = yield* Path.Path;
+        const fs = yield* FileSystem.FileSystem;
+        const handoff = yield* HandoffGit.HandoffGit;
+        const { root, laptop, box, outDir } = yield* repos;
+        const base = yield* sh(laptop, ["rev-parse", "HEAD"]);
+        yield* sh(laptop, ["checkout", "-qb", "short-lived"]);
+        yield* sh(laptop, ["commit", "-qm", "missing", "--allow-empty"]);
+        yield* sh(laptop, ["push", "-q", "origin", "short-lived"]);
+        yield* sh(box, ["commit", "-qm", "advance main", "--allow-empty"]);
+        yield* sh(box, ["push", "-q", "origin", "main", ":short-lived"]);
+        yield* sh(laptop, ["commit", "-qm", "local", "--allow-empty"]);
+        const packed = yield* handoff.packCommit({ cwd: laptop, name: "advanced", outDir });
+        const worktreePath = path.join(root, "advanced");
+        yield* handoff.applyCommit({
+          repoRoot: box,
+          worktreePath,
+          branch: "compute/advanced",
+          bundlePath: packed.bundlePath,
+          tip: packed.tip,
+        });
+        assert.include(
+          new TextDecoder().decode(yield* fs.readFile(packed.bundlePath)),
+          `-${base} `,
+        );
+        assert.equal(yield* sh(worktreePath, ["rev-parse", "HEAD"]), packed.tip);
+        assert.equal(yield* sh(laptop, ["rev-parse", "origin/main"]), base);
+      }),
+    ),
+  );
+
+  it.effect("a local merge excludes both histories already on the worker's origin", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const handoff = yield* HandoffGit.HandoffGit;
+        const { laptop, outDir } = yield* repos;
+        yield* sh(laptop, ["checkout", "-qb", "other"]);
+        yield* sh(laptop, ["commit", "--allow-empty", "-qm", "other"]);
+        const other = yield* sh(laptop, ["rev-parse", "HEAD"]);
+        yield* sh(laptop, ["checkout", "-q", "main"]);
+        yield* sh(laptop, ["commit", "--allow-empty", "-qm", "main"]);
+        const main = yield* sh(laptop, ["rev-parse", "HEAD"]);
+        yield* sh(laptop, ["push", "--quiet", "--all", "origin"]);
+        yield* sh(laptop, ["merge", "-qm", "local merge", "other"]);
+        const packed = yield* handoff.packCommit({ cwd: laptop, name: "merge", outDir });
+        const header = new TextDecoder().decode(
+          (yield* fs.readFile(packed.bundlePath)).slice(0, 256),
+        );
+        assert.include(header, `-${main} `);
+        assert.include(header, `-${other} `);
+      }),
+    ),
+  );
+
+  it.effect("a deleted tip uses the closer shared base beyond the first 250 branches", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const handoff = yield* HandoffGit.HandoffGit;
+        const { root, laptop, box, outDir } = yield* repos;
+        yield* sh(laptop, ["branch", "ancient"]);
+        yield* sh(laptop, ["commit", "-qm", "shared", "--allow-empty"]);
         const base = yield* sh(laptop, ["rev-parse", "HEAD"]);
         const unrelated = Array.from(
           { length: 250 },
@@ -2177,6 +2269,10 @@ it.layer(layer)("handing a thread's git work to another checkout", (it) => {
         yield* sh(laptop, ["push", "--quiet", "--all", "origin"]);
         yield* sh(box, ["push", "--quiet", "origin", ":temporary"]);
         const packed = yield* handoff.packCommit({ cwd: laptop, name: "stale", outDir });
+        const header = new TextDecoder().decode(
+          (yield* fs.readFile(packed.bundlePath)).slice(0, 256),
+        );
+        assert.include(header, `-${base} `);
         const worktreePath = path.join(root, "stale");
         yield* handoff.applyCommit({
           repoRoot: box,

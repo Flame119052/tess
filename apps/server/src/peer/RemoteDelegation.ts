@@ -1791,6 +1791,21 @@ const make = Effect.gen(function* () {
       record.value.senderEnvironmentId === remote.environmentId
         ? record.value
         : null;
+    const ageMs =
+      startedAt === null
+        ? 0
+        : DateTime.toEpochMillis(yield* DateTime.now) - DateTime.toEpochMillis(startedAt);
+    const tooOldNote = () => {
+      computePullMisses.delete(resultId);
+      return {
+        text: `${text}\n\nThe result from ${remote.label} did not land within a day; it remains pending in that machine's outbox (t3_compute_outbox_list there) until it lands or is discarded.`,
+        failed: true,
+      };
+    };
+    const retryableFailure = (error: OrchestratorMcpFailure) =>
+      Effect.suspend(() =>
+        ageMs > 24 * 60 * 60 * 1000 ? Effect.succeed(tooOldNote()) : Effect.fail(error),
+      );
     const first = valid(yield* landedNow());
     if (first !== null) {
       yield* computeSvc.value.deleteLanded(resultId).pipe(Effect.ignore);
@@ -1802,6 +1817,18 @@ const make = Effect.gen(function* () {
       })
       .pipe(Effect.option);
     const second = valid(yield* landedNow());
+    if (
+      Option.isSome(nudged) &&
+      nudged.value.error === ComputeService.changedResultMessage(resultId)
+    ) {
+      if (second !== null) yield* computeSvc.value.deleteLanded(resultId).pipe(Effect.ignore);
+      return yield* retryableFailure(
+        new OrchestratorMcpFailure({
+          code: "orchestration_error",
+          message: nudged.value.error,
+        }),
+      );
+    }
     if (second !== null) {
       yield* computeSvc.value.deleteLanded(resultId).pipe(Effect.ignore);
       return { text: note(second.branch), failed: false };
@@ -1824,21 +1851,6 @@ const make = Effect.gen(function* () {
         };
       }
     }
-    const ageMs =
-      startedAt === null
-        ? 0
-        : DateTime.toEpochMillis(yield* DateTime.now) - DateTime.toEpochMillis(startedAt);
-    const tooOldNote = () => {
-      computePullMisses.delete(resultId);
-      return {
-        text: `${text}\n\nThe result from ${remote.label} did not land within a day; it remains pending in that machine's outbox (t3_compute_outbox_list there) until it lands or is discarded.`,
-        failed: true,
-      };
-    };
-    const retryableFailure = (error: OrchestratorMcpFailure) =>
-      Effect.suspend(() =>
-        ageMs > 24 * 60 * 60 * 1000 ? Effect.succeed(tooOldNote()) : Effect.fail(error),
-      );
     const transientFailure = (error: OrchestratorMcpFailure) =>
       error.code === "orchestration_error" &&
       !error.message.startsWith("The result bundle could not be read.") &&
@@ -1953,6 +1965,7 @@ const make = Effect.gen(function* () {
         entry = pulled.entry;
         bundleBytes = pulled.bundleBytes;
       } else if (
+        pulled.entry.revision !== entry.revision ||
         pulled.entry.snapshot !== entry.snapshot ||
         pulled.entry.tip !== entry.tip ||
         pulled.entry.resultBranch !== entry.resultBranch ||
@@ -2049,9 +2062,22 @@ const make = Effect.gen(function* () {
     computePullMisses.delete(resultId);
     yield* computeSvc.value.deleteLanded(resultId).pipe(Effect.ignore);
     const acked = yield* forwarding
-      .call(scope, ProjectToolkit.tools.t3_compute_outbox_ack, remote.environmentId, { resultId })
+      .call(scope, ProjectToolkit.tools.t3_compute_outbox_ack, remote.environmentId, {
+        resultId,
+        ...(metadata.revision === undefined
+          ? {}
+          : { revision: metadata.revision, snapshot: metadata.snapshot }),
+      })
       .pipe(Effect.result);
     if (Result.isFailure(acked)) {
+      // A missing receipt can be harmless. An explicit newer revision needs
+      // another pull before this task can be marked complete.
+      if (
+        acked.failure.code === "orchestration_error" &&
+        acked.failure.message.includes(ComputeService.changedResultMessage(resultId))
+      ) {
+        return yield* retryableFailure(acked.failure);
+      }
       yield* Effect.logWarning("compute outbox ack failed after pulling and landing the result", {
         resultId,
         error: acked.failure.message,
