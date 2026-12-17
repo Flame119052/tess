@@ -2871,6 +2871,7 @@
   "60cda93de4503e9b": "Tipp: Versuche es erneut. Wenn das Problem bestehen bleibt, kopiere die Trace-ID.",
   "c659e909c7ffdaed": "Your DNS or firewall may be blocking the connection. Try another network, such as a different Wi-Fi or mobile data.",
   "6fe2a1d2cdd2b639": "Er ist möglicherweise überlastet, im Ruhezustand oder nicht im Netzwerk.",
+  "849d98121b8e81c5": [["host"], " ist nicht verbunden."],
   "94bf1f38fc8b649e": [["host"], " hat die Nachricht nicht innerhalb von 60 Sekunden bestätigt."],
   "68f1d0b04342b1d7": [
     ["host"],
@@ -2899,7 +2900,6 @@
   "92e9afbfdc86045e": "Der Host dieses Servers blockiert die Sandbox, in der sein Browser läuft. Führe dies einmal auf dem Host aus und versuche es dann erneut:",
   "edb75d060a9d1e01": "Auf dem Host dieses Servers fehlen Bibliotheken, die sein Browser braucht. Führe dies einmal auf dem Host aus und versuche es dann erneut:",
   "3d04fa76db44a4c8": ["Diese Verbindung erfordert ", ["scope"], "."],
-  "849d98121b8e81c5": [["host"], " ist nicht verbunden."],
   "0521142bfed308ba": [
     "Der Endpunkt der Remote-Umgebung ",
     ["url"],
@@ -3303,6 +3303,7 @@
   ],
   "bea831d808c58a30": "Server-Update fehlgeschlagen:",
   "7d58eea9b7b3617b": "Die Umgebungsdaten konnten nicht synchronisiert werden.",
+  "0a4b7360680d94a4": "Stopp ausstehend",
   "1f18ce565b54190e": [
     [
       "count",
@@ -17594,6 +17595,8 @@
   "4d8fc9313e363b2d": "Öffne einen Thread in einem eigenen Fenster, über sein Titel- oder Rechtsklickmenü.",
   "d5955ff43dc976f4": "Thread-Pop-out-Fenster",
   "1c1929d5704758d3": "Verknüpfte Umgebungen",
+  "b61cbb83cc5c1aac": "Ausgehende Verbindungen in der Woche vor Ablauf prüfen, damit der andere Computer sie verlängern kann. Erfordert „Verknüpfte Umgebungen“. Widerrufene Verbindungen bleiben getrennt.",
+  "a9b2b7b25dd625aa": "Verbindungen aktiv halten",
   "268aca356c4cef5b": "Automatische Verknüpfung",
   "2b79b5731f000114": "Run multi-step workflows from files in the workflows folder of this server's Tess home. Open them from the command palette. While off, nothing in that folder runs; runs wait until it is on again.",
   "b43641ed4dc3539a": "Workflows",
@@ -22407,6 +22410,7 @@
   "c5fe746ec731243f": "barrierefreiheit a11y screenreader nvda jaws voiceover orca sprachausgabe ansagen vorlesen nachrichten aktivität schritte",
   "6a6e92b79568d715": "barrierefreiheit a11y screenreader nvda jaws voiceover orca sprachausgabe fenstertitel tab-titel alt tab taskleiste thread status reihenfolge arbeitet genehmigung",
   "5100b41c18d510a4": "beta anderen rechner verknüpfen vps peer agenten dort arbeiten delegieren",
+  "6f9259ee3ca72801": "Verbindung Verlängerung Ablauf erneut verbinden",
   "83c9cc87e236ad2a": "automatisch verknüpfen neuer rechner mesh einführen verknüpfte umgebungen beidseitig",
   "250a9fc4b7e8bbda": "beta workflow dauerhafte läufe automatisierung schritte zeitplan webhook ordner",
   "ad9c3407cab83d7a": "workflow verlauf aufbewahrung löschen alte übersprungene läufe webhook history retention skipped runs",

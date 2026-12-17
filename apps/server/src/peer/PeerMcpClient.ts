@@ -20,6 +20,7 @@ import * as HttpClientRequest from "effect/http/HttpClientRequest";
 
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import * as PeerLinks from "./PeerLinks.ts";
 
 /** The only MCP protocol version a T3 Code `/mcp` registers. */
@@ -42,6 +43,7 @@ export interface PeerCallLimits {
 export class PeerMcpClient extends Context.Service<
   PeerMcpClient,
   {
+    readonly checkReady: (link: PeerLinks.ResolvedPeerLink["link"]) => Effect.Effect<void>;
     /** Calls `tool` on the peer and decodes its structured result with `success`. */
     readonly call: <S extends Schema.Decoder<unknown>>(input: {
       readonly environmentId: EnvironmentId;
@@ -430,7 +432,45 @@ const make = Effect.gen(function* () {
     );
   });
 
-  return PeerMcpClient.of({ call });
+  const checkReady = Effect.fn("PeerMcpClient.checkReady")(
+    function* (expected: PeerLinks.ResolvedPeerLink["link"]) {
+      const resolved = yield* links.resolve(expected.environmentId);
+      if (
+        !DateTime.Equivalence(resolved.link.linkedAt, expected.linkedAt) ||
+        !DateTime.Equivalence(resolved.link.expiresAt, expected.expiresAt)
+      )
+        return;
+      // The ordinary handshake checks the peer's identity and grant. Never call a tool,
+      // re-pair or infer a new expiry from the local clock.
+      const sessionId = yield* openSession(resolved, {
+        [McpInvocationContext.MODE_LIMIT_HEADER]: "approval-required/default",
+      });
+      const key = `${expected.environmentId} ${resolved.url}`;
+      // Don't replace the session of a tool call already in progress.
+      yield* Ref.update(sessions, (current) =>
+        current.has(key) ? current : new Map(current).set(key, sessionId),
+      );
+    },
+    (effect) => effect.pipe(Effect.ignore),
+  );
+
+  return PeerMcpClient.of({ call, checkReady });
 });
 
 export const layer = Layer.effect(PeerMcpClient, make);
+
+export const checkDueLinks = Effect.gen(function* () {
+  const settings = yield* (yield* ServerSettings.ServerSettingsService).getSettings;
+  if (!settings.linkedEnvironmentsEnabled || !settings.checkLinkedEnvironments) return;
+  const links = yield* PeerLinks.PeerLinks;
+  const client = yield* PeerMcpClient;
+  const now = yield* DateTime.now;
+  const due = DateTime.add(now, { days: 7 });
+  const pending = (yield* links.storedLinks).filter(
+    (link) =>
+      !link.relinkRequired &&
+      DateTime.isGreaterThan(link.expiresAt, now) &&
+      DateTime.isLessThanOrEqualTo(link.expiresAt, due),
+  );
+  yield* Effect.forEach(pending, client.checkReady, { concurrency: 2, discard: true });
+}).pipe(Effect.ignore);

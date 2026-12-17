@@ -2870,6 +2870,7 @@
   "60cda93de4503e9b": "Astuce : réessayez. Si le problème persiste, copiez l’ID de trace.",
   "c659e909c7ffdaed": "Your DNS or firewall may be blocking the connection. Try another network, such as a different Wi-Fi or mobile data.",
   "6fe2a1d2cdd2b639": "Il est peut-être surchargé, en veille ou hors réseau.",
+  "849d98121b8e81c5": [["host"], " n’est pas connecté."],
   "94bf1f38fc8b649e": [["host"], " n’a pas confirmé le message dans les 60 secondes."],
   "68f1d0b04342b1d7": [
     ["host"],
@@ -2898,7 +2899,6 @@
   "92e9afbfdc86045e": "L’hôte de ce serveur bloque le bac à sable dans lequel tourne son navigateur. Exécutez ceci une fois sur l’hôte, puis réessayez :",
   "edb75d060a9d1e01": "Il manque à l’hôte de ce serveur des bibliothèques nécessaires à son navigateur. Exécutez ceci une fois sur l’hôte, puis réessayez :",
   "3d04fa76db44a4c8": ["Cette connexion nécessite ", ["scope"], "."],
-  "849d98121b8e81c5": [["host"], " n’est pas connecté."],
   "0521142bfed308ba": [
     "Le point de terminaison distant de l’environnement ",
     ["url"],
@@ -3295,6 +3295,7 @@
   ],
   "bea831d808c58a30": "Échec de la mise à jour du serveur :",
   "7d58eea9b7b3617b": "Impossible de synchroniser les données de l’environnement.",
+  "0a4b7360680d94a4": "Arrêt en attente",
   "1f18ce565b54190e": [
     [
       "count",
@@ -17619,6 +17620,8 @@
   "4d8fc9313e363b2d": "Ouvrez un fil dans sa propre fenêtre, depuis le menu de son titre ou par un clic droit.",
   "d5955ff43dc976f4": "Fenêtres de fil détachées",
   "1c1929d5704758d3": "Environnements associés",
+  "b61cbb83cc5c1aac": "Vérifier les liaisons sortantes dans la semaine précédant leur expiration pour que l’autre ordinateur puisse les renouveler. Nécessite « Environnements associés ». Les liaisons révoquées restent désactivées.",
+  "a9b2b7b25dd625aa": "Garder les liaisons actives",
   "268aca356c4cef5b": "Liaison automatique",
   "2b79b5731f000114": "Run multi-step workflows from files in the workflows folder of this server's Tess home. Open them from the command palette. While off, nothing in that folder runs; runs wait until it is on again.",
   "b43641ed4dc3539a": "Workflows",
@@ -22474,6 +22477,7 @@
   "c5fe746ec731243f": "accessibilité a11y lecteur d’écran nvda jaws voiceover orca narrateur synthèse vocale annoncer lire à voix haute messages activité étapes",
   "6a6e92b79568d715": "accessibilité a11y lecteur d’écran nvda jaws voiceover orca narrateur titre de fenêtre titre d’onglet alt tab barre des tâches statut du fil ordre en cours approbation",
   "5100b41c18d510a4": "bêta associer une autre machine vps pair agents y travaillent déléguer",
+  "6f9259ee3ca72801": "liaison ordinateur renouvellement expiration reconnexion",
   "83c9cc87e236ad2a": "liaison automatique nouvelle machine maillage introduire machines liées deux sens",
   "250a9fc4b7e8bbda": "bêta workflow exécutions durables automatisation étapes planification webhook dossier",
   "ad9c3407cab83d7a": "workflow historique rétention supprimer anciennes exécutions ignorées webhook history retention skipped runs",

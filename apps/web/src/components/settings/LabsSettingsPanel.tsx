@@ -36,6 +36,7 @@ export function LabsSettingsPanel() {
         <ThreadGroupsRow />
         {threadPopoutsSupported ? <ThreadPopoutWindowsRow /> : null}
         <LinkedEnvironmentsRow />
+        <LinkCheckRow />
         <AutoLinkEnvironmentsRow />
         <WorkflowsRow />
         <WorkflowSkippedRunsRow />
@@ -184,6 +185,41 @@ function LinkedEnvironmentsRow() {
             updateSettings({ linkedEnvironmentsEnabled: Boolean(checked) })
           }
           aria-label={gt`Linked environments`}
+        />
+      }
+    />
+  );
+}
+
+function LinkCheckRow() {
+  const searchableSetting = useSearchableSetting();
+  const { scope, connectedEnvironments } = useSettingsScope();
+  const settings = useScopedSettings();
+  const updateSettings = useUpdateScopedSettings();
+  const gt = useGT();
+  if (
+    scope.kind === "project" ||
+    scope.kind === "checkout" ||
+    connectedEnvironments.length === 0 ||
+    connectedEnvironments.some(
+      (environment) => environment.serverConfig?.environment.capabilities.peerLinkChecks !== true,
+    )
+  )
+    return null;
+  return (
+    <SettingsRow
+      serverScoped
+      {...searchableSetting("keep-links-active")}
+      settingKeys={["checkLinkedEnvironments"]}
+      description={gt`Check outgoing links in the week before they expire so the other machine can renew them. Requires Linked environments. Revoked links stay disconnected.`}
+      control={
+        <ScopedSwitch
+          settingKeys={["checkLinkedEnvironments"]}
+          checked={settings.checkLinkedEnvironments}
+          onCheckedChange={(checked) =>
+            updateSettings({ checkLinkedEnvironments: Boolean(checked) })
+          }
+          aria-label={gt`Keep links active`}
         />
       }
     />

@@ -20,7 +20,7 @@ const config = Schema.decodeSync(ServerConfig)({
     platform: { os: "linux", arch: "x64" },
     serverVersion: "1.0.0",
     orchestrationProtocolVersion: 2,
-    capabilities: {},
+    capabilities: { peerLinkChecks: true },
   },
   auth: {
     policy: "loopback-browser",
@@ -126,6 +126,17 @@ it("shows Boring sidebar device preferences read-only while a project is selecte
   for (const name of ["Boring sidebar (group by project)", "Two-line folder rows"]) {
     expect(screen.getByRole("switch", { name }).element().closest("[inert]")).not.toBeNull();
   }
+  expect(screen.getByRole("switch", { name: "Keep links active" }).query()).toBeNull();
+});
+
+it("keeps background link checks off until enabled for a machine", async () => {
+  await using screen = await render(
+    <SettingsScopeProvider search={{}} onChange={() => {}}>
+      <LabsSettingsPanel />
+    </SettingsScopeProvider>,
+    { router: "/settings/labs" },
+  );
+  await expect.element(screen.getByRole("switch", { name: "Keep links active" })).not.toBeChecked();
 });
 
 it("hides Guest links when T3 Connect public config is absent", async () => {

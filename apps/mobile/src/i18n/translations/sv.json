@@ -2850,6 +2850,7 @@
   "60cda93de4503e9b": "Tips: Försök igen. Om problemet kvarstår, kopiera spårnings-ID:t.",
   "c659e909c7ffdaed": "Your DNS or firewall may be blocking the connection. Try another network, such as a different Wi-Fi or mobile data.",
   "6fe2a1d2cdd2b639": "Den kan vara överbelastad, i viloläge eller utanför nätverket.",
+  "849d98121b8e81c5": [["host"], " är inte ansluten."],
   "94bf1f38fc8b649e": [["host"], " bekräftade inte meddelandet inom 60 sekunder."],
   "68f1d0b04342b1d7": [
     ["host"],
@@ -2878,7 +2879,6 @@
   "92e9afbfdc86045e": "Värden för den här servern blockerar sandlådan som dess webbläsare körs i. Kör det här en gång på värden och försök sedan igen:",
   "edb75d060a9d1e01": "Värden för den här servern saknar bibliotek som dess webbläsare behöver. Kör det här en gång på värden och försök sedan igen:",
   "3d04fa76db44a4c8": ["Den här anslutningen kräver ", ["scope"], "."],
-  "849d98121b8e81c5": [["host"], " är inte ansluten."],
   "0521142bfed308ba": [
     "Fjärrmiljöns slutpunkt ",
     ["url"],
@@ -3257,6 +3257,7 @@
   ],
   "bea831d808c58a30": "Serveruppdateringen misslyckades:",
   "7d58eea9b7b3617b": "Kunde inte synkronisera miljöns data.",
+  "0a4b7360680d94a4": "Väntar på stopp",
   "1f18ce565b54190e": [
     [
       "count",
@@ -10027,6 +10028,8 @@
   "4ae50f4e814f3569": "Håll en dators relaterade trådar samlade i trådlistan, med trådar från andra projekt och datorer. Dess agenter kan läsa och ändra grupper. Slå på det för varje dator. Tryck länge på en tråd för att lägga till den i en grupp, eller på en grupps rubrik för att byta namn på den eller dela upp den.",
   "1c1929d5704758d3": "Länkade miljöer",
   "c7bf5f50c9f01bd4": "Låt agenter på en dator arbeta på dina andra datorer, och deras på den. Aktivera det på varje dator. När det är av startar inget nytt via en länk; pågående uppgifter slutförs.",
+  "a9b2b7b25dd625aa": "Håll länkar aktiva",
+  "b61cbb83cc5c1aac": "Kontrollera utgående länkar veckan innan de löper ut så att den andra datorn kan förnya dem. Kräver ”Länkade miljöer”. Återkallade länkar förblir frånkopplade.",
   "268aca356c4cef5b": "Automatisk länkning",
   "1a14e2df495f27c0": "När en maskin länkas med full åtkomst erbjuds den till de andra länkade maskinerna och de länkar åt båda hållen. En maskin som tagits bort på en maskin förblir borttagen där.",
   "eaa192350a5a77de": "Snabb utcheckning av worktree",

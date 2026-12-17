@@ -748,6 +748,13 @@ export const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("beta link another machine vps peer agents work there delegate")],
   },
   {
+    id: "keep-links-active",
+    title: msg("Keep links active"),
+    to: "/settings/labs",
+    scope: "environment-defaults",
+    searchTerms: [msg("peer link renewal expiry reconnect")],
+  },
+  {
     id: "auto-link-environments",
     title: msg("Automatic linking"),
     to: "/settings/labs",

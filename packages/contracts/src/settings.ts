@@ -1964,6 +1964,7 @@ export const ServerSettings = Schema.Struct({
    * and tasks on another machine; tasks already running there finish.
    */
   linkedEnvironmentsEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  checkLinkedEnvironments: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   /** Machines linked at full access are offered to the other linked machines automatically.
    * Off refuses offers and makes none. A removed machine stays removed either way. */
   autoLinkEnvironmentsEnabled: Schema.Boolean.pipe(
@@ -2777,6 +2778,7 @@ export const ServerSettingsPatch = Schema.Struct({
   hideTaggedThreads: Schema.optionalKey(Schema.Boolean),
   guestSharingEnabled: Schema.optionalKey(Schema.Boolean),
   linkedEnvironmentsEnabled: Schema.optionalKey(Schema.Boolean),
+  checkLinkedEnvironments: Schema.optionalKey(Schema.Boolean),
   autoLinkEnvironmentsEnabled: Schema.optionalKey(Schema.Boolean),
   homeEnvironmentIds: Schema.optionalKey(Schema.Array(EnvironmentId).check(Schema.isUnique())),
   threadGroupsEnabled: Schema.optionalKey(Schema.Boolean),

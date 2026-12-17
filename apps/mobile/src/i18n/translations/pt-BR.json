@@ -2847,6 +2847,7 @@
   "60cda93de4503e9b": "Dica: tente novamente. Se o problema continuar, copie o ID de rastreamento.",
   "c659e909c7ffdaed": "Your DNS or firewall may be blocking the connection. Try another network, such as a different Wi-Fi or mobile data.",
   "6fe2a1d2cdd2b639": "Ele pode estar sobrecarregado, em repouso ou fora da rede.",
+  "849d98121b8e81c5": [["host"], " não está conectado."],
   "94bf1f38fc8b649e": [["host"], " não confirmou a mensagem em 60 segundos."],
   "68f1d0b04342b1d7": [
     ["host"],
@@ -2875,7 +2876,6 @@
   "92e9afbfdc86045e": "O host deste servidor bloqueia o sandbox em que o navegador roda. Execute isto uma vez no host e tente novamente:",
   "edb75d060a9d1e01": "Faltam no host deste servidor bibliotecas de que o navegador precisa. Execute isto uma vez no host e tente novamente:",
   "3d04fa76db44a4c8": ["Esta conexão exige ", ["scope"], "."],
-  "849d98121b8e81c5": [["host"], " não está conectado."],
   "0521142bfed308ba": [
     "O endpoint do ambiente remoto ",
     ["url"],
@@ -3284,6 +3284,7 @@
   ],
   "bea831d808c58a30": "Falha ao atualizar o servidor:",
   "7d58eea9b7b3617b": "Não foi possível sincronizar os dados do ambiente.",
+  "0a4b7360680d94a4": "Parada pendente",
   "1f18ce565b54190e": [
     [
       "count",
@@ -10099,6 +10100,8 @@
   "4ae50f4e814f3569": "Mantém threads relacionadas de uma máquina juntas na lista de threads, com threads de outros projetos e máquinas. Os agentes dela podem ler e alterar grupos. Ative em cada máquina. Toque e segure uma thread para adicioná-la a um grupo, ou o título de um grupo para renomeá-lo ou desagrupá-lo.",
   "1c1929d5704758d3": "Ambientes vinculados",
   "c7bf5f50c9f01bd4": "Permite que os agentes de uma máquina trabalhem nas suas outras máquinas, e os delas nela. Ative em cada máquina. Enquanto desativado, nada novo começa por um vínculo; as tarefas em execução terminam.",
+  "a9b2b7b25dd625aa": "Manter vínculos ativos",
+  "b61cbb83cc5c1aac": "Verificar os vínculos de saída na semana anterior ao vencimento para que o outro computador possa renová-los. Requer “Ambientes vinculados”. Os vínculos revogados permanecem desconectados.",
   "268aca356c4cef5b": "Vinculação automática",
   "1a14e2df495f27c0": "Quando uma máquina é vinculada com acesso total, ela é oferecida às outras máquinas vinculadas e elas se vinculam nos dois sentidos. Uma máquina removida em uma máquina permanece removida lá.",
   "eaa192350a5a77de": "Checkout rápido de worktree",

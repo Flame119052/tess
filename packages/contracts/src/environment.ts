@@ -225,6 +225,7 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   /** Accepts automatic-link offers over a full-access peer link, creating the offered link
       itself. Absent on servers from before it. */
   peerAutoLink: Schema.optionalKey(Schema.Boolean),
+  peerLinkChecks: Schema.optionalKey(Schema.Boolean),
   /** `t3_thread_wait` with `untilDelegatedWorkSettled` names the waited run's own answer as
       `resultRun`, never a run another send started or its restart. */
   runScopedThreadWait: Schema.optionalKey(Schema.Boolean),

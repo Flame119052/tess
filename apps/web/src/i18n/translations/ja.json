@@ -2573,6 +2573,7 @@
   "60cda93de4503e9b": "ヒント: もう一度お試しください。問題が続く場合は、トレース ID をコピーしてください。",
   "c659e909c7ffdaed": "Your DNS or firewall may be blocking the connection. Try another network, such as a different Wi-Fi or mobile data.",
   "6fe2a1d2cdd2b639": "過負荷、スリープ中、またはネットワークから切断されている可能性があります。",
+  "849d98121b8e81c5": [["host"], " は接続されていません。"],
   "94bf1f38fc8b649e": [["host"], " は 60 秒以内にメッセージを確認しませんでした。"],
   "68f1d0b04342b1d7": [
     ["host"],
@@ -2601,7 +2602,6 @@
   "92e9afbfdc86045e": "このサーバーのホストが、ブラウザーを実行するサンドボックスをブロックしています。ホストで次のコマンドを一度実行してから、もう一度お試しください:",
   "edb75d060a9d1e01": "このサーバーのホストに、ブラウザーに必要なライブラリがありません。ホストで次のコマンドを一度実行してから、もう一度お試しください:",
   "3d04fa76db44a4c8": ["この接続には ", ["scope"], " が必要です。"],
-  "849d98121b8e81c5": [["host"], " は接続されていません。"],
   "0521142bfed308ba": [
     "リモート環境のエンドポイント ",
     ["url"],
@@ -3011,6 +3011,7 @@
   ],
   "bea831d808c58a30": "サーバーの更新に失敗しました：",
   "7d58eea9b7b3617b": "環境のデータを同期できませんでした。",
+  "0a4b7360680d94a4": "停止の確認待ち",
   "1f18ce565b54190e": [
     [
       "count",
@@ -16685,6 +16686,8 @@
   "4d8fc9313e363b2d": "タイトルのメニューまたは右クリックメニューから、スレッドを別ウィンドウで開けます。",
   "d5955ff43dc976f4": "スレッドのポップアウトウィンドウ",
   "1c1929d5704758d3": "リンクされた環境",
+  "b61cbb83cc5c1aac": "有効期限の1週間前から送信側のリンクを確認し、相手のマシンが更新できるようにします。「リンクされた環境」を有効にしてください。取り消したリンクは再接続されません。",
+  "a9b2b7b25dd625aa": "リンクを維持",
   "268aca356c4cef5b": "自動リンク",
   "2b79b5731f000114": "Run multi-step workflows from files in the workflows folder of this server's Tess home. Open them from the command palette. While off, nothing in that folder runs; runs wait until it is on again.",
   "b43641ed4dc3539a": "ワークフロー",
@@ -21425,6 +21428,7 @@
   "c5fe746ec731243f": "アクセシビリティ a11y スクリーンリーダー NVDA JAWS VoiceOver Orca ナレーター 音声 読み上げ メッセージ アクティビティ ステップ accessibility",
   "6a6e92b79568d715": "アクセシビリティ a11y スクリーンリーダー NVDA JAWS VoiceOver Orca ナレーター ウィンドウタイトル タブタイトル Alt+Tab タスクバー スレッド ステータス 順序 作業中 承認 accessibility",
   "5100b41c18d510a4": "ベータ リンク 別のマシン VPS ピア エージェント そこで作業 委任 beta link machine",
+  "6f9259ee3ca72801": "マシン リンク 更新 有効期限 再接続",
   "83c9cc87e236ad2a": "自動 リンク 新しいマシン メッシュ 紹介 リンク済み環境 双方向",
   "250a9fc4b7e8bbda": "ベータ ワークフロー 永続 実行 自動化 ステップ スケジュール webhook フォルダー beta workflow",
   "ad9c3407cab83d7a": "ワークフロー 履歴 保持 削除 古い スキップ 実行 webhook workflow history retention skipped runs",

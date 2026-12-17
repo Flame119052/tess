@@ -1302,6 +1302,13 @@ const layerMakeRoutes = Layer.mergeAll(
       );
     }),
   ),
+  Layer.effectDiscard(
+    PeerMcpClient.checkDueLinks.pipe(
+      Effect.andThen(Effect.sleep(Duration.hours(6))),
+      Effect.forever,
+      Effect.forkScoped,
+    ),
+  ),
   // Prepares and delivers compute results from this machine's outbox.
   Layer.effectDiscard(
     ComputeService.ComputeService.pipe(Effect.flatMap((compute) => compute.start_())),

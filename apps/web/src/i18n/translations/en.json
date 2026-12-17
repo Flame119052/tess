@@ -2801,6 +2801,7 @@
   "60cda93de4503e9b": "Hint: Try again. If the problem continues, copy the trace ID.",
   "c659e909c7ffdaed": "Your DNS or firewall may be blocking the connection. Try another network, such as a different Wi-Fi or mobile data.",
   "6fe2a1d2cdd2b639": "It may be overloaded, asleep, or off the network.",
+  "849d98121b8e81c5": [["host"], " is not connected."],
   "94bf1f38fc8b649e": [["host"], " did not confirm the message within 60 seconds."],
   "68f1d0b04342b1d7": [["host"], " did not confirm Stop in time. Try again after reconnecting."],
   "43f8b64a91308514": "Git URL",
@@ -2826,7 +2827,6 @@
   "92e9afbfdc86045e": "This server's host blocks the sandbox its browser runs in. Run this once on the host, then try again:",
   "edb75d060a9d1e01": "This server's host is missing libraries its browser needs. Run this once on the host, then try again:",
   "3d04fa76db44a4c8": ["This connection requires ", ["scope"], "."],
-  "849d98121b8e81c5": [["host"], " is not connected."],
   "0521142bfed308ba": [
     "Remote environment endpoint ",
     ["url"],
@@ -3208,6 +3208,7 @@
   ],
   "bea831d808c58a30": "Server update failed:",
   "7d58eea9b7b3617b": "Could not synchronize environment data.",
+  "0a4b7360680d94a4": "Stop pending",
   "1f18ce565b54190e": [
     [
       "count",
@@ -17316,6 +17317,8 @@
   "4d8fc9313e363b2d": "Open a thread in its own window, from its title or right-click menu.",
   "d5955ff43dc976f4": "Thread pop-out windows",
   "1c1929d5704758d3": "Linked environments",
+  "b61cbb83cc5c1aac": "Check outgoing links in the week before they expire so the other machine can renew them. Requires Linked environments. Revoked links stay disconnected.",
+  "a9b2b7b25dd625aa": "Keep links active",
   "268aca356c4cef5b": "Automatic linking",
   "2b79b5731f000114": "Run multi-step workflows from files in the workflows folder of this server's Tess home. Open them from the command palette. While off, nothing in that folder runs; runs wait until it is on again.",
   "b43641ed4dc3539a": "Workflows",
@@ -22050,6 +22053,7 @@
   "c5fe746ec731243f": "accessibility a11y screen reader nvda jaws voiceover orca narrator speech announce read aloud messages activity steps",
   "6a6e92b79568d715": "accessibility a11y screen reader nvda jaws voiceover orca narrator window title tab title alt tab taskbar thread status order working approval",
   "5100b41c18d510a4": "beta link another machine vps peer agents work there delegate",
+  "6f9259ee3ca72801": "peer link renewal expiry reconnect",
   "83c9cc87e236ad2a": "auto link new machine mesh introduce linked environments both ways",
   "250a9fc4b7e8bbda": "beta workflow durable runs automation steps schedule webhook folder",
   "ad9c3407cab83d7a": "workflow history retention delete old skipped runs webhook",

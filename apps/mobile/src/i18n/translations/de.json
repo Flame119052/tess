@@ -2871,6 +2871,7 @@
   "60cda93de4503e9b": "Tipp: Versuche es erneut. Wenn das Problem bestehen bleibt, kopiere die Trace-ID.",
   "c659e909c7ffdaed": "Your DNS or firewall may be blocking the connection. Try another network, such as a different Wi-Fi or mobile data.",
   "6fe2a1d2cdd2b639": "Er ist möglicherweise überlastet, im Ruhezustand oder nicht im Netzwerk.",
+  "849d98121b8e81c5": [["host"], " ist nicht verbunden."],
   "94bf1f38fc8b649e": [["host"], " hat die Nachricht nicht innerhalb von 60 Sekunden bestätigt."],
   "68f1d0b04342b1d7": [
     ["host"],
@@ -2899,7 +2900,6 @@
   "92e9afbfdc86045e": "Der Host dieses Servers blockiert die Sandbox, in der sein Browser läuft. Führe dies einmal auf dem Host aus und versuche es dann erneut:",
   "edb75d060a9d1e01": "Auf dem Host dieses Servers fehlen Bibliotheken, die sein Browser braucht. Führe dies einmal auf dem Host aus und versuche es dann erneut:",
   "3d04fa76db44a4c8": ["Diese Verbindung erfordert ", ["scope"], "."],
-  "849d98121b8e81c5": [["host"], " ist nicht verbunden."],
   "0521142bfed308ba": [
     "Der Endpunkt der Remote-Umgebung ",
     ["url"],
@@ -3303,6 +3303,7 @@
   ],
   "bea831d808c58a30": "Server-Update fehlgeschlagen:",
   "7d58eea9b7b3617b": "Die Umgebungsdaten konnten nicht synchronisiert werden.",
+  "0a4b7360680d94a4": "Stopp ausstehend",
   "1f18ce565b54190e": [
     [
       "count",
@@ -10097,6 +10098,8 @@
   "4ae50f4e814f3569": "Hält zusammengehörige Threads eines Rechners in der Thread-Liste zusammen, auch mit Threads aus anderen Projekten und von anderen Rechnern. Seine Agenten können Gruppen lesen und ändern. Schalte es für jeden Rechner ein. Drücke lange auf einen Thread, um ihn einer Gruppe hinzuzufügen, oder auf die Überschrift einer Gruppe, um sie umzubenennen oder aufzulösen.",
   "1c1929d5704758d3": "Verknüpfte Umgebungen",
   "c7bf5f50c9f01bd4": "Lass Agenten auf einem Rechner auf deinen anderen Rechnern arbeiten und deren Agenten auf ihm. Schalte es für jeden Rechner ein. Solange es aus ist, startet nichts Neues über eine Verknüpfung; laufende Aufgaben werden beendet.",
+  "a9b2b7b25dd625aa": "Verbindungen aktiv halten",
+  "b61cbb83cc5c1aac": "Ausgehende Verbindungen in der Woche vor Ablauf prüfen, damit der andere Computer sie verlängern kann. Erfordert „Verknüpfte Umgebungen“. Widerrufene Verbindungen bleiben getrennt.",
   "268aca356c4cef5b": "Automatische Verknüpfung",
   "1a14e2df495f27c0": "Wenn eine Maschine mit Vollzugriff verknüpft ist, wird sie den anderen verknüpften Maschinen angeboten und sie verknüpfen sich gegenseitig. Eine auf einer Maschine entfernte Maschine bleibt dort entfernt.",
   "eaa192350a5a77de": "Schneller Worktree-Checkout",

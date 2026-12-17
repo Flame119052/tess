@@ -73,6 +73,8 @@ Link two Tess hosts to let agents on one start, message, delegate to, or manage 
 2. On the source host, choose **Settings → Environments → Linked environments → Link**, drag between hosts on the map, or run `tess environment link <address> --pairing-code <code> --access <mode>`. Use **Link several…** or `--from <file>` for a batch.
 3. Enable the link back option if you want a link in both directions. Links do not chain, and they expire after 30 idle days. Revoke a link under **Settings → Sharing & access** or forget it in the linked environments list.
 
+To keep approved links active between jobs, turn on **Settings → Labs → Keep links active** on the sending machine. This is off by default. During the last week before expiry, Tess checks whether the receiving machine will renew the link. Both machines must be reachable before expiry. Turning this off lets unused links expire again. Expired or revoked links need a new pairing.
+
 The receiving agent is limited by the link's access level and the originating thread's mode.
 
 ### Choose home machines and share sign-ins
@@ -110,6 +112,12 @@ Save your work elsewhere before removing a box. Check the account and box ID and
 ### Read a linked machine's threads
 
 Open a linked thread or delegated task in the right panel to watch it live. The preview is read-only. Use **Connect to interact** to pair directly. A Full access link can do this in one click if you can manage access. Files, images, and HTML renders remain on the remote host until you connect.
+
+### Stop work on a linked machine
+
+**Stop pending** means the other machine has yet to confirm it stopped the work. If the machine is offline, reconnect it and check the task before starting a replacement.
+
+After a worker returns code, Tess checks that the result matches the one you received. An older receipt cannot clear a newer result. If the delivered changes were uncommitted, the worker keeps the checkout and branch as a backup. Edits made after delivery stay on the worker.
 
 ### Continue a thread on another machine
 

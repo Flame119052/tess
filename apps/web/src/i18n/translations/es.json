@@ -2861,6 +2861,7 @@
   "60cda93de4503e9b": "Sugerencia: vuelve a intentarlo. Si el problema continúa, copia el ID de traza.",
   "c659e909c7ffdaed": "Your DNS or firewall may be blocking the connection. Try another network, such as a different Wi-Fi or mobile data.",
   "6fe2a1d2cdd2b639": "Puede que esté sobrecargado, en reposo o fuera de la red.",
+  "849d98121b8e81c5": [["host"], " no está conectado."],
   "94bf1f38fc8b649e": [["host"], " no confirmó el mensaje en 60 segundos."],
   "68f1d0b04342b1d7": [
     ["host"],
@@ -2889,7 +2890,6 @@
   "92e9afbfdc86045e": "El host de este servidor bloquea el sandbox en el que se ejecuta su navegador. Ejecuta esto una vez en el host y vuelve a intentarlo:",
   "edb75d060a9d1e01": "Al host de este servidor le faltan bibliotecas que necesita su navegador. Ejecuta esto una vez en el host y vuelve a intentarlo:",
   "3d04fa76db44a4c8": ["Esta conexión requiere ", ["scope"], "."],
-  "849d98121b8e81c5": [["host"], " no está conectado."],
   "0521142bfed308ba": [
     "El endpoint del entorno remoto ",
     ["url"],
@@ -3286,6 +3286,7 @@
   ],
   "bea831d808c58a30": "Falló la actualización del servidor:",
   "7d58eea9b7b3617b": "No se pudieron sincronizar los datos del entorno.",
+  "0a4b7360680d94a4": "Detención pendiente",
   "1f18ce565b54190e": [
     [
       "count",
@@ -17556,6 +17557,8 @@
   "4d8fc9313e363b2d": "Abre un hilo en su propia ventana desde el menú de su título o con clic derecho.",
   "d5955ff43dc976f4": "Ventanas emergentes de hilos",
   "1c1929d5704758d3": "Entornos vinculados",
+  "b61cbb83cc5c1aac": "Comprobar los vínculos salientes durante la semana anterior a su vencimiento para que el otro equipo pueda renovarlos. Requiere «Entornos vinculados». Los vínculos revocados siguen desconectados.",
+  "a9b2b7b25dd625aa": "Mantener los vínculos activos",
   "268aca356c4cef5b": "Vinculación automática",
   "2b79b5731f000114": "Run multi-step workflows from files in the workflows folder of this server's Tess home. Open them from the command palette. While off, nothing in that folder runs; runs wait until it is on again.",
   "b43641ed4dc3539a": "Flujos de trabajo",
@@ -22368,6 +22371,7 @@
   "c5fe746ec731243f": "accesibilidad a11y lector de pantalla nvda jaws voiceover orca narrador voz anunciar leer en voz alta mensajes actividad pasos",
   "6a6e92b79568d715": "accesibilidad a11y lector de pantalla nvda jaws voiceover orca narrador título de ventana título de pestaña alt tab barra de tareas estado del hilo orden en curso aprobación",
   "5100b41c18d510a4": "beta vincular otra máquina vps agentes pares trabajar allí delegar",
+  "6f9259ee3ca72801": "vínculo equipo renovación caducidad reconectar",
   "83c9cc87e236ad2a": "vincular automático máquina nueva malla introducir entornos vinculados ambos sentidos",
   "250a9fc4b7e8bbda": "beta flujo de trabajo workflow ejecuciones duraderas automatización pasos programación webhook carpeta",
   "ad9c3407cab83d7a": "workflow flujo historial retención eliminar antiguas ejecuciones omitidas webhook history retention skipped runs",

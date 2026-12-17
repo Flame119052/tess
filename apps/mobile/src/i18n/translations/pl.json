@@ -3444,6 +3444,7 @@
   "60cda93de4503e9b": "Podpowiedź: spróbuj ponownie. Jeśli problem będzie się powtarzał, skopiuj identyfikator trace'a.",
   "c659e909c7ffdaed": "Your DNS or firewall may be blocking the connection. Try another network, such as a different Wi-Fi or mobile data.",
   "6fe2a1d2cdd2b639": "Może być przeciążony, uśpiony lub poza siecią.",
+  "849d98121b8e81c5": [["host"], " nie jest połączony."],
   "94bf1f38fc8b649e": [["host"], " nie potwierdził wiadomości w ciągu 60 sekund."],
   "68f1d0b04342b1d7": [
     ["host"],
@@ -3472,7 +3473,6 @@
   "92e9afbfdc86045e": "Host tego serwera blokuje sandbox, w którym działa jego przeglądarka. Uruchom to raz na hoście, a potem spróbuj ponownie:",
   "edb75d060a9d1e01": "Hostowi tego serwera brakuje bibliotek, których potrzebuje jego przeglądarka. Uruchom to raz na hoście, a potem spróbuj ponownie:",
   "3d04fa76db44a4c8": ["To połączenie wymaga ", ["scope"], "."],
-  "849d98121b8e81c5": [["host"], " nie jest połączony."],
   "0521142bfed308ba": [
     "Zdalny punkt końcowy środowiska ",
     ["url"],
@@ -3876,6 +3876,7 @@
   ],
   "bea831d808c58a30": "Aktualizacja serwera nie powiodła się:",
   "7d58eea9b7b3617b": "Nie udało się zsynchronizować danych środowiska.",
+  "0a4b7360680d94a4": "Oczekiwanie na zatrzymanie",
   "1f18ce565b54190e": [
     [
       "count",
@@ -11102,6 +11103,8 @@
   "4ae50f4e814f3569": "Trzymaj powiązane wątki komputera razem na liście wątków, z wątkami z innych projektów i komputerów. Jego agenci mogą odczytywać i zmieniać grupy. Włącz to dla każdego komputera. Przytrzymaj wątek, aby dodać go do grupy, albo nagłówek grupy, aby zmienić jej nazwę lub ją rozgrupować.",
   "1c1929d5704758d3": "Powiązane środowiska",
   "c7bf5f50c9f01bd4": "Pozwól agentom na maszynie pracować na Twoich innych maszynach, a ich agentom na niej. Włącz to dla każdej maszyny. Gdy wyłączone, nic nowego nie startuje przez łącze; działające zadania się kończą.",
+  "a9b2b7b25dd625aa": "Utrzymuj aktywne połączenia",
+  "b61cbb83cc5c1aac": "Sprawdzaj połączenia wychodzące w tygodniu przed ich wygaśnięciem, aby drugi komputer mógł je odnowić. Wymaga włączenia opcji „Powiązane środowiska”. Cofnięte połączenia pozostaną rozłączone.",
   "268aca356c4cef5b": "Automatyczne łączenie",
   "1a14e2df495f27c0": "Gdy maszyna zostanie połączona z pełnym dostępem, jest oferowana innym połączonym maszynom i łączą się one w obie strony. Maszyna usunięta na maszynie pozostaje tam usunięta.",
   "eaa192350a5a77de": "Szybki checkout worktree",
