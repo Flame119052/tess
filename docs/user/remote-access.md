@@ -83,13 +83,19 @@ In **Settings → Environments → Home machines**, choose the computers you wor
 
 **App** shows whether this client can reach a machine. **Agents** shows whether other machines can work with it. If you can see a machine only through a link, use **Connect** or **Add** to pair it with this app. Use **All routes** to inspect individual connections. An unavailable route can coexist with a working connection over another route.
 
-Choosing a home leaves sign-in sharing off. To send supported sign-ins in one direction, update Tess on both machines, then open **Settings → Environments → Provider sign-ins**.
+**Tess machines** shows which computers can host Tess. A worker with a one-way link can still receive jobs and sign-ins when it says **Hosting unavailable**. Select **Check links** to see which way the link runs. You can leave it one-way if the worker only receives work.
 
-1. Under **Send from**, select the home where you signed in. Each switch applies only to the machine in that row from this home.
-2. Choose **Connect** if the home knows the receiving machine but this app does not. **Reconnect** repairs an expired link using the same address and access. If the address changed, forget the old link in **List**, link the new address and review sharing again. Only a full-access link can carry sign-ins.
-3. Turn on the receiving machine and choose **Save changes**. Tess tries to sync immediately. A saved switch confirms permission. Wait for a delivery confirmation, or open **Providers** to check accounts on the receiving machine. A slow check can finish in the background.
+### Get sign-ins from a home machine
 
-You can turn off one machine without affecting the others. Turning sharing off leaves existing sign-ins in place. A worker does not need a link back to its home.
+Choose the computer you normally sign in on as a home. Each receiving computer can follow one home, even if you use several. Choosing homes alone leaves sign-in sharing off.
+
+1. Update both machines. On web or desktop, open **Settings → Environments → Provider sign-ins**. Use **Choose home** or **Edit homes**, select the signed-in computer and save. If you see **Apply homes**, use it to put the same home list on both computers.
+2. On the receiving computer's row, choose the home from the menu. Check the two names and choose **Save & sync**. If you already selected the home, **Allow & sync** can enable sending from that home.
+3. Look for the delivery result next to the receiving computer. **Sync now** repeats the transfer just to that computer. For a single account, use **Sync sign-in** in **Providers** or **Usage**. If there are no accounts to share, enable the provider on the home computer, sign in and check **Share this account**. To pause automatic changes for one account, open that account on the receiving machine in **Providers** and turn off **Receive sign-in**. Other accounts continue to sync. Some providers require a local sign-in.
+
+**Connect** pairs a machine with this app. **Enable** restores a disabled connection. **Reconnect** retries an unavailable one. Sending sign-ins requires a Full access link from the home to the receiving computer. The receiver needs no link back. If you have to replace a link, check the new address and review its permissions before sharing again.
+
+To stop receiving sign-ins, select **Off** on that computer and confirm **Turn off**. Accounts already on the computer stay signed in. If the previous home was offline, check **Link permissions** on it when it reconnects. You can also review individual sending permissions there for older setups.
 
 Settings sharing works separately. Changes to thread resuming, settling and snoozing, worktree defaults, source control writing style and compatible text generation choices go to connected machines that allow settings changes. An offline machine can miss an edit. Paths, machine access and provider-specific configuration stay local.
 
@@ -97,7 +103,7 @@ Tess checks for missing provider tools and installs supported ones in the backgr
 
 Open **Settings → Providers** to search across computers. Expand a provider to see which account needs attention. In **Usage**, **Retry** checks that account again. **Sync sign-in** requests just that account on the computer named in the row. Saving or replacing a supported provider key on a home computer starts a sync to the machines you selected. For [OpenDesign Go](./opendesign.md), use the API key that came with your subscription.
 
-Turn off **Sync to my other machines** in a provider’s settings to stop future sharing of that account. To also remove unchanged copies sent from this machine, choose **Remove from other machines** while those machines are reachable. Local changes to the sign-in are kept.
+Turn off **Share this account** in a provider’s settings to stop future sharing of that account. To also remove unchanged copies sent from this machine, choose **Remove from other machines** while those machines are reachable. Local changes to the sign-in are kept.
 
 ### Connect a sandbox
 
@@ -107,7 +113,7 @@ If Instabox paused the box for inactivity, run `instabox wake <box-id>` on the m
 
 Setup starts Tess at a public HTTPS address protected by Tess sign-in and lets this computer send work using the access you chose. Provider sign-in sharing stays off unless you explicitly turn it on (it requires Full access). On an existing connection, **Share logins & enable delegation** switches the link to Full access and turns sharing on in one click. Wait for **Connected here** before sending work.
 
-Save your work elsewhere before removing a box. Check the account and box ID and enter its exact name to confirm deletion. If you deleted it through Instabox, refresh the list and use **Retire connection** to clear the sandbox record when its jobs finish. Threads and other linked environments stay in place.
+Save your work elsewhere before removing a box. Check the account and box ID and enter its exact name to confirm deletion. If you delete a managed box through Instabox, Tess checks the inventory in the background. After two misses, it asks Instabox to confirm the box ID is gone and checks that jobs have finished before retiring that exact link. If Tess cannot confirm deletion, verify the box on the same Instabox account, refresh the list and use **Retire connection**. Threads and other linked environments stay in place.
 
 ### Read a linked machine's threads
 

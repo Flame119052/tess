@@ -7,9 +7,11 @@ Open Usage to compare tokens, cache hits, estimated API costs, and subscription 
 
 ## Understand your usage
 
-Usage aggregates history across Codex, Claude Code, Grok Build, OpenCode, Antigravity, Pi, and Muse Code from your selected environments. Estimates reflect API-equivalent rates (not your subscription bill); **Premium** shows Fast/Ultrafast surcharge, and **Other** shows unsplit provider-reported costs.
+**Cost** and **Tokens** combine usage from the environments you select. **Limits** checks account allowances separately, so you can check a reset without waiting for the history scan. When you return to a time range, Tess can show the last reading while checking for changes. Use **Refresh** for a fresh scan.
 
-- **Usage access**: Tess reads an agent's local history only for agents you have turned on and allowed. The first time you open Usage, it asks which agents to include; change your answer per agent in **Settings → Providers → Usage access** (web/desktop). Grok Build, OpenCode Go, and Antigravity limits, Claude reset credits, and matching Claude limits to your account read the agent's sign-in, so they also wait for this permission.
+Dollar figures estimate equivalent API costs. Your subscription invoice can differ. **Premium** shows the Fast or Ultrafast surcharge. **Other** includes unsplit provider-reported costs. Provider credits appear separately.
+
+- **Usage access**: Choose **Review usage access** in Usage or change your answer per agent in **Settings → Providers → Usage access** on web or desktop. Only allow agents whose local history you want Tess to read. Grok Build, OpenCode Go, Antigravity and Qoder limits, Claude reset credits and matching Claude limits to your account also require this permission.
 - **Retention**: Servers keep scanned usage history for **92 days** by default (preserving Claude history after Claude's 30-day cleanup). Change `usageHistoryRetentionDays` in `<t3-home>/userdata/settings.json` (e.g. `365` or `"unlimited"`; views show up to 90 days).
 - **Legacy Grok Build ACP**: Usage history stays visible for instances previously granted usage access.
 - **Custom data directories**: Honors `CODEX_HOME`, `CLAUDE_CONFIG_DIR`, `GROK_HOME`, `PI_CODING_AGENT_DIR` / `PI_CODING_AGENT_SESSION_DIR`, `OPENCODE_DATA_DIR`, `ANTIGRAVITY_DATA_DIR`, and `XDG_DATA_HOME` (Muse). Use absolute or `~/` paths. Set `T3CODE_HOST_ID` to pin a container's host identity.
@@ -29,9 +31,17 @@ Usage aggregates history across Codex, Claude Code, Grok Build, OpenCode, Antigr
 }
 ```
 
+## Use Qoder
+
+Install the [Qoder CLI](https://docs.qoder.com/cli/authentication) on the computer that will run the thread. The desktop app alone may only install a launcher. Run `qodercli login` there, or enter a personal access token in **Settings → Providers → Qoder**. Enable Qoder on that computer. Sign in separately on each computer.
+
+Allow usage access to see plan, add-on or organization credits when Qoder reports them. The model picker shows the credit multiplier and regular or off-peak hours when available. An **≈** marks a published estimate. Check [Qoder's off-peak terms](https://docs.qoder.com/events/offpeakrate) for eligibility.
+
+Tess records token counts and reported credits for new Tess turns with usage access enabled. Older Qoder transcripts aren't imported. Missing credit reports leave gaps. A multiplier describes relative consumption. Tess never converts it to dollars or uses it to guess the remaining balance. See [Qoder's usage guide](https://docs.qoder.com/cli/sdk/cost-usage).
+
 ## Subscription limits
 
-Open **Usage → Limits** for provider quotas across environments and configured hubs. Tess counts a recognized account once even when signed in on several hosts.
+Open **Usage → Limits** for provider quotas across environments and configured hubs. When the provider identifies the same account and workspace on several machines, Tess groups the readings and keeps the latest figures for each window. Different organizations, or accounts that Tess cannot match safely, can appear separately. Matching balances alone never combine two accounts.
 
 On web and desktop, **Settings → Usage limits** opens this view directly. Use **Back to settings** to return to the page you were editing.
 
@@ -42,7 +52,7 @@ Check the account and each time window before switching machines. A fresh sessio
 - **Provider notes**:
   - **OpenCode**: OpenCode 2 servers with usage reporting show Go allowances and Console budgets for the connected workspace. Local servers can also report Go usage from a Go API key (`OPENCODE_API_KEY`).
   - **Grok Build**: Reports monthly Auto + API quotas via `CURSOR_AUTH_TOKEN` or default-endpoint sign-in/`CURSOR_API_KEY`.
-  - **Antigravity**: Google sign-ins report the Gemini and Claude/GPT 5-hour and weekly limits through `agy usage`, which needs Antigravity 1.5.22 or newer. The same Google account is not matched across environments, so it can appear once per environment.
+  - **Antigravity**: Google sign-ins report the Gemini and Claude/GPT 5-hour and weekly limits through `agy usage`, which needs Antigravity 1.5.22 or newer. Matching across environments depends on the account details available to Tess.
   - **Muse Code**: Reports session/weekly limits after running in a thread (not persisted across restarts).
   - Pure API-key accounts generally do not report subscription limits.
 - On iOS or Android, add the **Subscription usage** widget for Codex and Claude quotas.
