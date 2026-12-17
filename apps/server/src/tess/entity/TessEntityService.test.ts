@@ -31,6 +31,8 @@ import {
   type TessEntityTransportShape,
 } from "./TessEntityTransport.ts";
 
+import { ServerActivation } from "../../serverActivation.ts";
+
 const readyMachineSetup = {
   state: "ready" as const,
   approved: true,
@@ -1825,6 +1827,28 @@ describe("TessEntityService", () => {
         expect((yield* dell.service.getStatus).localRole).toBe("active");
       }),
     ),
+  );
+
+  it.effect(
+    "recovers the lease before ready but replicates the first snapshot only after activation",
+    () =>
+      withCluster((cluster) =>
+        Effect.gen(function* () {
+          const imac = cluster.byId("imac");
+          yield* activateImac(cluster);
+          yield* Ref.set(imac.provider.state, portable("pending data"));
+          const before = yield* Ref.get(imac.provider.captureCalls);
+          const ready = yield* Deferred.make<void>();
+          yield* imac.service.start.pipe(
+            Effect.provideService(ServerActivation, Deferred.await(ready)),
+          );
+          expect((yield* imac.service.getStatus).activeHostId).toBe("imac");
+          expect(yield* Ref.get(imac.provider.captureCalls)).toBe(before);
+          yield* Deferred.succeed(ready, undefined);
+          yield* TestClock.adjust("0 millis");
+          expect(yield* Ref.get(imac.provider.captureCalls)).toBeGreaterThan(before);
+        }),
+      ),
   );
 
   it.effect("reports a failing heartbeat, keeps renewing, and clears the error after repair", () =>

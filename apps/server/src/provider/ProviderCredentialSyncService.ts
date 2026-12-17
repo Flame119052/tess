@@ -31,6 +31,7 @@ import {
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
+import * as NodeUtil from "node:util";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -350,8 +351,14 @@ export class ProviderCredentialSync extends Context.Service<
      */
     readonly syncNowToLinkedMachine: (
       environmentId: EnvironmentId,
+      expectedLinkedAt?: PeerLink["linkedAt"],
     ) => Effect.Effect<
-      Option.Option<{ readonly providersSynced: number; readonly providersDeclined?: number }>
+      Option.Option<{
+        readonly providersSynced: number;
+        readonly providersDeclined?: number;
+        readonly providersPending?: number;
+        readonly noShareableAccounts?: boolean;
+      }>
     >;
     /** Removes one provider's synced credentials from every linked full-access machine. */
     readonly removeFromLinkedMachines: (
@@ -378,7 +385,9 @@ export class ProviderCredentialSync extends Context.Service<
       request: ProviderSyncInstancePullRequest,
     ) => Effect.Effect<{ readonly accepted: boolean; readonly completed: boolean }>;
     /** Receiver side for the peer routes: prepare an encrypted handoff. */
-    readonly peerPrepare: Effect.Effect<ProviderSyncPrepareResponse, ProviderCredentialSyncError>;
+    readonly peerPrepare: (
+      senderEnvironmentId: string,
+    ) => Effect.Effect<ProviderSyncPrepareResponse, ProviderCredentialSyncError>;
     /** Receiver side: decrypt and apply a sync or removal from a full-access peer. */
     readonly peerReceive: (
       envelope: ProviderSyncEnvelope,
@@ -526,6 +535,44 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
   ): boolean =>
     roster !== undefined &&
     (roster.length === 0 || roster.some((id) => String(id) === environmentId));
+
+  type SignInSourcePolicy =
+    | { readonly kind: "linked" }
+    | { readonly kind: "off" }
+    | { readonly kind: "home"; readonly environmentId: string }
+    | { readonly kind: "invalid" };
+
+  const signInSourcePolicy = (current: ServerSettingsValue | undefined): SignInSourcePolicy => {
+    if (current === undefined) return { kind: "invalid" };
+    const source: unknown = (current as { readonly providerSignInSource?: unknown })
+      .providerSignInSource;
+    if (source === undefined) return { kind: "linked" };
+    if (!isRecord(source)) return { kind: "invalid" };
+    if (source.mode === "linked") return { kind: "linked" };
+    if (source.mode === "off") return { kind: "off" };
+    if (
+      source.mode === "home" &&
+      typeof source.environmentId === "string" &&
+      source.environmentId.length > 0
+    ) {
+      return { kind: "home", environmentId: source.environmentId };
+    }
+    return { kind: "invalid" };
+  };
+
+  const acceptsSignInsFrom = (
+    current: ServerSettingsValue | undefined,
+    environmentId: string,
+  ): boolean => {
+    if (!rosterAllows(environmentId, current?.homeEnvironmentIds)) return false;
+    const policy = signInSourcePolicy(current);
+    if (policy.kind === "linked") return true;
+    if (policy.kind === "home") return policy.environmentId === environmentId;
+    return false;
+  };
+
+  const refusalStatus = (current: ServerSettingsValue | undefined) =>
+    signInSourcePolicy(current).kind === "invalid" ? ("error" as const) : ("opted-out" as const);
 
   const canActAsHomeSource = Effect.gen(function* () {
     const [descriptor, current] = yield* Effect.all([
@@ -758,7 +805,9 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
    */
   const sendBatch = Effect.fn("ProviderCredentialSync.sendBatch")(function* (input: {
     readonly environmentId: EnvironmentId;
+    readonly expectedLinkedAt?: PeerLink["linkedAt"];
     readonly payload: ProviderSyncPayload;
+    readonly eligibilityOnly?: boolean;
   }) {
     if (Option.isNone(peerLinksOption)) return null;
     const resolved = yield* peerLinksOption.value
@@ -800,6 +849,9 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
       if (
         Option.isNone(current) ||
         current.value.access !== "full-access" ||
+        current.value.relinkRequired ||
+        (input.expectedLinkedAt &&
+          !DateTime.Equivalence(current.value.linkedAt, input.expectedLinkedAt)) ||
         (input.payload.providers.some(hasCredentials) &&
           !peerLinkProviderLoginSync(current.value)) ||
         DateTime.isLessThanOrEqualTo(current.value.expiresAt, yield* DateTime.now)
@@ -837,8 +889,18 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
         }
       }
     }
+    // A former home may still have an outgoing grant. Honor the receiver's
+    // preference before transfer, including on retries, while allowing install
+    // notices and provenance-checked removals. The receiver rechecks on apply.
+    const withheld = new Set(
+      input.payload.action === "sync" && receiver.value.acceptsSignIns === false
+        ? input.payload.providers.filter((p) => input.eligibilityOnly || hasCredentials(p))
+        : [],
+    );
+    const providers = input.payload.providers.filter((p) => !withheld.has(p));
+    // Complete even an empty exchange to release the peer's bounded preparation slot.
     const envelope = encryptProviderSyncPayload(
-      input.payload,
+      { ...input.payload, providers },
       receiver.value.publicKey,
       receiver.value.handoffId,
     );
@@ -855,11 +917,11 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
     // attributed to one instance among duplicate drivers is not completion. A result
     // without an instance id (an older receiver) counts only when one provider for
     // its driver is still unmatched, so it is never guessed among siblings.
-    const unmatched = [...input.payload.providers];
+    const unmatched = [...providers];
     const delivered: Array<string> = [];
     const installPending: Array<string> = [];
-    const undelivered: Array<string> = [];
-    const declined: Array<string> = [];
+    const declined = [...withheld].map(providerRetryKey);
+    const undelivered = [...declined];
     const kept = new Map<string, ProviderSyncDriverCredentials>();
     for (const result of decoded.value.results) {
       const matches = unmatched.filter(
@@ -914,6 +976,7 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
 
   const pushToPeer = Effect.fn("ProviderCredentialSync.pushToPeer")(function* (input: {
     readonly environmentId: EnvironmentId;
+    readonly expectedLinkedAt?: PeerLink["linkedAt"];
     readonly payload: ProviderSyncPayload;
     readonly explicitRequest?: boolean;
   }) {
@@ -931,6 +994,7 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
     // Use the same encrypted, exact-instance check as an install retry, without any credentials.
     const check = yield* sendBatch({
       ...input,
+      eligibilityOnly: true,
       payload: {
         ...input.payload,
         providers: retries.map((provider) => ({ ...provider, files: [], keychain: [] })),
@@ -1095,7 +1159,9 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
     if (Option.isNone(peerLinksOption)) return [];
     const links = yield* peerLinksOption.value.list.pipe(Effect.option);
     if (Option.isNone(links)) return [];
-    return links.value.filter((link) => link.access === "full-access" && link.status !== "expired");
+    return links.value.filter(
+      (link) => link.access === "full-access" && !link.relinkRequired && link.status !== "expired",
+    );
   });
 
   const buildProvidersForLink = Effect.fnUntraced(function* (input: {
@@ -1197,7 +1263,8 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
   }) {
     // A worker stays silent: no peer contact, no secret reads, no install tells.
     const maySendAsSource = yield* canActAsHomeSource;
-    if (!maySendAsSource) return { providersSynced: 0, providersDeclined: 0, completed: false };
+    if (!maySendAsSource)
+      return { providersSynced: 0, providersDeclined: 0, providersPending: 0, completed: false };
     const [instances, descriptor, provenance, now] = yield* Effect.all([
       enabledInstances(),
       environment.getDescriptor.pipe(Effect.option),
@@ -1207,14 +1274,15 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
     const links = input.links.filter(
       (link) =>
         link.access === "full-access" &&
+        !link.relinkRequired &&
         DateTime.isGreaterThan(link.expiresAt, now) &&
         (input.forceReceipt !== true || peerLinkProviderLoginSync(link)),
     );
     if (Option.isNone(descriptor) || links.length === 0) {
-      return { providersSynced: 0, providersDeclined: 0, completed: false };
+      return { providersSynced: 0, providersDeclined: 0, providersPending: 0, completed: false };
     }
     if (instances.length === 0)
-      return { providersSynced: 0, providersDeclined: 0, completed: true };
+      return { providersSynced: 0, providersDeclined: 0, providersPending: 0, completed: true };
     const snapshotFor = makeSnapshotCache(provenance);
     const counts = yield* Effect.forEach(
       links,
@@ -1243,10 +1311,16 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
             deliveriesPending.delete(envKey);
             if (providers.length === 0) pushLedger.forget(link.environmentId);
             else batch.record();
-            return { providersSynced: 0, providersDeclined: 0, completed: true };
+            return {
+              providersSynced: 0,
+              providersDeclined: 0,
+              providersPending: 0,
+              completed: true,
+            };
           }
           const pushed = yield* pushToPeer({
             environmentId: link.environmentId,
+            expectedLinkedAt: link.linkedAt,
             payload: {
               action: "sync",
               exactInstanceIdentity: true,
@@ -1256,7 +1330,12 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
             },
           });
           if (pushed === null)
-            return { providersSynced: 0, providersDeclined: 0, completed: false };
+            return {
+              providersSynced: 0,
+              providersDeclined: 0,
+              providersPending: 0,
+              completed: false,
+            };
           batch.record();
           const nextInstalls = reconcilePendingKeys({
             previous: pendingInstalls,
@@ -1274,11 +1353,17 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
           else installsPending.set(envKey, nextInstalls);
           if (nextDeliveries.size === 0) deliveriesPending.delete(envKey);
           else deliveriesPending.set(envKey, nextDeliveries);
+          const offered = outgoing.filter(hasCredentials);
+          const providersDeclined = offered.filter((p) =>
+            pushed.declined.includes(providerRetryKey(p)),
+          ).length;
           return {
             providersSynced: pushed.providersSynced,
-            providersDeclined: outgoing.filter(
-              (p) => hasCredentials(p) && pushed.declined.includes(providerRetryKey(p)),
-            ).length,
+            providersDeclined,
+            providersPending: Math.max(
+              0,
+              offered.length - pushed.providersSynced - providersDeclined,
+            ),
             completed: true,
           };
         }),
@@ -1291,6 +1376,7 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
     return {
       providersSynced,
       providersDeclined: counts.reduce((sum, count) => sum + count.providersDeclined, 0),
+      providersPending: counts.reduce((sum, count) => sum + count.providersPending, 0),
       completed: counts.every((count) => count.completed),
     };
   });
@@ -1304,12 +1390,19 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
     return { providersSynced: result.providersSynced };
   });
 
-  const syncNowToLinkedMachineOnce = Effect.fnUntraced(function* (environmentId: EnvironmentId) {
+  const syncNowToLinkedMachineOnce = Effect.fnUntraced(function* (
+    environmentId: EnvironmentId,
+    expectedLinkedAt?: PeerLink["linkedAt"],
+  ) {
     if (Option.isNone(peerLinksOption)) return Option.none<{ providersSynced: number }>();
     const targetLink = yield* peerLinksOption.value
       .get(environmentId)
       .pipe(Effect.option, Effect.map(Option.flatten));
-    if (Option.isNone(targetLink)) return Option.none<{ providersSynced: number }>();
+    if (
+      Option.isNone(targetLink) ||
+      (expectedLinkedAt && !DateTime.Equivalence(targetLink.value.linkedAt, expectedLinkedAt))
+    )
+      return Option.none<{ providersSynced: number }>();
     const result = yield* syncLinksNow({
       links: [targetLink.value],
       forceReceipt: true,
@@ -1318,6 +1411,10 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
       ? Option.some({
           providersSynced: result.providersSynced,
           ...(result.providersDeclined > 0 ? { providersDeclined: result.providersDeclined } : {}),
+          ...(result.providersPending > 0 ? { providersPending: result.providersPending } : {}),
+          ...(!result.providersSynced && !result.providersDeclined && !result.providersPending
+            ? { noShareableAccounts: true }
+            : {}),
         })
       : Option.none<{ providersSynced: number }>();
   });
@@ -1327,8 +1424,14 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
     "ProviderCredentialSync.requestSyncFromLinkedMachines",
   )(function* (request: ProviderSyncInstancePullRequest) {
     if (Option.isNone(peerLinksOption)) return { machinesAsked: 0 };
+    const current = yield* settings.getSettings.pipe(Effect.option);
+    if (Option.isNone(current)) return { machinesAsked: 0 };
+    const policy = signInSourcePolicy(current.value);
+    if (policy.kind === "off" || policy.kind === "invalid") return { machinesAsked: 0 };
     const peerLinks = peerLinksOption.value;
-    const links = yield* fullAccessLinks();
+    const links = (yield* fullAccessLinks()).filter((link) =>
+      acceptsSignInsFrom(current.value, String(link.environmentId)),
+    );
     const asked = yield* Effect.forEach(
       links,
       (link) =>
@@ -1361,6 +1464,7 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
     function* (input: {
       readonly environmentId: EnvironmentId;
       readonly request: ProviderSyncInstancePullRequest;
+      readonly expectedLinkedAt: PeerLink["linkedAt"];
     }) {
       const [instances, descriptor, provenance] = yield* Effect.all([
         enabledInstances(),
@@ -1395,6 +1499,7 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
       if (!hasCredentialMaterial) return "no-credential" as const;
       const pushed = yield* pushToPeer({
         environmentId: input.environmentId,
+        expectedLinkedAt: input.expectedLinkedAt,
         explicitRequest: true,
         payload: {
           action: "sync",
@@ -1442,6 +1547,7 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
     const now = yield* DateTime.now;
     if (
       targetLink.environmentId !== request.targetEnvironmentId ||
+      targetLink.relinkRequired ||
       targetLink.access !== "full-access" ||
       DateTime.isLessThanOrEqualTo(targetLink.expiresAt, now) ||
       !peerLinkProviderLoginSync(targetLink)
@@ -1454,10 +1560,12 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
     if (!maySendAsSource) return { outcome: "denied" as const };
     const pushed = yield* pushExactInstanceToPeer({
       environmentId: targetLink.environmentId,
+      expectedLinkedAt: targetLink.linkedAt,
       request: { instanceId: request.instanceId, driver: request.driver },
     });
     if (pushed === "completed") return { outcome: "completed" as const };
     if (pushed === "denied") return { outcome: "denied" as const };
+    if (pushed === "no-credential") return { outcome: "unavailable" as const, noSignIn: true };
     return { outcome: "unavailable" as const };
   });
 
@@ -1478,6 +1586,7 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
       if (!maySendAsSource) return refused;
       const pushed = yield* pushExactInstanceToPeer({
         environmentId: link.environmentId,
+        expectedLinkedAt: link.linkedAt,
         request,
       });
       return {
@@ -1965,6 +2074,9 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
       ? receiverSettings.value.homeEnvironmentIds
       : undefined;
     const senderMaySync = rosterAllows(sender.environmentId, homeRoster);
+    const signInSourceAllowed = Option.isSome(receiverSettings)
+      ? acceptsSignInsFrom(receiverSettings.value, sender.environmentId)
+      : false;
     // The sender id here is the authenticated link identity, already matched
     // against the payload above. Outside the enrolled sources a sync is refused
     // whole: nothing is applied and no install is triggered. Removals fall
@@ -1991,6 +2103,7 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
         credentials.instance?.driver === credentials.driver
           ? credentials.instance.instanceId
           : undefined;
+      const offersCredentials = hasCredentials(credentials);
       if (payload.action === "remove") {
         // Removal never installs anything and only takes back records whose identity is exact.
         const incoming = credentials.instance;
@@ -2167,10 +2280,23 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
         continue;
       }
 
-      if (
-        (credentials.files.length > 0 || credentials.keychain.length > 0) &&
-        payload.exactInstanceIdentity !== true
-      ) {
+      // The receiving preference narrows sign-in sources without blocking
+      // credential-free install tells; removals above keep their provenance flow.
+      if (offersCredentials && !signInSourceAllowed) {
+        results.push({
+          driver: credentials.driver,
+          ...(resultInstanceId === undefined ? {} : { instanceId: resultInstanceId }),
+          status: refusalStatus(Option.getOrUndefined(receiverSettings)),
+          installAttempted: false,
+          installed: false,
+          appliedFiles: noFiles,
+          skippedNewerLocalFiles: noFiles,
+          removedFiles: noFiles,
+        });
+        continue;
+      }
+
+      if (offersCredentials && payload.exactInstanceIdentity !== true) {
         results.push({
           driver: credentials.driver,
           ...(resultInstanceId === undefined ? {} : { instanceId: resultInstanceId }),
@@ -2276,6 +2402,19 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
         });
         continue;
       }
+      if (offersCredentials && !acceptsSignInsFrom(target.current, sender.environmentId)) {
+        results.push({
+          driver: credentials.driver,
+          ...(resultInstanceId === undefined ? {} : { instanceId: resultInstanceId }),
+          status: refusalStatus(target.current),
+          installAttempted: false,
+          installed: false,
+          appliedFiles: noFiles,
+          skippedNewerLocalFiles: noFiles,
+          removedFiles: noFiles,
+        });
+        continue;
+      }
       const instanceReady = yield* ensureSyncedInstance(
         incomingInstance,
         slotItems.map((item) => item.slotName),
@@ -2310,6 +2449,19 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
           driver: credentials.driver,
           ...(resultInstanceId === undefined ? {} : { instanceId: resultInstanceId }),
           status: "error" as const,
+          installAttempted: false,
+          installed: false,
+          appliedFiles: noFiles,
+          skippedNewerLocalFiles: noFiles,
+          removedFiles: noFiles,
+        });
+        continue;
+      }
+      if (offersCredentials && !acceptsSignInsFrom(latestSettings.value, sender.environmentId)) {
+        results.push({
+          driver: credentials.driver,
+          ...(resultInstanceId === undefined ? {} : { instanceId: resultInstanceId }),
+          status: refusalStatus(latestSettings.value),
           installAttempted: false,
           installed: false,
           appliedFiles: noFiles,
@@ -2409,6 +2561,39 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
           removedFiles: noFiles,
         });
         continue;
+      }
+      if (offersCredentials) {
+        // Installation can outlive the receiver's choice of homes or accounts.
+        const current = yield* settings.getSettings.pipe(
+          Effect.option,
+          Effect.map(Option.getOrUndefined),
+        );
+        const instance = current?.providerInstances[instanceId];
+        const declined =
+          !acceptsSignInsFrom(current, sender.environmentId) ||
+          (instance !== undefined &&
+            (!resolveProviderInstanceSyncToLinkedMachines(instance) ||
+              !resolveProviderInstanceEnabled(instance)));
+        if (
+          declined ||
+          !current ||
+          !instance ||
+          !NodeUtil.isDeepStrictEqual(instance, latestInstance) ||
+          (activeSafety.ambientCredentials &&
+            !instanceSyncSafety(current, instanceId, instance).ambientCredentials)
+        ) {
+          results.push({
+            driver: credentials.driver,
+            ...(resultInstanceId === undefined ? {} : { instanceId: resultInstanceId }),
+            status: declined ? refusalStatus(current) : ("error" as const),
+            installAttempted,
+            installed,
+            appliedFiles: noFiles,
+            skippedNewerLocalFiles: noFiles,
+            removedFiles: noFiles,
+          });
+          continue;
+        }
       }
 
       const provenanceKey = provenanceKeyForInstance(instanceId);
@@ -2558,7 +2743,12 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
     return { results };
   });
 
-  const peerPrepare = Effect.fn("ProviderCredentialSync.peerPrepare")(function* () {
+  const peerPrepare = Effect.fn("ProviderCredentialSync.peerPrepare")(function* (
+    senderEnvironmentId: string,
+  ) {
+    const current = yield* settings.getSettings.pipe(Effect.option);
+    const acceptsSignIns =
+      Option.isSome(current) && acceptsSignInsFrom(current.value, senderEnvironmentId);
     const nowMs = yield* Clock.currentTimeMillis;
     for (const [handoffId, receiver] of receivers) {
       if (receiver.expiresAtMs <= nowMs) receivers.delete(handoffId);
@@ -2568,8 +2758,8 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
     }
     const receiver = makeProviderSyncReceiver(nowMs);
     receivers.set(receiver.handoffId, receiver);
-    return { ...receiver.prepareResponse, exactInstanceIdentity: true };
-  });
+    return { ...receiver.prepareResponse, exactInstanceIdentity: true, acceptsSignIns };
+  }, withCapturedRequirements);
 
   const status = Effect.fn("ProviderCredentialSync.status")(function* () {
     const [instances, links, current] = yield* Effect.all([
@@ -2798,25 +2988,32 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
   // A slow periodic pass can occupy the lock longer than the settings response budget.
   // Keep one activation in the service scope per link and re-read consent after acquiring the lock.
   const activations = new Map<
-    EnvironmentId,
+    string,
     Fiber.Fiber<
-      Option.Option<{ readonly providersSynced: number; readonly providersDeclined?: number }>
+      Option.Option<{
+        readonly providersSynced: number;
+        readonly providersDeclined?: number;
+        readonly providersPending?: number;
+        readonly noShareableAccounts?: boolean;
+      }>
     >
   >();
   const syncNowToLinkedMachineBoundary = Effect.fn("ProviderCredentialSync.syncNowToLinkedMachine")(
-    function* (environmentId: EnvironmentId) {
+    function* (environmentId: EnvironmentId, expectedLinkedAt?: PeerLink["linkedAt"]) {
       if (Option.isNone(peerLinksOption)) return Option.none();
-      let active = activations.get(environmentId);
+      const key =
+        environmentId + ":" + (expectedLinkedAt ? DateTime.toEpochMillis(expectedLinkedAt) : "");
+      let active = activations.get(key);
       if (!active) {
-        const run = syncNowToLinkedMachineOnce(environmentId).pipe(
+        const run = syncNowToLinkedMachineOnce(environmentId, expectedLinkedAt).pipe(
           Effect.timeoutOption(TARGETED_SYNC_TIMEOUT),
           Effect.map(Option.flatten),
           syncLock.withPermits(1),
           withCapturedRequirements,
         );
         active = yield* Effect.forkIn(run, scope);
-        activations.set(environmentId, active);
-        active.addObserver(() => activations.delete(environmentId));
+        activations.set(key, active);
+        active.addObserver(() => activations.delete(key));
       }
       return yield* Fiber.join(active).pipe(
         Effect.timeoutOption(TARGETED_SYNC_TIMEOUT),
@@ -2850,7 +3047,7 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
     requestSyncFromLinkedMachines: requestSyncBoundary,
     pushInstanceToLinkedMachine: pushInstanceBoundary,
     handlePeerSyncRequest: handlePeerSyncRequestBoundary,
-    peerPrepare: withCapturedRequirements(peerPrepare()),
+    peerPrepare,
     peerReceive: peerReceiveBoundary,
   });
 });

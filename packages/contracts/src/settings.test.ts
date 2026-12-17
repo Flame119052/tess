@@ -401,6 +401,26 @@ describe("server model preferences", () => {
 });
 
 describe("home environment enrollment", () => {
+  it("keeps sign-in policy local to the receiving computer and protects every change", () => {
+    expect(decodeServerSettings({}).providerSignInSource).toEqual({ mode: "linked" });
+    for (const source of [
+      { mode: "home", environmentId: "home-a" },
+      { mode: "off" },
+      { mode: "linked" },
+    ]) {
+      const patch = { providerSignInSource: source };
+      expect(encodeServerSettings(decodeServerSettings(patch))).toMatchObject(patch);
+      expect(decodeServerSettingsPatch(patch)).toEqual(patch);
+      expect(requiredScopesForServerSettingsPatch(decodeServerSettingsPatch(patch))).toEqual([
+        "settings:write",
+        "providers:manage",
+        "access:write",
+      ]);
+    }
+    expect(() => decodeServerSettingsPatch({ providerSignInSource: { mode: "home" } })).toThrow();
+    expect(() => decodeServerSettingsPatch({ providerSignInSource: { mode: "all" } })).toThrow();
+  });
+
   it("defaults to the legacy mesh and reads back a configured fleet", () => {
     // An unconfigured install enrolls nobody and keeps legacy mesh behavior.
     expect(decodeServerSettings({}).homeEnvironmentIds).toEqual([]);

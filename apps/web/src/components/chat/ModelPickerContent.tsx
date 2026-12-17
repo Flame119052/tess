@@ -76,6 +76,7 @@ import {
 } from "../../providerInstances";
 import { providerModelKey, sortProviderModelItems } from "../../modelOrdering";
 import { hasRuntimeModelCatalog } from "../../providerModels";
+import { QoderCreditHours } from "./QoderCreditRate";
 
 type ModelPickerItem = {
   slug: string;
@@ -83,6 +84,7 @@ type ModelPickerItem = {
   shortName?: string;
   subProvider?: string;
   badge?: "new";
+  creditRate?: import("@t3tools/contracts").ProviderCreditRate;
   instanceId: ProviderInstanceId;
   driverKind: ProviderDriverKind;
   instanceDisplayName: string;
@@ -619,6 +621,7 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
           ...(model.shortName ? { shortName: model.shortName } : {}),
           ...(model.subProvider ? { subProvider: model.subProvider } : {}),
           ...(model.badge ? { badge: model.badge } : {}),
+          ...(model.creditRate ? { creditRate: model.creditRate } : {}),
           ...(model.isLegacy ? { isLegacy: true } : {}),
           ...(model.isUnavailable ? { isUnavailable: true } : {}),
           instanceId,
@@ -1239,6 +1242,7 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
                     favoriteStarOnHover={selectedInstanceId === "favorites" && !isSearching}
                     showInstanceBadge={badgedInstanceIds.has(model.instanceId)}
                     showNewBadge={model.badge === "new"}
+                    creditRate={model.creditRate}
                     unavailable={model.isUnavailable === true}
                     jumpLabel={modelJumpLabelByKey.get(modelKey) ?? null}
                     disabledReason={disabledReason}
@@ -1260,6 +1264,11 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
               onRequestClose={onRequestClose}
               onOpenProviderSetup={onOpenProviderSetup}
             />
+            {selectedEntry?.driverKind === "qoder" ? (
+              <QoderCreditHours
+                models={flatModels.filter((m) => m.instanceId === selectedInstanceId)}
+              />
+            ) : null}
             {props.listFooter}
           </div>
         </Combobox>

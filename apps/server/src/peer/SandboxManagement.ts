@@ -45,6 +45,7 @@ export class SandboxManagement extends Context.Service<
     readonly forget: (input: SandboxesForgetInput) => Result<SandboxesForgetResult>;
     /** Retries links whose box was confirmed gone; a read-only list never does this. */
     readonly retryLinkCleanup: Effect.Effect<void>;
+    readonly pollManagedLinks: Effect.Effect<void>;
     readonly linkRevisions: Stream.Stream<number>;
   }
 >()("t3/peer/SandboxManagement") {}
@@ -183,7 +184,125 @@ export const make = Effect.fn("SandboxManagement.make")(function* (openTasks: Op
     );
   });
 
-  const list = Effect.fn("SandboxManagement.list")(function* () {
+  /**
+   * Retires only this manager's quarantined records whose box disappeared from repeated
+   * complete inventories, whose recorded link identity still matches the live managed link
+   * when present, and whose immutable id a fresh provider check confirms missing on the same
+   * account.
+   */
+  const retireAbsentLinks = Effect.fn("SandboxManagement.retireAbsentLinks")(function* () {
+    const records = yield* lifecycle.list(managerEnvironmentId).pipe(
+      Effect.catch((error) =>
+        Effect.logWarning("Sandbox links could not be read for cleanup", {
+          stage: error.stage,
+        }).pipe(Effect.as([] as ReadonlyArray<SandboxLifecycle.SandboxManagedLink>)),
+      ),
+    );
+    const candidates = records.flatMap((record) =>
+      record.state === "quarantined" &&
+      record.origin !== "manual" &&
+      record.targetEnvironmentId !== undefined &&
+      record.targetLinkedAt !== undefined
+        ? [
+            {
+              record,
+              target: EnvironmentId.make(record.targetEnvironmentId),
+              expectedLinkedAt: record.targetLinkedAt,
+            },
+          ]
+        : [],
+    );
+    if (candidates.length === 0) return;
+    const busy = yield* active("forget", records).pipe(
+      Effect.catch((error) =>
+        Effect.logWarning("Sandbox task check failed; keeping quarantined links", {
+          stage: error.stage,
+        }).pipe(Effect.as(null)),
+      ),
+    );
+    if (busy === null) return;
+    yield* Effect.forEach(
+      candidates,
+      ({ record, target, expectedLinkedAt }) =>
+        Effect.gen(function* () {
+          if (busy.includes(record.boxId)) {
+            yield* Effect.logInfo("A quarantined sandbox still has work; keeping its link", {
+              boxId: record.boxId,
+            });
+            return;
+          }
+          const read = yield* peers.get(target).pipe(Effect.option);
+          if (Option.isNone(read)) {
+            yield* Effect.logWarning("A quarantined sandbox's link could not be read", {
+              boxId: record.boxId,
+            });
+            return;
+          }
+          const held = read.value;
+          if (Option.isSome(held)) {
+            const link = held.value;
+            if (DateTime.formatIso(link.linkedAt) !== expectedLinkedAt) {
+              yield* Effect.logInfo("A quarantined sandbox's link was replaced; keeping it", {
+                boxId: record.boxId,
+              });
+              return;
+            }
+            if (!managedAutoLink(record.boxId, link)) {
+              yield* Effect.logInfo(
+                "A quarantined sandbox's link was not the managed one; keeping it",
+                { boxId: record.boxId },
+              );
+              return;
+            }
+          }
+          const missing = yield* provider
+            .confirmMissingBox({ accountId: record.accountId, boxId: record.boxId })
+            .pipe(
+              Effect.catch((error) =>
+                Effect.logWarning("A quarantined sandbox could not be confirmed missing", {
+                  boxId: record.boxId,
+                  stage: error.stage,
+                }).pipe(Effect.as(false)),
+              ),
+            );
+          if (!missing) return;
+          // A worker can start while the CLI checks the sandbox and its owner.
+          const currentTasks = yield* active("forget", [record]).pipe(Effect.option);
+          if (Option.isNone(currentTasks) || currentTasks.value.includes(record.boxId)) return;
+          yield* lifecycle
+            .confirmForget({
+              accountId: record.accountId,
+              boxId: record.boxId,
+              managerEnvironmentId,
+              expectedRevision: record.revision,
+              activeBoxIds: currentTasks.value,
+              now: yield* now,
+            })
+            .pipe(
+              Effect.tap(() =>
+                Effect.logInfo("A deleted sandbox's link is ready to retire", {
+                  boxId: record.boxId,
+                }),
+              ),
+              Effect.catch((error) =>
+                Effect.logWarning("A deleted sandbox's link could not be retired", {
+                  boxId: record.boxId,
+                  stage: error.stage,
+                }),
+              ),
+            );
+        }),
+      { discard: true },
+    );
+  });
+
+  const retryCleanup = Effect.fn("SandboxManagement.retryCleanup")(function* () {
+    yield* cleanupRetiredLinks();
+    yield* retireAbsentLinks();
+    yield* cleanupRetiredLinks();
+  });
+
+  const refreshInventory = Effect.fn("SandboxManagement.refreshInventory")(function* () {
     const { boxes, accountId } = yield* inventory("list");
     const records = yield* managed("list", accountId);
     const changes = yield* lifecycle
@@ -198,6 +317,32 @@ export const make = Effect.fn("SandboxManagement.make")(function* (openTasks: Op
     const visible = changes.filter(
       (record) => record.accountId === accountId && record.state !== "forgotten",
     );
+    return { boxes, visible };
+  });
+
+  const pollManagedLinks = Effect.fn("SandboxManagement.pollManagedLinks")(function* () {
+    const records = yield* lifecycle.list(managerEnvironmentId).pipe(Effect.option);
+    if (
+      Option.isSome(records) &&
+      records.value.some(
+        (r) =>
+          r.state === "active" &&
+          r.origin !== "manual" &&
+          r.targetEnvironmentId !== undefined &&
+          r.targetLinkedAt !== undefined,
+      )
+    ) {
+      yield* refreshInventory().pipe(
+        Effect.catch((error) =>
+          Effect.logDebug("Sandbox inventory check deferred", { stage: error.stage }),
+        ),
+      );
+    }
+    yield* retryCleanup();
+  });
+
+  const list = Effect.fn("SandboxManagement.list")(function* () {
+    const { boxes, visible } = yield* refreshInventory();
     if (!visible.some((record) => record.targetEnvironmentId !== undefined))
       return { boxes, links: visible };
     const names = yield* peers.names.pipe(
@@ -368,7 +513,8 @@ export const make = Effect.fn("SandboxManagement.make")(function* (openTasks: Op
     connect,
     remove,
     forget,
-    retryLinkCleanup: exclusive(cleanupRetiredLinks()),
+    retryLinkCleanup: exclusive(retryCleanup()),
+    pollManagedLinks: exclusive(pollManagedLinks()),
     linkRevisions: SubscriptionRef.changes(linkRevision),
   });
 });
@@ -385,7 +531,7 @@ export const layer = Layer.effect(
       Effect.ignore,
       Effect.andThen(
         Effect.sleep(Duration.minutes(5)).pipe(
-          Effect.andThen(service.retryLinkCleanup.pipe(Effect.ignore)),
+          Effect.andThen(service.pollManagedLinks.pipe(Effect.ignore)),
           Effect.forever,
         ),
       ),

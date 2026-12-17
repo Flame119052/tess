@@ -34,6 +34,83 @@ vi.mock("node:worker_threads", async (importOriginal) => {
   return { ...actual, Worker: RecordedWorker };
 });
 
+it.effect("does not write to the WAL on startup when statistics are already empty", () => {
+  const tempDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-sqlite-empty-stats-"));
+  const dbPath = NodePath.join(tempDir, "state.sqlite");
+
+  return Effect.gen(function* () {
+    yield* Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`PRAGMA journal_mode = WAL;`;
+      yield* runMigrations();
+      yield* sql`ANALYZE;`;
+      yield* sql`DELETE FROM sqlite_stat1;`;
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: dbPath })));
+
+    yield* Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const stats = yield* sql`SELECT 1 FROM sqlite_stat1 LIMIT 1`;
+      assert.equal(stats.length, 0);
+      const checkpoint = yield* sql<{ readonly log: number }>`PRAGMA wal_checkpoint(PASSIVE)`;
+      assert.equal(checkpoint[0]?.log, 0);
+    }).pipe(
+      Effect.provide(
+        SqlitePersistence.layerFromPath(dbPath).pipe(Layer.provide(NodeServices.layer)),
+      ),
+    );
+
+    // Startup also stays free of write-lock contention when another connection holds a write transaction.
+    yield* Effect.gen(function* () {
+      const holder = yield* SqlClient.SqlClient;
+      yield* holder.withTransaction(
+        Effect.gen(function* () {
+          yield* holder`
+            INSERT INTO pending_settle_scripts (thread_id, settled_at)
+            VALUES ('thread:lock-holder', '2026-12-17T00:00:00.000Z')
+          `;
+          yield* Effect.gen(function* () {
+            const sql = yield* SqlClient.SqlClient;
+            assert.equal((yield* sql`SELECT 1 FROM sqlite_stat1 LIMIT 1`).length, 0);
+          }).pipe(
+            Effect.provide(
+              SqlitePersistence.layerFromPath(dbPath).pipe(Layer.provide(NodeServices.layer)),
+            ),
+          );
+        }),
+      );
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: dbPath })));
+  }).pipe(
+    Effect.ensuring(Effect.sync(() => NodeFS.rmSync(tempDir, { recursive: true, force: true }))),
+  );
+});
+
+it.effect("clears stale sqlite statistics on startup", () => {
+  const tempDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-sqlite-stale-stats-"));
+  const dbPath = NodePath.join(tempDir, "state.sqlite");
+
+  return Effect.gen(function* () {
+    yield* Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`PRAGMA journal_mode = WAL;`;
+      yield* runMigrations();
+      yield* sql`ANALYZE;`;
+      const stats = yield* sql`SELECT 1 FROM sqlite_stat1 LIMIT 1`;
+      assert.isAtLeast(stats.length, 1);
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: dbPath })));
+
+    yield* Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      assert.equal((yield* sql`SELECT 1 FROM sqlite_stat1`).length, 0);
+    }).pipe(
+      Effect.provide(
+        SqlitePersistence.layerFromPath(dbPath).pipe(Layer.provide(NodeServices.layer)),
+      ),
+    );
+  }).pipe(
+    Effect.ensuring(Effect.sync(() => NodeFS.rmSync(tempDir, { recursive: true, force: true }))),
+  );
+});
+
 it.effect("upgrades an existing database on a read-write worker connection", () => {
   const tempDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-sqlite-upgrade-"));
   const dbPath = NodePath.join(tempDir, "state.sqlite");

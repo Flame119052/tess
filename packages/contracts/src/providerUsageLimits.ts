@@ -10,7 +10,15 @@ import { ProviderDriverKind, ProviderInstanceId } from "./providerInstance.ts";
 import { UsageLimitSourceId } from "./usageLimitSourceId.ts";
 
 /** Stable per-provider ids let sparse updates merge with full probes. */
+const CreditAmount = Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0));
 export const ServerProviderUsageWindow = Schema.Struct({
+  credits: Schema.optional(
+    Schema.Struct({
+      total: Schema.optional(CreditAmount),
+      used: Schema.optional(CreditAmount),
+      remaining: Schema.optional(CreditAmount),
+    }),
+  ),
   id: TrimmedNonEmptyString,
   kind: Schema.Literals(["session", "weekly", "monthly", "other"]),
   label: TrimmedNonEmptyString,

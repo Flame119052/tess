@@ -439,6 +439,8 @@ print -r -- '{"serverVersion":"0.1.12-nightly.20261125.1","origin":"http://127.0
 server_healthy "$stubborn" 0 && die "another version's server passed the health check"
 [[ "$HEALTH_REASON" == "the running server reports 0.1.12-nightly.20261125.1" ]] || die "wrong reason: $HEALTH_REASON"
 print -r -- "{\"serverVersion\":\"$stubborn\",\"origin\":\"http://127.0.0.1:1/\"}" >"$USERDATA/server-runtime.json"
+server_healthy "$stubborn" $(( $(date +%s) + 60 )) && die "a pre-swap runtime file passed the health check"
+[[ "$HEALTH_REASON" == "the runtime record predates the swap" ]] || die "wrong reason: $HEALTH_REASON"
 server_healthy "$stubborn" 0 && die "a server that cannot answer passed the health check"
 [[ "$HEALTH_REASON" == "the server did not answer at http://127.0.0.1:1/" ]] || die "wrong reason: $HEALTH_REASON"
 print 'PASS server_healthy names the failing condition'
@@ -466,12 +468,14 @@ launch_fixture() (
   app_running() {
     (( fixture_launch >= 0 )) &&
       [[ "$scenario" != never ]] &&
+      { [[ "$scenario" != fast-crash ]] || (( SECONDS - fixture_launch < 2 )); } &&
       { [[ "$scenario" != crash ]] || (( SECONDS - fixture_launch < 65 )); } &&
       { [[ "$scenario" != confirm-crash ]] || (( SECONDS - fixture_launch < 45 )); }
   }
   server_healthy() {
     HEALTH_REASON="no server-runtime.json yet"
     case "$scenario" in
+      fast) (( SECONDS - fixture_launch >= 1 )) ;;
       slow) (( SECONDS - fixture_launch >= 720 )) ;;
       confirm-crash) (( SECONDS - fixture_launch >= 40 )) ;;
       *) return 1 ;;
@@ -480,8 +484,14 @@ launch_fixture() (
   finish_install() { fixture_finished=1; }
   restore_previous() { fixture_restored=1; }
   TESS_SHIP_CONFIRMED_QUIT="$stubborn" cmd_wait_and_install "$stubborn" fixture-commit 42 >>"$STATE/log" 2>&1
+  (( fixture_launch == 0 )) ||
+    die "confirmed quit waited ${fixture_launch}s after app exit before launching the update"
   fixture_elapsed=$((SECONDS - fixture_launch))
-  if [[ "$scenario" == slow ]]; then
+  if [[ "$scenario" == fast ]]; then
+    (( fixture_finished && fixture_elapsed == 21 )) ||
+      die "the launch check took ${fixture_elapsed}s for a fast healthy startup (expected 21s)"
+    [[ ! -e "$FAILED_ATTEMPTS" ]] || die "the fast startup counted as a failed attempt"
+  elif [[ "$scenario" == slow ]]; then
     (( fixture_finished && fixture_elapsed >= 740 && fixture_elapsed < 750 )) ||
       die "the launch check ended before the slow startup could be confirmed (${fixture_elapsed}s)"
     [[ ! -e "$FAILED_ATTEMPTS" ]] || die "the slow startup counted as a failed attempt"
@@ -489,6 +499,8 @@ launch_fixture() (
     (( ! fixture_finished )) || die "$scenario startup passed the launch check"
     [[ "$(kv "$FAILED_ATTEMPTS" attempts)" == 1 ]] || die "$scenario startup did not record one failure"
     case "$scenario" in
+      fast-crash) (( fixture_restored && fixture_elapsed == 2 )) ||
+        die "the launch check did not promptly restore after an early crash (${fixture_elapsed}s)" ;;
       crash) (( fixture_restored && fixture_elapsed >= 65 && fixture_elapsed <= 70 )) ||
         die "the launch check did not promptly restore after the app crashed (${fixture_elapsed}s)" ;;
       confirm-crash) (( fixture_restored && fixture_elapsed >= 45 && fixture_elapsed <= 50 )) ||
@@ -501,8 +513,11 @@ launch_fixture() (
   fi
 )
 
+launch_fixture fast
+print 'PASS confirmed quit launches immediately and detects a fast healthy start promptly'
 launch_fixture slow
 print 'PASS the launch check accepts a slow startup without recording a failure'
+launch_fixture fast-crash
 launch_fixture crash
 launch_fixture confirm-crash
 launch_fixture never

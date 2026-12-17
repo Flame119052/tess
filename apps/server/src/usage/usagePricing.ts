@@ -340,9 +340,12 @@ export type PricedRecord = Pick<
   | "speed"
   | "modelCalls"
   | "reportedCostUsd"
->;
+> &
+  Partial<Pick<UsageRecord, "provider">>;
 
 function recordRate(table: RateTable, record: PricedRecord): ModelRate | null {
+  // The same model name can have an unrelated API price. Qoder meters native credits.
+  if (record.provider === "qoder") return null;
   const rate = record.rateModel === undefined ? null : lookupRate(table, record.rateModel);
   return rate ?? lookupRate(table, record.model);
 }

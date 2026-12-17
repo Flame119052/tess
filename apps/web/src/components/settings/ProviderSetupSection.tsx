@@ -292,9 +292,9 @@ function ProviderSetupActions({
       </p>
       {showInstall ? (
         <SettingsRow
-          title={gt`Runtime`}
+          title={compact ? gt`Installation` : gt`Runtime`}
           className="@max-lg/setup:[&>div:first-child]:flex @max-lg/setup:[&>div:first-child]:items-stretch @max-lg/setup:[&>div:first-child]:gap-3"
-          description={gt`Install and manage ${{ name }}.`}
+          description={compact ? undefined : gt`Install and manage ${{ name }}.`}
           status={
             <div className="space-y-2">
               {usesCustomBinary ? (

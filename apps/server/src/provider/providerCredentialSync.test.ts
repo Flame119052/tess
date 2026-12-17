@@ -15,6 +15,7 @@ import {
   type PeerLink,
   type PeerLinkSummary,
   ProviderSyncEnvelope,
+  type ProviderSignInSource,
   type ProviderSyncPayload,
   type ServerSettings,
 } from "@t3tools/contracts";
@@ -202,6 +203,7 @@ const makeProviderSyncServiceHarness = (input: {
   readonly failSecretRemoves?: ReadonlyArray<string>;
   readonly failSecretGets?: ReadonlyArray<string>;
   readonly initialSettings?: ServerSettings;
+  readonly afterSettingsRead?: (current: ServerSettings) => ServerSettings;
   readonly persistedSettings?: boolean;
   readonly failSettings?: boolean;
   readonly stateBaseDir?: string;
@@ -238,7 +240,10 @@ const makeProviderSyncServiceHarness = (input: {
                 cause: new Error("settings unavailable"),
               }),
             )
-          : Ref.get(settingsRef),
+          : Ref.modify(settingsRef, (current) => [
+              current,
+              input.afterSettingsRead?.(current) ?? current,
+            ]),
       refreshSettingsSecrets: Ref.update(settingsRefreshCount, (count) => count + 1),
       updateProviderInstance: (mutation) =>
         Ref.modify(settingsRef, (current) => {
@@ -1892,7 +1897,14 @@ describe("ProviderCredentialSyncService peer sign-in transfers", () => {
       });
       yield* Ref.set(harness.linksRef, [target, other]);
 
-      const result = yield* service.syncNowToLinkedMachine(EnvironmentId.make("worker"));
+      expect(
+        yield* service.syncNowToLinkedMachine(target.stored.environmentId, DateTime.makeUnsafe(0)),
+      ).toEqual(Option.none());
+      expect(yield* Ref.get(harness.requests)).toHaveLength(0);
+      const result = yield* service.syncNowToLinkedMachine(
+        target.stored.environmentId,
+        target.stored.linkedAt,
+      );
 
       expect(result).toEqual(Option.some({ providersSynced: 1 }));
       const requests = yield* Ref.get(harness.requests);
@@ -1964,6 +1976,46 @@ describe("ProviderCredentialSyncService peer sign-in transfers", () => {
     }).pipe(Effect.scoped),
   );
 
+  it.effect("withholds sign-ins at preparation on first delivery and retries until allowed", () =>
+    Effect.gen(function* () {
+      const receiver = makeProviderSyncReceiver(0);
+      const sizes: number[] = [];
+      let allowed = false;
+      const harness = yield* makeProviderSyncServiceHarness({
+        links: [],
+        answer: (request) =>
+          Effect.sync(() => {
+            if (request.path === PROVIDER_SYNC_PEER_PREPARE_PATH) {
+              return Response.json({
+                ...exactInstancePrepareResponse(receiver),
+                acceptsSignIns: allowed,
+              });
+            }
+            const payload = decryptProviderSyncPayload(
+              decodeProviderSyncEnvelope(request.body),
+              receiver.privateKey,
+            );
+            sizes.push(
+              payload.providers.reduce((count, p) => count + p.files.length + p.keychain.length, 0),
+            );
+            return Response.json({ results: payload.providers.map(() => syncedCursorResult) });
+          }),
+      });
+      const service = yield* buildProviderSyncService(harness);
+      yield* Deferred.await(harness.initialLinkListRead);
+      yield* Ref.set(harness.settingsRef, homeCursorSettings());
+      yield* Ref.set(harness.linksRef, [peerLinkFixture("worker", { providerLoginSync: true })]);
+      const first = yield* service.syncNowToLinkedMachine(EnvironmentId.make("worker"));
+      const second = yield* service.syncNow;
+      expect(sizes).toEqual([0, 0]);
+      expect(first).toEqual(Option.some({ providersSynced: 0, providersDeclined: 1 }));
+      expect(second).toEqual({ providersSynced: 0 });
+      allowed = true;
+      expect(yield* service.syncNow).toEqual({ providersSynced: 1 });
+      expect(sizes).toEqual([0, 0, 0, 1]);
+    }).pipe(Effect.scoped),
+  );
+
   it.effect("names a receiver refusal separately from an empty source", () =>
     Effect.gen(function* () {
       const receiver = makeProviderSyncReceiver(0);
@@ -1991,6 +2043,37 @@ describe("ProviderCredentialSyncService peer sign-in transfers", () => {
         PROVIDER_SYNC_PEER_APPLY_PATH,
       ]);
     }).pipe(Effect.scoped),
+  );
+
+  it.effect(
+    "reports a retryable delivery failure instead of implying there was nothing to sync",
+    () =>
+      Effect.gen(function* () {
+        const receiver = makeProviderSyncReceiver(0);
+        const harness = yield* makeProviderSyncServiceHarness({
+          links: [],
+          answer: (request) =>
+            Effect.succeed(
+              Response.json(
+                request.path === PROVIDER_SYNC_PEER_PREPARE_PATH
+                  ? exactInstancePrepareResponse(receiver)
+                  : { results: [{ ...syncedCursorResult, status: "error" }] },
+              ),
+            ),
+        });
+        const service = yield* buildProviderSyncService(harness);
+        yield* Deferred.await(harness.initialLinkListRead);
+        yield* Ref.set(harness.settingsRef, homeCursorSettings());
+        yield* Ref.set(harness.linksRef, [peerLinkFixture("worker", { providerLoginSync: true })]);
+
+        expect(yield* service.syncNowToLinkedMachine(EnvironmentId.make("worker"))).toEqual(
+          Option.some({ providersSynced: 0, providersPending: 1 }),
+        );
+        expect((yield* Ref.get(harness.requests)).map(({ path }) => path)).toEqual([
+          PROVIDER_SYNC_PEER_PREPARE_PATH,
+          PROVIDER_SYNC_PEER_APPLY_PATH,
+        ]);
+      }).pipe(Effect.scoped),
   );
 
   it.effect("omits the count when the target does not complete a transfer", () =>
@@ -3488,6 +3571,14 @@ describe("ProviderCredentialSyncService peer sign-in transfers", () => {
           peerLinkFixture("worker", { status: "expired", providerLoginSync: true }),
         ]);
         expect(yield* service.pushInstanceToLinkedMachine(request)).toEqual({ outcome: "denied" });
+        const changed = peerLinkFixture("worker", { providerLoginSync: true });
+        yield* Ref.set(harness.linksRef, [
+          {
+            stored: { ...changed.stored, relinkRequired: true },
+            summary: { ...changed.summary, relinkRequired: true },
+          },
+        ]);
+        expect(yield* service.pushInstanceToLinkedMachine(request)).toEqual({ outcome: "denied" });
         expect(yield* Ref.get(harness.requests)).toEqual([]);
       }).pipe(Effect.scoped),
   );
@@ -3575,7 +3666,7 @@ describe("ProviderCredentialSyncService peer sign-in transfers", () => {
           instanceId: cursorInstanceId,
           driver: ProviderDriverKind.make("cursor"),
         }),
-      ).toEqual({ outcome: "unavailable" });
+      ).toEqual({ outcome: "unavailable", noSignIn: true });
       expect(yield* Ref.get(harness.requests)).toEqual([]);
     }).pipe(Effect.scoped),
   );
@@ -3630,6 +3721,16 @@ describe("ProviderCredentialSyncService instance identity", () => {
   ): ServerSettings => ({
     ...DEFAULT_SERVER_SETTINGS,
     providerInstances,
+  });
+
+  const codexSettingsWithSignInSource = (
+    providerSignInSource: ProviderSignInSource,
+    providerInstances: ServerSettings["providerInstances"] = {},
+    overrides: Partial<ServerSettings> = {},
+  ): ServerSettings => ({
+    ...codexSettings(providerInstances),
+    providerSignInSource,
+    ...overrides,
   });
 
   const pullPayloadForSettings = (input: {
@@ -3692,7 +3793,7 @@ describe("ProviderCredentialSyncService instance identity", () => {
     options?: { readonly omitSenderProof?: boolean },
   ) =>
     Effect.gen(function* () {
-      const prepared = yield* service.peerPrepare;
+      const prepared = yield* service.peerPrepare(payload.sourceEnvironmentId);
       const wirePayload =
         options?.omitSenderProof === true
           ? payload
@@ -4117,7 +4218,7 @@ describe("ProviderCredentialSyncService instance identity", () => {
         writeExecutable(NodePath.join(root, "bin", "codex"));
         const harness = yield* makeReceiveHarness({ root });
         const service = yield* buildProviderSyncService(harness);
-        expect((yield* service.peerPrepare).exactInstanceIdentity).toBe(true);
+        expect((yield* service.peerPrepare(senderEnvironmentId)).exactInstanceIdentity).toBe(true);
         const response = yield* receivePayload(service, codexSyncPayload());
         expect(response.results[0]?.status).toBe("synced");
         expect(
@@ -4867,6 +4968,51 @@ describe("ProviderCredentialSyncService instance identity", () => {
         cleanup(root);
       }
     }).pipe(Effect.scoped),
+  );
+
+  it.effect.each(["roster", "account", "source", "instance"] as const)(
+    "checks the %s again just before saving a sign-in after installation",
+    (change) =>
+      Effect.gen(function* () {
+        const root = tempDir();
+        try {
+          const homeDir = NodePath.join(root, "home");
+          writeExecutable(NodePath.join(root, "bin", "codex"));
+          const replacement = EnvironmentId.make("replacement");
+          const harness = yield* makeProviderSyncServiceHarness({
+            homeDir,
+            env: { PATH: NodePath.join(root, "bin") },
+            links: [],
+            answer: () => Effect.die(new Error("unexpected call")),
+            initialSettings: { ...codexSettings({}), homeEnvironmentIds: [senderEnvironmentId] },
+            // Change the receiver after it takes the saved instance snapshot for
+            // installation, before it re-reads the settings for the write.
+            afterSettingsRead: (current) => {
+              const instance = current.providerInstances[codexInstanceId];
+              if (!instance) return current;
+              if (change === "roster") return { ...current, homeEnvironmentIds: [replacement] };
+              if (change === "source") return { ...current, providerSignInSource: { mode: "off" } };
+              if (change === "instance") return { ...current, providerInstances: {} };
+              return {
+                ...current,
+                providerInstances: {
+                  [codexInstanceId]: { ...instance, syncToLinkedMachines: false },
+                },
+              };
+            },
+          });
+          const service = yield* buildProviderSyncService(harness);
+          const response = yield* receivePayload(service, codexSyncPayload());
+          expect(NodeFS.existsSync(NodePath.join(homeDir, ".codex", "auth.json"))).toBe(false);
+          expect(response.results[0]).toMatchObject({
+            status: change === "instance" ? "error" : "opted-out",
+            installed: true,
+            appliedFiles: [],
+          });
+        } finally {
+          cleanup(root);
+        }
+      }).pipe(Effect.scoped),
   );
 
   it.effect("accepts sync from an enrolled home sender", () =>
@@ -6012,6 +6158,447 @@ describe("ProviderCredentialSyncService instance identity", () => {
     }).pipe(Effect.scoped),
   );
 
+  it.effect("refuses sign-in credentials and secret imports when sign-in source is off", () =>
+    Effect.gen(function* () {
+      const root = tempDir();
+      const antigravityDriver = ProviderDriverKind.make("antigravity");
+      const antigravityInstanceId = ProviderInstanceId.make("antigravity");
+      const segment = (value: string) => Buffer.from(value, "utf8").toString("base64url");
+      const slot = `provider-config-${segment(String(antigravityInstanceId))}-${segment("antigravity")}-${segment("apiKey")}`;
+      try {
+        writeExecutable(NodePath.join(root, "bin", "codex"));
+        const harness = yield* makeReceiveHarness({
+          root,
+          settings: codexSettingsWithSignInSource({ mode: "off" }),
+        });
+        const service = yield* buildProviderSyncService(harness);
+        expect((yield* service.peerPrepare(senderEnvironmentId)).acceptsSignIns).toBe(false);
+        const response = yield* receivePayload(service, {
+          action: "sync",
+          sourceEnvironmentId: senderEnvironmentId,
+          sourceLabel: "Sender",
+          providers: [
+            ...codexSyncPayload().providers,
+            {
+              driver: antigravityDriver,
+              instance: {
+                instanceId: antigravityInstanceId,
+                driver: antigravityDriver,
+                enabled: true,
+                secretConfig: { apiKey: SECRET_REDACTED },
+              },
+              files: [],
+              keychain: [
+                {
+                  service: SETTINGS_SECRET_SERVICE_PREFIX + slot,
+                  account: antigravityInstanceId,
+                  valueBase64: Buffer.from(SECRET).toString("base64"),
+                  updatedAtMs: FIXED_NOW,
+                },
+              ],
+            },
+          ],
+        });
+        expect(response.results.map((result) => result.status)).toEqual(["opted-out", "opted-out"]);
+        for (const result of response.results) {
+          expect(result).toMatchObject({
+            installAttempted: false,
+            installed: false,
+            appliedFiles: [],
+            removedFiles: [],
+          });
+        }
+        expect(NodeFS.existsSync(NodePath.join(root, "home", ".codex", "auth.json"))).toBe(false);
+        expect(yield* Ref.get(harness.secretsRef)).toEqual(new Map());
+        const settings = yield* Ref.get(harness.settingsRef);
+        expect(settings.providerInstances[codexInstanceId]).toBeUndefined();
+        expect(settings.providerInstances[antigravityInstanceId]).toBeUndefined();
+      } finally {
+        cleanup(root);
+      }
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("accepts sign-in credentials from the pinned home source", () =>
+    Effect.gen(function* () {
+      const root = tempDir();
+      try {
+        writeExecutable(NodePath.join(root, "bin", "codex"));
+        const harness = yield* makeReceiveHarness({
+          root,
+          settings: codexSettingsWithSignInSource(
+            { mode: "home", environmentId: senderEnvironmentId },
+            {},
+            { homeEnvironmentIds: [senderEnvironmentId] },
+          ),
+        });
+        const service = yield* buildProviderSyncService(harness);
+        expect((yield* service.peerPrepare(senderEnvironmentId)).acceptsSignIns).toBe(true);
+        const response = yield* receivePayload(service, codexSyncPayload());
+        expect(response.results[0]?.status).toBe("synced");
+        expect(
+          NodeFS.readFileSync(NodePath.join(root, "home", ".codex", "auth.json"), "utf8"),
+        ).toBe(codexAuth(SECRET));
+      } finally {
+        cleanup(root);
+      }
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("refuses sign-in credentials from a home other than the pinned source", () =>
+    Effect.gen(function* () {
+      const root = tempDir();
+      try {
+        writeExecutable(NodePath.join(root, "bin", "codex"));
+        const harness = yield* makeReceiveHarness({
+          root,
+          settings: codexSettingsWithSignInSource({
+            mode: "home",
+            environmentId: EnvironmentId.make("other-home"),
+          }),
+        });
+        const service = yield* buildProviderSyncService(harness);
+        expect((yield* service.peerPrepare(senderEnvironmentId)).acceptsSignIns).toBe(false);
+        const response = yield* receivePayload(service, codexSyncPayload());
+        expect(response.results[0]).toMatchObject({
+          status: "opted-out",
+          installAttempted: false,
+          installed: false,
+        });
+        expect(NodeFS.existsSync(NodePath.join(root, "home", ".codex", "auth.json"))).toBe(false);
+        expect(
+          (yield* Ref.get(harness.settingsRef)).providerInstances[codexInstanceId],
+        ).toBeUndefined();
+      } finally {
+        cleanup(root);
+      }
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("keeps home roster checks alongside the pinned sign-in source", () =>
+    Effect.gen(function* () {
+      const root = tempDir();
+      try {
+        writeExecutable(NodePath.join(root, "bin", "codex"));
+        const harness = yield* makeReceiveHarness({
+          root,
+          settings: codexSettingsWithSignInSource(
+            { mode: "home", environmentId: senderEnvironmentId },
+            {},
+            { homeEnvironmentIds: [EnvironmentId.make("other-home")] },
+          ),
+        });
+        const service = yield* buildProviderSyncService(harness);
+        const response = yield* receivePayload(service, codexSyncPayload());
+        expect(response.results[0]).toMatchObject({
+          status: "error",
+          installAttempted: false,
+          installed: false,
+        });
+        expect(NodeFS.existsSync(NodePath.join(root, "home", ".codex", "auth.json"))).toBe(false);
+      } finally {
+        cleanup(root);
+      }
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("keeps accepting linked senders in explicit linked sign-in mode", () =>
+    Effect.gen(function* () {
+      const root = tempDir();
+      try {
+        writeExecutable(NodePath.join(root, "bin", "codex"));
+        const harness = yield* makeReceiveHarness({
+          root,
+          settings: codexSettingsWithSignInSource({ mode: "linked" }),
+        });
+        const service = yield* buildProviderSyncService(harness);
+        const response = yield* receivePayload(service, codexSyncPayload());
+        expect(response.results[0]?.status).toBe("synced");
+      } finally {
+        cleanup(root);
+      }
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("keeps accepting linked senders when the sign-in source setting is absent", () =>
+    Effect.gen(function* () {
+      const root = tempDir();
+      try {
+        writeExecutable(NodePath.join(root, "bin", "codex"));
+        const legacySettings = { ...codexSettings({}) };
+        Reflect.deleteProperty(legacySettings, "providerSignInSource");
+        const harness = yield* makeReceiveHarness({ root, settings: legacySettings });
+        const service = yield* buildProviderSyncService(harness);
+        const response = yield* receivePayload(service, codexSyncPayload());
+        expect(response.results[0]?.status).toBe("synced");
+      } finally {
+        cleanup(root);
+      }
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("fails closed on an unrecognized sign-in source policy", () =>
+    Effect.gen(function* () {
+      const root = tempDir();
+      try {
+        writeExecutable(NodePath.join(root, "bin", "codex"));
+        const harness = yield* makeReceiveHarness({
+          root,
+          settings: codexSettingsWithSignInSource({
+            mode: "all",
+          } as unknown as ProviderSignInSource),
+        });
+        const service = yield* buildProviderSyncService(harness);
+        const response = yield* receivePayload(service, codexSyncPayload());
+        expect(response.results[0]).toMatchObject({
+          status: "error",
+          installAttempted: false,
+          installed: false,
+        });
+        expect(NodeFS.existsSync(NodePath.join(root, "home", ".codex", "auth.json"))).toBe(false);
+      } finally {
+        cleanup(root);
+      }
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect.each([
+    { name: "off", source: { mode: "off" } },
+    {
+      name: "a non-selected home",
+      source: { mode: "home", environmentId: EnvironmentId.make("other-home") },
+    },
+  ] satisfies ReadonlyArray<{ readonly name: string; readonly source: ProviderSignInSource }>)(
+    "keeps credential-free install-only notifications when sign-in source is $name",
+    ({ source }) =>
+      Effect.gen(function* () {
+        const root = tempDir();
+        try {
+          writeExecutable(NodePath.join(root, "bin", "codex"));
+          const harness = yield* makeReceiveHarness({
+            root,
+            settings: codexSettingsWithSignInSource(source, {
+              [codexInstanceId]: { driver: codexDriver, enabled: true },
+            }),
+          });
+          const service = yield* buildProviderSyncService(harness);
+          const payload = codexSyncPayload();
+          const response = yield* receivePayload(service, {
+            ...payload,
+            providers: [{ ...payload.providers[0]!, files: [], keychain: [] }],
+          });
+          expect(response.results[0]).toMatchObject({
+            status: "synced",
+            installAttempted: false,
+            installed: true,
+          });
+          expect(NodeFS.existsSync(NodePath.join(root, "home", ".codex", "auth.json"))).toBe(false);
+        } finally {
+          cleanup(root);
+        }
+      }).pipe(Effect.scoped),
+  );
+
+  it.effect.each([
+    { name: "off", source: { mode: "off" } },
+    {
+      name: "a non-selected home",
+      source: { mode: "home", environmentId: EnvironmentId.make("other-home") },
+    },
+  ] satisfies ReadonlyArray<{ readonly name: string; readonly source: ProviderSignInSource }>)(
+    "still removes credentials a sender sent after sign-in source switches to $name",
+    ({ source }) =>
+      Effect.gen(function* () {
+        const root = tempDir();
+        try {
+          writeExecutable(NodePath.join(root, "bin", "codex"));
+          const harness = yield* makeReceiveHarness({
+            root,
+            settings: codexSettings({
+              [codexInstanceId]: { driver: codexDriver, enabled: true },
+            }),
+          });
+          const service = yield* buildProviderSyncService(harness);
+          const credentialPath = NodePath.join(root, "home", ".codex", "auth.json");
+          expect((yield* receivePayload(service, codexSyncPayload())).results[0]?.status).toBe(
+            "synced",
+          );
+          expect(NodeFS.existsSync(credentialPath)).toBe(true);
+
+          yield* Ref.update(harness.settingsRef, (current) => ({
+            ...current,
+            providerSignInSource: source,
+          }));
+          const refused = yield* receivePayload(service, codexSyncPayload());
+          expect(refused.results[0]).toMatchObject({
+            status: "opted-out",
+            installAttempted: false,
+            installed: false,
+          });
+          expect(NodeFS.readFileSync(credentialPath, "utf8")).toBe(codexAuth(SECRET));
+
+          expect((yield* receivePayload(service, codexRemovePayload())).results[0]?.status).toBe(
+            "removed",
+          );
+          expect(NodeFS.existsSync(credentialPath)).toBe(false);
+        } finally {
+          cleanup(root);
+        }
+      }).pipe(Effect.scoped),
+  );
+
+  it.effect("asks no linked machine to push sign-ins when sign-in source is off", () =>
+    Effect.gen(function* () {
+      const source = peerLinkFixture("source", { providerLoginSync: true });
+      const other = peerLinkFixture("other", { providerLoginSync: true });
+      const harness = yield* makeProviderSyncServiceHarness({
+        links: [],
+        initialSettings: codexSettingsWithSignInSource({ mode: "off" }),
+        secretStoreValues: {},
+        answer: () => Effect.die(new Error("sign-in sync off must not contact a peer")),
+      });
+      const service = yield* buildProviderSyncService(harness);
+      yield* Deferred.await(harness.initialLinkListRead);
+      yield* Ref.set(harness.linksRef, [source, other]);
+
+      expect(
+        yield* service.requestSyncFromLinkedMachines({
+          instanceId: codexInstanceId,
+          driver: codexDriver,
+        }),
+      ).toEqual({ machinesAsked: 0 });
+      expect(yield* Ref.get(harness.requests)).toEqual([]);
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("asks no linked machine when sign-in source settings are unavailable", () =>
+    Effect.gen(function* () {
+      const source = peerLinkFixture("source", { providerLoginSync: true });
+      const harness = yield* makeProviderSyncServiceHarness({
+        links: [source],
+        failSettings: true,
+        secretStoreValues: {},
+        answer: () => Effect.die(new Error("unavailable settings must not contact a peer")),
+      });
+      const service = yield* buildProviderSyncService(harness);
+
+      expect(
+        yield* service.requestSyncFromLinkedMachines({
+          instanceId: codexInstanceId,
+          driver: codexDriver,
+        }),
+      ).toEqual({ machinesAsked: 0 });
+      expect(yield* Ref.get(harness.requests)).toEqual([]);
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("asks only the pinned home to push sign-ins", () =>
+    Effect.gen(function* () {
+      const source = peerLinkFixture("source", { providerLoginSync: true });
+      const other = peerLinkFixture("other", { providerLoginSync: true });
+      const harness = yield* makeProviderSyncServiceHarness({
+        links: [],
+        initialSettings: codexSettingsWithSignInSource({
+          mode: "home",
+          environmentId: EnvironmentId.make("source"),
+        }),
+        secretStoreValues: {},
+        answer: (request) => {
+          if (request.path !== PROVIDER_SYNC_PEER_REQUEST_INSTANCE_PATH) {
+            return Effect.die(new Error(`unexpected provider-sync path ${request.path}`));
+          }
+          return Effect.succeed(
+            Response.json({
+              accepted: true,
+              completed: true,
+            }),
+          );
+        },
+      });
+      const service = yield* buildProviderSyncService(harness);
+      yield* Deferred.await(harness.initialLinkListRead);
+      yield* Ref.set(harness.linksRef, [source, other]);
+
+      expect(
+        yield* service.requestSyncFromLinkedMachines({
+          instanceId: codexInstanceId,
+          driver: codexDriver,
+        }),
+      ).toEqual({ machinesAsked: 1 });
+      const requests = yield* Ref.get(harness.requests);
+      expect(requests.map(({ origin, path, body }) => ({ origin, path, body }))).toEqual([
+        {
+          origin: "http://source.test",
+          path: PROVIDER_SYNC_PEER_REQUEST_INSTANCE_PATH,
+          body: { instanceId: "codex", driver: "codex" },
+        },
+      ]);
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("asks only receiving-roster homes to push sign-ins in linked mode", () =>
+    Effect.gen(function* () {
+      const source = peerLinkFixture("source", { providerLoginSync: true });
+      const other = peerLinkFixture("other", { providerLoginSync: true });
+      const harness = yield* makeProviderSyncServiceHarness({
+        links: [],
+        initialSettings: codexSettingsWithSignInSource(
+          { mode: "linked" },
+          {},
+          {
+            homeEnvironmentIds: [EnvironmentId.make("source"), EnvironmentId.make("receiver")],
+          },
+        ),
+        secretStoreValues: {},
+        answer: (request) => {
+          if (request.path !== PROVIDER_SYNC_PEER_REQUEST_INSTANCE_PATH) {
+            return Effect.die(new Error(`unexpected provider-sync path ${request.path}`));
+          }
+          return Effect.succeed(Response.json({ accepted: true, completed: true }));
+        },
+      });
+      const service = yield* buildProviderSyncService(harness);
+      yield* Deferred.await(harness.initialLinkListRead);
+      yield* Ref.set(harness.linksRef, [source, other]);
+
+      expect(
+        yield* service.requestSyncFromLinkedMachines({
+          instanceId: codexInstanceId,
+          driver: codexDriver,
+        }),
+      ).toEqual({ machinesAsked: 1 });
+      const requests = yield* Ref.get(harness.requests);
+      expect(requests.map(({ origin }) => origin)).toEqual(["http://source.test"]);
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("does not ask a pinned home excluded by the receiving roster", () =>
+    Effect.gen(function* () {
+      const source = peerLinkFixture("source", { providerLoginSync: true });
+      const other = peerLinkFixture("other", { providerLoginSync: true });
+      const harness = yield* makeProviderSyncServiceHarness({
+        links: [],
+        initialSettings: codexSettingsWithSignInSource(
+          { mode: "home", environmentId: EnvironmentId.make("source") },
+          {},
+          { homeEnvironmentIds: [EnvironmentId.make("other")] },
+        ),
+        secretStoreValues: {},
+        answer: () => Effect.die(new Error("an unenrolled pinned home must not be asked")),
+      });
+      const service = yield* buildProviderSyncService(harness);
+      yield* Ref.set(harness.linksRef, [source, other]);
+
+      expect(
+        yield* service.requestSyncFromLinkedMachines({
+          instanceId: codexInstanceId,
+          driver: codexDriver,
+        }),
+      ).toEqual({ machinesAsked: 0 });
+      expect(yield* Ref.get(harness.requests)).toEqual([]);
+    }).pipe(Effect.scoped),
+  );
+
   describe("receiver-side provider refresh", () => {
     const mistralDriver = ProviderDriverKind.make("mistral");
     const mistralInstanceId = ProviderInstanceId.make("mistral");
@@ -6150,7 +6737,7 @@ describe("ProviderCredentialSyncService instance identity", () => {
       (receiverService: Effect.Success<ReturnType<typeof buildProviderSyncService>>) =>
       (request: ProviderSyncSeenRequest) => {
         if (request.path === PROVIDER_SYNC_PEER_PREPARE_PATH) {
-          return receiverService.peerPrepare.pipe(
+          return receiverService.peerPrepare(senderEnvironmentId).pipe(
             Effect.orDie,
             Effect.map((prepared) => Response.json(prepared)),
           );

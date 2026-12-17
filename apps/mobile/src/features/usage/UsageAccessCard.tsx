@@ -171,3 +171,21 @@ export function UsageAccessCard({ prompts }: { readonly prompts: readonly UsageA
     </View>
   );
 }
+
+export function UsageAccessDisclosure({
+  prompts,
+}: {
+  readonly prompts: readonly UsageAccessPrompt[];
+}) {
+  const [open, setOpen] = useState(false);
+  const gt = useGT();
+  return (
+    <View className="gap-3">
+      <Button
+        label={open ? gt`Hide usage access` : gt`Review excluded providers`}
+        onPress={() => setOpen(!open)}
+      />
+      {open ? <UsageAccessCard prompts={prompts} /> : null}
+    </View>
+  );
+}

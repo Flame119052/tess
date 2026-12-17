@@ -105,6 +105,20 @@ const rowTriggers = (container: HTMLElement) => [
 ];
 
 describe("ProviderOverviewList", () => {
+  it("gives an all-ready provider one machine count", async () => {
+    const allReady = buildProviderOverview({
+      machines: [mac, dell].map((environmentId) => ({
+        environmentId,
+        label: String(environmentId),
+        connected: true,
+        providers: [provider({})],
+        instances: {},
+      })),
+    });
+    await using screen = await render(<Harness overview={allReady} />);
+    expect(screen.container.textContent).toContain("Ready on 2 machines");
+  });
+
   it("shows one row per provider across machines, naming its one problem", async () => {
     await using screen = await render(<Harness />);
 
@@ -217,7 +231,7 @@ describe("ProviderOverviewList", () => {
       .toBeVisible();
   });
 
-  it("keeps sign-in-here and local-only providers honest in their badges", async () => {
+  it("opens a single local account directly without prompting an authenticated user to sign in again", async () => {
     const driver = ProviderDriverKind.make("devin");
     const instanceId = ProviderInstanceId.make("devin");
     const sharingOverview = buildProviderOverview({
@@ -259,9 +273,12 @@ describe("ProviderOverviewList", () => {
     });
     await using screen = await render(<Harness overview={sharingOverview} />);
 
-    await expect.element(screen.getByText("Local only")).toBeVisible();
-    await userEvent.click(screen.getByRole("button", { name: /Devin/ }));
-    await expect.element(screen.getByText("Needs local sign-in")).toBeVisible();
+    for (const label of [/Codex/, /Devin/]) {
+      await expect
+        .element(screen.getByRole("button", { name: label }))
+        .toHaveAttribute("data-provider-direct");
+    }
+    expect(screen.container.textContent).not.toContain("Needs local sign-in");
   });
 
   it("lists providers in use first and turned-off ones under one heading", async () => {

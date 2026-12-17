@@ -163,10 +163,13 @@ describe("UsageLimitsPooled limit notices", () => {
     expect(screen.container.textContent).not.toContain("0 runs queued");
 
     // Setup gaps sit behind the quiet collapsed line, in the same provider rows.
-    await expect.element(screen.getByText("Not set up on 1 machine")).toBeVisible();
+    await expect.element(screen.getByText("Provider setup · 1 machine")).toBeVisible();
     await expect.element(screen.getByText("omarchy: Not installed")).not.toBeVisible();
-    await screen.getByText("Not set up on 1 machine").click();
+    await screen.getByText("Provider setup · 1 machine").click();
     await expect.element(screen.getByText("omarchy: Not installed")).toBeVisible();
+    const quickSetup = screen.container.querySelector<HTMLAnchorElement>("details a");
+    expect(quickSetup?.href).toContain("environmentId=omarchy");
+    expect(quickSetup?.href).toContain("instanceId=devin");
     const devinRow = screen.container.querySelector<HTMLElement>(
       "details [data-provider-row-trigger]",
     )!;

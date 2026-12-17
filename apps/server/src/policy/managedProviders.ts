@@ -24,6 +24,7 @@ import { mistralClient } from "@t3tools/provider-mistral/client";
 import { museClient } from "@t3tools/provider-muse/client";
 import { openCodeClient, openDesignClient } from "@t3tools/provider-opencode/client";
 import { piClient } from "@t3tools/provider-pi/client";
+import { qoderClient } from "@t3tools/provider-qoder/client";
 import type { ProviderClientDefinition } from "@t3tools/provider-core/client";
 
 interface KnownDriver {
@@ -48,6 +49,7 @@ const PACKAGED_CLIENTS: ReadonlyArray<ProviderClientDefinition> = [
   devinClient,
   fxClient,
   kiroClient,
+  qoderClient,
   mistralClient,
   museClient,
   openCodeClient,

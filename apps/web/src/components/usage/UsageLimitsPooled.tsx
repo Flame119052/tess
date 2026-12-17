@@ -15,7 +15,7 @@ import {
   type ResetCreditChoice,
 } from "@t3tools/shared/usageLimits";
 import { Link } from "@tanstack/react-router";
-import { T, Var, useGT, useMessages, plural, part } from "gt-react";
+import { T, Var, useGT, useMessages, useLocale, plural, part } from "gt-react";
 import type { Popover as PopoverPrimitive } from "@base-ui/react/popover";
 import { normalizeProviderAccentColor } from "@t3tools/client-runtime/state/provider-instance-display";
 import { ChevronRightIcon, ExternalLinkIcon, InfoIcon, TicketIcon } from "lucide-react";
@@ -430,11 +430,23 @@ function SegmentTriggers({
   );
   const m = useMessages();
   const gt = useGT();
+  const locale = useLocale();
+  const native = window.credits;
+  const format = (n: number) => n.toLocaleString(locale, { maximumFractionDigits: 3 });
+  const amount =
+    native?.remaining !== undefined
+      ? native.total !== undefined
+        ? gt`${{ remaining: format(native.remaining) }} of ${{ total: format(native.total) }} credits left`
+        : gt`${{ remaining: format(native.remaining) }} credits left`
+      : native?.used !== undefined
+        ? gt`${{ used: format(native.used) }} credits used`
+        : null;
   const resetsIn = expiredReport(window, now) ? gt`Last reported` : formatResetsIn(window, now, m);
   const credits = account.limits.resetCredits?.availableCount ?? 0;
   const name =
     account.displayName ?? (account.email ? accountInitials(account.email) : account.driver);
   const segmentLabel = [
+    amount,
     showUsed
       ? gt`${{ name }}: ${{ used: displayed }}% used`
       : gt`${{ name }}: ${{ remaining }}% left`,
@@ -493,6 +505,7 @@ function SegmentTriggers({
           <span className="absolute -inset-y-0.5 w-px bg-foreground" style={paceMark.tick} />
         ) : null}
       </span>
+      {amount ? <span className="text-muted-foreground tabular-nums">{amount}</span> : null}
       {!resetsIn && !description ? null : (
         <span className="flex flex-wrap gap-x-1 text-muted-foreground tabular-nums">
           {resetsIn ? <span>{resetsIn}</span> : null}
@@ -748,8 +761,15 @@ function PoolSection({
           ));
           const where =
             account.environments.map((env) => env.label).join(", ") || account.sourceLabel;
-          const showPlan = account.plan && !account.displayName?.includes(account.plan);
-          const details = [showPlan ? account.plan : null, where].filter(Boolean).join(" · ");
+          const plan = account.plan?.trim().replace(/^[a-z]/, (letter) => letter.toUpperCase());
+          const name = account.displayName && providerOverviewLabel(account.displayName);
+          const machineTitle =
+            !account.email && where && name === `${label} · ${where}` ? where : null;
+          const planTitle = !account.email && (!name || name === label) ? plan : null;
+          const showPlan = !planTitle && plan && !name?.toLowerCase().includes(plan.toLowerCase());
+          const details = [showPlan ? plan : null, machineTitle ? null : where]
+            .filter(Boolean)
+            .join(" · ");
           return (
             <div
               key={account.key}
@@ -757,7 +777,11 @@ function PoolSection({
             >
               <div className="min-w-0 py-1.5 ps-0.5">
                 <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm font-medium">
-                  <AccountName account={account} className="min-w-0 wrap-anywhere" />
+                  {machineTitle || planTitle ? (
+                    <span className="min-w-0 wrap-anywhere">{machineTitle || planTitle}</span>
+                  ) : (
+                    <AccountName account={account} className="min-w-0 wrap-anywhere" />
+                  )}
                   {accountIsLimited(account, now) ? (
                     <span className="text-xs text-warning-foreground">
                       <T>Limited</T>

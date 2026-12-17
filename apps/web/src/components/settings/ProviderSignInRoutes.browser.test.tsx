@@ -171,6 +171,9 @@ it("distinguishes a pending check, no sign-ins, a refusal and a verified deliver
         {[
           {},
           { providersSynced: 0 },
+          { providersSynced: 0, noShareableAccounts: true },
+          { providersSynced: 0, providersPending: 1 },
+          { providersSynced: 1, providersPending: 1 },
           { providersSynced: 0, providersDeclined: 1 },
           { providersSynced: 2 },
           { providersSynced: 1, providersDeclined: 1 },
@@ -187,6 +190,9 @@ it("distinguishes a pending check, no sign-ins, a refusal and a verified deliver
     "Sharing is on for Studio. No sign-ins confirmed. Check Providers on the home machine.",
     "Studio declined the sign-ins. Check Providers on that machine.",
     "Sign-ins synced on Studio",
+    "No accounts to share. On the home machine, enable the provider, sign in and turn on Share this account.",
+    "Studio couldn’t save the sign-ins. Check Providers there and retry.",
+    "Some sign-ins reached Studio. Check Providers there and retry the rest.",
     "Some sign-ins synced on Studio. Check Providers for the rest.",
   ])
     await expect.element(screen.getByText(text, { exact: true })).toBeVisible();

@@ -1,6 +1,7 @@
 import {
   type EnvironmentId,
   type PeerLinkSummary,
+  type ProviderSignInSource,
   peerLinkProviderLoginSync,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
@@ -13,6 +14,7 @@ export interface EnrollmentMachine {
   readonly connected: boolean;
   /** Its own home list as read, or null when it could not be read. */
   readonly currentHomeIds: ReadonlyArray<EnvironmentId> | null;
+  readonly signInSource?: ProviderSignInSource | undefined;
   readonly canWriteSettings: boolean;
 }
 
@@ -114,6 +116,7 @@ export interface BlockedSyncEnrollmentItem extends SyncEnrollmentItem {
     | "update-required"
     | "full-access-required"
     | "source-unavailable"
+    | "source-restricted"
     | "destination-unavailable";
 }
 
@@ -185,6 +188,12 @@ function enableBlock(
     settings.get(destination.environmentId)?.kind === "blocked"
   )
     return "destination-unavailable";
+  const accepted = destination.signInSource;
+  if (
+    accepted?.mode === "off" ||
+    (accepted?.mode === "home" && accepted.environmentId !== source.environmentId)
+  )
+    return "source-restricted";
   return null;
 }
 

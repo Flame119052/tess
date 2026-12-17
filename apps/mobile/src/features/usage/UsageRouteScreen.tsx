@@ -10,7 +10,7 @@ import {
 } from "@t3tools/client-runtime/state/usage-progress";
 import {
   isCompatibleUsageContractVersion,
-  isModelCostUnknown,
+  usageChartUnit,
   type DailyTotals,
   type MergedUsage,
 } from "@t3tools/shared/usageMerge";
@@ -54,7 +54,7 @@ import { NativeWorkspaceTabActivityContext } from "../../native/v5-workspace-con
 import { useUsage, type EnvironmentUsageStatus } from "../../state/usage";
 import { SettingsSection } from "../settings/components/SettingsSection";
 import { usageAxisDayLabel, usageAxisHourLabel } from "./usageAxisLabels";
-import { UsageAccessCard, type UsageAccessPrompt } from "./UsageAccessCard";
+import { UsageAccessCard, UsageAccessDisclosure, type UsageAccessPrompt } from "./UsageAccessCard";
 import { UsageDailyChart } from "./UsageDailyChart";
 import { toggleUsageEnvironment } from "./usageEnvironmentSelection";
 import { useRefreshLimits } from "./UsageLimitsSection";
@@ -155,7 +155,7 @@ function UsageScreen(props: {
   const { merged, environments, selectedEnvironments, isPending, refresh } = useUsage(
     window,
     selectedEnvironmentIds,
-    !headerOnly,
+    !headerOnly && view !== "limits",
   );
   const isFocused = useIsFocused();
   const limits = useRefreshLimits(
@@ -195,6 +195,7 @@ function UsageScreen(props: {
   const refreshingRef = useRef(false);
   const showingLimits = view === "limits";
   const metric: UsageChartMetric = view === "tokens" ? "tokens" : "cost";
+  const chartUnit = usageChartUnit(metric, merged.providers);
   const progress = usageProgress(
     selectedEnvironments,
     {
@@ -327,7 +328,10 @@ function UsageScreen(props: {
               entering={FadeIn.duration(160).reduceMotion(ReduceMotion.System)}
               className="gap-4"
             >
-              {accessPrompts.length > 0 ? (
+              {!showingLimits && accessPrompts.length > 0 && merged.models.length > 0 ? (
+                <UsageAccessDisclosure prompts={accessPrompts} />
+              ) : null}
+              {!showingLimits && accessPrompts.length > 0 && merged.models.length === 0 ? (
                 <UsageAccessCard prompts={accessPrompts} />
               ) : showingLimits ? (
                 <UsageLimitsSection
@@ -398,12 +402,16 @@ function UsageScreen(props: {
                                 fill
                                 title={
                                   isPast24Hours
-                                    ? metric === "cost"
-                                      ? gt`Hourly cost`
-                                      : gt`Hourly processed tokens`
-                                    : metric === "cost"
-                                      ? gt`Daily cost`
-                                      : gt`Daily processed tokens`
+                                    ? chartUnit === "credits"
+                                      ? gt`Hourly credits`
+                                      : chartUnit === "cost"
+                                        ? gt`Hourly cost`
+                                        : gt`Hourly processed tokens`
+                                    : chartUnit === "credits"
+                                      ? gt`Daily credits`
+                                      : chartUnit === "cost"
+                                        ? gt`Daily cost`
+                                        : gt`Daily processed tokens`
                                 }
                               />
                             </View>
@@ -502,7 +510,12 @@ function ChartCard(props: {
   const [fillHeight, setFillHeight] = useState(0);
   const height = props.fill ? Math.max(fillHeight, props.height) : props.height;
   const chart = hasActivity ? (
-    <UsageDailyChart days={props.days} daily={props.daily} metric={metric} height={height} />
+    <UsageDailyChart
+      days={props.days}
+      daily={props.daily}
+      metric={usageChartUnit(metric, merged.providers)}
+      height={height}
+    />
   ) : (
     <View style={{ height }} className="items-center justify-center">
       <Text className="text-base text-foreground-muted">
@@ -575,6 +588,18 @@ function UsageSummary({
   const gt = useGT();
   const locale = useFormattingLocale();
   const sessions = sessionLabel(merged.sessions, locale, m);
+  const qoder = merged.providers.find((row) => row.provider === "qoder");
+  const onlyQoder =
+    qoder &&
+    qoder.records > 0 &&
+    qoder.records === merged.records &&
+    qoder.unpricedRecords === qoder.records;
+  const credits =
+    qoder?.reportedCredits === undefined
+      ? null
+      : qoder.creditRecords === qoder.records
+        ? gt`${{ amount: qoder.reportedCredits.toLocaleString(locale, { maximumFractionDigits: 4 }) }} credits`
+        : gt`${{ amount: qoder.reportedCredits.toLocaleString(locale, { maximumFractionDigits: 4 }) }} credits · partial`;
   return (
     <View
       accessible
@@ -591,12 +616,15 @@ function UsageSummary({
         numberOfLines={1}
       >
         {metric === "cost"
-          ? formatUsd(merged.costUsd, locale)
+          ? onlyQoder
+            ? (credits ?? gt`Unpriced`)
+            : formatUsd(merged.costUsd, locale)
           : formatTokens(merged.totalTokens, locale)}
       </Text>
       <Text className="text-sm text-foreground-muted">
         {sessions}
-        {metric === "cost" ? ` · ${gt`API estimate`}` : null}
+        {metric === "cost" && !onlyQoder ? ` · ${gt`API estimate`}` : null}
+        {!onlyQoder && credits ? gt` · Qoder · ${{ credits }}` : null}
       </Text>
     </View>
   );
@@ -628,10 +656,16 @@ function UsageRows({
       {ordered.map((entry, index) => {
         const { provider } = entry;
         const model = "model" in entry;
-        const unpriced = model && isModelCostUnknown(entry);
-        const amount = unpriced
-          ? gt({ context: "model with no known price" })`Unpriced`
-          : formatUsd(entry.costUsd, locale);
+        const unpriced = entry.records > 0 && entry.unpricedRecords === entry.records;
+        const credits = entry.reportedCredits?.toLocaleString(locale, { maximumFractionDigits: 4 });
+        const amount =
+          credits !== undefined
+            ? entry.creditRecords === entry.records
+              ? gt`${{ credits }} credits`
+              : gt`${{ credits }} credits · partial`
+            : unpriced
+              ? gt({ context: "model with no known price" })`Unpriced`
+              : formatUsd(entry.costUsd, locale);
         const tokens = formatTokens(entry.totalTokens, locale);
         const share =
           cost && unpriced

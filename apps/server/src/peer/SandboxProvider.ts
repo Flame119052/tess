@@ -45,7 +45,7 @@ export interface SandboxBox {
   readonly state: SandboxBoxState;
 }
 
-export type SandboxOperation = "list" | "provision" | "remove";
+export type SandboxOperation = "list" | "provision" | "remove" | "confirm";
 
 export type SandboxErrorStage =
   | "invalid-input"
@@ -67,7 +67,7 @@ export type SandboxErrorStage =
 export class SandboxProviderError extends Schema.TaggedError<SandboxProviderError>()(
   "SandboxProviderError",
   {
-    operation: Schema.Literals(["list", "provision", "remove"]),
+    operation: Schema.Literals(["list", "provision", "remove", "confirm"]),
     stage: Schema.Literals([
       "invalid-input",
       "not-activated",
@@ -89,7 +89,9 @@ export class SandboxProviderError extends Schema.TaggedError<SandboxProviderErro
         ? "Listing sandboxes"
         : this.operation === "provision"
           ? "Provisioning a sandbox"
-          : "Removing a sandbox";
+          : this.operation === "remove"
+            ? "Removing a sandbox"
+            : "Checking a sandbox";
     const box = this.boxId === undefined ? "" : ` (${this.boxId})`;
     switch (this.stage) {
       case "invalid-input":
@@ -268,6 +270,14 @@ export class SandboxProvider extends Context.Service<
       readonly boxId: string;
       readonly confirmedName: string;
     }) => Effect.Effect<SandboxBox, SandboxProviderError>;
+    /**
+     * Freshly checks the exact account and asks for the immutable id directly. True only
+     * for the CLI's exact missing-id response; any other result or failure is never absence.
+     */
+    readonly confirmMissingBox: (input: {
+      readonly accountId: string;
+      readonly boxId: string;
+    }) => Effect.Effect<boolean, SandboxProviderError>;
   }
 >()("t3/peer/SandboxProvider") {}
 
@@ -299,6 +309,7 @@ const make = Effect.gen(function* () {
     args: ReadonlyArray<string>,
     timeoutMs: number,
     boxId?: string,
+    allowNonZeroExit = false,
   ) {
     return yield* processes
       .run({
@@ -308,6 +319,7 @@ const make = Effect.gen(function* () {
         args,
         timeoutMs,
         maxOutputBytes: MAX_OUTPUT_BYTES,
+        ...(allowNonZeroExit ? { allowNonZeroExit: true } : {}),
       })
       .pipe(Effect.mapError(() => makeError(operation, "process-failed", boxId)));
   });
@@ -542,7 +554,57 @@ const make = Effect.gen(function* () {
     },
   );
 
-  return SandboxProvider.of({ inventory, listBoxes, provisionBox, removeBox });
+  const confirmMissingBox: SandboxProvider["Service"]["confirmMissingBox"] = Effect.fn(
+    "SandboxProvider.confirmMissingBox",
+  )(function* (input) {
+    const boxId = normalizeBoxId(input.boxId);
+    if (boxId === null || !ACCOUNT_ID.test(input.accountId)) {
+      return yield* makeError("confirm", "invalid-input");
+    }
+    const account = yield* accountId("confirm");
+    if (account !== input.accountId) {
+      return yield* makeError("confirm", "account-mismatch", boxId);
+    }
+    const output = yield* runCli("confirm", ["get", boxId, "--json"], READ_TIMEOUT_MS, boxId, true);
+    if ((yield* accountId("confirm")) !== account) {
+      return yield* makeError("confirm", "account-mismatch", boxId);
+    }
+    if (
+      output.stdoutTruncated ||
+      output.stderrTruncated ||
+      output.stdoutInvalidUtf8 === true ||
+      output.stderrInvalidUtf8 === true
+    ) {
+      return yield* makeError("confirm", "invalid-output", boxId);
+    }
+    if (output.exitCode === 1) {
+      if (
+        output.stdout === "" &&
+        output.stderr === `instabox: no sandbox with ID or name "${boxId}"\n`
+      ) {
+        return true;
+      }
+      return yield* makeError(
+        "confirm",
+        output.stdout === "" ? "process-failed" : "invalid-output",
+        boxId,
+      );
+    }
+    if (output.exitCode !== 0) {
+      return yield* makeError("confirm", "process-failed", boxId);
+    }
+    const decoded = yield* decodeJson(output.stdout).pipe(
+      Effect.mapError(() => makeError("confirm", "invalid-output", boxId)),
+    );
+    const found = parseBox(decoded, account);
+    if (found === null) return yield* makeError("confirm", "invalid-output", boxId);
+    if (found.boxId !== boxId) {
+      return yield* makeError("confirm", "confirmation-failed", boxId);
+    }
+    return false;
+  });
+
+  return SandboxProvider.of({ inventory, listBoxes, provisionBox, removeBox, confirmMissingBox });
 });
 
 export const layer = Layer.effect(SandboxProvider, make);

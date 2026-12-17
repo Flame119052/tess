@@ -26,7 +26,10 @@ import { Button } from "../ui/button";
 import { Collapsible, CollapsiblePanel } from "../ui/collapsible";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "../ui/input-group";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
-import { useProviderSignInSync } from "../usage/useProviderSignInSync";
+import {
+  useProviderSignInSync,
+  useProviderSignInSyncPending,
+} from "../usage/useProviderSignInSync";
 import {
   buildProviderOverview,
   type ProviderAccountState,
@@ -405,11 +408,12 @@ function ProviderOverviewRow({
     machine?.state === "connected" &&
     machine.environmentId === selected?.environmentId &&
     !canSyncSignIn(account) &&
-    !account.sharingReason &&
     !account.syncedFrom &&
     account.label === group.label &&
-    account.sharing !== "signInHere" &&
-    account.sharing !== "localOnly"
+    (account.state === "ready" ||
+      (!account.sharingReason &&
+        account.sharing !== "signInHere" &&
+        account.sharing !== "localOnly"))
       ? {
           selected: isSelectedGroup,
           selectedRef,
@@ -441,12 +445,12 @@ function ProviderOverviewRow({
           // The list's "Turned off" heading says this; one line per row keeps long lists scannable.
           <span className="sr-only">{gt`Turned off`}</span>
         ) : (
-          <span className="truncate">
+          <span className="min-w-0 whitespace-normal">
             {group.readyMachines < group.activeMachines
               ? getProviderSummary(undefined, m).headline
               : group.activeMachines === 1
                 ? gt`Ready`
-                : gt`Ready on ${{ ready: group.readyMachines }} of ${{ total: group.activeMachines }} machines`}
+                : gt`Ready on ${{ total: group.activeMachines }} machines`}
           </span>
         )
       }
@@ -525,7 +529,9 @@ function AccountSharingBadge({ account }: { readonly account: ProviderOverviewAc
     account.sharing === "localOnly"
       ? gt`Local only`
       : account.sharing === "signInHere"
-        ? gt`Needs local sign-in`
+        ? account.state === "ready"
+          ? gt`Local only`
+          : gt`Needs local sign-in`
         : account.sharing === "missingCli"
           ? gt`Missing CLI`
           : account.sharing === "needsSignIn"
@@ -571,6 +577,7 @@ function MachineDetails({
 }) {
   const gt = useGT();
   const m = useMessages();
+  const isSyncing = useProviderSignInSyncPending();
   if (machine.state === "notPresent") {
     // Drivers without a default account are added through the add dialog instead.
     const canSetUp = providerClients.get(group.driver)?.hasDefaultInstance !== false;
@@ -639,7 +646,9 @@ function MachineDetails({
                     : getProviderSummary(undefined, m).headline
                   : account.state === "disabled"
                     ? gt`Turned off`
-                    : getProviderSummary(account.provider, m).headline}
+                    : account.state === "ready" && !account.email
+                      ? gt`Ready`
+                      : getProviderSummary(account.provider, m).headline}
               </span>
             </button>
             <AccountSharingBadge account={account} />
@@ -649,9 +658,11 @@ function MachineDetails({
                 size="xs"
                 variant="outline"
                 className="shrink-0"
+                disabled={isSyncing(account)}
+                aria-busy={isSyncing(account) || undefined}
                 onClick={() => onSyncSignIn(account)}
               >
-                {gt`Sync sign-in`}
+                {isSyncing(account) ? gt`Syncing…` : gt`Sync sign-in`}
               </Button>
             ) : null}
           </div>

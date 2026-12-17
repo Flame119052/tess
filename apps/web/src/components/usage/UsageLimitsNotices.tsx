@@ -80,7 +80,7 @@ export function LimitNotices({
           aria-busy={busy || undefined}
           onClick={() => run(entry, onRequestSync)}
         >
-          {gt`Sync sign-in`}
+          {busy ? gt`Syncing…` : gt`Sync sign-in`}
         </Button>
       );
     }
@@ -124,7 +124,7 @@ export function LimitNotices({
       {quiet.length > 0 ? (
         <details className="text-xs text-muted-foreground">
           <summary className="cursor-pointer">
-            {gt`${plural({ count: quietMachines }, { one: part`Not set up on ${{ count: quietMachines }} machine`, other: part`Not set up on ${{ count: quietMachines }} machines` })}`}
+            {gt`${plural({ count: quietMachines }, { one: part`Provider setup · ${{ count: quietMachines }} machine`, other: part`Provider setup · ${{ count: quietMachines }} machines` })}`}
           </summary>
           <div
             className="mt-2 divide-y divide-border/50 overflow-hidden rounded-xl border"
@@ -135,6 +135,30 @@ export function LimitNotices({
         </details>
       ) : null}
     </div>
+  );
+}
+
+function ProviderSetupLink({ entry }: { readonly entry: LimitNoticeEntry }) {
+  const gt = useGT();
+  return (
+    <Button
+      type="button"
+      size="xs"
+      variant="ghost-muted"
+      render={
+        <Link
+          to="/settings/providers"
+          search={{
+            environmentId: EnvironmentId.make(entry.environmentId),
+            ...(entry.instanceId === undefined
+              ? {}
+              : { instanceId: ProviderInstanceId.make(entry.instanceId) }),
+          }}
+        />
+      }
+    >
+      {gt`Provider settings`}
+    </Button>
   );
 }
 
@@ -151,7 +175,14 @@ function NoticeGroupRow({
 }) {
   const gt = useGT();
   const kind = PROBLEM_KIND[group.primary.kind];
-  const leadFix = fixFor(group.primary);
+  const leadFix =
+    fixFor(group.primary) ??
+    (!open &&
+    group.machines.length === 1 &&
+    group.machines[0]?.entries.length === 1 &&
+    group.primary.instanceId ? (
+      <ProviderSetupLink entry={group.primary} />
+    ) : null);
   return (
     <Collapsible open={open} onOpenChange={onOpenChange}>
       <div className="flex min-w-0 items-center">
@@ -162,7 +193,9 @@ function NoticeGroupRow({
           dotClassName={noticeDot(kind)}
           detail={
             kind === null ? (
-              <span className="truncate">{group.primary.message}</span>
+              <span className="truncate">
+                {group.primary.environmentLabel} · {group.primary.message}
+              </span>
             ) : (
               <ProviderProblemText
                 machine={group.primary.environmentLabel}
@@ -206,24 +239,7 @@ function NoticeGroupRow({
                     </span>
                     <span className="flex max-w-full flex-wrap items-center justify-end gap-1.5">
                       {fixFor(entry)}
-                      <Button
-                        type="button"
-                        size="xs"
-                        variant="ghost-muted"
-                        render={
-                          <Link
-                            to="/settings/providers"
-                            search={{
-                              environmentId: EnvironmentId.make(entry.environmentId),
-                              ...(entry.instanceId === undefined
-                                ? {}
-                                : { instanceId: ProviderInstanceId.make(entry.instanceId) }),
-                            }}
-                          />
-                        }
-                      >
-                        {gt`Provider settings`}
-                      </Button>
+                      <ProviderSetupLink entry={entry} />
                     </span>
                   </div>
                 );

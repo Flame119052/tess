@@ -67,6 +67,22 @@ const plan = (input: Partial<HomeEnrollmentInput> = {}) =>
     ...input,
   });
 
+it("keeps link permissions from enabling a route that the receiver has explicitly excluded", () => {
+  for (const signInSource of [
+    { mode: "off" as const },
+    { mode: "home" as const, environmentId: id("Laptop") },
+  ]) {
+    const blocked = plan({
+      machines: [machine("Desktop"), machine("cloud", { signInSource })],
+      linksByHost: [host("Desktop", [link("cloud")])],
+      signInChoices: [choice()],
+    });
+    expect(blocked.routes[0]?.blocked).toBe("source-restricted");
+    expect(blocked.syncEnable).toHaveLength(0);
+    expect(blocked.syncBlocked[0]?.reason).toBe("source-restricted");
+  }
+});
+
 describe("matchesEnrollmentPreview", () => {
   it("requires the same settled link, access and sign-in choice at save", () => {
     const preview = host("Desktop", [link("cloud"), link("Laptop")]);

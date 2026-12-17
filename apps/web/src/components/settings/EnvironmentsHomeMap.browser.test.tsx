@@ -5,7 +5,7 @@ import { page } from "vite-plus/test/browser";
 
 import "~/index.css";
 import { render } from "../../../test/render";
-import { HomeMapCanvas } from "./EnvironmentsHomeMap";
+import { HomeMapCanvas, HomeMapLegend } from "./EnvironmentsHomeMap";
 import {
   buildFleetGraph,
   type FleetEnvironmentInput,
@@ -108,4 +108,30 @@ it("switches a direct pairing that cannot be reached to the pairing-code flow", 
   await page.getByRole("button", { name: "Add…", exact: true }).click();
   expect(onAddWithCode).toHaveBeenCalledWith(expect.objectContaining({ label: "cloud" }));
   expect(onConnect).not.toHaveBeenCalled();
+});
+
+it("explains only the directions, weights and problems present on the home map", async () => {
+  const map = (both: boolean) =>
+    buildHomeMap(
+      buildFleetGraph({
+        clientLabel: "This device",
+        now,
+        environments: [
+          home("Desktop", [link("Laptop", "full-access")]),
+          home(
+            "Laptop",
+            both ? [{ ...link("Desktop", "approval-required"), status: "expired" }] : [],
+          ),
+        ],
+      }),
+      [EnvironmentId.make("Desktop"), EnvironmentId.make("Laptop")],
+    );
+  await using screen = await render(<HomeMapLegend model={map(false)} />);
+  expect(screen.container.textContent).toBe("Links to");
+  await screen.rerender(<HomeMapLegend model={map(true)} />);
+  expect(screen.container.textContent).toContain("Linked both ways");
+  expect(screen.container.textContent).toContain("Expired");
+  expect(screen.container.textContent).toContain("Heavier");
+  expect(screen.container.textContent).not.toContain("Failing");
+  expect(screen.container.textContent).not.toContain("Links to");
 });

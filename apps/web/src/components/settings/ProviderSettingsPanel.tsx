@@ -41,6 +41,9 @@ import {
 } from "@t3tools/shared/backgroundActivitySettings";
 import * as Arr from "effect/Array";
 import * as Duration from "effect/Duration";
+import * as Effect from "effect/Effect";
+import { AtomRegistry } from "effect/reactivity";
+import { providerSignInSharingSettingsRoute } from "../usage/useProviderSignInSync.logic";
 import * as Result from "effect/Result";
 import { PlusIcon } from "lucide-react";
 import { useNavigate } from "@tanstack/react-router";
@@ -255,7 +258,7 @@ function ProviderListColumn({ children }: { readonly children: ReactNode }) {
         chainVerticalScroll
         className={cn(
           "@min-[48rem]/providers:min-h-0 @min-[48rem]/providers:flex-1",
-          studio && "@max-[48rem]/providers:max-h-[min(24dvh,13rem)]",
+          studio && "@max-[48rem]/providers:max-h-[min(28dvh,14rem)]",
         )}
       >
         {children}
@@ -615,6 +618,7 @@ export function EnvironmentProviderSettings({
 }) {
   const searchableSetting = useSearchableSetting();
   const gt = useGT();
+  const navigate = useNavigate();
   const registry = useContext(RegistryContext);
   const settings = useEnvironmentSettings(environmentId);
   const managedPolicy = useManagedPolicy(environmentId);
@@ -631,9 +635,72 @@ export function EnvironmentProviderSettings({
   const credentialSyncByInstance = new Map(
     credentialSyncStatus.map((item) => [item.instanceId, item]),
   );
-  const syncProvidersNowCommand = useAtomCommand(peerLinkEnvironment.syncProvidersNow, {
-    label: "sync provider sign-ins to linked machines",
+  const pushSignIn = useAtomCommand(peerLinkEnvironment.pushSignInToLinkedMachine, {
+    label: "send one provider sign-in to approved machines",
+    reportFailure: false,
   });
+  const shareAccount = async (instanceId: ProviderInstanceId, driver: ProviderDriverKind) => {
+    const list = await Effect.runPromise(
+      AtomRegistry.getResult(registry, peerLinkEnvironment.list({ environmentId, input: {} }), {
+        suspendOnWaiting: true,
+      }).pipe(
+        Effect.timeout("6 seconds"),
+        Effect.orElseSucceed(() => null),
+      ),
+    );
+    const approved =
+      list?.links.filter(
+        (link) =>
+          link.providerLoginSync === true &&
+          !link.relinkRequired &&
+          link.status !== "expired" &&
+          link.access === "full-access",
+      ) ?? [];
+    if (approved.length === 0) {
+      toastManager.add({
+        type: "info",
+        title: gt`Account sharing saved`,
+        description: list
+          ? gt`Choose a destination in Provider sign-ins to start syncing.`
+          : gt`Couldn’t check approved machines. Open Provider sign-ins to retry.`,
+      });
+      return;
+    }
+    const results = await Promise.all(
+      approved.map(async (link) => {
+        if (link.status !== "reachable") return false;
+        const result = await pushSignIn({
+          environmentId,
+          input: { targetEnvironmentId: link.environmentId, instanceId, driver },
+        });
+        if (result._tag !== "Success" || isAtomCommandInterrupted(result)) return false;
+        if (result.value.noSignIn) return "no-sign-in" as const;
+        return result.value.outcome === "completed";
+      }),
+    );
+    if (results.includes("no-sign-in") && !results.includes(true)) {
+      toastManager.add({
+        type: "info",
+        title: gt`Account sharing saved`,
+        description: gt`Sign in on ${{ machine: environmentLabel }} before syncing this account.`,
+      });
+      return;
+    }
+    const missed = approved.filter((_, i) => results[i] !== true).map((link) => link.label);
+    toastManager.add(
+      missed.length
+        ? {
+            type: "error",
+            title: gt`Some machines didn’t confirm the sign-in`,
+            description: gt`Check ${{ machines: missed.join(", ") }} in Provider sign-ins.`,
+          }
+        : {
+            type: "success",
+            title: gt`Sign-in synced`,
+            description: approved.map((link) => link.label).join(", "),
+          },
+    );
+  };
   const removeProviderFromLinkedCommand = useAtomCommand(
     peerLinkEnvironment.removeProviderFromLinkedMachines,
     { label: "remove provider sign-in from linked machines" },
@@ -875,9 +942,11 @@ export function EnvironmentProviderSettings({
     targetInstanceId !== undefined &&
     selectedInstanceId === targetInstanceId &&
     !rows.some((row) => row.instanceId === targetInstanceId);
+  const active = new Set(serverProviders.filter((p) => p.enabled).map((p) => p.instanceId));
+  const firstActive = renderNavigator && rows.find((row) => active.has(row.instanceId));
   const selectedRow =
     rows.find((row) => row.instanceId === selectedInstanceId) ??
-    (targetInstanceMissing ? null : (rows[0] ?? null));
+    (targetInstanceMissing ? null : (firstActive ?? rows[0] ?? null));
 
   const persistInstance = async (
     instanceId: ProviderInstanceId,
@@ -910,7 +979,12 @@ export function EnvironmentProviderSettings({
     }
     if (
       result._tag === "Success" &&
-      providerInstanceFieldsDropped(next, result.value.providerInstances?.[instanceId])
+      (providerInstanceFieldsDropped(next, result.value.providerInstances?.[instanceId]) ||
+        (next.syncToLinkedMachines !== undefined &&
+          next.syncToLinkedMachines !==
+            settings.providerInstances?.[instanceId]?.syncToLinkedMachines &&
+          result.value.providerInstances?.[instanceId]?.syncToLinkedMachines !==
+            next.syncToLinkedMachines))
     ) {
       toastManager.add({
         type: "error",
@@ -919,7 +993,7 @@ export function EnvironmentProviderSettings({
       });
       return false;
     }
-    return result._tag !== "Failure";
+    return result._tag === "Success" && !isAtomCommandInterrupted(result);
   };
 
   const updateInstance = useStableCallback(
@@ -1044,12 +1118,16 @@ export function EnvironmentProviderSettings({
     updateModelPreferences: stableUpdateModelPreferences,
     toggleModelFavorite: stableToggleModelFavorite,
     selectInstance,
+    receivingSource:
+      settings.homeEnvironmentIds.length > 0 && !settings.homeEnvironmentIds.includes(environmentId)
+        ? settings.providerSignInSource
+        : undefined,
     credentialSyncStatusFor: (id) => credentialSyncByInstance.get(id),
     removeFromLinkedMachines: (id) => {
       void removeProviderFromLinkedCommand({ environmentId, input: { instanceId: id } });
     },
-    syncProvidersNow: () => {
-      void syncProvidersNowCommand({ environmentId, input: {} });
+    shareAccount: (id, driver) => {
+      void shareAccount(id, driver);
     },
   };
   // resolveModelPreferences falls back to a fresh `[]`; keep it stable for the rows.
@@ -1114,7 +1192,12 @@ export function EnvironmentProviderSettings({
         }
         headerAction={
           // The ghost button's padding would inset its label, so pull the text to the card edge.
-          <div className="-me-2 flex min-w-0 items-center gap-2">
+          <div className="-me-2 flex min-w-0 flex-wrap items-center gap-1">
+            <Button
+              size="xs"
+              variant="outline"
+              onClick={() => void navigate(providerSignInSharingSettingsRoute)}
+            >{gt`Provider sign-ins`}</Button>
             <ProviderUpdatesAction />
             <SharedTooltipTrigger
               render={
@@ -1129,7 +1212,7 @@ export function EnvironmentProviderSettings({
                   <span className="sr-only">
                     <T>Refresh provider status</T>
                   </span>
-                  <span className="hidden min-w-0 truncate sm:inline">
+                  <span className="hidden min-w-0 truncate @min-[42rem]/providers:inline">
                     {isRefreshingProviders ? (
                       gt`Refreshing providers`
                     ) : (
@@ -1331,11 +1414,12 @@ interface ProviderInstanceRowActions {
   readonly updateModelPreferences: ReturnType<typeof useUpdateEnvironmentModelPreferences>;
   readonly toggleModelFavorite: ReturnType<typeof useToggleEnvironmentModelFavorite>;
   readonly selectInstance: (instanceId: ProviderInstanceId) => void;
+  readonly receivingSource: UnifiedSettings["providerSignInSource"] | undefined;
   readonly credentialSyncStatusFor: (
     instanceId: ProviderInstanceId,
   ) => ProviderCredentialSyncStatusItem | undefined;
   readonly removeFromLinkedMachines: (instanceId: ProviderInstanceId) => void;
-  readonly syncProvidersNow: () => void;
+  readonly shareAccount: (instanceId: ProviderInstanceId, driver: ProviderDriverKind) => void;
 }
 
 const NO_MODELS: ReadonlyArray<string> = [];
@@ -1523,7 +1607,10 @@ function ProviderInstanceRow({
             title={gt`Grok Build account`}
             description={gt`Using CURSOR_API_KEY. Remove it from this provider's environment to use browser sign-in.`}
           />
-        ) : mode === "editor" && !readOnly && liveProvider ? (
+        ) : mode === "editor" &&
+          !readOnly &&
+          liveProvider &&
+          liveProvider.auth?.status !== "authenticated" ? (
           <ProviderExternalSetupRow
             driver={liveProvider.driver}
             providerName={liveProvider.displayName ?? driverOption?.label ?? String(driver)}
@@ -1584,11 +1671,14 @@ function ProviderInstanceRow({
             }
           : undefined
       }
+      receivingSource={actions.receivingSource}
       credentialSyncStatus={actions.credentialSyncStatusFor(instanceId)}
       onRemoveFromLinkedMachines={
         readOnly ? undefined : () => actions.removeFromLinkedMachines(instanceId)
       }
-      onSyncToLinkedMachinesEnabled={readOnly ? undefined : () => actions.syncProvidersNow()}
+      onSyncToLinkedMachinesEnabled={
+        readOnly ? undefined : () => actions.shareAccount(instanceId, driver)
+      }
       onRunUpdate={
         !readOnly && updateCandidate
           ? () => {

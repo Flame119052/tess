@@ -93,21 +93,32 @@ function keepLastGoodReadings(
   previous: UsageLimitSourceSnapshot | undefined,
   next: UsageLimitSourceSnapshot,
 ): UsageLimitSourceSnapshot {
-  if (!previous) return next;
+  if (!previous || previous.accounts.length === 0) return next;
+  let previousByKey: Map<string, UsageLimitSourceSnapshot["accounts"][number]> | undefined;
   return {
     ...next,
     accounts: next.accounts.map((account) => {
       if (account.usageLimits.unavailable?.reason !== "probeFailed") return account;
       // Without a listed login, a reused auth file name cannot be told apart from the old one.
       if (account.email === undefined && account.workspaceId === undefined) return account;
-      const last = previous.accounts.find(
-        (candidate) =>
-          candidate.id === account.id &&
-          candidate.driver === account.driver &&
-          candidate.email === account.email &&
-          candidate.workspaceId === account.workspaceId,
-      );
-      if (!last || last.usageLimits.unavailable) return account;
+      if (previousByKey === undefined) {
+        previousByKey = new Map();
+        for (let i = 0; i < previous.accounts.length; i += 1) {
+          const candidate = previous.accounts[i]!;
+          const key = `${candidate.id}\0${candidate.driver}\0${candidate.email ?? ""}\0${candidate.workspaceId ?? ""}`;
+          if (!previousByKey.has(key)) previousByKey.set(key, candidate);
+        }
+      }
+      const key = `${account.id}\0${account.driver}\0${account.email ?? ""}\0${account.workspaceId ?? ""}`;
+      const last = previousByKey.get(key);
+      if (
+        !last ||
+        last.email !== account.email ||
+        last.workspaceId !== account.workspaceId ||
+        last.usageLimits.unavailable
+      ) {
+        return account;
+      }
       // Only the reading is lent; an unread model list stays unknown.
       return { ...account, usageLimits: last.usageLimits };
     }),

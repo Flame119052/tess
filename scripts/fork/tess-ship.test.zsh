@@ -204,6 +204,41 @@ scenario_failure() {
   press_update >"$root/output" 2>&1
 }
 
+scenario_confirmed_reopen() {
+  local root="$1"
+  setup_case "$root"
+  prepare_staged_update
+  install_test_doubles "$root" success
+  app_pids() { :; }
+  app_running() { return 0; }
+  press_update >"$root/output" 2>&1
+  grep -Fq 'Nightly is running again' "$root/output"
+  [[ ! -e "$root/opens" && ! -e "$PENDING" && -f "$STAGED/info" ]]
+  [[ "$(plist "$APP" CFBundleShortVersionString)" == 1.0.0 ]]
+}
+
+scenario_confirmed_lingering_child() {
+  local root="$1"
+  setup_case "$root"
+  prepare_staged_update
+  install_test_doubles "$root" success
+  APP_OPENED=0
+  APP_POLLS=0
+  app_pids() { :; }
+  copy_bundle() {
+    print -r -- "$APP_POLLS" >"$CASE_ROOT/copy-polls"
+    /bin/cp -Rcp "$1" "$2"
+  }
+  app_running() {
+    (( APP_OPENED )) && return 0
+    APP_POLLS=$(( APP_POLLS + 1 ))
+    # Simulate one lingering helper poll after the main pid exits before full shutdown.
+    (( APP_POLLS == 1 )) && return 0
+    return 1
+  }
+  press_update >"$root/output" 2>&1
+}
+
 scenario_success() {
   local root="$1"
   setup_case "$root"
@@ -428,6 +463,8 @@ if [[ "${1:-}" == __scenario ]]; then
     superseded-selection) scenario_superseded_selection "$scenario_root" ;;
     waiter-timeout) scenario_waiter_timeout "$scenario_root" ;;
     legacy-confirm-*) scenario_older_app "$scenario_root" "${scenario_name#legacy-confirm-}" ;;
+    confirmed-reopen) scenario_confirmed_reopen "$scenario_root" ;;
+    confirmed-lingering-child) scenario_confirmed_lingering_child "$scenario_root" ;;
     success) scenario_success "$scenario_root" ;;
     missing-staged) scenario_missing_staged "$scenario_root" ;;
     refused) scenario_refused "$scenario_root" ;;
@@ -2027,6 +2064,8 @@ run_case "reopening-an-older-app-prevents-the-swap" legacy-confirm-reopen valida
 run_case "replacing-the-stage-during-the-prompt-prevents-the-swap" legacy-confirm-replace validate_missing_staged_case || failed=1
 run_case "an-older-app-can-wait-four-minutes-and-update" legacy-confirm-install validate_success_case || failed=1
 run_case "a-new-request-supersedes-the-older-dialog" legacy-confirm-retry validate_missing_staged_case || failed=1
+run_case "confirmed-quit-aborts-if-app-reopens" confirmed-reopen validate_missing_staged_case || failed=1
+run_case "confirmed-quit-waits-briefly-for-lingering-child" confirmed-lingering-child validate_success_case || failed=1
 run_case "rolled-back-install-stays-closed" failure validate_failure_case || failed=1
 run_case "successful-install-reopens" success validate_success_case || failed=1
 run_case "aborted-install-stays-closed" missing-staged validate_missing_staged_case || failed=1

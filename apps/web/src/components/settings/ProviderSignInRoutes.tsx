@@ -9,8 +9,19 @@ import type { EnrollmentHostLinks, SignInRoute } from "./homeEnrollment.logic";
 export function sharingReceipt(
   gt: ReturnType<typeof useGT>,
   target: string,
-  result: { readonly providersSynced?: number; readonly providersDeclined?: number },
+  result: {
+    readonly providersSynced?: number;
+    readonly providersDeclined?: number;
+    readonly providersPending?: number;
+    readonly noShareableAccounts?: boolean;
+  },
 ) {
+  if (result.noShareableAccounts)
+    return gt`No accounts to share. On the home machine, enable the provider, sign in and turn on Share this account.`;
+  if ((result.providersPending ?? 0) > 0)
+    return result.providersSynced
+      ? gt`Some sign-ins reached ${{ target }}. Check Providers there and retry the rest.`
+      : gt`${{ target }} couldn’t save the sign-ins. Check Providers there and retry.`;
   if ((result.providersDeclined ?? 0) > 0) {
     return result.providersSynced
       ? gt`Some sign-ins synced on ${{ target }}. Check Providers for the rest.`
@@ -34,6 +45,8 @@ function routeStatus(route: SignInRoute, gt: ReturnType<typeof useGT>) {
       return gt`Update Tess on the sending machine`;
     case "no-permission":
       return gt`Limited permissions`;
+    case "source-restricted":
+      return gt`This machine doesn’t accept this home. Change its source in Provider sign-ins.`;
     case "destination-unavailable":
       return gt`Connect this machine and check its home list`;
     case "source-unavailable":

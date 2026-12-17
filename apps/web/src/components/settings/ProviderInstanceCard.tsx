@@ -29,6 +29,7 @@ import {
   type EnvironmentId,
   type ProjectId,
   type ProviderDriverKind,
+  type ProviderSignInSource,
   type SecretReference,
   type ServerProvider,
   type ServerProviderModel,
@@ -75,6 +76,7 @@ import { AcpSessionManagementSection } from "./AcpSessionManagementSection";
 import { FoldedSettingsSection } from "./FoldedSettingsSection";
 import { readCodexSetupMode } from "./CodexSetupSection.logic";
 import { providerOverviewLabel } from "./providerOverview.logic";
+import { ProviderReceivingRow } from "./ProviderReceivingRow";
 import { resolveProviderSyncCopy } from "./providerSharing";
 import {
   type CustomModelSave,
@@ -793,6 +795,7 @@ interface ProviderInstanceCardProps {
   readonly onModelOrderChange: (next: ReadonlyArray<string>) => void;
   readonly onRunUpdate?: (() => void) | undefined;
   readonly onInstallRecommended?: (() => void) | undefined;
+  readonly receivingSource?: ProviderSignInSource | undefined;
   readonly credentialSyncStatus?: ProviderCredentialSyncStatusItem | undefined;
   readonly onRemoveFromLinkedMachines?: (() => void) | undefined;
   readonly onSyncToLinkedMachinesEnabled?: (() => void) | undefined;
@@ -868,6 +871,7 @@ export function ProviderInstanceCard({
   onRunUpdate,
   onInstallRecommended,
   credentialSyncStatus,
+  receivingSource,
   onRemoveFromLinkedMachines,
   onSyncToLinkedMachinesEnabled,
   isUpdating = false,
@@ -891,6 +895,7 @@ export function ProviderInstanceCard({
     : { headline: gt({ context: "provider status" })`Disabled`, detail: null };
   const authEmail = liveProvider?.auth.email?.trim();
   const isAuthenticated = enabled && liveProvider?.auth.status === "authenticated";
+  const [initiallySignedIn] = useState(() => statusKey === "ready" && isAuthenticated);
   const authLabel =
     enabled && liveProvider?.auth.status === "authenticated"
       ? (providerAuthLabel(liveProvider.auth, m) ?? null)
@@ -1022,9 +1027,25 @@ export function ProviderInstanceCard({
   );
   const updateUsageAccess = (allowed: boolean) =>
     onUpdate({ ...instance, usageAccess: allowed ? "allowed" : "denied" });
-  const updateSyncToLinkedMachines = (enabled: boolean) => {
-    if (enabled) onSyncToLinkedMachinesEnabled?.();
-    return onUpdate({ ...instance, syncToLinkedMachines: enabled });
+  const updateSyncToLinkedMachines = async (share: boolean) => {
+    const saved = await onUpdate({ ...instance, syncToLinkedMachines: share });
+    if (!saved || !share) return saved;
+    if (!isAuthenticated) {
+      toastManager.add({
+        type: "info",
+        title: gt`Account sharing saved`,
+        description: !enabled
+          ? gt`Turn on ${{ provider: displayName }} to start sharing its sign-in.`
+          : liveProvider?.installed === false
+            ? gt`Install ${{ provider: displayName }} on this home machine, then sign in.`
+            : liveProvider?.auth.status === "unauthenticated"
+              ? gt`Sign in to ${{ provider: displayName }} on this home machine to start sharing.`
+              : gt`Check your ${{ provider: displayName }} sign-in on this home machine, then try again.`,
+      });
+    } else {
+      onSyncToLinkedMachinesEnabled?.();
+    }
+    return saved;
   };
   const syncCopy = resolveProviderSyncCopy({
     syncToLinkedMachines: instance.syncToLinkedMachines,
@@ -1034,12 +1055,12 @@ export function ProviderInstanceCard({
     syncCopy.kind === "signInHere"
       ? (syncCopy.reason ?? gt`Needs local sign-in on this machine.`)
       : syncCopy.kind === "localOnly"
-        ? gt`Local only. Turn on syncing to copy this sign-in to linked machines.`
+        ? gt`This sign-in stays on this machine. Turn on sharing to send it to approved machines.`
         : syncCopy.kind === "noFullAccess"
           ? gt`No linked machine has full access. This sign-in stays here.`
           : syncCopy.kind === "syncedFrom"
-            ? gt`Synced from ${{ machine: syncCopy.sourceLabel }}. Changes here copy to machines you enable in Linked environments.`
-            : gt`Shares this sign-in only with machines you enable in Linked environments. Turn off to stop future syncs.`;
+            ? gt`Synced from ${{ machine: syncCopy.sourceLabel }}. Only machines approved in Provider sign-ins can receive changes.`
+            : gt`Only machines you approve in Provider sign-ins can receive this account.`;
 
   const updateAccentColor = (value: string) => {
     const normalized = normalizeProviderAccentColor(value);
@@ -1070,6 +1091,10 @@ export function ProviderInstanceCard({
     );
   };
   const environmentFields = driverOption?.environmentFields ?? [];
+  const foldSignIn =
+    initiallySignedIn &&
+    isAuthenticated &&
+    environmentFields.every((field) => field.sensitive !== false);
   const environmentFieldNames = new Set(environmentFields.map((field) => field.name));
   const genericEnvironment = providerEnvironmentWithoutNames(
     instance.environment,
@@ -1508,6 +1533,33 @@ export function ProviderInstanceCard({
 
   const hasRuntimeFields =
     !driverOption || deriveProviderSettingsFields(driverOption, undefined, m).length > 0;
+  const signInFields =
+    environmentFields.length > 0 ? (
+      <div
+        inert={readOnly}
+        aria-disabled={readOnly || undefined}
+        className={readOnly ? "opacity-50 select-none" : undefined}
+      >
+        {environmentFields.map((field) => (
+          <ProviderEnvironmentFieldRow
+            key={field.name}
+            field={field}
+            variable={readProviderEnvironmentVariable(instance.environment, field.name)}
+            idPrefix={`provider-instance-${instanceId}`}
+            onCommit={updateEnvironmentField}
+            onSecretChange={updateEnvironmentFieldSecret}
+            onRemove={removeEnvironmentField}
+            managedReason={
+              instanceLocks?.wholeEnvironment || instanceLocks?.environmentNames.has(field.name)
+                ? instanceLocks.reason
+                : undefined
+            }
+            secretSources={secretSources}
+            environmentId={environmentId}
+          />
+        ))}
+      </div>
+    ) : null;
   return (
     <>
       <SettingsSection title={displayName} icon={titleIconNode} headerAction={editorHeaderAction}>
@@ -1519,32 +1571,7 @@ export function ProviderInstanceCard({
           control={<span className="flex shrink-0 items-center gap-1">{enabledControl}</span>}
         />
         {setup}
-        {environmentFields.length > 0 ? (
-          <div
-            inert={readOnly}
-            aria-disabled={readOnly || undefined}
-            className={readOnly ? "opacity-50 select-none" : undefined}
-          >
-            {environmentFields.map((field) => (
-              <ProviderEnvironmentFieldRow
-                key={field.name}
-                field={field}
-                variable={readProviderEnvironmentVariable(instance.environment, field.name)}
-                idPrefix={`provider-instance-${instanceId}`}
-                onCommit={updateEnvironmentField}
-                onSecretChange={updateEnvironmentFieldSecret}
-                onRemove={removeEnvironmentField}
-                managedReason={
-                  instanceLocks?.wholeEnvironment || instanceLocks?.environmentNames.has(field.name)
-                    ? instanceLocks.reason
-                    : undefined
-                }
-                secretSources={secretSources}
-                environmentId={environmentId}
-              />
-            ))}
-          </div>
-        ) : null}
+        {!foldSignIn ? signInFields : null}
         <SettingsRow
           title={gt`Display name`}
           control={
@@ -1591,20 +1618,46 @@ export function ProviderInstanceCard({
             }
           />
         ) : null}
-        <SettingsRow
-          className={providerInlineControlRowClassName}
-          title={gt`Sync to my other machines`}
-          description={syncDescription}
-          control={
-            <Switch
-              checked={instance.syncToLinkedMachines ?? true}
-              disabled={readOnly}
-              onCheckedChange={(checked) => updateSyncToLinkedMachines(Boolean(checked))}
-              aria-label={gt`Sync ${{ provider: displayName }} sign-in to linked machines`}
-            />
-          }
-        />
+        {projectOverride !== undefined ? null : receivingSource &&
+          environmentId &&
+          driverKind &&
+          syncCopy.kind !== "signInHere" ? (
+          <ProviderReceivingRow
+            environmentId={environmentId}
+            instanceId={instanceId}
+            driver={driverKind}
+            provider={displayName}
+            source={receivingSource}
+            allowed={instance.syncToLinkedMachines ?? true}
+            enabled={enabled}
+            readOnly={readOnly}
+            save={(checked) => onUpdate({ ...instance, syncToLinkedMachines: checked })}
+          />
+        ) : (
+          <SettingsRow
+            className={providerInlineControlRowClassName}
+            title={syncCopy.kind === "signInHere" ? gt`Local sign-in` : gt`Share this account`}
+            description={
+              isAuthenticated && syncCopy.kind === "signInHere"
+                ? gt`This provider keeps each machine signed in separately.`
+                : syncDescription
+            }
+            control={
+              syncCopy.kind === "signInHere" ? null : (
+                <Switch
+                  checked={instance.syncToLinkedMachines ?? true}
+                  disabled={readOnly}
+                  onCheckedChange={(checked) => updateSyncToLinkedMachines(Boolean(checked))}
+                  aria-label={gt`Sync ${{ provider: displayName }} sign-in to linked machines`}
+                />
+              )
+            }
+          />
+        )}
         {mode === "editor" &&
+        projectOverride === undefined &&
+        !receivingSource &&
+        syncCopy.kind !== "signInHere" &&
         onRemoveFromLinkedMachines !== undefined &&
         (credentialSyncStatus?.fullAccessMachines ?? 0) > 0 ? (
           <SettingsRow
@@ -1624,6 +1677,14 @@ export function ProviderInstanceCard({
           />
         ) : null}
       </SettingsSection>
+      {foldSignIn && signInFields ? (
+        <FoldedSettingsSection
+          id={`provider-instance-${instanceId}-signin`}
+          title={gt`Change sign-in`}
+        >
+          {signInFields}
+        </FoldedSettingsSection>
+      ) : null}
 
       {(instance.driver === "codex" && readCodexSetupMode(instance.config) === "managed") ||
       (foldRuntime && hasRuntimeFields) ? (

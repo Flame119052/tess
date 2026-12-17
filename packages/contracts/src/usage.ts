@@ -23,6 +23,7 @@ export const UsageProviderKind = Schema.Literals([
   "pi",
   "muse",
   "devin",
+  "qoder",
   "mistral",
 ]);
 export type UsageProviderKind = typeof UsageProviderKind.Type;
@@ -66,6 +67,8 @@ export const UsageBucket = Schema.Struct({
   sourcePath: Schema.optional(NonBlankString),
   totals: UsageTokenTotals,
   costUsd: Schema.Number,
+  reportedCredits: Schema.optional(Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0))),
+  creditRecords: Schema.optional(NonNegativeInt),
   cacheSavingsUsd: Schema.Number,
   categoryCostUsd: Schema.optional(UsageCategoryCost),
   fastCostUsd: Schema.optional(Schema.Number),

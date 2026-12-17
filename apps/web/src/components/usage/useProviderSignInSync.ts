@@ -1,11 +1,8 @@
-import {
-  AuthProvidersManageScope,
-  type EnvironmentId,
-  ProviderInstanceId,
-} from "@t3tools/contracts";
+import { AuthProvidersManageScope, type EnvironmentId } from "@t3tools/contracts";
 import { planProviderSignInSync } from "@t3tools/client-runtime/state/peerLinks";
-import type { LimitNoticeEntry } from "@t3tools/shared/usageLimitsCopy";
+import { useGT } from "gt-react";
 import { useNavigate } from "@tanstack/react-router";
+import { useSyncExternalStore } from "react";
 
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { peerLinkEnvironment } from "../../state/peerLinks";
@@ -15,19 +12,34 @@ import { readEnvironmentScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { toastManager } from "../ui/toast";
 import {
+  deliverProviderSignInSync,
   providerSignInSharingSettingsRoute,
   providerSignInSyncFeedback,
+  providerSignInSyncKey,
+  providerSignInSyncPendingSnapshot,
+  subscribeProviderSignInSyncPending,
   type ProviderSignInSyncOutcome,
+  type ProviderSignInSyncTarget,
 } from "./useProviderSignInSync.logic";
 
-/** The machine, account and driver one sign-in sync is for. */
-type ProviderSignInSyncTarget = Pick<LimitNoticeEntry, "environmentId" | "instanceId" | "driver">;
+export type { ProviderSignInSyncTarget } from "./useProviderSignInSync.logic";
 
-// One row operation may try several homes; overlapping clicks must not send twice.
-const providerSignInSyncsInFlight = new Set<string>();
+/** Whether this row's sign-in sync is in flight, updated as attempts start and settle. */
+export function useProviderSignInSyncPending() {
+  const pending = useSyncExternalStore(
+    subscribeProviderSignInSyncPending,
+    providerSignInSyncPendingSnapshot,
+    providerSignInSyncPendingSnapshot,
+  );
+  return (entry: ProviderSignInSyncTarget) => {
+    const key = providerSignInSyncKey(entry);
+    return key !== null && pending.has(key);
+  };
+}
 
 /** Brings one account's sign-in to its own machine from a linked home, then rescans only that account. */
 export function useProviderSignInSync() {
+  const gt = useGT();
   const navigate = useNavigate();
   const syncSignInFromLinked = useAtomCommand(peerLinkEnvironment.syncSignInFromLinkedMachines, {
     label: "sync provider sign-in from linked machines",
@@ -41,14 +53,20 @@ export function useProviderSignInSync() {
     reportFailure: false,
     label: "refresh provider limits after sign-in sync",
   });
-  const requestSync = async (entry: ProviderSignInSyncTarget) => {
+  return async (entry: ProviderSignInSyncTarget) => {
     const environmentId = entry.environmentId as EnvironmentId;
     const reportSyncOutcome = (outcome: ProviderSignInSyncOutcome) => {
       const feedback = providerSignInSyncFeedback(outcome);
+      const destination = appAtomRegistry
+        .get(environmentPresentations.presentationsWithProvidersAtom)
+        .get(environmentId)?.entry.target.label;
       toastManager.add({
         type: feedback.type,
         title: feedback.title,
-        description: feedback.description,
+        description:
+          outcome === "completed" && destination
+            ? gt`This account’s sign-in was updated on ${{ machine: destination }}.`
+            : feedback.description,
         ...(feedback.actionLabel === null
           ? {}
           : {
@@ -61,84 +79,51 @@ export function useProviderSignInSync() {
             }),
       });
     };
-    if (entry.instanceId === undefined || entry.driver === undefined) {
-      reportSyncOutcome("missing-account");
-      return;
-    }
-    const instanceId = ProviderInstanceId.make(entry.instanceId);
-    const driver = entry.driver;
-    const syncKey = JSON.stringify([environmentId, instanceId, driver]);
-    if (providerSignInSyncsInFlight.has(syncKey)) return;
-    providerSignInSyncsInFlight.add(syncKey);
-    const deliver = async () => {
-      const refreshDestination = () => {
+    const readPlan = () => {
+      const currentPresentations = appAtomRegistry.get(
+        environmentPresentations.presentationsWithProvidersAtom,
+      );
+      return planProviderSignInSync({
+        targetEnvironmentId: environmentId,
+        machines: [...currentPresentations].map(([candidateEnvironmentId, presentation]) => ({
+          environmentId: candidateEnvironmentId,
+          available: presentation.connection.phase === "connected",
+          homeEnvironmentIds: presentation.serverConfig?.settings.homeEnvironmentIds ?? null,
+          providerSignInSource: presentation.serverConfig?.settings.providerSignInSource ?? null,
+          canManageProviders: readEnvironmentScope(
+            candidateEnvironmentId,
+            AuthProvidersManageScope,
+          ),
+        })),
+      });
+    };
+    const outcome = await deliverProviderSignInSync(entry, {
+      readPlan,
+      syncFromLinked: async ({ environmentId, instanceId, driver }) => {
+        const result = await syncSignInFromLinked({
+          environmentId,
+          input: { instanceId, driver },
+        });
+        return result._tag === "Success"
+          ? { kind: "success", machinesAsked: result.value.machinesAsked }
+          : { kind: "error" };
+      },
+      pushFromHome: async ({ homeEnvironmentId, targetEnvironmentId, instanceId, driver }) => {
+        const result = await pushSignInToLinked({
+          environmentId: homeEnvironmentId,
+          input: { targetEnvironmentId, instanceId, driver },
+        });
+        return result._tag === "Success" ? { kind: "success", ...result.value } : { kind: "error" };
+      },
+      refreshDestination: ({ environmentId, instanceId }) => {
         // Reload secrets and scan only the row's instance. `fresh` keeps this scan from
         // joining an ordinary scan that may have read the provider before the sign-in arrived.
         void refreshProviders({
           environmentId,
           input: { instanceId, fresh: true, reloadSecrets: true },
         });
-      };
-      const readPlan = () => {
-        const currentPresentations = appAtomRegistry.get(
-          environmentPresentations.presentationsWithProvidersAtom,
-        );
-        return planProviderSignInSync({
-          targetEnvironmentId: environmentId,
-          machines: [...currentPresentations].map(([candidateEnvironmentId, presentation]) => ({
-            environmentId: candidateEnvironmentId,
-            available: presentation.connection.phase === "connected",
-            homeEnvironmentIds: presentation.serverConfig?.settings.homeEnvironmentIds ?? null,
-            canManageProviders: readEnvironmentScope(
-              candidateEnvironmentId,
-              AuthProvidersManageScope,
-            ),
-          })),
-        });
-      };
-      const plan = readPlan();
-      if (plan.kind === "unavailable") {
-        reportSyncOutcome("machine-unavailable");
-        return;
-      }
-      if (plan.kind === "legacy-pull") {
-        const result = await syncSignInFromLinked({
-          environmentId,
-          input: { instanceId, driver },
-        });
-        if (result._tag !== "Success" || result.value.machinesAsked === 0) {
-          reportSyncOutcome("no-delivery");
-          return;
-        }
-        refreshDestination();
-        reportSyncOutcome("completed");
-        return;
-      }
-      let onlyDenied = true;
-      for (const homeEnvironmentId of plan.candidates) {
-        const freshPlan = readPlan();
-        if (
-          freshPlan.kind !== "home-push" ||
-          !freshPlan.candidates.some((candidate) => candidate === homeEnvironmentId)
-        ) {
-          continue;
-        }
-        const result = await pushSignInToLinked({
-          environmentId: homeEnvironmentId,
-          input: { targetEnvironmentId: environmentId, instanceId, driver },
-        });
-        if (result._tag === "Success" && result.value.outcome === "completed") {
-          refreshDestination();
-          reportSyncOutcome("completed");
-          return;
-        }
-        if (result._tag !== "Success" || result.value.outcome !== "denied") onlyDenied = false;
-      }
-      reportSyncOutcome(onlyDenied ? "sharing-unavailable" : "no-delivery");
-    };
-    await deliver().finally(() => {
-      providerSignInSyncsInFlight.delete(syncKey);
+      },
     });
+    if (outcome !== null) reportSyncOutcome(outcome);
   };
-  return requestSync;
 }

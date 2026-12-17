@@ -1,6 +1,7 @@
 import { describe, expect, it } from "@effect/vitest";
 
 import {
+  appendDedupedWithinFile,
   decodeScanCache,
   makeScanCacheWriter,
   type CachedFile,
@@ -345,6 +346,72 @@ describe("scan cache round trip", () => {
     const document = parse(write(cache, { sources }));
     expect(decodeScanCache(document, TEST_FORMAT_MAP)).toEqual(cache);
     expect(document.sources).toEqual(sources);
+  });
+
+  it("incrementally dedupes appended records without altering base when keys do not collide", () => {
+    const base = [
+      record({ dedupeKey: "k1", totals: { ...record().totals, outputTokens: 10 } }),
+      record({ dedupeKey: "k2", totals: { ...record().totals, outputTokens: 20 } }),
+    ];
+    const seen = new Set(["k1", "k2"]);
+
+    const pure = appendDedupedWithinFile(
+      base,
+      [
+        record({ dedupeKey: "k3", totals: { ...record().totals, outputTokens: 5 } }),
+        record({ dedupeKey: "k3", totals: { ...record().totals, outputTokens: 30 } }),
+      ],
+      (key) => seen.has(key),
+    );
+    expect(pure.mergedIntoBase).toBe(false);
+    expect(pure.appendedUnique).toHaveLength(1);
+    expect(pure.appendedUnique[0]?.totals.outputTokens).toBe(30);
+    expect(pure.records).toHaveLength(3);
+
+    const colliding = appendDedupedWithinFile(
+      base,
+      [record({ dedupeKey: "k1", totals: { ...record().totals, outputTokens: 99 } })],
+      (key) => seen.has(key),
+    );
+    expect(colliding.mergedIntoBase).toBe(true);
+    expect(colliding.records).toHaveLength(2);
+    expect(colliding.records[0]?.totals.outputTokens).toBe(99);
+  });
+
+  it("prunes deleted models and sessions from intern tables on subsequent writes and round-trips reportedCredits", () => {
+    const write = makeScanCacheWriter();
+    const cache = cacheWith([
+      [
+        "/old.jsonl",
+        100,
+        [record({ model: "retired-model", sessionId: "retired-session", dedupeKey: "old_1" })],
+      ],
+      [
+        "/credits.jsonl",
+        200,
+        [
+          record({
+            model: "qoder-pro",
+            sessionId: "qoder-session",
+            dedupeKey: null,
+            reportedCredits: 4.25,
+          }),
+        ],
+      ],
+    ]);
+    const firstDoc = parse(write(cache, {}));
+    expect(firstDoc.models).toContain("retired-model");
+    expect(firstDoc.sessions).toContain("retired-session");
+
+    cache.delete("/old.jsonl");
+    const secondDoc = parse(write(cache, {}));
+    expect(secondDoc.models).not.toContain("retired-model");
+    expect(secondDoc.sessions).not.toContain("retired-session");
+    expect(secondDoc.models).toEqual(["qoder-pro"]);
+    expect(secondDoc.sessions).toEqual(["qoder-session"]);
+
+    const restored = decodeScanCache(secondDoc, TEST_FORMAT_MAP);
+    expect(restored.get("/credits.jsonl")?.records[0]?.reportedCredits).toBe(4.25);
   });
 
   it("treats a corrupt or foreign document as an empty cache", () => {

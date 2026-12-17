@@ -4,6 +4,13 @@ import { T } from "gt-react";
 /** What turning on usage access lets T3 Code read for this agent. Keep in step with its usage reader. */
 export function UsageAccessReads({ driver }: { readonly driver: ProviderDriverKind }) {
   switch (driver) {
+    case "qoder":
+      return (
+        <T>
+          Checks credits and model rates. Records tokens and credits for new turns while access is
+          on.
+        </T>
+      );
     case "claudeAgent":
       return (
         <T>

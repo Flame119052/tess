@@ -1,3 +1,5 @@
+import { qoderCreditRate, qoderLocalHours } from "@t3tools/shared/qoderCreditRate";
+import { useNowMinuteMs } from "../../lib/clock";
 import { useGT } from "gt-react-native";
 import type { ReactNode } from "react";
 import { Pressable, View } from "react-native";
@@ -45,7 +47,20 @@ export function ModelRowContent(
   const gt = useGT();
   const badge = props.option.providerBadge;
   const providerNameLabel = props.showProvider && badge?.showBadge ? badge.displayName : null;
-  const subtitle = [providerNameLabel, props.option.subtitle].filter(Boolean).join(" · ");
+  const qoder = props.option.providerDriver === "qoder";
+  const now = useNowMinuteMs(qoder);
+  const rate = qoder ? qoderCreditRate({ ...props.option, name: props.option.label }, now) : null;
+  const rateLabel = !rate
+    ? null
+    : rate.price === undefined
+      ? gt`Refresh for rate`
+      : rate.price === 0
+        ? gt`Free`
+        : `${rate.source === "schedule" ? "≈" : ""}${rate.price}×`;
+  const hours = rate?.hours ? gt`Off-peak ${{ hours: qoderLocalHours(rate.hours, now) }}` : null;
+  const subtitle = [rateLabel, hours, providerNameLabel, props.option.subtitle]
+    .filter(Boolean)
+    .join(" · ");
   return (
     <View
       style={props.minimumHeight === undefined ? undefined : { minHeight: props.minimumHeight }}
@@ -58,6 +73,8 @@ export function ModelRowContent(
       <Pressable
         accessibilityLabel={[
           props.option.label,
+          rateLabel,
+          hours,
           props.showProvider ? props.option.providerLabel : null,
           props.option.subtitle,
         ]

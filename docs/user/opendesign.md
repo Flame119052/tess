@@ -10,7 +10,7 @@ If the model list is unavailable, enter the exact **Model ID** from OpenDesign. 
 
 ## Use the same account on another computer
 
-On your home computer, open **Settings → Environments → Provider sign-ins** and [allow sharing](./remote-access.md) for each full-access destination. When you save or replace the OpenDesign Go key, Tess starts sending it to those computers after a short pause. A computer can receive a new account automatically. If the account is already there, check that it's enabled and allows sharing.
+In **Settings → Providers**, check **Share this account** on the computer where you entered your OpenDesign Go key. Open **Settings → Environments → Provider sign-ins** and [choose that computer as the source](./remote-access.md#get-sign-ins-from-a-home-machine) for each trusted receiver. Saving or replacing the key starts a sync to those computers. Tess can create the receiving account automatically. If the account already exists there, check that it's enabled and allows sharing.
 
 To check delivery, expand OpenDesign in **Providers** or **Usage** on the home computer. Choose **Sync sign-in** beside a destination account to retry just that account. Installing OpenCode and receiving the key can finish at different times. Turning sharing off stops future updates and leaves the existing sign-in in place.
 

@@ -1,0 +1,159 @@
+import type { ServerProviderModel, ServerProviderUsageLimits } from "@t3tools/contracts";
+import { makeUnavailableUsageLimits } from "@t3tools/provider-core/server/usageLimits";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
+import * as Semaphore from "effect/Semaphore";
+
+import { qoderModelsFromModelInfo } from "./models.ts";
+import { qoderUsageLimits, readQoderUsageInfo } from "./usage.ts";
+
+export class QoderControlError extends Schema.TaggedError<QoderControlError>()(
+  "QoderControlError",
+  { detail: Schema.String, cause: Schema.optional(Schema.Defect()) },
+) {}
+
+export interface QoderControlReport {
+  readonly models: ReadonlyArray<unknown>;
+  readonly usageInfo: unknown;
+}
+
+type AccountApi = Pick<
+  Awaited<ReturnType<typeof import("@qoder-ai/qoder-agent-sdk").startDaemon>>,
+  "getUsageInfo" | "getModels" | "stop"
+>;
+
+const openAccount = async (input: {
+  command: string;
+  environment: NodeJS.ProcessEnv;
+}): Promise<AccountApi> => {
+  const { startDaemon } = await import("@qoder-ai/qoder-agent-sdk");
+  const token = input.environment.QODER_PERSONAL_ACCESS_TOKEN;
+  return startDaemon({
+    launchMode: "process",
+    pathToQoderCLIExecutable: input.command,
+    env: input.environment,
+    initializeTimeoutMs: 12_000,
+    auth: token ? { type: "accessToken", accessToken: token } : { type: "qodercli" },
+    stderr: () => {},
+  });
+};
+
+export const readQoderControlReport = Effect.fn("QoderAccount.readControlReport")(
+  (input: Parameters<typeof openAccount>[0], open: typeof openAccount = openAccount) =>
+    Effect.tryPromise({
+      try: async (signal): Promise<QoderControlReport> => {
+        const daemon = await open(input);
+        let stopping: Promise<void> | undefined;
+        const stop = () => (stopping ??= daemon.stop().catch(() => {}));
+        signal.addEventListener("abort", stop, { once: true });
+        try {
+          signal.throwIfAborted();
+          // The SDK's default catalog can be empty until another session populates it.
+          const [usage, models] = await Promise.all([
+            daemon.getUsageInfo().catch(() => null),
+            daemon.getModels({ fetchStrategy: "live" }).catch(() => []),
+          ]);
+          return { models, usageInfo: { usage } };
+        } finally {
+          signal.removeEventListener("abort", stop);
+          await stop();
+        }
+      },
+      catch: () => new QoderControlError({ detail: "Qoder account check failed." }),
+    }),
+);
+
+export interface QoderAccountReport {
+  readonly usageLimits: ServerProviderUsageLimits;
+  /** Empty when Qoder sent no catalog. */
+  readonly models: ReadonlyArray<ServerProviderModel>;
+}
+
+/** A reading is reused this long, so refresh polling cannot stack CLI launches. */
+export const QODER_ACCOUNT_TTL_MS = 5 * 60_000;
+const QODER_CONTROL_TIMEOUT = "30 seconds";
+
+/**
+ * One bounded SDK query per TTL serves both the Credits quota and the catalog's rates.
+ * A failed read keeps the last good report; `invalidate` makes the next read probe again.
+ */
+export const makeQoderAccountReader = Effect.fn("QoderAccount.makeReader")(function* (input: {
+  readonly readReport: Effect.Effect<QoderControlReport, QoderControlError>;
+}) {
+  const lock = yield* Semaphore.make(1);
+  let login: string | undefined;
+  let lastGood: QoderAccountReport | undefined;
+  let lastRead: { readonly atMs: number; readonly report: QoderAccountReport } | undefined;
+
+  const probe = Effect.fnUntraced(function* (checkedAt: string) {
+    const result = yield* input.readReport.pipe(
+      Effect.timeoutOption(QODER_CONTROL_TIMEOUT),
+      Effect.option,
+      Effect.map(Option.flatten),
+    );
+    if (Option.isNone(result)) {
+      return (
+        lastGood ?? {
+          usageLimits: makeUnavailableUsageLimits({
+            checkedAt,
+            reason: "probeFailed",
+            message: "Qoder CLI could not report the Credits quota.",
+          }),
+          models: [],
+        }
+      );
+    }
+    const info = readQoderUsageInfo(result.value.usageInfo);
+    const report: QoderAccountReport = {
+      usageLimits:
+        info === undefined
+          ? makeUnavailableUsageLimits({
+              checkedAt,
+              reason: "probeFailed",
+              message: "Qoder CLI reported no Credits quota.",
+            })
+          : qoderUsageLimits(info, checkedAt),
+      models: qoderModelsFromModelInfo(result.value.models, checkedAt),
+    };
+    if (info !== undefined) lastGood = report;
+    return info === undefined && lastGood !== undefined ? lastGood : report;
+  });
+
+  // Failures are held for the TTL too, so a broken CLI is not relaunched on every poll.
+  const read = lock.withPermits(1)(
+    Effect.gen(function* () {
+      const now = yield* DateTime.now;
+      const nowMs = DateTime.toEpochMillis(now);
+      if (lastRead !== undefined && nowMs - lastRead.atMs < QODER_ACCOUNT_TTL_MS) {
+        return lastRead.report;
+      }
+      const report = yield* probe(DateTime.formatIso(now));
+      lastRead = { atMs: nowMs, report };
+      return report;
+    }),
+  );
+
+  return {
+    read,
+    setLogin: (next: string | undefined) =>
+      lock.withPermits(1)(
+        Effect.sync(() => {
+          if (login === next && next !== undefined) return false;
+          const changed = login !== undefined || lastRead !== undefined;
+          login = next;
+          lastRead = undefined;
+          lastGood = undefined;
+          return changed;
+        }),
+      ),
+    invalidate: lock.withPermits(1)(
+      Effect.sync(() => {
+        lastRead = undefined;
+      }),
+    ),
+    lastLimits: Effect.sync(() => lastGood?.usageLimits),
+    lastModels: Effect.sync(() => lastGood?.models ?? []),
+  };
+});

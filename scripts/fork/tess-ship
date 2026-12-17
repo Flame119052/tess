@@ -80,7 +80,15 @@ LEGACY_SIGNING_NAME="T3 Code Fork Signing"
 
 say() { print -r -- "tess-ship: $*"; }
 die() { print -ru2 -- "tess-ship: $*"; exit 1; }
-notify() { /usr/bin/osascript -e "display notification \"$1\" with title \"Tess\"" >/dev/null 2>&1 || true; }
+notify() { /usr/bin/osascript -e "display notification \"$1\" with title \"Tess\"" </dev/null >/dev/null 2>&1 &! }
+# Real runs use /bin/sleep for sub-second polling; tests that stub sleep() advance integer SECONDS.
+pause_seconds() {
+  if (( $+functions[sleep] )); then
+    sleep "${2:-$1}"
+  else
+    /bin/sleep "$1"
+  fi
+}
 # PlistBuddy creates the file it cannot find, so never ask it about a bundle that is not there.
 plist() { [[ -f "$1/Contents/Info.plist" ]] && /usr/libexec/PlistBuddy -c "Print :$2" "$1/Contents/Info.plist" 2>/dev/null || true; }
 require_verified_logins() { # $1=installed bundle, $2=candidate bundle
@@ -171,9 +179,9 @@ migrate_state_dir() {
 take_lock() {
   (( OWN_LOCK )) && return 0
   mkdir -p "$STATE"
-  local lock="$STATE/lock"
+  local lock="$STATE/lock" owner="" wait_tries=0
   while ! mkdir "$lock" 2>/dev/null; do
-    local owner; owner=$(cat "$lock/pid" 2>/dev/null || true)
+    owner=$(cat "$lock/pid" 2>/dev/null || true)
     # 'merge' re-execs the newly installed tess-ship under the same pid; that lock is already ours.
     if [[ "$owner" == "$$" ]]; then
       OWN_LOCK=1
@@ -181,7 +189,16 @@ take_lock() {
     fi
     if [[ -n "$owner" ]] && kill -0 "$owner" 2>/dev/null; then
       case "${1:-}" in
-        wait) sleep 5 ;;
+        wait)
+          wait_tries=$(( wait_tries + 1 ))
+          if (( wait_tries <= 20 )); then
+            pause_seconds 0.05 1
+          elif (( wait_tries <= 36 )); then
+            pause_seconds 0.25 1
+          else
+            pause_seconds 1 5
+          fi
+          ;;
         quiet) return 1 ;;
         *) die "another ship is running (pid $owner). Wait for it, then run this again." ;;
       esac
@@ -952,10 +969,11 @@ server_healthy() {
   local version="$1" since="$2" runtime="$USERDATA/server-runtime.json"
   HEALTH_REASON=""
   [[ -f "$runtime" ]] || { HEALTH_REASON="no server-runtime.json yet"; return 1; }
+  local mtime; mtime=$(/usr/bin/stat -f %m "$runtime" 2>/dev/null || print 0)
+  (( mtime >= since )) || { HEALTH_REASON="the runtime record predates the swap"; return 1; }
   local info; info=$(/usr/bin/python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("serverVersion",""), d.get("origin",""))' "$runtime" 2>/dev/null) || { HEALTH_REASON="server-runtime.json is unreadable"; return 1; }
   [[ "${info%% *}" == "$version" ]] || { HEALTH_REASON="the running server reports ${info%% *}"; return 1; }
-  [[ $(stat -f %m "$runtime") -ge $since ]] || { HEALTH_REASON="the runtime record predates the swap"; return 1; }
-  /usr/bin/curl -fs -o /dev/null --max-time 3 "${info#* }/" || { HEALTH_REASON="the server did not answer at ${info#* }"; return 1; }
+  /usr/bin/curl -fs -o /dev/null --connect-timeout 1 --max-time 3 "${info#* }/" || { HEALTH_REASON="the server did not answer at ${info#* }"; return 1; }
 }
 
 bundle_inode() { /usr/bin/stat -f %i "$1" 2>/dev/null || true; }
@@ -1306,7 +1324,11 @@ cmd_wait_and_install() {
   WAITER=1
   while (( SECONDS < deadline )) && [[ "$(app_pids)" == "$app_pid" ]]; do
     [[ ! -f "$STATE/hold" ]] && current_waiter || return 0
-    sleep 1
+    if (( confirmed )); then
+      pause_seconds 0.1 1
+    else
+      pause_seconds 1 1
+    fi
   done
   current_waiter || return 0
   if (( SECONDS >= deadline )); then
@@ -1314,7 +1336,16 @@ cmd_wait_and_install() {
     notify "Tess is still open. The update is ready for another attempt."
     return 0
   fi
-  sleep 3
+  if (( confirmed )); then
+    # A confirmed restart already authorized the swap; only wait briefly if helper children are still exiting.
+    local settle_deadline=$(( SECONDS + 3 ))
+    while app_running && (( SECONDS < settle_deadline )); do
+      [[ ! -f "$STATE/hold" ]] && current_waiter || return 0
+      pause_seconds 0.05 1
+    done
+  else
+    pause_seconds 3 3
+  fi
   current_waiter || return 0
   if app_running; then
     say "Nightly is running again. The update is still staged."
@@ -1354,16 +1385,19 @@ cmd_wait_and_install() {
     return 0
   fi
   [[ -n "$previous" ]] || die "cannot identify the installed app at $APP."
-  require_verified_logins "$installed_bundle" "$staged_bundle" || return 1
-  notify "Updating Tess to $version…"
-  say "$(date '+%F %T') installing the prepared copy of $version"
-
   prepared_bundle="$PREPARED/${staged_bundle:t}"
-  if [[ ! -d "$prepared_bundle" || "$(plist "$prepared_bundle" CFBundleShortVersionString)" != "$version" ]]; then
+  if [[ -d "$prepared_bundle" && "$(plist "$prepared_bundle" CFBundleShortVersionString)" == "$version" ]]; then
+    require_verified_logins "$installed_bundle" "$prepared_bundle" || return 1
+    notify "Updating Tess to $version…"
+    say "$(date '+%F %T') installing the prepared copy of $version"
+  else
+    require_verified_logins "$installed_bundle" "$staged_bundle" || return 1
+    notify "Updating Tess to $version…"
+    say "$(date '+%F %T') installing the prepared copy of $version"
     rm -rf "$PREPARED"
     prepare_staged_copy "$version" || die "the staged app could not be prepared; the previous app is still installed."
+    require_verified_logins "$installed_bundle" "$prepared_bundle" || return 1
   fi
-  require_verified_logins "$installed_bundle" "$prepared_bundle" || return 1
   mv "$PREPARED" "$PENDING"
   if app_running; then die "Nightly was reopened during preparation. Press Update to try again."; fi
 
@@ -1387,10 +1421,17 @@ inode=$inode" >"$PENDING/info.new"
   replace_bundle "$installed_bundle" "$PENDING/${prepared_bundle:t}" || die "could not replace the installed app."
 
   open_app
-  local last_state="start" started_at=$SECONDS app_state saw_app=0 confirm_at=0
+  local last_state="start" started_at=$SECONDS app_state saw_app=0 confirm_at=0 launch_elapsed=0
   local launch_deadline=$((started_at + 30 * 60))
   while (( SECONDS < launch_deadline )); do
-    sleep 5
+    launch_elapsed=$((SECONDS - started_at))
+    if (( launch_elapsed < 10 )); then
+      pause_seconds 0.2 1
+    elif (( launch_elapsed < 60 )); then
+      pause_seconds 0.5 1
+    else
+      pause_seconds 2 5
+    fi
     if app_running; then
       saw_app=1
       app_state=running

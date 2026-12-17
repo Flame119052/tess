@@ -29,6 +29,8 @@ const state = vi.hoisted(() => ({
   mutationEnvironmentIds: [] as string[],
   refresh: vi.fn(),
   updateProvider: vi.fn(),
+  syncAll: vi.fn(),
+  syncStatus: [] as import("@t3tools/contracts").ProviderCredentialSyncStatusItem[],
   uninstall: vi.fn(),
   acceptUrlAuth: vi.fn(),
   updateSettings: vi.fn(),
@@ -36,6 +38,11 @@ const state = vi.hoisted(() => ({
   toggleFavorite: vi.fn(),
   mutateProviderInstance: vi.fn(),
   confirm: vi.fn<() => Promise<boolean>>(),
+}));
+
+vi.mock(import("../../state/peerLinks"), async (original) => ({
+  ...(await original()),
+  useProviderCredentialSyncStatus: () => state.syncStatus,
 }));
 
 vi.mock(import("../../state/server"), async (original) => {
@@ -73,12 +80,14 @@ vi.mock(import("../../state/server"), async (original) => {
 vi.mock(import("../../state/use-atom-command"), async (original) => ({
   ...(await original()),
   useAtomCommand: ((command: { label?: string }) =>
-    ({
-      refresh: state.refresh,
-      update: state.updateProvider,
-      uninstall: state.uninstall,
-      "accept-url-auth": state.acceptUrlAuth,
-    })[command.label ?? ""] ?? vi.fn()) as never,
+    command.label === "environment-data:provider-sync:sync-now"
+      ? state.syncAll
+      : ({
+          refresh: state.refresh,
+          update: state.updateProvider,
+          uninstall: state.uninstall,
+          "accept-url-auth": state.acceptUrlAuth,
+        }[command.label ?? ""] ?? vi.fn())) as never,
 }));
 vi.mock(import("~/localApi"), async (original) => {
   const api = { dialogs: { confirm: state.confirm } };
@@ -170,6 +179,7 @@ vi.mock(import("../ProviderUpdatesAction"), async (original) => ({
 
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { providerManualRefreshStampAtom } from "../../state/server";
+import { toastManager } from "../ui/toast";
 import { EnvironmentProviderSettings } from "./ProviderSettingsPanel";
 
 const environmentId = EnvironmentId.make("remote-device");
@@ -227,6 +237,7 @@ function panel(options?: {
 async function setup() {
   await page.viewport(1280, 900);
   state.settings = DEFAULT_UNIFIED_SETTINGS;
+  state.syncStatus = [];
   state.canManageProviders = true;
   state.canWriteSettings = true;
   state.searchTargetId = null;
@@ -247,6 +258,198 @@ async function setup() {
 }
 
 describe("EnvironmentProviderSettings routing", () => {
+  it("shows the receiving controls for a worker with a pinned home", async () => {
+    await setup();
+    const home = EnvironmentId.make("selected-home");
+    state.settings = {
+      ...DEFAULT_UNIFIED_SETTINGS,
+      homeEnvironmentIds: [home],
+      providerSignInSource: { mode: "home", environmentId: home },
+      providerInstances: { [codexId]: { driver: ProviderDriverKind.make("codex"), enabled: true } },
+    };
+    await setProviders([provider()]);
+    await using screen = await render(panel({ targetInstanceId: codexId }));
+    await expect.element(screen.getByRole("switch", { name: /Receive .* sign-in/i })).toBeChecked();
+    await expect.element(screen.getByRole("button", { name: "Sync sign-in" })).toBeEnabled();
+    expect(screen.getByText("Share this account").query()).toBeNull();
+  });
+
+  it("explains a worker with receiving off without tempting an outgoing push", async () => {
+    await setup();
+    state.settings = {
+      ...DEFAULT_UNIFIED_SETTINGS,
+      homeEnvironmentIds: [EnvironmentId.make("selected-home")],
+      providerSignInSource: { mode: "off" },
+      providerInstances: { [codexId]: { driver: ProviderDriverKind.make("codex"), enabled: true } },
+    };
+    await setProviders([provider()]);
+    await using screen = await render(panel({ targetInstanceId: codexId }));
+    expect(screen.container.textContent).toContain("Automatic sign-ins are off on this machine.");
+    await expect.element(screen.getByRole("button", { name: "Manage sign-ins" })).toBeEnabled();
+    expect(screen.getByText("Share this account").query()).toBeNull();
+    expect(screen.getByRole("button", { name: "Sync sign-in" }).query()).toBeNull();
+  });
+
+  it.each([
+    {
+      enabled: false,
+      installed: true,
+      status: "unauthenticated",
+      expected: "Turn on Codex to start sharing its sign-in.",
+    },
+    {
+      enabled: true,
+      installed: true,
+      status: "unauthenticated",
+      expected: "Sign in to Codex on this home machine to start sharing.",
+    },
+    {
+      enabled: true,
+      installed: false,
+      status: "unknown",
+      expected: "Install Codex on this home machine, then sign in.",
+    },
+    {
+      enabled: true,
+      installed: true,
+      status: "unknown",
+      expected: "Check your Codex sign-in on this home machine, then try again.",
+    },
+  ] as const)(
+    "explains the missing local step when saving sharing ($status, enabled $enabled, installed $installed)",
+    async ({ enabled, installed, status, expected }) => {
+      await setup();
+      using notify = vi.spyOn(toastManager, "add").mockReturnValue("test");
+      const instance = {
+        driver: ProviderDriverKind.make("codex"),
+        enabled,
+        syncToLinkedMachines: false,
+      };
+      state.settings = { ...DEFAULT_UNIFIED_SETTINGS, providerInstances: { [codexId]: instance } };
+      state.mutateProviderInstance.mockResolvedValue(
+        AsyncResult.success({
+          providerInstances: { [codexId]: { ...instance, syncToLinkedMachines: true } },
+        }),
+      );
+      await setProviders([{ ...provider(), enabled, installed, auth: { status } }]);
+      await using screen = await render(panel({ targetInstanceId: codexId }));
+      await userEvent.click(
+        screen.getByRole("switch", { name: /Sync .* sign-in to linked machines/i }),
+      );
+      expect(state.mutateProviderInstance).toHaveBeenCalled();
+      await vi.waitFor(
+        () =>
+          expect(notify).toHaveBeenCalledWith(
+            expect.objectContaining({
+              type: "info",
+              title: "Account sharing saved",
+              description: expected,
+            }),
+          ),
+        { timeout: 2000 },
+      );
+    },
+  );
+  it("never sends every account when enabling sign-in sharing for one provider", async () => {
+    await setup();
+    state.syncAll.mockClear();
+    state.settings = {
+      ...DEFAULT_UNIFIED_SETTINGS,
+      providerInstances: {
+        [codexId]: {
+          driver: ProviderDriverKind.make("codex"),
+          enabled: true,
+          syncToLinkedMachines: false,
+        },
+      },
+    };
+    await setProviders([provider()]);
+    await using screen = await render(panel({ targetInstanceId: codexId }));
+    await userEvent.click(
+      screen.getByRole("switch", { name: /Sync .* sign-in to linked machines/i }),
+    );
+    expect(state.mutateProviderInstance).toHaveBeenCalled();
+    expect(state.syncAll).not.toHaveBeenCalled();
+  });
+  it("keeps a ready Devin account's optional API key under Change sign-in", async () => {
+    await setup();
+    const instanceId = ProviderInstanceId.make("devin");
+    const driver = ProviderDriverKind.make("devin");
+    state.settings = {
+      ...DEFAULT_UNIFIED_SETTINGS,
+      providerInstances: { [instanceId]: { driver, enabled: true } },
+    };
+    await setProviders([{ ...provider(), instanceId, driver, displayName: "Devin" }]);
+    await using screen = await render(panel({ targetInstanceId: instanceId }));
+    expect(screen.container.querySelector('input[placeholder="Paste API key"]')).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: /Change sign-in/ }));
+    await expect.element(screen.getByPlaceholder("Paste API key")).toBeVisible();
+  });
+
+  it("does not offer to remove or copy a local-only account, and tucks away the optional token after login", async () => {
+    await setup();
+    const instanceId = ProviderInstanceId.make("qoder");
+    const driver = ProviderDriverKind.make("qoder");
+    state.syncStatus = [
+      { instanceId, driver, fullAccessMachines: 1, syncEnabled: true, support: "sign-in-here" },
+    ];
+    state.settings = {
+      ...DEFAULT_UNIFIED_SETTINGS,
+      providerInstances: { [instanceId]: { driver, enabled: true } },
+    };
+    await setProviders([
+      {
+        ...provider(),
+        instanceId,
+        driver,
+        displayName: "Qoder",
+        enabled: true,
+        status: "ready",
+        auth: { status: "authenticated" },
+      },
+    ]);
+    await using screen = await render(panel({ targetInstanceId: instanceId }));
+    expect(screen.container.textContent).toContain("Local sign-in");
+    expect(screen.container.textContent).not.toContain("Remove from other machines");
+    expect(screen.container.textContent).not.toContain("Share this account");
+    expect(screen.container.textContent).toContain("Change sign-in");
+    expect(screen.container.querySelector('input[placeholder="Paste token"]')).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: /Change sign-in/ }));
+    await expect.element(screen.getByPlaceholder("Paste token")).toBeVisible();
+  });
+
+  it("opens a ready account before a disabled default provider unless explicitly selected", async () => {
+    await setup();
+    const instanceId = ProviderInstanceId.make("qoder");
+    const driver = ProviderDriverKind.make("qoder");
+    state.settings = {
+      ...DEFAULT_UNIFIED_SETTINGS,
+      providerInstances: {
+        [codexId]: { driver: ProviderDriverKind.make("codex"), enabled: false },
+        [instanceId]: { driver, enabled: true },
+      },
+    };
+    await setProviders([
+      { ...provider(), instanceId: codexId, enabled: false, status: "disabled" },
+      { ...provider(), instanceId, driver, displayName: "Qoder", enabled: true, status: "ready" },
+    ]);
+    const navigator = (targetInstanceId?: ProviderInstanceId) => (
+      <RegistryContext.Provider value={appAtomRegistry}>
+        <EnvironmentProviderSettings
+          environmentId={environmentId}
+          environmentLabel="Remote device"
+          renderNavigator={() => null}
+          onSelectInstance={vi.fn()}
+          targetInstanceId={targetInstanceId}
+        />
+      </RegistryContext.Provider>
+    );
+    await using screen = await render(navigator());
+    await expect.element(screen.getByRole("switch", { name: "Enable Qoder" })).toBeInTheDocument();
+    await screen.rerender(navigator(codexId));
+    await expect.element(screen.getByRole("switch", { name: "Enable Codex" })).toBeInTheDocument();
+  });
+
   it("offers a single Add provider action beside the list", async () => {
     await setup();
     await setProviders([provider()]);

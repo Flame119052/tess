@@ -48,6 +48,12 @@ export function providerSetupGuidance(
       return installed
         ? resolve(msg`Run "fx login" on ${{ machine }} to sign in or switch accounts.`)
         : resolve(msg`Install fx on ${{ machine }} and run "fx login" there.`);
+    case "qoder":
+      return installed
+        ? resolve(
+            msg`Run "qodercli login" on ${{ machine }} or enter a Qoder personal access token below.`,
+          )
+        : resolve(msg`Install Qoder CLI on ${{ machine }}, then run "qodercli login".`);
     case "kiro":
       return installed
         ? resolve(

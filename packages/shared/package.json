@@ -76,6 +76,10 @@
       "types": "./src/projectMonogram.ts",
       "import": "./src/projectMonogram.ts"
     },
+    "./qoderCreditRate": {
+      "types": "./src/qoderCreditRate.ts",
+      "import": "./src/qoderCreditRate.ts"
+    },
     "./model": {
       "types": "./src/model.ts",
       "import": "./src/model.ts"

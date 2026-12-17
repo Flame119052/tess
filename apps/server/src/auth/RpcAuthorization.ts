@@ -121,6 +121,7 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.sandboxesForgetManaged]: AuthAccessWriteScope,
   [WS_METHODS.providerCredentialSyncStatus]: AuthOrchestrationReadScope,
   [WS_METHODS.providerCredentialSyncNow]: AuthProvidersManageScope,
+  [WS_METHODS.providerCredentialSyncToMachine]: AuthProvidersManageScope,
   [WS_METHODS.providerCredentialSyncRemove]: AuthProvidersManageScope,
   [WS_METHODS.providerCredentialSyncFromLinkedMachines]: AuthProvidersManageScope,
   [WS_METHODS.providerCredentialSyncPushToLinkedMachine]: AuthProvidersManageScope,

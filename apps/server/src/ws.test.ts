@@ -5406,8 +5406,11 @@ const peerLinksSetProviderLoginSyncRpcs = WsRpcGroup.omit(
       tag,
     ): tag is Exclude<
       keyof typeof RpcAuthorization.RPC_REQUIRED_SCOPES,
-      typeof WS_METHODS.peerLinksSetProviderLoginSync
-    > => tag !== WS_METHODS.peerLinksSetProviderLoginSync,
+      | typeof WS_METHODS.peerLinksSetProviderLoginSync
+      | typeof WS_METHODS.providerCredentialSyncToMachine
+    > =>
+      tag !== WS_METHODS.peerLinksSetProviderLoginSync &&
+      tag !== WS_METHODS.providerCredentialSyncToMachine,
   ),
 );
 
@@ -5481,6 +5484,10 @@ it.effect.each([
       Layer.mock(ServerEnvironment.ServerEnvironment)({}),
       Layer.mock(EnvironmentAuth.EnvironmentAuth)({}),
       Layer.mock(PeerLinks.PeerLinks)({
+        get: (target) =>
+          Effect.succeed(
+            target === environmentId ? Option.some(linkFor(row.enabled)) : Option.none(),
+          ),
         setProviderLoginSync: (target, enabled, targetLinkedAt) => {
           setCalls.push({ environmentId: target, enabled, expectedLinkedAt: targetLinkedAt });
           return Effect.succeed(linkFor(enabled));
@@ -5524,6 +5531,20 @@ it.effect.each([
     assert.deepEqual(syncCalls, row.expectedSyncCalls === 0 ? [] : [environmentId]);
     assert.equal(result.link.environmentId, environmentId);
     assert.equal(result.link.providerLoginSync, row.enabled);
+    syncCalls.length = 0;
+    const retry = client[WS_METHODS.providerCredentialSyncToMachine];
+    assert.deepEqual(
+      yield* retry({
+        environmentId,
+        expectedLinkedAt: DateTime.add(expectedLinkedAt, { seconds: 1 }),
+      }),
+      {},
+    );
+    assert.deepEqual(syncCalls, []);
+    const receipt = yield* retry({ environmentId, expectedLinkedAt });
+    assert.equal(receipt.providersSynced, row.expectedProvidersSynced);
+    assert.deepEqual(syncCalls, row.expectedSyncCalls === 0 ? [] : [environmentId]);
+    assert.equal(setCalls.length, 1);
     if (row.expectedProvidersSynced === undefined) {
       assert.isUndefined(result.providersSynced);
     } else {

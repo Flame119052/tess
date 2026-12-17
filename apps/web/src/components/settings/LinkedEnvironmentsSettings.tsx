@@ -246,7 +246,10 @@ function LinkedEnvironmentRow({
     } else if (enabled) {
       const { providersSynced, providersDeclined } = result.value;
       toastManager.add({
-        type: providersSynced && !providersDeclined ? "success" : "info",
+        type:
+          providersSynced && !providersDeclined && !result.value.providersPending
+            ? "success"
+            : "info",
         title: sharingReceipt(gt, link.label, result.value),
       });
     }
@@ -375,9 +378,11 @@ export function ReconnectEnvironmentAction({
 
 export function LinkEnvironmentAction({
   environmentId,
+  signInTarget,
   disabled = false,
 }: {
   readonly environmentId: EnvironmentId;
+  readonly signInTarget?: EnvironmentId;
   readonly disabled?: boolean;
 }) {
   const gt = useGT();
@@ -390,6 +395,7 @@ export function LinkEnvironmentAction({
       environmentId={environmentId}
       open={open}
       onOpenChange={setOpen}
+      {...(signInTarget ? { prefill: { choice: signInTarget, forSignIns: true } } : {})}
       trigger={
         <DialogTrigger
           render={
@@ -406,6 +412,7 @@ export function LinkEnvironmentAction({
 
 /** What the link dialog opens with when something other than its own button opened it. */
 export interface LinkEnvironmentPrefill {
+  readonly forSignIns?: boolean;
   /** The machine to link to, by environment id, or `ANOTHER_ADDRESS` with `address`. */
   readonly choice: string | null;
   readonly address?: string;
@@ -616,7 +623,9 @@ export function LinkEnvironmentDialogView({
     reconnect === undefined && homeLinkBackAllowed(policy, environmentId, targetId)
       ? linkBack.offerFor(targetId)
       : ({ kind: "none" } as const);
+  const forSignIns = prefill?.forSignIns === true && prefill.choice === selected;
   const ready =
+    (!forSignIns || access === "full-access") &&
     canLink &&
     startsLinks &&
     (reconnect === undefined || reconnect.urls.length > 0) &&
@@ -944,7 +953,17 @@ export function LinkEnvironmentDialogView({
               </label>
             )}
             {reconnect === undefined ? (
-              <LinkAccessPicker value={access} onChange={setAccess} disabled={busy} />
+              <>
+                <LinkAccessPicker value={access} onChange={setAccess} disabled={busy} />
+                {forSignIns ? (
+                  <p className="text-xs leading-5 text-muted-foreground">
+                    <T>
+                      Choose Full access to link these machines for sign-in sharing. You’ll choose
+                      which sign-ins to share after linking.
+                    </T>
+                  </p>
+                ) : null}
+              </>
             ) : null}
             {machine === null || source === null ? null : backOffer.kind === "offered" ? (
               <label className="flex cursor-pointer items-start gap-2.5 text-sm has-data-disabled:cursor-default">

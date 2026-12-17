@@ -143,6 +143,7 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.peerLinksPairLink]: AuthAccessWriteScope,
   // Syncing provider credentials copies a login to linked machines; removing them takes it off.
   [WS_METHODS.providerCredentialSyncNow]: AuthProvidersManageScope,
+  [WS_METHODS.providerCredentialSyncToMachine]: AuthProvidersManageScope,
   [WS_METHODS.providerCredentialSyncRemove]: AuthProvidersManageScope,
   [WS_METHODS.providerCredentialSyncFromLinkedMachines]: AuthProvidersManageScope,
   [WS_METHODS.providerCredentialSyncPushToLinkedMachine]: AuthProvidersManageScope,

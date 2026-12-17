@@ -49,6 +49,10 @@ const decodeAccountPaths = Schema.decodeUnknownOption(
 // Every quota field stays Unknown: one odd value must not drop the whole reading.
 const Status = Schema.Struct({
   userStatus: Schema.Struct({
+    userId: Schema.optional(Schema.Unknown),
+    user_id: Schema.optional(Schema.Unknown),
+    teamId: Schema.optional(Schema.Unknown),
+    team_id: Schema.optional(Schema.Unknown),
     planStatus: Schema.Struct({
       dailyQuotaRemainingPercent: Schema.optional(Schema.Unknown),
       dailyQuotaResetAtUnix: Schema.optional(Schema.Unknown),
@@ -57,12 +61,14 @@ const Status = Schema.Struct({
       planInfo: Schema.optional(Schema.Unknown),
     }),
   }),
+  planInfo: Schema.optional(Schema.Unknown),
 });
 type PlanStatus = typeof Status.Type.userStatus.planStatus;
+type UserStatus = typeof Status.Type.userStatus;
 
 interface Credential {
   readonly id: string;
-  readonly label: string | undefined;
+  readonly label: string;
   readonly key: Redacted.Redacted<string>;
   readonly fingerprint: string;
   readonly plan: string | undefined;
@@ -71,12 +77,50 @@ interface Credential {
 const digest = (value: string) => bytesToHex(sha256(new TextEncoder().encode(value)));
 const stablePoolAccountId = (key: Redacted.Redacted<string>) =>
   digest(`devin-usage-account:${digest(Redacted.value(key))}`).slice(0, 16);
-const credential = (
-  id: string,
-  key: Redacted.Redacted<string>,
-  label?: string,
-  plan?: string,
-): Credential => ({ id, label, key, fingerprint: digest(Redacted.value(key)), plan });
+const credential = (key: Redacted.Redacted<string>, label: string, plan?: string): Credential => ({
+  id: stablePoolAccountId(key),
+  label,
+  key,
+  fingerprint: digest(Redacted.value(key)),
+  plan,
+});
+
+const DIRECT_LABEL = "Devin";
+
+function identifier(value: unknown): string | undefined {
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    return trimmed || undefined;
+  }
+  if (typeof value === "number" && Number.isSafeInteger(value) && value > 0) return String(value);
+  return undefined;
+}
+
+function field(value: unknown, key: string): unknown {
+  return typeof value === "object" && value !== null && key in value
+    ? (value as Record<string, unknown>)[key]
+    : undefined;
+}
+
+function planOrgId(planInfo: unknown): string | undefined {
+  return (
+    identifier(field(planInfo, "orgId")) ??
+    identifier(field(planInfo, "primaryOrgId")) ??
+    identifier(field(planInfo, "org_id")) ??
+    identifier(field(planInfo, "primary_org_id"))
+  );
+}
+
+/** Hash only Devin's verified account and workspace ids; raw ids and emails never leave here. */
+function verifiedAccountId(userStatus: UserStatus, responsePlanInfo: unknown): string | undefined {
+  const userId = identifier(userStatus.userId) ?? identifier(userStatus.user_id);
+  if (!userId) return undefined;
+  const teamId = identifier(userStatus.teamId) ?? identifier(userStatus.team_id);
+  const orgId = planOrgId(userStatus.planStatus.planInfo) ?? planOrgId(responsePlanInfo);
+  return digest(
+    `devin-usage-account:v1:${JSON.stringify([userId, teamId ?? null, orgId ?? null])}`,
+  ).slice(0, 32);
+}
 
 /** A number, or a numeric string; `""`, `null`, booleans and the rest are not reported values. */
 function numeric(value: unknown): number | undefined {
@@ -189,12 +233,7 @@ export const makeDevinUsageLimitsReader = Effect.fn("makeDevinUsageLimitsReader"
         for (const [index, account] of pool.entries()) {
           const named = account.firstName && !labels.has(account.firstName) && account.firstName;
           const label = named || `Devin ${index + 1}`;
-          const entry = credential(
-            stablePoolAccountId(account.key),
-            account.key,
-            label,
-            account.plan,
-          );
+          const entry = credential(account.key, label, account.plan);
           if (unique.has(entry.fingerprint)) continue;
           labels.add(label);
           unique.set(entry.fingerprint, entry);
@@ -205,11 +244,14 @@ export const makeDevinUsageLimitsReader = Effect.fn("makeDevinUsageLimitsReader"
         return [];
       }
       const envKey = environment[DEVIN_API_KEY_ENV]?.trim();
-      if (envKey) return [credential("direct", Redacted.make(envKey))];
+      if (envKey) {
+        const key = Redacted.make(envKey);
+        return [credential(key, DIRECT_LABEL)];
+      }
       const saved = yield* readDevinSavedLogin(devinDataDirectory(environment, home, path));
       if (saved._tag === "unreadable") return undefined;
       return saved._tag === "read" && saved.apiServerUrl === DEVIN_ORIGIN && saved.key
-        ? [credential("direct", saved.key)]
+        ? [credential(saved.key, DIRECT_LABEL)]
         : [];
     },
     Effect.provideService(FileSystem.FileSystem, fileSystem),
@@ -237,7 +279,12 @@ export const makeDevinUsageLimitsReader = Effect.fn("makeDevinUsageLimitsReader"
         ),
       );
       const ok = yield* HttpClientResponse.filterStatusOk(response);
-      return (yield* HttpClientResponse.schemaBodyJson(Status)(ok)).userStatus.planStatus;
+      const decoded = yield* HttpClientResponse.schemaBodyJson(Status)(ok);
+      return {
+        planStatus: decoded.userStatus.planStatus,
+        plan: planName(decoded.userStatus.planStatus.planInfo) ?? planName(decoded.planInfo),
+        identity: verifiedAccountId(decoded.userStatus, decoded.planInfo),
+      };
     },
     Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
     // The request carries the key in its body; no span or error leaves this probe.
@@ -247,8 +294,10 @@ export const makeDevinUsageLimitsReader = Effect.fn("makeDevinUsageLimitsReader"
   );
 
   interface Reading {
+    readonly id: string;
+    readonly verified: boolean;
     readonly fingerprint: string;
-    readonly label: string | undefined;
+    readonly label: string;
     readonly checkedAt: string;
     readonly windows: ReadonlyArray<ServerProviderUsageWindow>;
     readonly plan: string | undefined;
@@ -256,35 +305,74 @@ export const makeDevinUsageLimitsReader = Effect.fn("makeDevinUsageLimitsReader"
   const lock = yield* Semaphore.make(1);
   let previous = new Map<string, Reading>();
   let accountSet: string | undefined;
-  // Hashes of key hashes: stable for the same accounts, and no key can be recovered from it.
-  let credentialFingerprint = digest("devin-usage:").slice(0, 32);
   let cached: { readonly atMs: number; readonly result: ServerProviderUsageLimits } | undefined;
+
+  const uniqueReadings = (readings: ReadonlyArray<Reading>): ReadonlyArray<Reading> => {
+    const byId = new Map<string, Reading>();
+    for (const reading of readings) {
+      const existing = byId.get(reading.id);
+      if (
+        existing === undefined ||
+        (reading.verified && !existing.verified) ||
+        (reading.verified === existing.verified &&
+          Date.parse(reading.checkedAt) > Date.parse(existing.checkedAt))
+      ) {
+        byId.set(reading.id, reading);
+      }
+    }
+    return [...byId.values()];
+  };
+  const reportFingerprint = (
+    readings: ReadonlyArray<Reading>,
+    accounts: ReadonlyArray<Credential> | undefined,
+  ): string => {
+    if (readings.length === 1) return readings[0]!.id;
+    if (readings.length > 1 && readings.every((reading) => reading.verified)) {
+      return digest(
+        `devin-usage:${readings
+          .map((reading) => reading.id)
+          .sort()
+          .join(",")}`,
+      ).slice(0, 32);
+    }
+    if (readings.length > 1) {
+      return digest(
+        `devin-usage:${readings
+          .map((reading) => `${reading.id}:${reading.fingerprint}`)
+          .sort()
+          .join(",")}`,
+      ).slice(0, 32);
+    }
+    const tokens = accounts?.map((account) => `${account.id}:${account.fingerprint}`).sort();
+    return digest(`devin-usage:${tokens?.join(",") ?? ""}`).slice(0, 32);
+  };
 
   const read = Effect.gen(function* () {
     const now = yield* DateTime.now;
     const nowMs = DateTime.toEpochMillis(now);
     const checkedAt = DateTime.formatIso(now);
-    const unavailable = (reason: "unsupported" | "probeFailed", message: string) => ({
+    const unavailable = (
+      reason: "unsupported" | "probeFailed",
+      message: string,
+      accounts?: ReadonlyArray<Credential>,
+    ) => ({
       ...makeUnavailableUsageLimits({ checkedAt, reason, message }),
       usageDriver: DRIVER,
-      credentialFingerprint,
+      credentialFingerprint: reportFingerprint([], accounts),
     });
-    const publish = (probed: boolean): ServerProviderUsageLimits => {
-      const readings = [...previous];
-      const windows = readings.flatMap(([, entry]) => entry.windows);
-      const pooledAccounts = readings.flatMap(([id, entry]) =>
-        entry.label
-          ? [
-              {
-                id,
-                label: entry.label,
-                checkedAt: entry.checkedAt,
-                windowIds: entry.windows.map((window) => window.id),
-              },
-            ]
-          : [],
-      );
-      const plans = new Set(readings.flatMap(([, entry]) => (entry.plan ? [entry.plan] : [])));
+    const publish = (
+      probed: boolean,
+      accounts: ReadonlyArray<Credential> | undefined,
+    ): ServerProviderUsageLimits => {
+      const readings = uniqueReadings([...previous.values()]);
+      const windows = readings.flatMap((entry) => entry.windows);
+      const pooledAccounts = readings.map((entry) => ({
+        id: entry.id,
+        label: entry.label,
+        checkedAt: entry.checkedAt,
+        windowIds: entry.windows.map((window) => window.id),
+      }));
+      const plans = new Set(readings.flatMap((entry) => (entry.plan ? [entry.plan] : [])));
       const base =
         windows.length > 0
           ? makeUsageLimits({
@@ -295,13 +383,17 @@ export const makeDevinUsageLimitsReader = Effect.fn("makeDevinUsageLimitsReader"
               windows,
             })
           : probed
-            ? unavailable("unsupported", "Devin reported no usage limits for this account.")
-            : unavailable("probeFailed", "Devin could not read usage limits.");
+            ? unavailable(
+                "unsupported",
+                "Devin reported no usage limits for this account.",
+                accounts,
+              )
+            : unavailable("probeFailed", "Devin could not read usage limits.", accounts);
       return {
         ...base,
         usageDriver: DRIVER,
-        credentialFingerprint,
-        ...(pooledAccounts.length > 0 ? { pooledAccounts } : {}),
+        credentialFingerprint: reportFingerprint(readings, accounts),
+        ...(windows.length > 0 ? { pooledAccounts } : {}),
         // Pooled accounts on different plans have no single plan to show.
         ...(plans.size === 1 ? { plan: [...plans][0]! } : {}),
       };
@@ -310,7 +402,7 @@ export const makeDevinUsageLimitsReader = Effect.fn("makeDevinUsageLimitsReader"
     const accounts = yield* readCredentials();
     if (accounts === undefined) {
       return previous.size > 0
-        ? publish(false)
+        ? publish(false, undefined)
         : unavailable("probeFailed", "Devin could not read its account credentials.");
     }
     const nextAccountSet = accounts
@@ -319,13 +411,12 @@ export const makeDevinUsageLimitsReader = Effect.fn("makeDevinUsageLimitsReader"
       .join(",");
     if (nextAccountSet !== accountSet) {
       accountSet = nextAccountSet;
-      credentialFingerprint = digest(`devin-usage:${nextAccountSet}`).slice(0, 32);
       cached = undefined;
     }
     if (cached !== undefined && nowMs - cached.atMs < CACHE_TTL_MS) return cached.result;
     if (accounts.length === 0) {
       previous = new Map();
-      return unavailable("unsupported", "Sign in to Devin CLI to see usage limits.");
+      return unavailable("unsupported", "Sign in to Devin CLI to see usage limits.", accounts);
     }
 
     const results = yield* Effect.forEach(
@@ -337,12 +428,20 @@ export const makeDevinUsageLimitsReader = Effect.fn("makeDevinUsageLimitsReader"
     for (const [account, status] of results) {
       const last = previous.get(account.id);
       if (Option.isSome(status)) {
+        const identity = status.value.identity ?? account.id;
         next.set(account.id, {
+          id: identity,
+          verified: status.value.identity !== undefined,
           fingerprint: account.fingerprint,
           label: account.label,
           checkedAt,
-          windows: devinQuotaWindows(status.value, account, nowMs, checkedAt),
-          plan: planName(status.value.planInfo) ?? account.plan,
+          windows: devinQuotaWindows(
+            status.value.planStatus,
+            { id: identity, label: account.label },
+            nowMs,
+            checkedAt,
+          ),
+          plan: status.value.plan ?? account.plan,
         });
       } else if (last?.fingerprint === account.fingerprint) {
         // A failed probe keeps this account's last good reading, with its own checkedAt.
@@ -350,7 +449,10 @@ export const makeDevinUsageLimitsReader = Effect.fn("makeDevinUsageLimitsReader"
       }
     }
     previous = next;
-    const result = publish(results.some(([, status]) => Option.isSome(status)));
+    const result = publish(
+      results.some(([, status]) => Option.isSome(status)),
+      accounts,
+    );
     // Only a full reading is cached, so a failed account is probed again on the next read.
     cached = results.every(([, status]) => Option.isSome(status))
       ? { atMs: nowMs, result }

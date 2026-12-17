@@ -30,6 +30,7 @@ function disallowedProviderText(organization: string | undefined, label: string)
     : m(msg`${{ organization }}'s policy does not allow the ${{ label }} provider.`);
 }
 export type ModelOption = {
+  readonly creditRate?: import("@t3tools/contracts").ProviderCreditRate;
   readonly key: string;
   /** The catalog slug. `selection.model` can be a saved alias of it; hide and favorite by slug. */
   readonly slug: string;
@@ -495,6 +496,7 @@ function computeModelOptions(
         key,
         slug: model.slug,
         label: model.name,
+        ...(model.creditRate ? { creditRate: model.creditRate } : {}),
         ...(shortName ? { shortName } : {}),
         subtitle: model.subProvider ?? "",
         providerKey: provider.instanceId,

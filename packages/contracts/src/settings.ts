@@ -1771,6 +1771,13 @@ export const TessEnvironmentOverrideMutation = Schema.Union([
 ]);
 export type TessEnvironmentOverrideMutation = typeof TessEnvironmentOverrideMutation.Type;
 
+export const ProviderSignInSource = Schema.Union([
+  Schema.Struct({ mode: Schema.Literal("linked") }),
+  Schema.Struct({ mode: Schema.Literal("off") }),
+  Schema.Struct({ mode: Schema.Literal("home"), environmentId: EnvironmentId }),
+]);
+export type ProviderSignInSource = typeof ProviderSignInSource.Type;
+
 export const ServerSettings = Schema.Struct({
   sharedSettingsRevisions: SharedSettingsRevisions.pipe(
     Schema.withDecodingDefault(Effect.succeed({})),
@@ -1969,6 +1976,10 @@ export const ServerSettings = Schema.Struct({
    * Off refuses offers and makes none. A removed machine stays removed either way. */
   autoLinkEnvironmentsEnabled: Schema.Boolean.pipe(
     Schema.withDecodingDefault(Effect.succeed(true)),
+  ),
+  // Receiver policy narrows the grant on the sender's link, and never grants access.
+  providerSignInSource: ProviderSignInSource.pipe(
+    Schema.withDecodingDefault(Effect.succeed({ mode: "linked" } as const)),
   ),
   /**
    * Home machines enrolled for automatic introductions; this machine counts only while listed.
@@ -2404,6 +2415,7 @@ const DEFAULT_DISABLED_PROVIDER_DRIVERS: ReadonlySet<ProviderDriverKind> = new S
     "grok",
     "fx",
     "kiro",
+    "qoder",
     "muse",
     "pi",
     "opencode",
@@ -2780,6 +2792,7 @@ export const ServerSettingsPatch = Schema.Struct({
   linkedEnvironmentsEnabled: Schema.optionalKey(Schema.Boolean),
   checkLinkedEnvironments: Schema.optionalKey(Schema.Boolean),
   autoLinkEnvironmentsEnabled: Schema.optionalKey(Schema.Boolean),
+  providerSignInSource: Schema.optionalKey(ProviderSignInSource),
   homeEnvironmentIds: Schema.optionalKey(Schema.Array(EnvironmentId).check(Schema.isUnique())),
   threadGroupsEnabled: Schema.optionalKey(Schema.Boolean),
   workflowsEnabled: Schema.optionalKey(Schema.Boolean),
@@ -2927,7 +2940,7 @@ export function requiredScopesForServerSettingsPatch(
   // A reference can name any secret the store holds; choosing where one goes is provider authority.
   if (containsSecretReference(patch)) changesProviders = true;
   // Home enrollment decides whose sign-ins may sync here, so changing it needs access authority too.
-  if (patch.homeEnvironmentIds !== undefined) {
+  if (patch.homeEnvironmentIds !== undefined || patch.providerSignInSource !== undefined) {
     changesSettings = true;
     changesAccess = true;
     changesProviders = true;

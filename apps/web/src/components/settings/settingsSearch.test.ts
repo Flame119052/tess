@@ -540,6 +540,8 @@ describe("everyday searches", () => {
       ["failover", "tess-machines-backup"],
       ["account", "provider-accounts"],
       ["sign in", "provider-accounts"],
+      ["sync sign in", "provider-sign-ins"],
+      ["automatic sync", "provider-sign-ins"],
       ["login", "provider-accounts"],
       ["sandbox", "cloud-sandboxes"],
       ["computer", "tess-computer"],
