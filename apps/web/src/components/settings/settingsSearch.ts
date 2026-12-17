@@ -332,6 +332,7 @@ const STUDIO_SEARCH_ITEMS = studio
       })),
       {
         id: "provider-accounts",
+        exactAlias: msg("Sign in"),
         title: msg("Provider accounts"),
         to: "/settings/providers",
         targetId: "providers",
@@ -1837,6 +1838,14 @@ export const SETTINGS_SEARCH_ITEMS = [
     to: "/settings/connections",
     targetId: "linked-environments",
     searchTerms: [msg("link peer another machine vps agents work there handoff pairing code")],
+  },
+  {
+    id: "provider-sign-ins",
+    title: msg("Provider sign-ins"),
+    to: "/settings/connections",
+    searchTerms: [
+      msg("automatic sync sign in login provider accounts home machine sharing credentials"),
+    ],
   },
   {
     id: "remote-environments",

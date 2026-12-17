@@ -765,6 +765,7 @@ export const WS_METHODS = {
   peerLinksPairLink: "peerLinks.pairLink",
   providerCredentialSyncStatus: "providerCredentialSync.status",
   providerCredentialSyncNow: "providerCredentialSync.syncNow",
+  providerCredentialSyncToMachine: "providerCredentialSync.syncToMachine",
   providerCredentialSyncRemove: "providerCredentialSync.remove",
   providerCredentialSyncFromLinkedMachines: "providerCredentialSync.fromLinkedMachines",
   providerCredentialSyncPushToLinkedMachine: "providerCredentialSync.pushToLinkedMachine",
@@ -1232,6 +1233,18 @@ const WsProviderCredentialSyncNowRpc = Rpc.make(WS_METHODS.providerCredentialSyn
   error: Schema.Union([EnvironmentAuthorizationError]),
 });
 
+// A separate method keeps older hosts from treating an unrecognized target as "send everywhere".
+const WsProviderCredentialSyncToMachineRpc = Rpc.make(WS_METHODS.providerCredentialSyncToMachine, {
+  payload: Schema.Struct({ environmentId: EnvironmentId, expectedLinkedAt: Schema.DateTimeUtc }),
+  success: Schema.Struct({
+    providersSynced: Schema.optionalKey(Schema.Int),
+    providersDeclined: Schema.optionalKey(Schema.Int),
+    providersPending: Schema.optionalKey(Schema.Int),
+    noShareableAccounts: Schema.optionalKey(Schema.Boolean),
+  }),
+  error: Schema.Union([EnvironmentAuthorizationError]),
+});
+
 const WsProviderCredentialSyncFromLinkedMachinesRpc = Rpc.make(
   WS_METHODS.providerCredentialSyncFromLinkedMachines,
   {
@@ -1279,6 +1292,8 @@ const WsPeerLinksSetProviderLoginSyncRpc = Rpc.make(WS_METHODS.peerLinksSetProvi
     link: PeerLink,
     providersSynced: Schema.optionalKey(Schema.Int),
     providersDeclined: Schema.optionalKey(Schema.Int),
+    providersPending: Schema.optionalKey(Schema.Int),
+    noShareableAccounts: Schema.optionalKey(Schema.Boolean),
   }),
   error: Schema.Union([PeerLinkError, EnvironmentAuthorizationError]),
 });
@@ -3142,6 +3157,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsSandboxesForgetManagedRpc,
   WsProviderCredentialSyncStatusRpc,
   WsProviderCredentialSyncNowRpc,
+  WsProviderCredentialSyncToMachineRpc,
   WsProviderCredentialSyncRemoveRpc,
   WsProviderCredentialSyncFromLinkedMachinesRpc,
   WsProviderCredentialSyncPushToLinkedMachineRpc,

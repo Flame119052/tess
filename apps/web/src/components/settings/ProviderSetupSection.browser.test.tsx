@@ -110,6 +110,7 @@ function authState(patch: Partial<ProviderAuthState> = {}): ProviderAuthState {
 }
 
 interface SectionOptions {
+  compact?: boolean;
   readOnly?: boolean;
   /** `null` renders the loading state before the server reports this provider. */
   provider?: ServerProvider | null;
@@ -131,6 +132,7 @@ function section(options: SectionOptions = {}) {
       onEnable={vi.fn()}
       displayName={options.displayName ?? "Antigravity"}
       managedRuntime
+      showEnvironmentRow={!options.compact}
     />
   );
 }
@@ -185,6 +187,17 @@ function resetSetup() {
 }
 
 describe("Antigravity setup", () => {
+  it("names installation separately from runtime configuration in Settings", async () => {
+    resetSetup();
+    await using screen = await renderSetup({
+      compact: true,
+      provider: { ...provider, installed: false },
+    });
+    expect(screen.occurrences("Installation")).toBe(1);
+    expect(screen.occurrences("Install and manage")).toBe(0);
+    expect(screen.button("Install Antigravity")).not.toBeNull();
+  });
+
   it("waits for verified auth after submitting a callback to the selected environment", async () => {
     resetSetup();
     const callbackUrl = "http://127.0.0.1:5555/?state=test-only&code=test-only";

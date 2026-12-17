@@ -758,7 +758,14 @@ describe("provider sign-in routes", () => {
         replies: [],
         peerEnvironmentId: "env-caller",
         providerSync: {
-          peerPrepare: Effect.succeed({ handoffId: envelope.handoffId, publicKey: key }),
+          peerPrepare: (sender) => {
+            expect(sender).toBe("env-caller");
+            return Effect.succeed({
+              handoffId: envelope.handoffId,
+              publicKey: key,
+              acceptsSignIns: false,
+            });
+          },
           peerReceive: (payload, sender) => {
             expect(payload).toEqual(envelope);
             expect(sender).toEqual({ environmentId: "env-caller", sessionId: "peer-session-1" });
@@ -772,6 +779,9 @@ describe("provider sign-in routes", () => {
             postJson(PROVIDER_SYNC_PEER_PREPARE_PATH, {}, call),
           );
           expect(ready.status).toBe(200);
+          expect(yield* Effect.promise(() => ready.json())).toMatchObject({
+            acceptsSignIns: false,
+          });
           const sent = yield* Effect.promise(() =>
             postJson(PROVIDER_SYNC_PEER_APPLY_PATH, envelope, call),
           );

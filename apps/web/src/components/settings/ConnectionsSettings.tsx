@@ -29,7 +29,6 @@ import {
   type DesktopServerExposureState,
   type DesktopWslState,
   EnvironmentId,
-  peerLinkProviderLoginSync,
   resolveEnvironmentMachineKind,
 } from "@t3tools/contracts";
 import { orderPinnedEnvironmentsFirst } from "@t3tools/client-runtime/state/presentation";
@@ -76,7 +75,8 @@ import { SandboxesSettings } from "./SandboxesSettings";
 import { type AddEnvironmentPrefill, addEnvironmentPrefillAtom } from "~/state/linkedThreadView";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import { useMediaQuery } from "~/hooks/useMediaQuery";
-import { peerLinkListsAtom, usePeerLinkHosts } from "~/state/peerLinks";
+import { SignInSourceSettings } from "./SignInSourceSettings";
+import { usePeerLinkHosts } from "~/state/peerLinks";
 import { LoadBalancingSettings } from "./LoadBalancingSettings";
 import { PullRequestRoutingSettings } from "./PullRequestRoutingSettings";
 import { Input } from "../ui/input";
@@ -425,12 +425,10 @@ function ConnectionsSettingsContent({
   const [homeEditor, setHomeEditor] = useState<HomeEditor | null>(null);
   const showSharing = locationHash === "provider-sign-ins";
   const readingHomes = homeSetting.available && primaryEnvironment?.serverConfig == null;
-  const activeEditor = homeEditor ?? (showSharing ? { section: "sign-ins" as const } : null);
-  const closeEditor = () => {
-    setHomeEditor(null);
-    if (showSharing)
-      void navigate({ to: "/settings/connections", hash: "", search: true, replace: true });
-  };
+  const activeEditor = homeEditor;
+  const closeEditor = () => setHomeEditor(null);
+  const closeSharing = () =>
+    void navigate({ to: "/settings/connections", hash: "", search: true, replace: true });
   const hasHomes = homeSetting.ids.length > 0;
   const homeLinkSources = hasHomes ? new Set(homeSetting.ids) : null;
   const environmentsViews = [
@@ -1842,160 +1840,239 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
       />
     ) : null;
 
+  const addEnvironmentDialog = (
+    <AddEnvironmentDialog
+      key={addPrefill?.environmentId ?? "any"}
+      open={addBackendDialogOpen || addPrefill !== null}
+      prefill={addPrefill}
+      routeTarget={routeTarget}
+      error={savedBackendError}
+      savedEnvironments={savedEnvironments}
+      onOpenChange={handleAddBackendDialogOpenChange}
+      onErrorChange={setSavedBackendError}
+    />
+  );
   return (
     <SettingsPageContainer>
-      {desktopBridge ? (
-        <SettingsSection id="this-app" title={gt`This app`}>
-          <LocalEnvironmentSetting />
-        </SettingsSection>
-      ) : null}
-      <SettingsSection
-        {...searchableSetting("remote-environments")}
-        title={gt`Environments`}
-        titleAction={
-          environmentsViews.length > 1 ? (
-            <ToggleGroup
-              aria-label={gt`Show environments as`}
-              value={[environmentsView]}
-              onValueChange={(next) => {
-                const value = next[0];
-                if (value === "home" || value === "map" || value === "list") {
-                  setPickedEnvironmentsView(value);
-                }
-              }}
-            >
-              {hasHomes ? (
-                <Toggle value="home">
-                  {gt({
-                    context: "view switch: home machines in a row with their workers below",
-                  })`Home`}
-                </Toggle>
-              ) : null}
-              {roomForMap ? (
-                <Toggle value="map">
-                  {hasHomes
-                    ? gt({
-                        context: "view switch: every machine, route and link as a diagram",
-                      })`All routes`
-                    : gt({ context: "view switch: show machines as a diagram" })`Map`}
-                </Toggle>
-              ) : null}
-              <Toggle value="list">
-                {gt({ context: "view switch: show items as a list" })`List`}
-              </Toggle>
-            </ToggleGroup>
-          ) : null
-        }
-        headerAction={
-          <div className="flex items-center gap-1">
-            {savedServerUpdateTargets.length > 0 ? (
-              <ServerUpdatesAction targets={savedServerUpdateTargets} variant="ghost-muted" />
-            ) : null}
-            <AddEnvironmentDialog
-              key={addPrefill?.environmentId ?? "any"}
-              open={addBackendDialogOpen || addPrefill !== null}
-              prefill={addPrefill}
-              routeTarget={routeTarget}
-              error={savedBackendError}
-              savedEnvironments={savedEnvironments}
-              onOpenChange={handleAddBackendDialogOpenChange}
-              onErrorChange={setSavedBackendError}
-            />
-          </div>
-        }
-      >
-        <SharingActions
-          homes={homeSetting.ids}
-          hosts={peerLinkHosts}
-          environments={environments}
+      {showSharing ? (
+        <SignInSourceSettings
+          homeIds={homeSetting.ids}
           onOpen={setHomeEditor}
-        />
-        {environmentsView === "home" ? (
-          <EnvironmentsHomeMap
-            homeEnvironmentIds={homeSetting.ids}
-            footerId={showLinkedEnvironmentsSettings ? undefined : linkedEnvironmentsSearch.id}
-            onAddEnvironment={openAddEnvironment}
-            renderSavedEnvironment={renderMapSavedEnvironment}
-            onSetHome={
-              homeSetting.available
-                ? (environmentId, home) =>
-                    setHomeEditor({
-                      section: "homes",
-                      initialHomes: toggleHomeEnvironment(homeSetting.ids, environmentId, home),
-                    })
-                : null
+          onBack={closeSharing}
+          onAdd={addEnvironmentDialog}
+          renderRepair={(machine, option) => {
+            const saved = environments.find((item) => item.environmentId === machine.id);
+            if (!saved && option)
+              return (
+                <ConnectLinkedMachineAction
+                  environmentId={machine.id}
+                  label={machine.label}
+                  viaEnvironmentId={option.from.id}
+                  disabled={false}
+                  onManual={openAddEnvironment}
+                />
+              );
+            const connectionId =
+              machine.connected && option?.issue === "offline" ? option.from.id : machine.id;
+            const connection = environments.find((item) => item.environmentId === connectionId);
+            if (connection && !connection.entry.enabled)
+              return (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => void handleSetSavedBackendEnabled(connectionId, true)}
+                >{gt`Enable`}</Button>
+              );
+            if (!machine.connected || option?.issue === "offline") {
+              return (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => void retryConnection(connectionId)}
+                >{gt`Reconnect`}</Button>
+              );
             }
-          />
-        ) : environmentsView === "map" ? (
-          <EnvironmentsMap
-            footerId={showLinkedEnvironmentsSettings ? undefined : linkedEnvironmentsSearch.id}
-            onAddEnvironment={openAddEnvironment}
-            linkSources={homeLinkSources}
-            renderSavedEnvironment={renderMapSavedEnvironment}
-          />
-        ) : (
-          <>
-            {singleServer ? (
-              <SettingsRow
-                title={primaryEnvironment.label}
-                description={gt`Connected`}
-                control={
-                  roomForMap ? (
-                    <Button
-                      variant="ghost-muted"
-                      size="xs"
-                      onClick={() => setPickedEnvironmentsView("map")}
-                    >
-                      {gt`View route`}
-                    </Button>
-                  ) : null
+            if (option?.link && (option.link.relinkRequired || option.link.status === "expired"))
+              return (
+                <ReconnectEnvironmentAction
+                  environmentId={option.from.id}
+                  link={option.link}
+                  disabled={false}
+                />
+              );
+            if ((option?.issue === "link" && !option.link) || option?.issue === "access")
+              return (
+                <LinkEnvironmentAction environmentId={option.from.id} signInTarget={machine.id} />
+              );
+            return (
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={closeSharing}
+              >{gt`Check connection`}</Button>
+            );
+          }}
+        />
+      ) : (
+        <>
+          {desktopBridge ? (
+            <SettingsSection id="this-app" title={gt`This app`}>
+              <LocalEnvironmentSetting />
+            </SettingsSection>
+          ) : null}
+          <SettingsSection
+            {...searchableSetting("remote-environments")}
+            title={gt`Environments`}
+            titleAction={
+              environmentsViews.length > 1 ? (
+                <ToggleGroup
+                  aria-label={gt`Show environments as`}
+                  value={[environmentsView]}
+                  onValueChange={(next) => {
+                    const value = next[0];
+                    if (value === "home" || value === "map" || value === "list") {
+                      setPickedEnvironmentsView(value);
+                    }
+                  }}
+                >
+                  {hasHomes ? (
+                    <Toggle value="home">
+                      {gt({
+                        context: "view switch: home machines in a row with their workers below",
+                      })`Home`}
+                    </Toggle>
+                  ) : null}
+                  {roomForMap ? (
+                    <Toggle value="map">
+                      {hasHomes
+                        ? gt({
+                            context: "view switch: every machine, route and link as a diagram",
+                          })`All routes`
+                        : gt({ context: "view switch: show machines as a diagram" })`Map`}
+                    </Toggle>
+                  ) : null}
+                  <Toggle value="list">
+                    {gt({ context: "view switch: show items as a list" })`List`}
+                  </Toggle>
+                </ToggleGroup>
+              ) : null
+            }
+            headerAction={
+              <div className="flex items-center gap-1">
+                {savedServerUpdateTargets.length > 0 ? (
+                  <ServerUpdatesAction targets={savedServerUpdateTargets} variant="ghost-muted" />
+                ) : null}
+                {addEnvironmentDialog}
+              </div>
+            }
+          >
+            <SharingActions
+              homes={homeSetting.ids}
+              environments={environments}
+              onOpen={(editor) =>
+                editor.section === "sign-ins"
+                  ? void navigate({
+                      to: "/settings/connections",
+                      hash: "provider-sign-ins",
+                      search: true,
+                    })
+                  : setHomeEditor(editor)
+              }
+            />
+            {environmentsView === "home" ? (
+              <EnvironmentsHomeMap
+                homeEnvironmentIds={homeSetting.ids}
+                footerId={showLinkedEnvironmentsSettings ? undefined : linkedEnvironmentsSearch.id}
+                onAddEnvironment={openAddEnvironment}
+                renderSavedEnvironment={renderMapSavedEnvironment}
+                onSetHome={
+                  homeSetting.available
+                    ? (environmentId, home) =>
+                        setHomeEditor({
+                          section: "homes",
+                          initialHomes: toggleHomeEnvironment(homeSetting.ids, environmentId, home),
+                        })
+                    : null
                 }
               />
-            ) : null}
-            {listedEnvironments.map((environment, index) => {
-              const showPinnedHeading = hasPinnedListedEnvironments && index === 0;
-              const showOtherHeading =
-                hasPinnedListedEnvironments &&
-                isPinnedSectionBoundary(listedEnvironments, index, (candidate) => candidate.pinned);
-              return (
-                <Fragment key={environment.environmentId}>
-                  {showPinnedHeading ? (
-                    <div className="bg-muted/20 px-3 py-1.5 text-xs font-medium text-muted-foreground sm:px-4">
-                      <T context="section heading for pinned environments">Pinned</T>
-                    </div>
-                  ) : null}
-                  {showOtherHeading ? (
-                    <div className="bg-muted/20 px-3 py-1.5 text-xs font-medium text-muted-foreground sm:px-4">
-                      <T context="section heading for unpinned environments">Other environments</T>
-                    </div>
-                  ) : null}
-                  <SavedBackendListRow
-                    environment={environment}
-                    removingEnvironmentId={removingSavedEnvironmentId}
-                    onSetEnabled={handleSetSavedBackendEnabled}
-                    onSetPinned={handleSetEnvironmentPinned}
-                    onRemove={handleRemoveSavedBackend}
-                    onAddRoute={openAddRoute}
+            ) : environmentsView === "map" ? (
+              <EnvironmentsMap
+                footerId={showLinkedEnvironmentsSettings ? undefined : linkedEnvironmentsSearch.id}
+                onAddEnvironment={openAddEnvironment}
+                linkSources={homeLinkSources}
+                renderSavedEnvironment={renderMapSavedEnvironment}
+              />
+            ) : (
+              <>
+                {singleServer ? (
+                  <SettingsRow
+                    title={primaryEnvironment.label}
+                    description={gt`Connected`}
+                    control={
+                      roomForMap ? (
+                        <Button
+                          variant="ghost-muted"
+                          size="xs"
+                          onClick={() => setPickedEnvironmentsView("map")}
+                        >
+                          {gt`View route`}
+                        </Button>
+                      ) : null
+                    }
                   />
-                </Fragment>
-              );
-            })}
-          </>
-        )}
-      </SettingsSection>
-      <SandboxesSettings />
-      {showLinkedEnvironmentsSettings
-        ? peerLinkHosts.map((environment, index) => (
-            <LinkedEnvironmentsSettings
-              key={environment.environmentId}
-              environmentId={environment.environmentId}
-              environmentLabel={peerLinkHosts.length > 1 ? environment.label : null}
-              isSearchTarget={index === 0}
-            />
-          ))
-        : null}
-      <LoadBalancingSettings environments={loadBalancingEnvironments} />
-      <PullRequestRoutingSettings environments={loadBalancingEnvironments} />
+                ) : null}
+                {listedEnvironments.map((environment, index) => {
+                  const showPinnedHeading = hasPinnedListedEnvironments && index === 0;
+                  const showOtherHeading =
+                    hasPinnedListedEnvironments &&
+                    isPinnedSectionBoundary(
+                      listedEnvironments,
+                      index,
+                      (candidate) => candidate.pinned,
+                    );
+                  return (
+                    <Fragment key={environment.environmentId}>
+                      {showPinnedHeading ? (
+                        <div className="bg-muted/20 px-3 py-1.5 text-xs font-medium text-muted-foreground sm:px-4">
+                          <T context="section heading for pinned environments">Pinned</T>
+                        </div>
+                      ) : null}
+                      {showOtherHeading ? (
+                        <div className="bg-muted/20 px-3 py-1.5 text-xs font-medium text-muted-foreground sm:px-4">
+                          <T context="section heading for unpinned environments">
+                            Other environments
+                          </T>
+                        </div>
+                      ) : null}
+                      <SavedBackendListRow
+                        environment={environment}
+                        removingEnvironmentId={removingSavedEnvironmentId}
+                        onSetEnabled={handleSetSavedBackendEnabled}
+                        onSetPinned={handleSetEnvironmentPinned}
+                        onRemove={handleRemoveSavedBackend}
+                        onAddRoute={openAddRoute}
+                      />
+                    </Fragment>
+                  );
+                })}
+              </>
+            )}
+          </SettingsSection>
+          <SandboxesSettings />
+          {showLinkedEnvironmentsSettings
+            ? peerLinkHosts.map((environment, index) => (
+                <LinkedEnvironmentsSettings
+                  key={environment.environmentId}
+                  environmentId={environment.environmentId}
+                  environmentLabel={peerLinkHosts.length > 1 ? environment.label : null}
+                  isSearchTarget={index === 0}
+                />
+              ))
+            : null}
+          <LoadBalancingSettings environments={loadBalancingEnvironments} />
+          <PullRequestRoutingSettings environments={loadBalancingEnvironments} />
+        </>
+      )}
       {activeEditor && readingHomes ? (
         <Dialog
           open
@@ -2085,54 +2162,29 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
 
 function SharingActions({
   homes,
-  hosts,
   environments,
   onOpen,
 }: {
   readonly homes: ReadonlyArray<EnvironmentId>;
-  readonly hosts: ReadonlyArray<{ readonly environmentId: EnvironmentId }>;
-  readonly environments: ReadonlyArray<{
-    readonly environmentId: EnvironmentId;
-    readonly label: string;
-  }>;
+  readonly environments: ReturnType<typeof useEnvironments>["environments"];
   readonly onOpen: (editor: HomeEditor) => void;
 }) {
   const gt = useGT();
-  const ids =
-    homes.length === 0
-      ? hosts.map((host) => host.environmentId)
-      : homes.filter((id) => environments.some((env) => env.environmentId === id));
-  const lists = useAtomValue(peerLinkListsAtom(environmentIdsKey(ids)));
+  const selected = environments.flatMap((machine) => {
+    const source = machine.serverConfig?.settings.providerSignInSource;
+    if (source?.mode !== "home") return [];
+    const home = homes.includes(source.environmentId)
+      ? environments.find((item) => item.environmentId === source.environmentId)
+      : undefined;
+    return [
+      home
+        ? gt`${{ target: machine.label }} from ${{ home: home.label }}`
+        : gt`Review home for ${{ machine: machine.label }}`,
+    ];
+  });
   const homeNames = homes.map(
     (id) => environments.find((env) => env.environmentId === id)?.label ?? id,
   );
-  const links = lists.flatMap((list) =>
-    list._tag === "Success" && !list.waiting ? list.value.links : [],
-  );
-  const expired = links.filter((link) => link.status === "expired" || link.relinkRequired).length;
-  const sending = links.filter(
-    (link) =>
-      peerLinkProviderLoginSync(link) && link.status === "reachable" && !link.relinkRequired,
-  );
-  const targets = [...new Set(sending.map((link) => link.label))];
-  const incomplete =
-    homes.length > ids.length ||
-    lists.some((list) => list._tag !== "Success" || list.waiting) ||
-    links.some(
-      (link) =>
-        peerLinkProviderLoginSync(link) && (link.status !== "reachable" || link.relinkRequired),
-    );
-  const summary =
-    targets.length > 0
-      ? [
-          gt`Sharing enabled for ${{ machines: targets.join(", ") }}`,
-          ...(incomplete ? [gt`Check connections`] : []),
-        ].join(" · ")
-      : incomplete
-        ? gt`Check connections`
-        : homes.length > 0
-          ? gt`Sharing off`
-          : gt`Choose a home to start`;
   const action =
     "group flex min-w-0 cursor-pointer items-center gap-3 px-3 py-3 text-start hover:bg-accent/50 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring sm:px-4";
   return (
@@ -2157,12 +2209,11 @@ function SharingActions({
         <span className="min-w-0 flex-1">
           <span className="block text-sm font-medium">{gt`Provider sign-ins`}</span>
           <span className="flex flex-wrap items-baseline gap-x-2 text-xs leading-5 text-muted-foreground">
-            <span className="min-w-0 break-words">{summary}</span>
-            {expired > 0 && homes.length > 0 ? (
-              <span className="shrink-0 text-warning">
-                {gt`Reconnect`} · {expired}
-              </span>
-            ) : null}
+            {selected.length === 0
+              ? gt`Choose a sign-in source for each machine`
+              : selected.length === 1
+                ? selected[0]
+                : gt`${{ count: selected.length }} machines with a selected source`}
           </span>
         </span>
         <ChevronRightIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />

@@ -3555,7 +3555,7 @@ export const layerWsRpc = (
                   return Effect.succeed({ link });
                 }
                 return providerCredentialSync.value
-                  .syncNowToLinkedMachine(input.environmentId)
+                  .syncNowToLinkedMachine(input.environmentId, link.linkedAt)
                   .pipe(
                     Effect.catchDefect(() => Effect.succeedNone),
                     Effect.map((syncResult) =>
@@ -3583,6 +3583,27 @@ export const layerWsRpc = (
           Option.isSome(providerCredentialSync)
             ? providerCredentialSync.value.syncNow
             : Effect.succeed({ providersSynced: 0 }),
+        [WS_METHODS.providerCredentialSyncToMachine]: Effect.fn(
+          "ws.providerCredentialSyncToMachine",
+        )(function* ({ environmentId, expectedLinkedAt }) {
+          if (Option.isNone(providerCredentialSync)) return {};
+          const current = yield* peerLinks
+            .get(environmentId)
+            .pipe(Effect.option, Effect.map(Option.flatten));
+          if (
+            Option.isNone(current) ||
+            current.value.access !== "full-access" ||
+            current.value.providerLoginSync !== true ||
+            current.value.relinkRequired ||
+            !DateTime.Equivalence(current.value.linkedAt, expectedLinkedAt) ||
+            DateTime.isLessThanOrEqualTo(current.value.expiresAt, yield* DateTime.now)
+          )
+            return {};
+          const receipt = yield* providerCredentialSync.value
+            .syncNowToLinkedMachine(environmentId, expectedLinkedAt)
+            .pipe(Effect.catchDefect(() => Effect.succeedNone));
+          return Option.getOrElse(receipt, () => ({}));
+        }),
         [WS_METHODS.providerCredentialSyncFromLinkedMachines]: (input) =>
           Option.isSome(providerCredentialSync)
             ? providerCredentialSync.value.requestSyncFromLinkedMachines(input)

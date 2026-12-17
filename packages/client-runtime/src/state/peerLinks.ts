@@ -5,6 +5,7 @@ import {
   type OrchestrationV2ThreadShell,
   type PeerLinkSummary,
   type PeerLinkThreadInput,
+  type ProviderSignInSource,
   WS_METHODS,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
@@ -26,10 +27,38 @@ import {
   followStreamInEnvironment,
 } from "./runtime.ts";
 
+export type { ProviderSignInSource } from "@t3tools/contracts";
+
+export type ProviderSignInSourceUnavailableReason =
+  | "missing"
+  | "offline"
+  | "unauthorized"
+  | "not-enrolled";
+
 export type ProviderSignInSyncPlan =
   | { readonly kind: "legacy-pull" }
-  | { readonly kind: "home-push"; readonly candidates: ReadonlyArray<EnvironmentId> }
+  | { readonly kind: "off" }
+  | {
+      readonly kind: "home-push";
+      readonly candidates: ReadonlyArray<EnvironmentId>;
+      readonly pinned?: true;
+    }
+  | {
+      readonly kind: "source-unavailable";
+      readonly environmentId: EnvironmentId;
+      readonly reason: ProviderSignInSourceUnavailableReason;
+    }
   | { readonly kind: "unavailable" };
+
+const isEnrolledHome = (machine: {
+  readonly environmentId: EnvironmentId;
+  readonly available: boolean;
+  readonly canManageProviders: boolean;
+  readonly homeEnvironmentIds: ReadonlyArray<EnvironmentId> | null;
+}) =>
+  machine.available &&
+  machine.canManageProviders &&
+  machine.homeEnvironmentIds?.includes(machine.environmentId) === true;
 
 // A hosted client may have no primary. The destination still has its own home policy.
 export function planProviderSignInSync(input: {
@@ -39,12 +68,42 @@ export function planProviderSignInSync(input: {
     readonly available: boolean;
     readonly canManageProviders: boolean;
     readonly homeEnvironmentIds: ReadonlyArray<EnvironmentId> | null;
+    readonly providerSignInSource?: ProviderSignInSource | null;
   }>;
 }): ProviderSignInSyncPlan {
   const machines = new Map(input.machines.map((machine) => [machine.environmentId, machine]));
   const target = machines.get(input.targetEnvironmentId);
   if (!target?.available || !target.canManageProviders || target.homeEnvironmentIds === null) {
     return { kind: "unavailable" };
+  }
+  const source = target.providerSignInSource ?? { mode: "linked" };
+  if (source.mode === "off") {
+    return { kind: "off" };
+  }
+  if (source.mode === "home") {
+    // A pinned destination has one exact source. Never fan out or fall back.
+    const sourceEnvironmentId = source.environmentId;
+    const unavailable = (
+      reason: ProviderSignInSourceUnavailableReason,
+    ): ProviderSignInSyncPlan => ({
+      kind: "source-unavailable",
+      environmentId: sourceEnvironmentId,
+      reason,
+    });
+    if (
+      sourceEnvironmentId === input.targetEnvironmentId ||
+      !target.homeEnvironmentIds.includes(sourceEnvironmentId)
+    ) {
+      return unavailable("not-enrolled");
+    }
+    const home = machines.get(sourceEnvironmentId);
+    if (home === undefined) return unavailable("missing");
+    if (!home.available) return unavailable("offline");
+    if (!home.canManageProviders) return unavailable("unauthorized");
+    if (home.homeEnvironmentIds?.includes(sourceEnvironmentId) !== true) {
+      return unavailable("not-enrolled");
+    }
+    return { kind: "home-push", candidates: [sourceEnvironmentId], pinned: true };
   }
   if (target.homeEnvironmentIds.length === 0) {
     // During partial enrollment a worker may still report an empty list.
@@ -58,11 +117,7 @@ export function planProviderSignInSync(input: {
     if (seen.has(environmentId) || environmentId === input.targetEnvironmentId) continue;
     seen.add(environmentId);
     const machine = machines.get(environmentId);
-    if (
-      machine?.available &&
-      machine.canManageProviders &&
-      machine.homeEnvironmentIds?.includes(environmentId)
-    ) {
+    if (machine !== undefined && isEnrolledHome(machine)) {
       candidates.push(environmentId);
     }
   }
@@ -172,6 +227,12 @@ export function createPeerLinkEnvironmentAtoms<R, E>(
     /** Rereads this environment's links and names after something changed them elsewhere. */
     refreshLinks,
     providerSyncStatus,
+    syncToMachine: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:provider-sync:one-machine",
+      tag: WS_METHODS.providerCredentialSyncToMachine,
+      onSuccess: ({ environmentId }, registry) =>
+        refreshProviderSyncStatus(registry, environmentId),
+    }),
     syncProvidersNow: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:provider-sync:sync-now",
       tag: WS_METHODS.providerCredentialSyncNow,

@@ -18,6 +18,8 @@ export const PROVIDER_SYNC_PEER_REQUEST_INSTANCE_PATH = "/api/links/provider-syn
 export const ProviderSyncPrepareResponse = Schema.Struct({
   handoffId: TrimmedNonEmptyString.check(Schema.isMaxLength(160)),
   publicKey: TessEntitySecretHandoffPublicKey,
+  /** Gated on the receiver's current policy for the authenticated sending machine. */
+  acceptsSignIns: Schema.optionalKey(Schema.Boolean),
   /** Present only on receivers that match, write and remove credentials by exact provider instance. */
   exactInstanceIdentity: Schema.optionalKey(Schema.Boolean),
 });
@@ -142,6 +144,7 @@ export type ProviderSyncInstancePushOutcome = typeof ProviderSyncInstancePushOut
  */
 export const ProviderSyncInstancePushResult = Schema.Struct({
   outcome: ProviderSyncInstancePushOutcome,
+  noSignIn: Schema.optional(Schema.Boolean),
 });
 export type ProviderSyncInstancePushResult = typeof ProviderSyncInstancePushResult.Type;
 

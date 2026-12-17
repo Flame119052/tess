@@ -817,7 +817,9 @@ function HomeMapStatus({
             ? summary.unknownLinks.length > 0
               ? gt`No links read yet`
               : gt`No links`
-            : gt`${{ usable: summary.usable }} of ${{ total: summary.links }} links usable by agents`}
+            : summary.usable === summary.links
+              ? gt`${plural({ count: summary.links }, { one: part`${n} link ready`, other: part`${n} links ready` })}`
+              : gt`${{ usable: summary.usable }} of ${{ total: summary.links }} links ready`}
           {summary.meshTotal > 0
             ? ` · ${gt`${{ linked: summary.meshPairs }} of ${{ total: summary.meshTotal }} home pairs linked both ways`}`
             : ""}
@@ -883,8 +885,21 @@ function HomeMapStatus({
   );
 }
 
-function HomeMapLegend() {
+export function HomeMapLegend({ model }: { readonly model: HomeMapModel }) {
   const gt = useGT();
+  const kinds = new Set<PeerLinkHealth["kind"]>();
+  const widths = new Set<number>();
+  let oneWay = false;
+  let bothWays = false;
+  for (const { ab, ba } of model.connections) {
+    if (ab && ba) bothWays = true;
+    else if (ab || ba) oneWay = true;
+    for (const edge of [ab, ba])
+      if (edge) {
+        kinds.add(edge.health.kind);
+        widths.add(accessLevel(edge.link.access));
+      }
+  }
   const swatch = (children: ReactNode) => (
     <svg aria-hidden viewBox="0 0 28 8" className="h-2 w-7 shrink-0 overflow-visible">
       {children}
@@ -892,59 +907,77 @@ function HomeMapLegend() {
   );
   return (
     <ul className="flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-border/60 px-3 py-2 text-2xs text-muted-foreground sm:px-4">
-      <li className="flex items-center gap-1.5">
-        {swatch(
-          <>
-            <path d="M0 4H22" stroke="currentColor" strokeWidth={1.5} />
-            <polygon points="28,4 22,0.5 22,7.5" fill="currentColor" />
-          </>,
-        )}
-        {gt`Links to`}
-      </li>
-      <li className="flex items-center gap-1.5">
-        {swatch(
-          <>
-            <path d="M6 4H22" stroke="currentColor" strokeWidth={1.5} />
-            <polygon points="28,4 22,0.5 22,7.5" fill="currentColor" />
-            <polygon points="0,4 6,0.5 6,7.5" fill="currentColor" />
-          </>,
-        )}
-        {gt`Linked both ways`}
-      </li>
-      <li className="flex items-center gap-1.5">
-        {swatch(<path d="M0 4H28" stroke="currentColor" strokeWidth={2.5} />)}
-        {gt`Heavier: more access`}
-      </li>
-      <li className="flex items-center gap-1.5 text-warning">
-        {swatch(<path d="M0 4H28" stroke="currentColor" strokeWidth={1.5} strokeDasharray="2 3" />)}
-        {gt`Slow to answer`}
-      </li>
-      <li className="flex items-center gap-1.5 text-destructive">
-        {swatch(
-          <path
-            d="M0 4H28"
-            stroke="currentColor"
-            strokeWidth={1.5}
-            strokeDasharray={healthDash({ kind: "failing", detail: "" })}
-          />,
-        )}
-        {healthLabel({ kind: "failing", detail: "" }, gt)}
-      </li>
-      <li className="flex items-center gap-1.5 text-destructive">
-        {swatch(
-          <path
-            d="M0 4H28"
-            stroke="currentColor"
-            strokeWidth={1.5}
-            strokeDasharray={healthDash({ kind: "expired" })}
-          />,
-        )}
-        {healthLabel({ kind: "expired" }, gt)}
-      </li>
-      <li className="flex items-center gap-1.5">
-        {swatch(<path d="M0 4H28" stroke="currentColor" strokeWidth={1.5} strokeDasharray="5 4" />)}
-        {gt`Not answering`}
-      </li>
+      {oneWay ? (
+        <li className="flex items-center gap-1.5">
+          {swatch(
+            <>
+              <path d="M0 4H22" stroke="currentColor" strokeWidth={1.5} />
+              <polygon points="28,4 22,0.5 22,7.5" fill="currentColor" />
+            </>,
+          )}
+          {gt`Links to`}
+        </li>
+      ) : null}
+      {bothWays ? (
+        <li className="flex items-center gap-1.5">
+          {swatch(
+            <>
+              <path d="M6 4H22" stroke="currentColor" strokeWidth={1.5} />
+              <polygon points="28,4 22,0.5 22,7.5" fill="currentColor" />
+              <polygon points="0,4 6,0.5 6,7.5" fill="currentColor" />
+            </>,
+          )}
+          {gt`Linked both ways`}
+        </li>
+      ) : null}
+      {widths.size > 1 ? (
+        <li className="flex items-center gap-1.5">
+          {swatch(<path d="M0 4H28" stroke="currentColor" strokeWidth={2.5} />)}
+          {gt`Heavier: more access`}
+        </li>
+      ) : null}
+      {kinds.has("slow") ? (
+        <li className="flex items-center gap-1.5 text-warning">
+          {swatch(
+            <path d="M0 4H28" stroke="currentColor" strokeWidth={1.5} strokeDasharray="2 3" />,
+          )}
+          {gt`Slow to answer`}
+        </li>
+      ) : null}
+      {kinds.has("failing") ? (
+        <li className="flex items-center gap-1.5 text-destructive">
+          {swatch(
+            <path
+              d="M0 4H28"
+              stroke="currentColor"
+              strokeWidth={1.5}
+              strokeDasharray={healthDash({ kind: "failing", detail: "" })}
+            />,
+          )}
+          {healthLabel({ kind: "failing", detail: "" }, gt)}
+        </li>
+      ) : null}
+      {kinds.has("expired") ? (
+        <li className="flex items-center gap-1.5 text-destructive">
+          {swatch(
+            <path
+              d="M0 4H28"
+              stroke="currentColor"
+              strokeWidth={1.5}
+              strokeDasharray={healthDash({ kind: "expired" })}
+            />,
+          )}
+          {healthLabel({ kind: "expired" }, gt)}
+        </li>
+      ) : null}
+      {kinds.has("unreachable") ? (
+        <li className="flex items-center gap-1.5">
+          {swatch(
+            <path d="M0 4H28" stroke="currentColor" strokeWidth={1.5} strokeDasharray="5 4" />,
+          )}
+          {gt`Not answering`}
+        </li>
+      ) : null}
     </ul>
   );
 }
@@ -1447,7 +1480,7 @@ export function EnvironmentsHomeMap(
           }
           onAddWithCode={addWithCode}
         />
-        {model.connections.length > 0 ? <HomeMapLegend /> : null}
+        {model.connections.length > 0 ? <HomeMapLegend model={model} /> : null}
       </div>
       <SettingsSearchTarget id={props.footerId}>
         {present !== null ? (
@@ -1483,7 +1516,7 @@ export function EnvironmentsHomeMap(
             ) : null}
           </div>
         ) : null}
-        {present?.kind === "more" ? null : (
+        {detailsSelection === null ? null : (
           <FleetDetails
             graph={graph}
             stacks={[]}

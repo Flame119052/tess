@@ -88,8 +88,8 @@ const canSaveHomes = Atom.family((id: EnvironmentId) =>
     );
   }),
 );
-const canSaveHomesList = environmentAtomList("homes:can-save", canSaveHomes);
-const canShareList = environmentAtomList(
+export const canSaveHomesList = environmentAtomList("homes:can-save", canSaveHomes);
+export const canShareList = environmentAtomList(
   "homes:can-share",
   peerLinkEnvironment.setProviderLoginSync.permissionAtom,
 );
@@ -120,6 +120,8 @@ const settingsBlockedText = (
 };
 
 const syncBlockedText = (item: BlockedSyncEnrollmentItem, gt: ReturnType<typeof useGT>): string => {
+  if (item.reason === "source-restricted")
+    return gt`Choose a source for ${{ machine: item.targetLabel }} in Provider sign-ins.`;
   if (item.reason === "link-changed")
     return gt`The link from ${{ host: item.hostLabel }} to ${{ target: item.targetLabel }} changed. Review it again.`;
   return gt`Check the connection and permissions for ${{ host: item.hostLabel }} → ${{ target: item.targetLabel }}.`;
@@ -217,6 +219,7 @@ export function HomeEnvironmentsDialog({
         known: true,
         connected: environment.connection.phase === "connected",
         currentHomeIds: environment.serverConfig?.settings?.homeEnvironmentIds ?? null,
+        signInSource: environment.serverConfig?.settings?.providerSignInSource,
         canWriteSettings: savePermissions[index] === true,
       } satisfies EnrollmentMachine,
     ]),

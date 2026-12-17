@@ -17,6 +17,8 @@ import type {
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Switch } from "../ui/switch";
+import { useAtomValue } from "@effect/atom-react";
+import { environmentPresentations } from "../../state/presentation";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import {
   SettingsPageContainer,
@@ -57,6 +59,7 @@ const get = async <A,>(path: string): Promise<A> => {
 const base64 = (buffer: ArrayBuffer) => btoa(String.fromCharCode(...new Uint8Array(buffer)));
 
 export function TessMachinesSettings() {
+  const presentationById = useAtomValue(environmentPresentations.presentationsAtom);
   const [status, setStatus] = useState<TessEntityStatus | null>(null);
   const [hosts, setHosts] = useState<TessEntityHost[]>([]);
   const [nodes, setNodes] = useState<TessEntityTailscaleNode[]>([]);
@@ -721,6 +724,9 @@ export function TessMachinesSettings() {
         <div className={studio ? "space-y-2 px-3 sm:px-4" : "space-y-2"}>
           {hosts.map((host) => {
             const active = status?.activeHostId === host.hostId;
+            const appConnected =
+              host.environmentId != null &&
+              presentationById.get(host.environmentId)?.connection.phase === "connected";
             const moveAction = (
               <span className="flex items-center gap-2">
                 <Button
@@ -766,8 +772,10 @@ export function TessMachinesSettings() {
                     {studio ? (
                       host.reachable ? (
                         gt`online`
+                      ) : appConnected ? (
+                        gt`App connected · Hosting unavailable`
                       ) : (
-                        gt`offline`
+                        gt`Hosting unavailable`
                       )
                     ) : (
                       <>
@@ -787,6 +795,15 @@ export function TessMachinesSettings() {
                       >
                         <T>Unapprove</T>
                       </Button>
+                    ) : studio && !host.reachable && status?.localHostId !== host.hostId ? (
+                      <Link
+                        to="/settings/connections"
+                        search={true}
+                        hash="remote-environments"
+                        className="text-sm text-foreground underline underline-offset-2"
+                      >
+                        {appConnected ? gt`Check links` : gt`Check connection`}
+                      </Link>
                     ) : (
                       <Button
                         size="sm"

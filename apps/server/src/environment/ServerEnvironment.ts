@@ -201,6 +201,7 @@ export const make = Effect.gen(function* () {
       linkPairingForLink: true,
       peerAutoLink: true,
       peerLinkChecks: true,
+      providerSignInSource: true,
       threadImport: true,
       runScopedThreadWait: true,
       mcpApprovalCodes: true,

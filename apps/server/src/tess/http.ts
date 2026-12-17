@@ -3750,11 +3750,12 @@ const providerSyncPeerPrepareRoute = (
     "POST",
     PROVIDER_SYNC_PEER_PREPARE_PATH,
     Effect.gen(function* () {
-      const refused = yield* admitPeerFullAccess;
-      if (refused) return refused;
+      const session = yield* fullAccessPeerSession;
+      if (!("sessionId" in session)) return session;
+      if (session.peerEnvironmentId === undefined) return refusal(403, "peer_link_required");
       const body = yield* readJsonWithLimit(16_384);
       if (body === undefined) return refusal(400, "invalid_request");
-      return yield* sync.peerPrepare.pipe(
+      return yield* sync.peerPrepare(session.peerEnvironmentId).pipe(
         Effect.map((prepared) => HttpServerResponse.jsonUnsafe(prepared, { headers: NO_STORE })),
         Effect.catchTags({
           ProviderCredentialSyncError: (error) =>

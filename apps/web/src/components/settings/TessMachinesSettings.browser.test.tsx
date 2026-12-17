@@ -1,3 +1,8 @@
+import { RegistryContext } from "@effect/atom-react";
+import { EnvironmentId } from "@t3tools/contracts";
+import { AsyncResult, AtomRegistry } from "effect/reactivity";
+import { environmentCatalog } from "../../connection/catalog";
+import { environmentPresentations } from "../../state/presentation";
 import { studio } from "../desk/experiment";
 import { expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
@@ -11,6 +16,18 @@ it.each(studio ? [false, true] : [false])(
   async (connected) => {
     const hosts = [
       { hostId: "local", label: "Workstation", kind: "desktop", reachable: true, capabilities: {} },
+      ...(studio
+        ? [
+            {
+              hostId: "worker",
+              environmentId: "worker",
+              label: "Render worker",
+              kind: "server",
+              reachable: false,
+              capabilities: {},
+            },
+          ]
+        : []),
       {
         hostId: "remote",
         tailscaleNodeId: "paired",
@@ -80,7 +97,39 @@ it.each(studio ? [false, true] : [false])(
       }
     });
 
-    await using screen = await render(<TessMachinesSettings />);
+    const registry = AtomRegistry.make({
+      initialValues: [
+        [
+          environmentCatalog.catalogAtom,
+          AsyncResult.success({ isReady: true, entries: new Map() }),
+          { skipInitialRun: true },
+        ],
+        [
+          environmentPresentations.presentationsAtom,
+          new Map([
+            [
+              EnvironmentId.make("worker"),
+              {
+                connection: { phase: "connected" },
+                entry: {
+                  target: {
+                    _tag: "PrimaryConnectionTarget",
+                    label: "Render worker",
+                    httpBaseUrl: "http://localhost",
+                  },
+                },
+              },
+            ],
+          ]),
+        ],
+      ],
+    });
+    using _registry = { [Symbol.dispose]: () => registry.dispose() };
+    await using screen = await render(
+      <RegistryContext.Provider value={registry}>
+        <TessMachinesSettings />
+      </RegistryContext.Provider>,
+    );
     const move = screen.getByRole("button", { name: "Move here", exact: true });
     const automaticMove = screen.getByRole(studio ? "switch" : "checkbox", {
       name: /Move away from heavily loaded/,
@@ -91,6 +140,10 @@ it.each(studio ? [false, true] : [false])(
     const approve = screen.getByRole("button", { name: "Approve and set up" });
 
     if (studio) {
+      await expect.element(screen.getByText("App connected · Hosting unavailable")).toBeVisible();
+      await expect
+        .element(screen.getByRole("link", { name: "Check links" }))
+        .toHaveAttribute("href", "/settings/connections#remote-environments");
       const policy = screen
         .getByText("Automatic moves and backup machine", { exact: false })
         .first();

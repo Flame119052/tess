@@ -47,6 +47,7 @@ const RPC_AGGREGATES = {
   [WS_METHODS.providerAuthStart]: "provider",
   [WS_METHODS.providerCredentialSyncStatus]: "provider",
   [WS_METHODS.providerCredentialSyncNow]: "provider",
+  [WS_METHODS.providerCredentialSyncToMachine]: "provider",
   [WS_METHODS.providerCredentialSyncRemove]: "provider",
   [WS_METHODS.providerCredentialSyncFromLinkedMachines]: "provider",
   [WS_METHODS.providerCredentialSyncPushToLinkedMachine]: "provider",

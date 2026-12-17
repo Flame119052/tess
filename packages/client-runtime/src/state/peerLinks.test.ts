@@ -27,6 +27,7 @@ import {
   linkThroughRoutes,
   peerLinkHealth,
   planProviderSignInSync,
+  type ProviderSignInSource,
 } from "./peerLinks.ts";
 
 // regression: #40544 earlier messages vanished when a linked thread's view opened again
@@ -209,7 +210,11 @@ describe("planProviderSignInSync", () => {
   const machine = (
     name: string,
     homes: ReadonlyArray<string> | null = [name],
-    overrides: Partial<{ available: boolean; canManageProviders: boolean }> = {},
+    overrides: Partial<{
+      available: boolean;
+      canManageProviders: boolean;
+      providerSignInSource: ProviderSignInSource | null;
+    }> = {},
   ) => ({
     environmentId: id(name),
     homeEnvironmentIds: homes?.map(id) ?? null,
@@ -267,5 +272,106 @@ describe("planProviderSignInSync", () => {
         machine("denied", ["denied"], { canManageProviders: false }),
       ),
     ).toEqual({ kind: "home-push", candidates: [] });
+  });
+
+  it("keeps explicit linked mode on the legacy rules", () => {
+    expect(
+      plan(
+        machine("target", [], { providerSignInSource: { mode: "linked" } }),
+        machine("peer", []),
+      ),
+    ).toEqual({ kind: "legacy-pull" });
+    expect(
+      plan(
+        machine("target", ["home-a"], { providerSignInSource: { mode: "linked" } }),
+        machine("home-a"),
+      ),
+    ).toEqual({ kind: "home-push", candidates: [id("home-a")] });
+  });
+
+  it("sends nothing when the destination turns provider sign-in sync off", () => {
+    const off = { mode: "off" as const };
+    expect(
+      plan(machine("target", ["home-a"], { providerSignInSource: off }), machine("home-a")),
+    ).toEqual({ kind: "off" });
+    expect(plan(machine("target", [], { providerSignInSource: off }), machine("peer", []))).toEqual(
+      { kind: "off" },
+    );
+    expect(plan(machine("target", [], { available: false, providerSignInSource: off }))).toEqual({
+      kind: "unavailable",
+    });
+  });
+
+  it("uses only the pinned home when it is available and enrolled on both rosters", () => {
+    expect(
+      plan(
+        machine("target", ["home-b", "home-a"], {
+          providerSignInSource: { mode: "home", environmentId: id("home-a") },
+        }),
+        machine("home-a"),
+        machine("home-b"),
+      ),
+    ).toEqual({ kind: "home-push", candidates: [id("home-a")], pinned: true });
+  });
+
+  it("reports a pinned source that is offline, unauthorized, missing or not enrolled without fallback", () => {
+    const pinned = (name: string): ProviderSignInSource => ({
+      mode: "home",
+      environmentId: id(name),
+    });
+    const unavailable = (
+      name: string,
+      reason: "missing" | "offline" | "unauthorized" | "not-enrolled",
+    ) =>
+      ({
+        kind: "source-unavailable",
+        environmentId: id(name),
+        reason,
+      }) as const;
+
+    expect(
+      plan(
+        machine("target", ["home-b"], { providerSignInSource: pinned("home-a") }),
+        machine("home-a"),
+        machine("home-b"),
+      ),
+    ).toEqual(unavailable("home-a", "not-enrolled"));
+    expect(
+      plan(
+        machine("target", ["home-a", "home-b"], { providerSignInSource: pinned("home-a") }),
+        machine("home-a", []),
+        machine("home-b"),
+      ),
+    ).toEqual(unavailable("home-a", "not-enrolled"));
+    expect(
+      plan(
+        machine("target", ["home-a", "home-b"], { providerSignInSource: pinned("home-a") }),
+        machine("home-a", ["home-b"]),
+        machine("home-b"),
+      ),
+    ).toEqual(unavailable("home-a", "not-enrolled"));
+    expect(
+      plan(
+        machine("target", ["home-a", "home-b"], { providerSignInSource: pinned("home-a") }),
+        machine("home-a", ["home-a"], { available: false }),
+        machine("home-b"),
+      ),
+    ).toEqual(unavailable("home-a", "offline"));
+    expect(
+      plan(
+        machine("target", ["home-a", "home-b"], { providerSignInSource: pinned("home-a") }),
+        machine("home-a", ["home-a"], { canManageProviders: false }),
+        machine("home-b"),
+      ),
+    ).toEqual(unavailable("home-a", "unauthorized"));
+    expect(
+      plan(
+        machine("target", ["home-a", "home-b"], { providerSignInSource: pinned("home-a") }),
+        machine("home-b"),
+      ),
+    ).toEqual(unavailable("home-a", "missing"));
+    expect(plan(machine("target", ["target"], { providerSignInSource: pinned("target") }))).toEqual(
+      unavailable("target", "not-enrolled"),
+    );
   });
 });

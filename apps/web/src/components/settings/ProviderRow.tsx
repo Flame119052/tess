@@ -102,12 +102,13 @@ export function ProviderRowTrigger({
         <span className="flex min-w-0 items-center gap-2">
           <span className="truncate text-sm font-medium text-foreground">{label}</span>
           <span className={cn("size-1.5 shrink-0 rounded-full", dotClassName)} aria-hidden />
+          {!direct && trailing ? <span className="ms-auto flex shrink-0">{trailing}</span> : null}
         </span>
         <span className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
           {detail}
         </span>
       </span>
-      {trailing}
+      {direct ? trailing : null}
     </>
   );
   if (direct) {
