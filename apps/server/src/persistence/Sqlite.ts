@@ -78,10 +78,10 @@ const makeLayerSetup = <E, R>(migrate: Effect.Effect<unknown, E, R>) =>
       const { latest } = yield* checkMigrations();
       yield* sql`PRAGMA foreign_keys = ON;`;
       // Existing databases need doctor's offline VACUUM to add pointer maps for this mode.
-      const tables = yield* sql<{
-        readonly count: number;
-      }>`SELECT COUNT(*) AS count FROM sqlite_schema WHERE type = 'table'`;
-      if (tables[0]?.count === 0) yield* sql`PRAGMA auto_vacuum = INCREMENTAL;`;
+      if (latest === 0) {
+        const existingTables = yield* sql`SELECT 1 FROM sqlite_schema WHERE type = 'table' LIMIT 1`;
+        if (existingTables.length === 0) yield* sql`PRAGMA auto_vacuum = INCREMENTAL;`;
+      }
       yield* sql`PRAGMA journal_mode = WAL;`;
       // FULL fsyncs every event commit; NORMAL syncs only at WAL checkpoints.
       // App crashes lose nothing; OS crashes or power loss can roll back post-checkpoint commits without corruption.
@@ -99,11 +99,14 @@ const makeLayerSetup = <E, R>(migrate: Effect.Effect<unknown, E, R>) =>
       yield* sql.unsafe(`PRAGMA journal_size_limit = ${WAL_SIZE_LIMIT_BYTES};`);
       if (latest < BUILD_MIGRATION_HEAD) yield* migrate;
       // Collecting stats scans every page, and stale small-table stats cause scans after growth; use indexes by default.
-      // Connections cache stats; reload after deleting them.
+      // Check before deleting: an empty DELETE still takes a write lock and dirties the WAL.
       const statTables = yield* sql`SELECT 1 FROM sqlite_schema WHERE name = 'sqlite_stat1'`;
       if (statTables.length > 0) {
-        yield* sql`DELETE FROM sqlite_stat1;`;
-        yield* sql`ANALYZE sqlite_schema;`;
+        const statRows = yield* sql`SELECT 1 FROM sqlite_stat1 LIMIT 1`;
+        if (statRows.length > 0) {
+          yield* sql`DELETE FROM sqlite_stat1;`;
+          yield* sql`ANALYZE sqlite_schema;`;
+        }
       }
     }).pipe(Effect.withSpan("Sqlite.setup")),
   );

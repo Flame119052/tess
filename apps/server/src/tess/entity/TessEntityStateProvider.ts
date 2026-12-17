@@ -706,17 +706,19 @@ export const layerRuntimeStateProvider = Layer.effect(
       ),
     );
 
-    const restoreHomeArtifact = Effect.fn("TessEntityStateProvider.restoreHomeArtifact")(function* (
-      destination: string,
-      directory: string,
-      bytes: Buffer,
-    ) {
-      const existing = yield* fs.readFile(destination).pipe(
+    const readHomeFile = (destination: string) =>
+      fs.readFile(destination).pipe(
         Effect.catchIf(
           (cause) => cause.reason._tag === "NotFound",
           () => Effect.undefined,
         ),
       );
+    const restoreHomeArtifact = Effect.fn("TessEntityStateProvider.restoreHomeArtifact")(function* (
+      destination: string,
+      directory: string,
+      bytes: Buffer,
+    ) {
+      const existing = yield* readHomeFile(destination);
       if (existing !== undefined && bytes.equals(existing)) return;
       const mode = existing === undefined ? 0o600 : (yield* fs.stat(destination)).mode & 0o777;
       const tempDirectory = yield* fs.makeTempDirectoryScoped({
@@ -801,12 +803,43 @@ export const layerRuntimeStateProvider = Layer.effect(
         }
 
         const homeRoot = tessHomeRootFor(config.baseDir);
-        const homeArtifacts = new Set(
-          decoded
-            .filter(({ artifact }) => artifact.path.startsWith(HOME_ARTIFACT_PREFIX))
-            .map(({ artifact }) => artifact.path.slice(HOME_ARTIFACT_PREFIX.length)),
+        const homeFiles = decoded.filter(({ artifact }) =>
+          artifact.path.startsWith(HOME_ARTIFACT_PREFIX),
         );
-        if (homeArtifacts.size > 0) {
+        const homeArtifacts = new Set(
+          homeFiles.map(({ artifact }) => artifact.path.slice(HOME_ARTIFACT_PREFIX.length)),
+        );
+        // Replaying a snapshot must not replace the last pre-migration backup with a copy of itself.
+        const sameFiles =
+          homeArtifacts.size > 0 &&
+          (yield* Effect.try({
+            try: () => {
+              if (
+                !NodeFS.lstatSync(homeRoot, { throwIfNoEntry: false })?.isDirectory() ||
+                !NodeFS.lstatSync(path.join(homeRoot, "scratch"), {
+                  throwIfNoEntry: false,
+                })?.isDirectory()
+              )
+                return false;
+              const managed = listManagedFiles(homeRoot);
+              return (
+                managed.length === homeArtifacts.size &&
+                managed.every((relative) => homeArtifacts.has(relative))
+              );
+            },
+            catch: (cause) => providerError("restore", cause),
+          }));
+        const unchanged =
+          sameFiles &&
+          (yield* Effect.forEach(
+            homeFiles,
+            ({ artifact, bytes }) =>
+              readHomeFile(
+                path.join(homeRoot, artifact.path.slice(HOME_ARTIFACT_PREFIX.length)),
+              ).pipe(Effect.map((existing) => existing !== undefined && bytes.equals(existing))),
+            { concurrency: 6 },
+          )).every(Boolean);
+        if (homeArtifacts.size > 0 && !unchanged) {
           yield* Effect.try({
             try: () => prepareRestoredTessHome(homeRoot, homeArtifacts),
             catch: (cause) => providerError("restore", cause),
@@ -814,6 +847,7 @@ export const layerRuntimeStateProvider = Layer.effect(
         }
         for (const { artifact, bytes } of decoded) {
           const homeArtifact = artifact.path.startsWith(HOME_ARTIFACT_PREFIX);
+          if (homeArtifact && unchanged) continue;
           const destination = homeArtifact
             ? path.join(homeRoot, artifact.path.slice(HOME_ARTIFACT_PREFIX.length))
             : path.join(tessDir, artifact.path);

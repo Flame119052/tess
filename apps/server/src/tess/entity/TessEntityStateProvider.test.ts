@@ -555,6 +555,35 @@ describe("portable state restore", () => {
       }).pipe(Effect.provide(NodeServices.layer)),
   );
 
+  it.effect("keeps the previous home backup when startup replays identical files", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "tess-home-restart-" });
+      const home = NodePath.join(baseDir, "tess-home");
+      yield* fs.makeDirectory(home);
+      const note = NodePath.join(home, "note.md");
+      yield* fs.writeFileString(note, "original");
+      const snapshot = {
+        ...emptyTessEntityPortableState,
+        artifacts: [homeArtifact("note.md", "new text")],
+      };
+      yield* Effect.gen(function* () {
+        const provider = yield* TessEntityStateProvider;
+        yield* provider.restore(snapshot);
+        yield* provider.restore(snapshot);
+        const backup = NodePath.join(baseDir, "tess-home.pre-migration", "note.md");
+        expect(yield* fs.readFileString(backup)).toBe("original");
+        yield* fs.writeFileString(note, "local v2");
+        yield* provider.restore(snapshot);
+        expect(yield* fs.readFileString(backup)).toBe("local v2");
+        expect(yield* fs.readFileString(note)).toBe("new text");
+        yield* fs.writeFileString(NodePath.join(home, "obsolete.md"), "saved");
+        yield* provider.restore(snapshot);
+        expect(yield* fs.exists(NodePath.join(home, "obsolete.md"))).toBe(false);
+      }).pipe(Effect.provide(testProvider(baseDir, fs)));
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
   it.effect("replaces a read-only Git object on repeated restores", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;

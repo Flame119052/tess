@@ -70,6 +70,7 @@ import {
   type TessEntityStoredState,
 } from "./TessEntityStore.ts";
 import * as PeerLinks from "../../peer/PeerLinks.ts";
+import { forkParked, ServerActivation } from "../../serverActivation.ts";
 import { TessEntityTransport, TessEntityTransportError } from "./TessEntityTransport.ts";
 
 /** One slow tailnet hop must not mark a machine down. Three misses in a row does. */
@@ -2659,9 +2660,7 @@ export const make = Effect.fn("TessEntityService.make")(function* (
     recoverNow,
     start: Effect.gen(function* () {
       const control = heartbeatLease;
-      const data = recoverNow.pipe(
-        Effect.ignore,
-        Effect.andThen(heartbeatData),
+      const syncData = heartbeatData.pipe(
         Effect.catch((error) =>
           Effect.logWarning("Tess entity state heartbeat failed", { error: error.message }),
         ),
@@ -2672,8 +2671,12 @@ export const make = Effect.fn("TessEntityService.make")(function* (
         ).pipe(Effect.forkScoped);
       yield* control;
       yield* repeat(control);
-      yield* data;
-      yield* repeat(data);
+      yield* recoverNow.pipe(Effect.ignore);
+      const data = recoverNow.pipe(Effect.ignore, Effect.andThen(syncData));
+      // Keep lease recovery on the readiness path. Snapshot uploads can wait for activation.
+      const sync = syncData.pipe(Effect.andThen(repeat(data)));
+      if ((yield* ServerActivation) === undefined) yield* sync;
+      else yield* forkParked(sync);
     }),
     registerHost: Effect.fn("TessEntityService.registerHost")(function* (host) {
       yield* update((state) => ({
