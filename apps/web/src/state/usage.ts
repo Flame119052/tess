@@ -39,14 +39,30 @@ export interface EnvironmentUsageStatus {
   readonly summary: UsageSummary | null;
 }
 
-const usageByWindowAtom = Atom.family((windowKey: string) =>
-  Atom.make((get): readonly EnvironmentUsageStatus[] => {
-    const input = JSON.parse(windowKey) as UsageSummaryInput;
+const usageByWindowAtom = Atom.family((key: string) => {
+  const [windowKey, ids] = JSON.parse(key) as readonly [string, readonly EnvironmentId[] | null];
+  const selected = ids === null ? null : new Set(ids);
+  const input = JSON.parse(windowKey) as UsageSummaryInput;
+  return Atom.make((get): readonly EnvironmentUsageStatus[] => {
     const presentations = get(environmentPresentations.presentationsAtom);
 
     const statuses: EnvironmentUsageStatus[] = [];
     for (const [environmentId, presentation] of presentations) {
       const isConnected = presentation.connection.phase === "connected";
+      if (selected !== null && !selected.has(environmentId)) {
+        statuses.push({
+          environmentId,
+          label: presentation.entry.target.label,
+          pinned: presentation.entry.pinned === true,
+          isConnected,
+          canReadDiagnostics: false,
+          accessRequests: [],
+          isPending: false,
+          error: null,
+          summary: null,
+        });
+        continue;
+      }
       const sessionResult = get(environmentSession.sessionStateAtom(environmentId));
       const access = resolveUsageAccess(
         {
@@ -99,8 +115,8 @@ const usageByWindowAtom = Atom.family((windowKey: string) =>
       });
     }
     return statuses;
-  }).pipe(Atom.withLabel(`web-usage:window:${windowKey}`)),
-);
+  }).pipe(Atom.withLabel(`web-usage:window:${windowKey}`));
+});
 
 export interface UsageView {
   readonly merged: MergedUsage;
@@ -193,6 +209,7 @@ export function useUsage(
   input: UsageSummaryInput,
   selectedEnvironmentIds: ReadonlySet<EnvironmentId> | null = null,
   hiddenProviders: ReadonlySet<UsageProviderKind> = NO_HIDDEN_PROVIDERS,
+  load = true,
 ): UsageView {
   const windowKey = JSON.stringify({
     sinceDay: input.sinceDay,
@@ -202,7 +219,12 @@ export function useUsage(
     sinceTime: input.sinceTime,
     untilTime: input.untilTime,
   });
-  const atom = usageByWindowAtom(windowKey);
+  const atom = usageByWindowAtom(
+    JSON.stringify([
+      windowKey,
+      load ? (selectedEnvironmentIds === null ? null : [...selectedEnvironmentIds].sort()) : [],
+    ]),
+  );
   const environments = useAtomValue(atom);
   // Identity-based render sync needs a derivation retained by inputs across renders.
   const [derived, setDerived] = useState(() =>

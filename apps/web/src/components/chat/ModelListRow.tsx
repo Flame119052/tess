@@ -1,4 +1,9 @@
-import { type ProviderDriverKind, type ProviderInstanceId } from "@t3tools/contracts";
+import { QoderCreditPrice } from "./QoderCreditRate";
+import {
+  type ProviderCreditRate,
+  type ProviderDriverKind,
+  type ProviderInstanceId,
+} from "@t3tools/contracts";
 import { T, useGT } from "gt-react";
 import { memo } from "react";
 import { CheckIcon, StarIcon } from "lucide-react";
@@ -30,6 +35,7 @@ export const ModelListRow = memo(function ModelListRow(props: {
   /** Marks this instance apart from another of the same provider. */
   showInstanceBadge: boolean;
   showNewBadge?: boolean;
+  creditRate?: ProviderCreditRate | undefined;
   unavailable?: boolean;
   jumpLabel?: string | null;
   disabledReason?: string | null;
@@ -103,6 +109,9 @@ export const ModelListRow = memo(function ModelListRow(props: {
       </div>
 
       <div className="flex shrink-0 items-center gap-1.5">
+        {props.driverKind === "qoder" ? (
+          <QoderCreditPrice name={props.name} slug={props.slug} creditRate={props.creditRate} />
+        ) : null}
         <SharedTooltipTrigger
           render={
             <Button

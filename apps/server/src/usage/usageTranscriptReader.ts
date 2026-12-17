@@ -4,19 +4,14 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
-import * as NodeStringDecoder from "node:string_decoder";
 import * as NodeUtil from "node:util";
 import * as NodeZlib from "node:zlib";
 
-import type {
-  SelectedFields,
-  TranscriptUsageFormat,
-  UsageRecord,
-} from "@t3tools/provider-core/server/usage";
+import type { TranscriptUsageFormat, UsageRecord } from "@t3tools/provider-core/server/usage";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
-import { createTranscriptJsonReader } from "../project/AgentSessionJson.ts";
+import { createStreamingJsonProjector } from "./usageJsonProjector.ts";
 
 export function hashCacheDiscriminator(value: string): string {
   return NodeCrypto.createHash("sha256").update(value).digest("hex");
@@ -58,18 +53,6 @@ const WALK_CONCURRENCY = 16;
 const statFile = NodeUtil.promisify(NodeFS.stat);
 const CARRIAGE_RETURN = 0x0d;
 
-function selectUsageFields(fields: SelectedFields) {
-  return (path: ReadonlyArray<string | number | null>): boolean => {
-    let selected: true | SelectedFields = fields;
-    for (const key of path) {
-      if (selected === true) return true;
-      if (typeof key !== "string" || !Object.hasOwn(selected, key)) return false;
-      selected = selected[key]!;
-    }
-    return true;
-  };
-}
-
 function fnv1a(buffer: Buffer): number {
   let hash = 0x811c9dc5;
   for (let index = 0; index < buffer.length; index += 1) {
@@ -86,6 +69,7 @@ export async function listTranscriptFiles(
   options?: { readonly fileName?: string },
 ): Promise<{
   readonly files: readonly TranscriptFile[];
+  readonly allFiles: readonly TranscriptFile[];
   readonly walked: readonly string[];
   readonly failedPaths: number;
 }> {
@@ -109,32 +93,50 @@ export async function listTranscriptFiles(
       if (next === undefined) reading -= 1;
       else next();
     }
-    const found = await Promise.all(
-      entries.map((entry) => {
-        const child = NodePath.join(dir, entry.name);
-        if (entry.isDirectory()) return walk(child);
-        return (
-          fileName !== undefined
-            ? entry.name === fileName
-            : entry.name.endsWith(".jsonl") || entry.name.endsWith(".jsonl.zst")
-        )
-          ? [child]
-          : [];
-      }),
-    );
-    return found.flat();
+    const direct: string[] = [];
+    let subdirs:
+      | Array<{ readonly insertAt: number; readonly promise: Promise<readonly string[]> }>
+      | undefined;
+    for (let i = 0; i < entries.length; i += 1) {
+      const entry = entries[i]!;
+      const child = NodePath.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        (subdirs ??= []).push({ insertAt: direct.length, promise: walk(child) });
+      } else if (
+        fileName !== undefined
+          ? entry.name === fileName
+          : entry.name.endsWith(".jsonl") || entry.name.endsWith(".jsonl.zst")
+      ) {
+        direct.push(child);
+      }
+    }
+    if (subdirs === undefined) return direct;
+    const resolved = await Promise.all(subdirs.map((sub) => sub.promise));
+    const out: string[] = [];
+    let cursor = 0;
+    for (let i = 0; i < subdirs.length; i += 1) {
+      const stop = subdirs[i]!.insertAt;
+      while (cursor < stop) out.push(direct[cursor++]!);
+      for (const item of resolved[i]!) out.push(item);
+    }
+    while (cursor < direct.length) out.push(direct[cursor++]!);
+    return out;
   };
   const candidates = await walk(root);
 
-  const found: Array<TranscriptFile | undefined> = Array.from({ length: candidates.length });
-  const queue = candidates.entries();
+  const allFound: Array<TranscriptFile | undefined> = Array.from({ length: candidates.length });
+  let nextIndex = 0;
   const statQueued = async (): Promise<void> => {
-    for (const [index, path] of queue) {
+    while (true) {
+      const index = nextIndex;
+      if (index >= candidates.length) return;
+      nextIndex = index + 1;
+      const path = candidates[index]!;
       try {
         const stats = await statFile(path);
         // Opening a FIFO or device for reading can block forever; stat still follows symlinks.
-        if (stats.isFile() && stats.mtimeMs >= sinceMs) {
-          found[index] = { path, size: stats.size, mtimeMs: stats.mtimeMs };
+        if (stats.isFile()) {
+          allFound[index] = { path, size: stats.size, mtimeMs: stats.mtimeMs };
         }
       } catch (error) {
         if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) {
@@ -146,7 +148,15 @@ export async function listTranscriptFiles(
   await Promise.all(
     Array.from({ length: Math.min(STAT_CONCURRENCY, candidates.length) }, statQueued),
   );
-  return { files: found.filter((file) => file !== undefined), walked: candidates, failedPaths };
+  const allFiles: TranscriptFile[] = [];
+  const files: TranscriptFile[] = [];
+  for (let i = 0; i < allFound.length; i += 1) {
+    const file = allFound[i];
+    if (file === undefined) continue;
+    allFiles.push(file);
+    if (file.mtimeMs >= sinceMs) files.push(file);
+  }
+  return { files, allFiles, walked: candidates, failedPaths };
 }
 
 export async function readDirectoryVolumeId(path: string): Promise<string> {
@@ -341,7 +351,6 @@ interface CompiledFormatHelpers<State = unknown> {
   readonly decodeState: ((input: unknown) => Option.Option<State>) | undefined;
   readonly encodeState: ((input: State) => unknown) | undefined;
   readonly mightCarryUsage: (line: Buffer) => boolean;
-  readonly selectPath: (path: ReadonlyArray<string | number | null>) => boolean;
 }
 
 const formatHelpersCache = new WeakMap<object, CompiledFormatHelpers<never>>();
@@ -357,7 +366,6 @@ function formatHelpersFor<State>(
     decodeState: codec === undefined ? undefined : Schema.decodeUnknownOption(codec.schema),
     encodeState: encodeState === undefined ? undefined : (value) => encodeState(value),
     mightCarryUsage: transcriptLineGate(format.usageMarkers),
-    selectPath: selectUsageFields(format.selectFields),
   };
   formatHelpersCache.set(format, created as unknown as CompiledFormatHelpers<never>);
   return created;
@@ -381,7 +389,7 @@ export async function readTranscriptRecords<State>(
 
   try {
     const codec = format.state;
-    const { decodeState, encodeState, mightCarryUsage, selectPath } = formatHelpersFor(format);
+    const { decodeState, encodeState, mightCarryUsage } = formatHelpersFor(format);
     let state = codec === undefined ? (undefined as State) : codec.initial();
     const stats = await handle.stat({ bigint: true });
     const fileId = `${stats.dev}:${stats.ino}`;
@@ -404,17 +412,15 @@ export async function readTranscriptRecords<State>(
       resumed = true;
     }
 
-    const toLineString = (lineBuffer: Buffer): string => {
-      const content =
-        lineBuffer.length > 0 && lineBuffer[lineBuffer.length - 1] === CARRIAGE_RETURN
-          ? lineBuffer.subarray(0, -1)
-          : lineBuffer;
-      return content.toString("utf8");
-    };
+    const trimCarriageReturn = (lineBuffer: Buffer): Buffer =>
+      lineBuffer.length > 0 && lineBuffer[lineBuffer.length - 1] === CARRIAGE_RETURN
+        ? lineBuffer.subarray(0, -1)
+        : lineBuffer;
 
     const parseLine = (lineBuffer: Buffer, lineState: State, out: UsageRecord[]): void => {
       if (!mightCarryUsage(lineBuffer)) return;
-      for (const record of format.parseLine(toLineString(lineBuffer), lineState)) out.push(record);
+      const trimmed = trimCarriageReturn(lineBuffer);
+      for (const record of format.parseLine(trimmed.toString("utf8"), lineState)) out.push(record);
     };
 
     const records: UsageRecord[] = [];
@@ -422,8 +428,13 @@ export async function readTranscriptRecords<State>(
     let scanOffset = start;
     let pendingChunks: Buffer[] = [];
     let pendingBytes = 0;
-    let streaming: ReturnType<typeof createTranscriptJsonReader> | undefined;
-    let decoder: NodeStringDecoder.StringDecoder | undefined;
+    let streaming: ReturnType<typeof createStreamingJsonProjector> | undefined;
+
+    // Keep the trailing GUARD_LENGTH bytes of committed lines in memory to skip a final pread syscall.
+    const guardBuf = compressed ? undefined : Buffer.allocUnsafe(GUARD_LENGTH);
+    const prevChunkTail = compressed ? undefined : Buffer.allocUnsafe(GUARD_LENGTH);
+    let prevTailLen = 0;
+    let guardValid = false;
 
     const append = (segment: Buffer) => {
       if (!streaming && pendingBytes + segment.length <= streamingThresholdBytes) {
@@ -433,18 +444,15 @@ export async function readTranscriptRecords<State>(
         return;
       }
       if (!streaming) {
-        // Usage has no import-history budget; retain selected fields regardless of surrounding tool payload size.
-        streaming = createTranscriptJsonReader(() => {}, selectPath, { maxDepth: Infinity });
-        decoder = new NodeStringDecoder.StringDecoder("utf8");
-        for (const pending of pendingChunks) streaming.write(decoder.write(pending));
+        streaming = createStreamingJsonProjector(format.selectFields);
+        for (const pending of pendingChunks) streaming.write(pending);
         pendingChunks = [];
         pendingBytes = 0;
       }
-      streaming.write(decoder!.write(segment));
+      if (segment.length > 0) streaming.write(segment);
     };
     const finish = (lineState: State, out: UsageRecord[]) => {
       if (streaming) {
-        streaming.write(decoder!.end());
         const projected = streaming.finish();
         for (const record of format.parseProjected(projected, lineState)) out.push(record);
       } else if (pendingBytes > 0) {
@@ -457,10 +465,10 @@ export async function readTranscriptRecords<State>(
       pendingChunks = [];
       pendingBytes = 0;
       streaming = undefined;
-      decoder = undefined;
     };
     for await (const chunk of readChunks(handle, start, compressed)) {
       let lineStart = 0;
+      let lastCommittedInChunk = 0;
       while (lineStart < chunk.length) {
         const newlineIndex = chunk.indexOf(NEWLINE, lineStart);
         if (newlineIndex === -1) {
@@ -474,7 +482,38 @@ export async function readTranscriptRecords<State>(
           finish(state, records);
         }
         lineStart = newlineIndex + 1;
+        lastCommittedInChunk = lineStart;
         resumeOffset = scanOffset + lineStart;
+      }
+      if (!compressed && guardBuf !== undefined && prevChunkTail !== undefined) {
+        if (lastCommittedInChunk > 0) {
+          if (lastCommittedInChunk >= GUARD_LENGTH) {
+            chunk.copy(guardBuf, 0, lastCommittedInChunk - GUARD_LENGTH, lastCommittedInChunk);
+            guardValid = true;
+          } else {
+            const neededFromPrev = Math.min(GUARD_LENGTH, resumeOffset) - lastCommittedInChunk;
+            if (neededFromPrev <= prevTailLen) {
+              if (neededFromPrev > 0) {
+                prevChunkTail.copy(guardBuf, 0, prevTailLen - neededFromPrev, prevTailLen);
+              }
+              chunk.copy(guardBuf, neededFromPrev, 0, lastCommittedInChunk);
+              guardValid = true;
+            } else {
+              guardValid = false;
+            }
+          }
+        }
+        if (chunk.length >= GUARD_LENGTH) {
+          chunk.copy(prevChunkTail, 0, chunk.length - GUARD_LENGTH, chunk.length);
+          prevTailLen = GUARD_LENGTH;
+        } else if (chunk.length > 0) {
+          const keepPrev = Math.min(prevTailLen, GUARD_LENGTH - chunk.length);
+          if (keepPrev > 0) {
+            prevChunkTail.copyWithin(0, prevTailLen - keepPrev, prevTailLen);
+          }
+          chunk.copy(prevChunkTail, keepPrev, 0, chunk.length);
+          prevTailLen = keepPrev + chunk.length;
+        }
       }
       scanOffset += chunk.length;
     }
@@ -482,16 +521,27 @@ export async function readTranscriptRecords<State>(
     // Parse unfinished tails against copied state so the next scan can replay from resumeOffset.
     const encodedState = encodeState === undefined ? null : encodeState(state);
     const tailRecords: UsageRecord[] = [];
+    const hasPendingTail = streaming !== undefined || pendingBytes > 0;
     const tailState =
-      decodeState === undefined ? state : (Option.getOrThrow(decodeState(encodedState)) as State);
-    finish(tailState, tailRecords);
+      !hasPendingTail || decodeState === undefined
+        ? state
+        : (Option.getOrThrow(decodeState(encodedState)) as State);
+    if (hasPendingTail) finish(tailState, tailRecords);
 
     const guardLength = compressed ? 0 : Math.min(GUARD_LENGTH, resumeOffset);
     let guardHash = 0;
     if (guardLength > 0) {
-      const window = Buffer.alloc(guardLength);
-      await handle.read(window, 0, guardLength, resumeOffset - guardLength);
-      guardHash = fnv1a(window);
+      if (resumed && resumeOffset === start && resumeFrom !== undefined) {
+        guardHash = resumeFrom.guardHash;
+      } else if (guardValid && guardBuf !== undefined) {
+        guardHash = fnv1a(
+          guardLength === GUARD_LENGTH ? guardBuf : guardBuf.subarray(0, guardLength),
+        );
+      } else {
+        const window = Buffer.alloc(guardLength);
+        await handle.read(window, 0, guardLength, resumeOffset - guardLength);
+        guardHash = fnv1a(window);
+      }
     }
 
     return {

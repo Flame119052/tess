@@ -10,7 +10,12 @@ import {
 import { describe, expect, it } from "vite-plus/test";
 import * as Schema from "effect/Schema";
 
-import { mergeUsage, type EnvironmentUsage } from "./usageMerge.ts";
+import {
+  mergeUsage,
+  usageChartUnit,
+  usageChartValue,
+  type EnvironmentUsage,
+} from "./usageMerge.ts";
 
 const decodeSummary = Schema.decodeUnknownSync(UsageSummary);
 
@@ -82,6 +87,51 @@ function environment(id: string, usageSummary: UsageSummary): EnvironmentUsage {
 }
 
 describe("mergeUsage", () => {
+  it("keeps dollars and credits on separate chart scales and treats missing prices as unknown", () => {
+    const qoder = bucket({
+      provider: "qoder",
+      model: "max",
+      costUsd: 0,
+      unpricedRecords: 5,
+      reportedCredits: 6.9,
+      creditRecords: 5,
+    });
+    const sources = [
+      { provider: "qoder" as const, hostId: "mac", homePath: "/ledger" },
+      { provider: "claude" as const, hostId: "mac", homePath: "/claude" },
+    ];
+    const merged = (...rows: UsageBucket[]) =>
+      mergeUsage([environment("a", summary(rows, sources))], USAGE_CONTRACT_VERSION);
+    const only = merged(qoder);
+    expect(usageChartUnit("cost", only.providers)).toBe("credits");
+    expect(usageChartUnit("tokens", only.providers)).toBe("tokens");
+    expect(usageChartValue("credits", only.daily[0]?.byProvider.get("qoder"))).toBe(6.9);
+    const mixed = merged(qoder, bucket());
+    expect(usageChartUnit("cost", mixed.providers)).toBe("cost");
+    expect(usageChartValue("cost", mixed.daily[0]?.byProvider.get("qoder"))).toBeUndefined();
+    expect(usageChartValue("cost", mixed.daily[0]?.byProvider.get("claude"))).toBe(10);
+    const missing = merged(bucket({ provider: "qoder", costUsd: 0, unpricedRecords: 5 }));
+    expect(usageChartUnit("cost", missing.providers)).toBe("tokens");
+    expect(usageChartValue("credits", missing.daily[0]?.byProvider.get("qoder"))).toBeUndefined();
+  });
+  it("deduplicates shared Qoder credits and counts reports with no credit reading separately", () => {
+    const source = { provider: "qoder" as const, hostId: "mac", homePath: "/ledger" };
+    const values = summary(
+      [bucket({ provider: "qoder", model: "max", reportedCredits: 5, creditRecords: 2 })],
+      [source],
+    );
+    const merged = mergeUsage(
+      [environment("a", values), environment("b", values)],
+      USAGE_CONTRACT_VERSION,
+    );
+    expect(merged.providers[0]).toMatchObject({
+      provider: "qoder",
+      reportedCredits: 5,
+      creditRecords: 2,
+      records: 5,
+    });
+    expect(merged.models[0]).toMatchObject({ reportedCredits: 5, creditRecords: 2, records: 5 });
+  });
   it("counts a shared transcript directory once", () => {
     const shared = { provider: "claude" as const, hostId: "mac", homePath: "/home/theo/.claude" };
     const merged = mergeUsage(

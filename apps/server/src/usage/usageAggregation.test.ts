@@ -71,6 +71,19 @@ function aggregate(
 }
 
 describe("UsageAggregator", () => {
+  it("keeps Qoder credits separate from USD estimates for a model with a known price", () => {
+    const [bucket] = aggregate([
+      record({ provider: "qoder", reportedCredits: 2 }),
+      record({ provider: "qoder", reportedCredits: 3 }),
+      record({ provider: "qoder" }),
+    ]).buckets;
+    expect(bucket).toMatchObject({
+      reportedCredits: 5,
+      creditRecords: 2,
+      costSource: "unpriced",
+      unpricedRecords: 3,
+    });
+  });
   it("splits a bucket's cost by category and speed", () => {
     const [bucket] = aggregate([record(), record({ speed: "fast" })]).buckets;
 

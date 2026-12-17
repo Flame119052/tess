@@ -800,6 +800,13 @@ export function UsageLimitAccountScreen({ route }: AccountScreenProps) {
                   </T>
                 )}
               </Text>
+              {window.credits?.remaining !== undefined ? (
+                <Text className="text-sm tabular-nums text-foreground-muted">
+                  {window.credits.total !== undefined
+                    ? gt`${{ remaining: window.credits.remaining.toLocaleString() }} of ${{ total: window.credits.total.toLocaleString() }} credits left`
+                    : gt`${{ remaining: window.credits.remaining.toLocaleString() }} credits left`}
+                </Text>
+              ) : null}
               {window.resetsAt ? (
                 <Text selectable className="text-sm text-foreground-muted">
                   <T>

@@ -1,5 +1,6 @@
 // oxlint-disable effecttsgo/node-builtin-import -- the suite seeds and grows real
 // transcript trees on disk, outside the service's Effect FileSystem.
+import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -8,7 +9,7 @@ import * as NodeZlib from "node:zlib";
 
 import { assert, describe, it } from "@effect/vitest";
 import { vi } from "vite-plus/test";
-import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as PlatformNodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { SpawnExecutableResolution } from "@t3tools/shared/shell";
@@ -140,7 +141,9 @@ const WINDOW: UsageSummaryInput = {
 
 const setup = Effect.gen(function* () {
   const home = yield* Effect.promise(() =>
-    NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "usage-service-test-")),
+    NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "usage-service-test-")).then((path) =>
+      NodeFSP.realpath(path),
+    ),
   );
   yield* Effect.addFinalizer(() =>
     Effect.promise(() => NodeFSP.rm(home, { recursive: true, force: true })),
@@ -266,7 +269,7 @@ const layerService = (input: {
     Layer.provideMerge(
       ServerConfig.layerTest(process.cwd(), NodePath.join(input.home, input.prefix)),
     ),
-    Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+    Layer.provideMerge(Layer.mergeAll(NodeServices.layer, PlatformNodeCrypto.layer)),
     Layer.provideMerge(Layer.succeed(HostProcess.Platform, input.platform ?? "linux")),
     Layer.provideMerge(Layer.succeed(HostProcess.Hostname, input.hostname ?? "usage-test-host")),
     Layer.provideMerge(Layer.succeed(HostProcess.HomeDirectory, input.home)),
@@ -3098,6 +3101,441 @@ describe("UsageService", () => {
           Effect.scoped,
           Effect.provide(layerService({ prefix: "usage-service-revision-test", home, settings })),
         );
+      }),
+  );
+
+  it.effect(
+    "keeps summaryCache warm across unrelated settings, warm provisional reads, window widenings, malformed lines, and pending access requests",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(Date.parse("2026-08-05T15:00:00Z"));
+        const { transcript, settings, home } = yield* setup;
+        const dir = NodePath.dirname(transcript);
+        const earlier = NodePath.join(dir, "earlier.jsonl");
+        const malformed = NodePath.join(dir, "malformed.jsonl");
+        yield* Effect.promise(async () => {
+          await NodeFSP.writeFile(
+            earlier,
+            claudeLine(1, 5).replace("2026-08-01T10:00:00Z", "2026-07-25T10:00:00Z"),
+          );
+          await NodeFSP.utimes(
+            earlier,
+            Date.parse("2026-07-25T10:00:00Z") / 1000,
+            Date.parse("2026-07-25T10:00:00Z") / 1000,
+          );
+          await NodeFSP.writeFile(
+            transcript,
+            claudeLine(2, 7).replace("2026-08-01T10:00:00Z", "2026-08-04T12:00:00Z"),
+          );
+          await NodeFSP.writeFile(malformed, "{not valid json\n" + claudeLine(3, 4));
+        });
+        const settingsWithUnasked = {
+          ...settings,
+          providerInstances: {
+            ...settings.providerInstances,
+            [ProviderInstanceId.make("devin")]: {
+              driver: ProviderDriverKind.make("devin"),
+              enabled: true,
+            },
+          },
+        };
+        const serviceLayer = layerService({
+          prefix: "usage-service-cache-resilience",
+          home,
+          settings: settingsWithUnasked,
+        });
+        const narrowWindow: UsageSummaryInput = {
+          timeZone: "UTC",
+          sinceDay: UsageDay.make("2026-08-01"),
+          untilDay: UsageDay.make("2026-08-05"),
+        };
+        const wideWindow: UsageSummaryInput = {
+          timeZone: "UTC",
+          sinceDay: UsageDay.make("2026-07-20"),
+          untilDay: UsageDay.make("2026-08-05"),
+        };
+
+        yield* Effect.gen(function* () {
+          const service = yield* UsageService.make;
+          const settingsSvc = yield* ServerSettings.ServerSettingsService;
+          const initial = yield* service.readSummary(narrowWindow);
+          assert.strictEqual(totalOutputTokens(initial), 11);
+
+          // Append on disk: unrelated setting change must NOT bust summaryCache under maxStaleMs.
+          yield* Effect.promise(() =>
+            NodeFSP.appendFile(
+              transcript,
+              claudeLine(4, 13).replace("2026-08-01T10:00:00Z", "2026-08-05T10:00:00Z"),
+            ),
+          );
+          yield* settingsSvc.updateSettings({ promptSuggestionsEnabled: false });
+          yield* TestClock.adjust("5 seconds");
+
+          const afterUnrelated = yield* service.readSummary({
+            ...narrowWindow,
+            maxStaleMs: 60_000,
+          });
+          assert.strictEqual(totalOutputTokens(afterUnrelated), 11);
+          assert.strictEqual(afterUnrelated.readAt, initial.readAt);
+
+          // Warm provisional read hits summaryCache and marks counted sources refreshing.
+          const warmProv = yield* service.readSummary({ ...narrowWindow, provisional: true });
+          assert.strictEqual(totalOutputTokens(warmProv), 11);
+          assert.isTrue(
+            warmProv.sources.find((s) => s.fingerprint.provider === "claude")?.refreshing,
+          );
+
+          // Widening from narrowWindow to wideWindow within maxStaleMs reuses the initial directory
+          // stat snapshot (picking up earlier.jsonl while keeping initial.readAt and skipping the new append).
+          const widened = yield* service.readSummary({ ...wideWindow, maxStaleMs: 60_000 });
+          assert.strictEqual(totalOutputTokens(widened), 16);
+          assert.strictEqual(Date.parse(widened.readAt), Date.parse(initial.readAt));
+
+          // Explicit refresh (no maxStaleMs) reads disk fresh and includes the appended 13 output tokens.
+          const refreshed = yield* service.readSummary(wideWindow);
+          assert.strictEqual(totalOutputTokens(refreshed), 29);
+
+          // Persisted summary snapshot is written despite deterministic malformed lines & pending access requests.
+          yield* service.awaitPersisted;
+          const restarted = yield* UsageService.make;
+          const coldProv = yield* restarted.readSummary({ ...wideWindow, provisional: true });
+          assert.strictEqual(totalOutputTokens(coldProv), 29);
+          assert.isTrue(
+            coldProv.sources.find((s) => s.fingerprint.provider === "claude")?.refreshing,
+          );
+        }).pipe(Effect.scoped, Effect.provide(serviceLayer));
+      }),
+  );
+
+  it.effect("stops an unlisted-model price refresh when the usage service closes", () =>
+    Effect.gen(function* () {
+      const { transcript, settings, home } = yield* setup;
+      yield* Effect.promise(() => NodeFSP.writeFile(transcript, claudeLine(1, 9, "new-model")));
+      const started = yield* Deferred.make<void>();
+      const completed = yield* Deferred.make<void>();
+      const finish = yield* Deferred.make<void>();
+      let initial = true;
+      const serviceLayer = layerService({
+        prefix: "usage-service-refresh-lifetime",
+        home,
+        settings,
+        ratesResponse: () => {
+          const response = Response.json({
+            "claude-fable-5": { input_cost_per_token: 1e-5, output_cost_per_token: 5e-5 },
+          });
+          if (initial) {
+            initial = false;
+            return Effect.succeed(response);
+          }
+          return Deferred.succeed(started, undefined).pipe(
+            Effect.andThen(Deferred.await(finish)),
+            Effect.ensuring(Deferred.succeed(completed, undefined)),
+            Effect.as(response),
+          );
+        },
+      });
+      yield* Effect.gen(function* () {
+        const first = yield* UsageService.make;
+        yield* first.readSummary(WINDOW);
+        yield* first.awaitPersisted;
+        yield* TestClock.adjust(Duration.hours(2));
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const restarted = yield* UsageService.make;
+            yield* restarted.readSummary(WINDOW);
+            yield* restarted.awaitPersisted;
+            yield* Deferred.await(started);
+          }),
+        );
+        const drained = yield* Deferred.isDone(completed);
+        yield* Deferred.succeed(finish, undefined);
+        assert.isTrue(drained);
+      }).pipe(Effect.scoped, Effect.provide(serviceLayer));
+    }),
+  );
+
+  it.effect(
+    "does not block readSummary on a slow unlisted-model rate refresh when cached rates are already loaded",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(Date.parse("2026-08-02T00:00:00Z"));
+        const { transcript, settings, home } = yield* setup;
+        yield* Effect.promise(() =>
+          NodeFSP.writeFile(
+            transcript,
+            claudeLine(1, 5, "claude-fable-5") + claudeLine(2, 9, "brand-new-unlisted-model"),
+          ),
+        );
+        const fetchStarted = yield* Deferred.make<void>();
+        const releaseFetch = yield* Deferred.make<void>();
+        let fetchCount = 0;
+        const serviceLayer = layerService({
+          prefix: "usage-service-unlisted-bg",
+          home,
+          settings,
+          ratesResponse: () => {
+            fetchCount += 1;
+            if (fetchCount === 1) {
+              return Effect.succeed(
+                Response.json({
+                  "claude-fable-5": { input_cost_per_token: 1e-5, output_cost_per_token: 5e-5 },
+                }),
+              );
+            }
+            return Deferred.succeed(fetchStarted, undefined).pipe(
+              Effect.andThen(Deferred.await(releaseFetch)),
+              Effect.as(
+                Response.json({
+                  "claude-fable-5": { input_cost_per_token: 1e-5, output_cost_per_token: 5e-5 },
+                  "brand-new-unlisted-model": {
+                    input_cost_per_token: 2e-5,
+                    output_cost_per_token: 1e-4,
+                  },
+                }),
+              ),
+            );
+          },
+        });
+
+        yield* Effect.gen(function* () {
+          const first = yield* UsageService.make;
+          yield* first.readSummary(WINDOW);
+          yield* first.awaitPersisted;
+
+          // Restart 2 hours later (past RATES_REFRESH_FLOOR_MS, within RATES_TTL_MS):
+          // cached rates load from disk; encountering the unlisted model refreshes in background
+          // without blocking readSummary on releaseFetch.
+          yield* TestClock.adjust(Duration.hours(2));
+          const restarted = yield* UsageService.make;
+          const nonBlocking = yield* restarted.readSummary(WINDOW);
+          assert.strictEqual(totalOutputTokens(nonBlocking), 14);
+          assert.strictEqual(nonBlocking.pricing.status, "cached");
+          yield* Deferred.await(fetchStarted);
+
+          // Once the background refresh completes, subsequent reads price the newly listed model.
+          yield* Deferred.succeed(releaseFetch, undefined);
+          const refreshedPricing = yield* restarted.refreshRates;
+          assert.strictEqual(refreshedPricing.status, "fresh");
+          const priced = yield* restarted.readSummary(WINDOW);
+          const newBucket = priced.buckets.find((b) => b.model === "brand-new-unlisted-model");
+          assert.strictEqual(newBucket?.unpricedRecords, 0);
+          assert.closeTo(newBucket?.costUsd ?? -1, 10 * 2e-5 + 9 * 1e-4, 1e-12);
+        }).pipe(Effect.scoped, Effect.provide(serviceLayer));
+      }),
+  );
+
+  it.effect(
+    "preserves Qoder reportedCredits across pure appends and caps un-folded append deltas",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(Date.parse("2026-08-02T00:00:00Z"));
+        const { home } = yield* setup;
+        const qoderSettings = {
+          providerInstances: {
+            [ProviderInstanceId.make("qoder")]: {
+              driver: ProviderDriverKind.make("qoder"),
+              enabled: true,
+              usageAccess: "allowed" as const,
+            },
+          },
+        };
+        const serviceLayer = layerService({
+          prefix: "usage-service-qoder-append",
+          home,
+          settings: qoderSettings,
+        });
+        const qoderLine = (index: number, credits: number) =>
+          `${JSON.stringify({
+            timestampMs: Date.parse("2026-08-01T10:00:00Z") + index * 1000,
+            sessionId: `qoder-sess-${index % 3}`,
+            model: "qoder-pro",
+            uncachedInputTokens: 10,
+            cachedInputTokens: 0,
+            cacheCreationTokens: 0,
+            outputTokens: 5,
+            reasoningTokens: 0,
+            reportedCredits: credits,
+          })}\n`;
+
+        yield* Effect.gen(function* () {
+          const { stateDir } = yield* ServerConfig.ServerConfig;
+          const qoderHash = NodeCrypto.createHash("sha256").update("qoder").digest("hex");
+          const qoderDir = NodePath.join(stateDir, "qoder-usage", qoderHash);
+          const qoderFile = NodePath.join(qoderDir, "2026-08-01.jsonl");
+          yield* Effect.promise(async () => {
+            await NodeFSP.mkdir(qoderDir, { recursive: true });
+            await NodeFSP.writeFile(qoderFile, qoderLine(1, 1.5));
+          });
+
+          const service = yield* UsageService.make;
+          const first = yield* service.readSummary(WINDOW);
+          assert.closeTo(first.buckets[0]?.reportedCredits ?? -1, 1.5, 1e-12);
+          assert.strictEqual(first.buckets[0]?.creditRecords, 1);
+
+          // Pure append #1 merges reportedCredits and creditRecords into the cached rollup.
+          yield* Effect.promise(() => NodeFSP.appendFile(qoderFile, qoderLine(2, 2.25)));
+          const second = yield* service.readSummary(WINDOW);
+          assert.closeTo(second.buckets[0]?.reportedCredits ?? -1, 3.75, 1e-12);
+          assert.strictEqual(second.buckets[0]?.creditRecords, 2);
+
+          // Pure append #2 exceeding the 256-record delta cap rebuilds cleanly with exact credits.
+          const bulk = Array.from({ length: 260 }, (_, idx) => qoderLine(idx + 3, 0.5)).join("");
+          yield* Effect.promise(() => NodeFSP.appendFile(qoderFile, bulk));
+          const third = yield* service.readSummary(WINDOW);
+          assert.closeTo(third.buckets[0]?.reportedCredits ?? -1, 3.75 + 260 * 0.5, 1e-12);
+          assert.strictEqual(third.buckets[0]?.creditRecords, 262);
+          assert.strictEqual(totalOutputTokens(third), 262 * 5);
+        }).pipe(Effect.scoped, Effect.provide(serviceLayer));
+      }),
+  );
+
+  it.effect(
+    "invalidates persisted summaries on host env changes without leaking PATH, refreshes live Pi accessRequests, and ignores corrupt summary arrays",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(Date.parse("2026-08-02T00:00:00Z"));
+        const { transcript, settings, home } = yield* setup;
+        const piAgentDir = NodePath.join(home, "pi");
+        const piSessionsA = NodePath.join(home, "pi-sessions-a");
+        const piSessionsB = NodePath.join(home, "pi-sessions-b");
+        const secretPathEntry = "/custom/secret-path-entry/bin";
+        yield* Effect.promise(async () => {
+          await NodeFSP.writeFile(transcript, claudeLine(1, 5));
+          await NodeFSP.mkdir(piAgentDir, { recursive: true });
+          await NodeFSP.writeFile(
+            NodePath.join(piAgentDir, "settings.json"),
+            JSON.stringify({ sessionDir: piSessionsA }),
+          );
+        });
+        // Omitting `pi` from providerInstances leaves it as an unasked synthesized default instance.
+        const layerEnvA = layerService({
+          prefix: "usage-service-env-and-corrupt",
+          home,
+          settings,
+          environment: {
+            VIBE_HOME: NodePath.join(home, "vibe-a"),
+            DEVIN_DATA_DIR: NodePath.join(home, "devin-a"),
+            PATH: `${secretPathEntry}:/usr/bin`,
+          },
+        });
+        const layerEnvB = layerService({
+          prefix: "usage-service-env-and-corrupt",
+          home,
+          settings,
+          environment: {
+            VIBE_HOME: NodePath.join(home, "vibe-b"),
+            DEVIN_DATA_DIR: NodePath.join(home, "devin-a"),
+            PATH: `${secretPathEntry}:/usr/bin`,
+          },
+        });
+
+        const addUnaskedPi = Effect.flatMap(ServerSettings.ServerSettingsService, (settingsSvc) =>
+          Effect.flatMap(settingsSvc.getSettings, (current) =>
+            settingsSvc.updateSettings({
+              providerInstances: {
+                ...current.providerInstances,
+                [ProviderInstanceId.make("pi")]: {
+                  driver: ProviderDriverKind.make("pi"),
+                  enabled: true,
+                },
+              },
+            }),
+          ),
+        );
+
+        let summaryPath = "";
+        yield* Effect.gen(function* () {
+          yield* addUnaskedPi;
+          const service = yield* UsageService.make;
+          const initial = yield* service.readSummary(WINDOW);
+          assert.strictEqual(totalOutputTokens(initial), 5);
+          assert.deepStrictEqual(
+            initial.accessRequests?.find((req) => req.provider === "pi")?.paths,
+            [piSessionsA],
+          );
+          yield* service.awaitPersisted;
+
+          const { stateDir } = yield* ServerConfig.ServerConfig;
+          summaryPath = NodePath.join(stateDir, "usage-summary-cache-v1.json");
+          const persistedText = yield* (yield* FileSystem.FileSystem).readFileString(summaryPath);
+          assert.notInclude(persistedText, secretPathEntry);
+          assert.notInclude(persistedText, "vibe-a");
+
+          // External Pi settings.json change is reflected immediately even on warm maxStaleMs & provisional hits.
+          yield* Effect.promise(() =>
+            NodeFSP.writeFile(
+              NodePath.join(piAgentDir, "settings.json"),
+              JSON.stringify({ sessionDir: piSessionsB }),
+            ),
+          );
+          const warmStale = yield* service.readSummary({ ...WINDOW, maxStaleMs: 60_000 });
+          assert.deepStrictEqual(
+            warmStale.accessRequests?.find((req) => req.provider === "pi")?.paths,
+            [piSessionsB],
+          );
+          const warmProv = yield* service.readSummary({ ...WINDOW, provisional: true });
+          assert.deepStrictEqual(
+            warmProv.accessRequests?.find((req) => req.provider === "pi")?.paths,
+            [piSessionsB],
+          );
+
+          // Restart with same host env hits persisted summary but returns live Pi accessRequests.
+          const restartedSameEnv = yield* UsageService.make;
+          const coldProvSameEnv = yield* restartedSameEnv.readSummary({
+            ...WINDOW,
+            provisional: true,
+          });
+          assert.strictEqual(totalOutputTokens(coldProvSameEnv), 5);
+          assert.deepStrictEqual(
+            coldProvSameEnv.accessRequests?.find((req) => req.provider === "pi")?.paths,
+            [piSessionsB],
+          );
+        }).pipe(Effect.scoped, Effect.provide(layerEnvA));
+
+        // Corrupt array elements inside usage-summary-cache-v1.json never crash provisional or exact reads.
+        yield* Effect.promise(async () => {
+          const parsed = JSON.parse(await NodeFSP.readFile(summaryPath, "utf8")) as {
+            entries: Array<{ key: string; summary: { buckets: unknown[]; sources: unknown[] } }>;
+          };
+          parsed.entries[0]!.summary.buckets.push(null);
+          parsed.entries[0]!.summary.sources.push({ fingerprint: null });
+          await NodeFSP.writeFile(summaryPath, JSON.stringify(parsed));
+        });
+        yield* Effect.gen(function* () {
+          yield* addUnaskedPi;
+          const restartedCorrupt = yield* UsageService.make;
+          const prov = yield* restartedCorrupt.readSummary({ ...WINDOW, provisional: true });
+          assert.strictEqual(totalOutputTokens(prov), 5);
+          const exact = yield* restartedCorrupt.readSummary(WINDOW);
+          assert.strictEqual(totalOutputTokens(exact), 5);
+          yield* restartedCorrupt.awaitPersisted;
+        }).pipe(Effect.scoped, Effect.provide(layerEnvA));
+
+        // Changing host VIBE_HOME across restart misses the old persisted summary key:
+        // bump the persisted summary's outputTokens as a sentinel and confirm layerEnvA hits it
+        // while layerEnvB misses it and reads the real 5 output tokens from the scan cache instead.
+        yield* Effect.promise(async () => {
+          const parsed = JSON.parse(await NodeFSP.readFile(summaryPath, "utf8")) as {
+            entries: Array<{
+              key: string;
+              summary: { buckets: Array<{ totals: { outputTokens: number } }> };
+            }>;
+          };
+          parsed.entries[0]!.summary.buckets[0]!.totals.outputTokens = 777;
+          await NodeFSP.writeFile(summaryPath, JSON.stringify(parsed));
+        });
+        yield* Effect.gen(function* () {
+          yield* addUnaskedPi;
+          const sameEnvHit = yield* UsageService.make;
+          const prov = yield* sameEnvHit.readSummary({ ...WINDOW, provisional: true });
+          assert.strictEqual(totalOutputTokens(prov), 777);
+        }).pipe(Effect.scoped, Effect.provide(layerEnvA));
+        yield* Effect.gen(function* () {
+          yield* addUnaskedPi;
+          const restartedNewEnv = yield* UsageService.make;
+          const prov = yield* restartedNewEnv.readSummary({ ...WINDOW, provisional: true });
+          assert.strictEqual(totalOutputTokens(prov), 5);
+        }).pipe(Effect.scoped, Effect.provide(layerEnvB));
       }),
   );
 });

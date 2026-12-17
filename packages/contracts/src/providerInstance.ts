@@ -21,8 +21,11 @@ export const isProviderDriverKind = Schema.is(ProviderDriverKind);
 
 export const OPENDESIGN_DRIVER_KIND = ProviderDriverKind.make("opendesign");
 
-export function nativeDriverForAcpRegistryAgent(agentId: unknown): "devin" | "mistral" | undefined {
+export function nativeDriverForAcpRegistryAgent(
+  agentId: unknown,
+): "devin" | "mistral" | "qoder" | undefined {
   if (agentId === "devin") return "devin";
+  if (agentId === "qoder") return "qoder";
   if (agentId === "mistral" || agentId === "mistral-vibe") return "mistral";
   return undefined;
 }

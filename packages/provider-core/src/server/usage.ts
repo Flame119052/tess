@@ -21,6 +21,7 @@ export interface UsageRecord {
   /** The part of `totals.cacheCreationTokens` written with a 1-hour TTL. */
   readonly cacheCreation1hTokens?: number;
   readonly reportedCostUsd: number | null;
+  readonly reportedCredits?: number;
   readonly speed: UsageSpeed;
   /** Number of underlying model requests summed into a turn summary when > 1. */
   readonly modelCalls?: number;
@@ -85,6 +86,7 @@ export interface ProviderUsageInstance<Config> {
   readonly config: Config | undefined;
   readonly environment: NodeJS.ProcessEnv;
   readonly configured: boolean;
+  readonly stateDir?: string;
 }
 
 export interface ProviderUsageScan {

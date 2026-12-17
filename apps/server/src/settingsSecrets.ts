@@ -27,6 +27,7 @@ import { mistralClient } from "@t3tools/provider-mistral/client";
 import { museClient } from "@t3tools/provider-muse/client";
 import { openCodeClient, openDesignClient } from "@t3tools/provider-opencode/client";
 import { piClient } from "@t3tools/provider-pi/client";
+import { qoderClient } from "@t3tools/provider-qoder/client";
 import {
   readSecretFieldValues,
   SOURCE_CONTROL_HOST_SECRET_FIELDS,
@@ -44,6 +45,7 @@ const providerSecretFields = new Map([
     cursorClient,
     devinClient,
     kiroClient,
+    qoderClient,
     mistralClient,
     museClient,
     openCodeClient,

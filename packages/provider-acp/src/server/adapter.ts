@@ -845,6 +845,15 @@ export interface AcpAdapterV2Flavor {
    * leaves usage semantics open, so this stays unset until proven live.
    */
   readonly reportsPerTurnPromptUsage?: boolean;
+  readonly onPromptUsage?: (input: {
+    /** Opaque per-runtime identity for cumulative meters. A replacement can reuse the session id. */
+    readonly lifetime: object;
+    readonly sessionId: string;
+    readonly model: string;
+    readonly usage: EffectAcpSchema.Usage | undefined;
+    readonly meta: unknown;
+  }) => Effect.Effect<void>;
+  readonly normalizePromptUsage?: (usage: EffectAcpSchema.Usage) => EffectAcpSchema.Usage;
   /** Antigravity 1.5+ usage: inputTokens leaves out cachedReadTokens, while outputTokens already includes thoughtTokens. */
   readonly geminiPromptUsage?: boolean;
   /**
@@ -11954,6 +11963,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             readonly compactSession: AcpAdapterV2Flavor["compactSession"];
           },
         ): Effect.Effect<void> => {
+          const promptRuntime = runtime;
           const sequence = ++context.promptSequence;
           const superseded = () => context.promptSequence !== sequence;
           const rollbackOfferedAppContext = () => {
@@ -11982,12 +11992,29 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             Effect.tap((result) =>
               Effect.suspend(() => {
                 if (flavor.reportsPerTurnPromptUsage === true && !context.finalized) {
-                  context.promptUsage = addAcpUsage(context.promptUsage, result.usage);
+                  const usage = result.usage;
+                  context.promptUsage = addAcpUsage(
+                    context.promptUsage,
+                    usage && flavor.normalizePromptUsage
+                      ? flavor.normalizePromptUsage(usage)
+                      : usage,
+                  );
                 }
                 return superseded()
                   ? Effect.void
                   : Deferred.succeed(context.promptWireSettled, undefined).pipe(Effect.asVoid);
               }),
+            ),
+            Effect.tap((result) =>
+              !flavor.onPromptUsage || context.finalized || superseded()
+                ? Effect.void
+                : flavor.onPromptUsage({
+                    lifetime: promptRuntime,
+                    sessionId: context.nativeThreadId,
+                    model: context.input.modelSelection.model,
+                    usage: result.usage ?? undefined,
+                    meta: result._meta,
+                  }),
             ),
             Effect.tap(() => options.testHooks?.afterPromptWireSettled?.() ?? Effect.void),
             Effect.flatMap((result) =>

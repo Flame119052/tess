@@ -21,6 +21,7 @@ import type {
   ProviderUsageReaderEnv,
 } from "@t3tools/provider-core/server/driver";
 import { KiroDriver, type KiroDriverEnv } from "@t3tools/provider-kiro/server";
+import { QoderDriver, type QoderDriverEnv } from "@t3tools/provider-qoder/server";
 
 export type BuiltInDriversEnv =
   | AcpRegistryDriverEnv
@@ -31,6 +32,7 @@ export type BuiltInDriversEnv =
   | DevinDriverEnv
   | FxDriverEnv
   | KiroDriverEnv
+  | QoderDriverEnv
   | MistralDriverEnv
   | OpenCodeDriverEnv
   | PiDriverEnv
@@ -45,6 +47,7 @@ export const BUILT_IN_DRIVERS: ReadonlyArray<AnyProviderDriver<BuiltInDriversEnv
   OpenDesignDriver,
   AntigravityDriver,
   KiroDriver,
+  QoderDriver,
   PiDriver,
   MuseDriver,
   DevinDriver,
@@ -60,6 +63,7 @@ export type BuiltInUsageReadersEnv =
   | ProviderUsageReaderEnv<typeof CursorDriver>
   | ProviderUsageReaderEnv<typeof PiDriver>
   | ProviderUsageReaderEnv<typeof MuseDriver>
+  | ProviderUsageReaderEnv<typeof QoderDriver>
   | ProviderUsageReaderEnv<typeof DevinDriver>
   | ProviderUsageReaderEnv<typeof MistralDriver>;
 
@@ -75,5 +79,6 @@ export const BUILT_IN_USAGE_DRIVERS: ReadonlyArray<
   AntigravityDriver,
   CursorDriver,
   DevinDriver,
+  QoderDriver,
   MistralDriver,
 ];

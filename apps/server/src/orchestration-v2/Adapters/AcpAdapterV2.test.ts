@@ -5398,6 +5398,7 @@ describe("AcpAdapterV2", () => {
       const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
       const selfInvocation = yield* resolveSelfInvocation();
       const mockAgentPath = yield* bundledMockAgentPath;
+      const meterLifetimes: object[] = [];
       const runtimeInputs: AcpAdapterV2RuntimeInput[] = [];
       let runtimeOrdinalSeen = 0;
       const baseMakeRuntime = makeMockRuntime({
@@ -5413,6 +5414,10 @@ describe("AcpAdapterV2", () => {
         instanceId,
         flavor: {
           driver: ACP_TEST_DRIVER,
+          onPromptUsage: (event) =>
+            Effect.sync(() => {
+              meterLifetimes.push(event.lifetime);
+            }),
           capabilities: AcpProviderCapabilitiesV2,
           makeRuntime: (runtimeInput) =>
             Effect.sync(() => {
@@ -5440,6 +5445,21 @@ describe("AcpAdapterV2", () => {
         runtimePolicy,
       });
       assert.equal(runtimeOrdinalSeen, 1);
+      yield* runtime.startTurn(
+        makeTurnInput({
+          threadId,
+          providerThread,
+          instanceId,
+          runtimePolicy,
+          now: yield* DateTime.now,
+          ordinal: 1,
+        }),
+      );
+      yield* runtime.events.pipe(
+        Stream.takeUntil((event) => event.type === "turn.terminal"),
+        Stream.runDrain,
+      );
+      assert.lengthOf(meterLifetimes, 1);
       yield* runtimeInputs[0]!.onTermination!(
         new EffectAcpErrors.AcpTransportError({
           detail: "Injected unexpected writer termination",
@@ -5466,6 +5486,7 @@ describe("AcpAdapterV2", () => {
           instanceId,
           runtimePolicy,
           now: yield* DateTime.now,
+          ordinal: 2,
         }),
       );
       const startup = yield* runtime.events.pipe(
@@ -5479,6 +5500,8 @@ describe("AcpAdapterV2", () => {
       );
       assert.equal(runtimeOrdinalSeen, 2);
       assert.lengthOf(runtimeInputs, 2);
+      assert.lengthOf(meterLifetimes, 2);
+      assert.notStrictEqual(meterLifetimes[0], meterLifetimes[1]);
       // Loading the thread into the replacement agent is reported, and cleared before the turn runs.
       assert.deepEqual(
         Array.from(startup, (event) =>

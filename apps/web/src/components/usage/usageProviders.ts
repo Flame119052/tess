@@ -56,6 +56,12 @@ export const PROVIDER_PRESENTATION = {
     color: "#12b886",
     driverKind: ProviderDriverKind.make("devin"),
   },
+  qoder: {
+    label:
+      PROVIDER_DISPLAY_NAMES[ProviderDriverKind.make("qoder")] ?? ProviderDriverKind.make("qoder"),
+    color: "#149b77",
+    driverKind: ProviderDriverKind.make("qoder"),
+  },
   mistral: {
     label: "Mistral",
     color: "#f26a21",
@@ -70,11 +76,14 @@ export function providersWithUsage(
     readonly provider: UsageProviderKind;
     readonly costUsd: number;
     readonly totalTokens: number;
+    readonly reportedCredits?: number;
   }[],
 ): readonly UsageProviderKind[] {
   const active = new Set(
     totals
-      .filter((entry) => entry.totalTokens > 0 || entry.costUsd > 0)
+      .filter(
+        (entry) => entry.totalTokens > 0 || entry.costUsd > 0 || (entry.reportedCredits ?? 0) > 0,
+      )
       .map((entry) => entry.provider),
   );
   return PROVIDER_ORDER.filter((provider) => active.has(provider));
@@ -86,6 +95,7 @@ export function rankProvidersByMetric(
     readonly provider: UsageProviderKind;
     readonly costUsd: number;
     readonly totalTokens: number;
+    readonly reportedCredits?: number;
   }[],
   metric: UsageMetric,
 ): readonly UsageProviderKind[] {

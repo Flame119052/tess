@@ -1,0 +1,227 @@
+import { assert, describe, it } from "@effect/vitest";
+import * as Effect from "effect/Effect";
+import * as TestClock from "effect/testing/TestClock";
+
+import {
+  makeQoderAccountReader,
+  QODER_ACCOUNT_TTL_MS,
+  QoderControlError,
+  readQoderControlReport,
+  type QoderControlReport,
+} from "./account.ts";
+import {
+  normalizeQoderPromptUsage,
+  qoderUsageLimits,
+  readQoderPromptQuota,
+  readQoderUsageInfo,
+} from "./usage.ts";
+
+const checkedAt = "2026-12-17T10:00:00.000Z";
+
+const usageInfoResponse = {
+  usage: {
+    userType: "pro",
+    totalUsagePercentage: 30,
+    isQuotaExceeded: false,
+    expiresAt: 1_800_000_000_000,
+    userQuota: { total: 2000, used: 600, remaining: 1400, percentage: 30, unit: "credits" },
+    addOnQuota: { total: 0, used: 0, remaining: 0, percentage: 0, detailUrl: "https://x" },
+    orgResourcePackage: { cap: 100, used: 10, remaining: 90, available: false },
+  },
+  session: { total_credits: 3, model_usage: [] },
+};
+
+describe("Qoder usage", () => {
+  it("counts cache reads and writes as input, as T3 does", () => {
+    assert.deepEqual(
+      normalizeQoderPromptUsage({
+        inputTokens: 10,
+        outputTokens: 5,
+        totalTokens: 15,
+        cachedReadTokens: 100,
+        cachedWriteTokens: 20,
+      }),
+      {
+        inputTokens: 130,
+        outputTokens: 5,
+        totalTokens: 135,
+        cachedReadTokens: 100,
+        cachedWriteTokens: 20,
+      },
+    );
+  });
+
+  it("reads the session credits a prompt result reports, and nothing it does not", () => {
+    assert.deepEqual(
+      readQoderPromptQuota({
+        quota: {
+          token_count: { input_tokens: 10 },
+          total_credits: 1.5,
+          credits_by_model: { "qwen3.8-max": 1.5 },
+          model_usage: [
+            {
+              model: "qwen3.8-max",
+              token_count: { input_tokens: 10, output_tokens: 5, cache_read_input_tokens: 100 },
+            },
+          ],
+        },
+      }),
+      {
+        sessionCredits: 1.5,
+        sessionCreditsByModel: { "qwen3.8-max": 1.5 },
+        creditsHistoryIncomplete: false,
+        modelTokens: [
+          {
+            model: "qwen3.8-max",
+            inputTokens: 10,
+            outputTokens: 5,
+            cacheReadTokens: 100,
+            cacheCreationTokens: 0,
+          },
+        ],
+      },
+    );
+    assert.deepEqual(readQoderPromptQuota({ quota: { credits_history_incomplete: true } }), {
+      creditsHistoryIncomplete: true,
+      modelTokens: [],
+    });
+    assert.isUndefined(readQoderPromptQuota({ other: 1 }));
+    assert.isUndefined(readQoderPromptQuota(undefined));
+  });
+
+  it("maps get_usage_info onto credit windows without a reset time", () => {
+    const info = readQoderUsageInfo(usageInfoResponse);
+    if (info === undefined) return assert.fail("usage info was not read");
+    const limits = qoderUsageLimits(info, checkedAt);
+    assert.deepEqual(limits, {
+      checkedAt,
+      plan: "pro",
+      windows: [
+        {
+          id: "qoder-plan-credits",
+          kind: "monthly",
+          label: "Plan credits",
+          usedPercent: 30,
+          credits: { total: 2000, used: 600, remaining: 1400 },
+        },
+        {
+          id: "qoder-add-on-credits",
+          kind: "other",
+          label: "Add-on credits",
+          usedPercent: 0,
+          credits: { total: 0, used: 0, remaining: 0 },
+        },
+      ],
+    });
+    assert.isUndefined(readQoderUsageInfo({ usage: null, usage_error: "Not logged in" }));
+    const empty = qoderUsageLimits({ isQuotaExceeded: true }, checkedAt);
+    assert.equal(empty.unavailable?.reason, "probeFailed");
+    assert.deepEqual(empty.notes, ["Qoder reports the Credits quota is used up."]);
+  });
+
+  it.effect("discards the cached balance on a new login even if its first read fails", () =>
+    Effect.gen(function* () {
+      let reads = 0;
+      const reader = yield* makeQoderAccountReader({
+        readReport: Effect.suspend(() =>
+          ++reads === 1
+            ? Effect.succeed<QoderControlReport>({ models: [], usageInfo: usageInfoResponse })
+            : Effect.fail(new QoderControlError({ detail: "offline" })),
+        ),
+      });
+      yield* reader.setLogin("first");
+      assert.equal((yield* reader.read).usageLimits.windows[0]?.usedPercent, 30);
+      const cached = yield* reader.lastLimits;
+      assert.equal(cached?.windows[0]?.usedPercent, 30);
+      yield* TestClock.adjust(50);
+      assert.deepEqual(yield* reader.lastLimits, cached);
+      assert.equal(yield* reader.setLogin("first"), false);
+      assert.equal((yield* reader.read).usageLimits.windows[0]?.usedPercent, 30);
+      assert.equal(reads, 1);
+      assert.equal(yield* reader.setLogin("second"), true);
+      assert.isUndefined(yield* reader.lastLimits);
+      assert.equal((yield* reader.read).usageLimits.unavailable?.reason, "probeFailed");
+      assert.equal(reads, 2);
+      yield* reader.setLogin(undefined);
+      yield* reader.setLogin("second");
+      yield* reader.read;
+      assert.equal(reads, 3);
+    }),
+  );
+
+  it.effect("reuses a reading for the TTL, keeps the last good one, and never stacks probes", () =>
+    Effect.gen(function* () {
+      const reads: Array<"ok" | "fail" | "empty"> = ["ok", "fail", "empty", "ok"];
+      let launches = 0;
+      const reader = yield* makeQoderAccountReader({
+        readReport: Effect.suspend(() => {
+          launches += 1;
+          const next = reads.shift();
+          return next === "fail"
+            ? Effect.fail(new QoderControlError({ detail: "boom" }))
+            : Effect.succeed<QoderControlReport>({
+                models: [{ value: "auto", displayName: "Auto" }],
+                usageInfo: next === "ok" ? usageInfoResponse : { usage: null },
+              });
+        }),
+      });
+
+      const first = yield* Effect.all([reader.read, reader.read, reader.read], {
+        concurrency: "unbounded",
+      });
+      assert.equal(launches, 1);
+      assert.equal(first[0].usageLimits.windows[0]?.usedPercent, 30);
+      assert.deepEqual(
+        (yield* reader.lastModels).map((model) => model.slug),
+        ["auto"],
+      );
+
+      yield* TestClock.adjust(QODER_ACCOUNT_TTL_MS - 1);
+      yield* reader.read;
+      assert.equal(launches, 1);
+
+      yield* reader.invalidate;
+      const failed = yield* reader.read;
+      assert.equal(launches, 2);
+      assert.equal(failed.usageLimits.windows[0]?.usedPercent, 30);
+      yield* reader.read;
+      assert.equal(launches, 2, "a failure is held for the TTL too");
+
+      yield* TestClock.adjust(QODER_ACCOUNT_TTL_MS);
+      const empty = yield* reader.read;
+      assert.equal(launches, 3);
+      assert.deepEqual(
+        empty.usageLimits,
+        first[0].usageLimits,
+        "an empty report keeps the last good one",
+      );
+    }),
+  );
+
+  it.effect(
+    "reads the live catalog without a prompt and closes the SDK even when quota is unavailable",
+    () =>
+      Effect.gen(function* () {
+        let stopped = 0;
+        let live = false;
+        const report = yield* readQoderControlReport(
+          { command: "/fake/qodercli", environment: {} },
+          async () => ({
+            async getModels(options) {
+              live = options?.fetchStrategy === "live";
+              return [];
+            },
+            async getUsageInfo() {
+              throw new Error("quota temporarily unavailable");
+            },
+            async stop() {
+              stopped++;
+            },
+          }),
+        );
+        assert.isTrue(live);
+        assert.strictEqual(stopped, 1);
+        assert.deepEqual(report, { models: [], usageInfo: { usage: null } });
+      }),
+  );
+});

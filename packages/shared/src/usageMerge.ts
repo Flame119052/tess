@@ -15,17 +15,28 @@ export interface EnvironmentUsage {
   readonly summary: UsageSummary;
 }
 
-export interface ProviderTotals {
+interface CreditTotals {
+  reportedCredits?: number;
+  creditRecords?: number;
+}
+function addCredits(total: CreditTotals, bucket: UsageBucket) {
+  if (bucket.reportedCredits === undefined) return;
+  total.reportedCredits = (total.reportedCredits ?? 0) + bucket.reportedCredits;
+  total.creditRecords = (total.creditRecords ?? 0) + (bucket.creditRecords ?? 0);
+}
+
+export interface ProviderTotals extends Readonly<CreditTotals> {
   readonly provider: UsageProviderKind;
   readonly costUsd: number;
   readonly totalTokens: number;
   readonly records: number;
   readonly sessions: number;
+  readonly unpricedRecords?: number;
   readonly costShare: number;
   readonly tokenShare: number;
 }
 
-export interface ModelTotals {
+export interface ModelTotals extends Readonly<CreditTotals> {
   readonly model: string;
   readonly provider: UsageProviderKind;
   readonly costUsd: number;
@@ -43,11 +54,47 @@ export function isModelCostUnknown(model: ModelTotals): boolean {
   return model.records > 0 && model.unpricedRecords >= model.records;
 }
 
+interface PeriodProviderTotals extends CreditTotals {
+  costUsd: number;
+  totalTokens: number;
+  records?: number;
+  unpricedRecords?: number;
+}
+export type UsageChartUnit = "tokens" | "cost" | "credits";
+
+export function usageChartUnit(
+  metric: "tokens" | "cost",
+  providers: readonly ProviderTotals[],
+): UsageChartUnit {
+  if (metric === "tokens" || !providers.some((row) => row.records > 0)) return metric;
+  if (providers.some((row) => row.records > (row.unpricedRecords ?? 0))) return "cost";
+  return providers.some((row) => row.reportedCredits !== undefined) ? "credits" : "tokens";
+}
+
+export function usageChartValue(
+  unit: UsageChartUnit,
+  row: Readonly<PeriodProviderTotals> | undefined,
+) {
+  if (!row || unit === "tokens") return row?.totalTokens;
+  if (unit === "credits") return row.reportedCredits;
+  return row.records !== undefined && row.records > 0 && row.unpricedRecords === row.records
+    ? undefined
+    : row.costUsd;
+}
+
+function addPeriodProvider(totals: PeriodProviderTotals, bucket: UsageBucket, tokens: number) {
+  totals.costUsd += bucket.costUsd;
+  totals.totalTokens += tokens;
+  totals.records = (totals.records ?? 0) + bucket.records;
+  totals.unpricedRecords = (totals.unpricedRecords ?? 0) + bucket.unpricedRecords;
+  addCredits(totals, bucket);
+}
+
 export interface DailyTotals {
   readonly day: string;
   readonly costUsd: number;
   readonly totalTokens: number;
-  readonly byProvider: ReadonlyMap<UsageProviderKind, { costUsd: number; totalTokens: number }>;
+  readonly byProvider: ReadonlyMap<UsageProviderKind, PeriodProviderTotals>;
 }
 
 export interface HourlyTotals {
@@ -55,7 +102,7 @@ export interface HourlyTotals {
   readonly hourStart: string;
   readonly costUsd: number;
   readonly totalTokens: number;
-  readonly byProvider: ReadonlyMap<UsageProviderKind, { costUsd: number; totalTokens: number }>;
+  readonly byProvider: ReadonlyMap<UsageProviderKind, PeriodProviderTotals>;
 }
 
 export interface CostQuality {
@@ -161,7 +208,10 @@ function claimSources(
   environments: readonly EnvironmentUsage[],
   sourceKey: (fingerprint: UsageSourceFingerprint) => string,
 ): {
-  readonly ownerScanByFingerprint: ReadonlyMap<string, { readonly source: UsageSource }>;
+  readonly ownerScanByFingerprint: ReadonlyMap<
+    string,
+    { readonly source: UsageSource; readonly environment: EnvironmentUsage }
+  >;
   readonly supplementalBucketsByEnvironment: ReadonlyMap<EnvironmentId, ReadonlySet<UsageBucket>>;
   readonly sessionsByFingerprint: ReadonlyMap<string, number>;
   readonly duplicates: readonly string[];
@@ -245,7 +295,10 @@ function claimSources(
 
 function ownedContribution(
   environment: EnvironmentUsage,
-  ownerScanByFingerprint: ReadonlyMap<string, { readonly source: UsageSource }>,
+  ownerScanByFingerprint: ReadonlyMap<
+    string,
+    { readonly source: UsageSource; readonly environment: EnvironmentUsage }
+  >,
   supplementalBuckets: ReadonlySet<UsageBucket>,
   sessionsByFingerprint: ReadonlyMap<string, number>,
   sourceKey: (fingerprint: UsageSourceFingerprint) => string,
@@ -261,7 +314,8 @@ function ownedContribution(
     const key = sourceKey(source.fingerprint);
     // By source, not environment: one server can reach a directory through two
     // mounts, and only the winning reading may count.
-    if (ownerScanByFingerprint.get(key)?.source === source) {
+    const owner = ownerScanByFingerprint.get(key);
+    if (owner?.source === source && owner.environment === environment) {
       const provider = source.fingerprint.provider;
       ownedProviders.add(provider);
       ownedSources.add(`${provider}\u0000${source.fingerprint.resolvedHomePath}`);
@@ -379,11 +433,11 @@ export function mergeUsage(
 
   const providerAccumulator = new Map<
     UsageProviderKind,
-    { costUsd: number; totalTokens: number; records: number; sessions: number }
+    PeriodProviderTotals & { records: number; sessions: number }
   >();
   const modelAccumulator = new Map<
     string,
-    {
+    CreditTotals & {
       provider: UsageProviderKind;
       costUsd: number;
       totalTokens: number;
@@ -398,7 +452,7 @@ export function mergeUsage(
     {
       costUsd: number;
       totalTokens: number;
-      byProvider: Map<UsageProviderKind, { costUsd: number; totalTokens: number }>;
+      byProvider: Map<UsageProviderKind, PeriodProviderTotals>;
     }
   >();
   const hourlyAccumulator = new Map<
@@ -408,7 +462,7 @@ export function mergeUsage(
       hourStart: string;
       costUsd: number;
       totalTokens: number;
-      byProvider: Map<UsageProviderKind, { costUsd: number; totalTokens: number }>;
+      byProvider: Map<UsageProviderKind, PeriodProviderTotals>;
     }
   >();
   const contributingEnvironments: EnvironmentId[] = [];
@@ -465,9 +519,7 @@ export function mergeUsage(
         records: 0,
         sessions: 0,
       };
-      provider.costUsd += bucket.costUsd;
-      provider.totalTokens += tokens;
-      provider.records += bucket.records;
+      addPeriodProvider(provider, bucket, tokens);
       providerAccumulator.set(bucket.provider, provider);
 
       const modelKey = `${bucket.provider} ${bucket.model}`;
@@ -487,6 +539,7 @@ export function mergeUsage(
         unpricedTokens: 0,
       };
       model.costUsd += bucket.costUsd;
+      addCredits(model, bucket);
       model.totalTokens += tokens;
       model.tokens = {
         uncachedInputTokens: model.tokens.uncachedInputTokens + bucket.totals.uncachedInputTokens,
@@ -507,13 +560,12 @@ export function mergeUsage(
       const day = dailyAccumulator.get(bucket.day) ?? {
         costUsd: 0,
         totalTokens: 0,
-        byProvider: new Map<UsageProviderKind, { costUsd: number; totalTokens: number }>(),
+        byProvider: new Map<UsageProviderKind, PeriodProviderTotals>(),
       };
       day.costUsd += bucket.costUsd;
       day.totalTokens += tokens;
       const dayProvider = day.byProvider.get(bucket.provider) ?? { costUsd: 0, totalTokens: 0 };
-      dayProvider.costUsd += bucket.costUsd;
-      dayProvider.totalTokens += tokens;
+      addPeriodProvider(dayProvider, bucket, tokens);
       day.byProvider.set(bucket.provider, dayProvider);
       dailyAccumulator.set(bucket.day, day);
 
@@ -523,7 +575,7 @@ export function mergeUsage(
           hourStart: bucket.hourStart,
           costUsd: 0,
           totalTokens: 0,
-          byProvider: new Map<UsageProviderKind, { costUsd: number; totalTokens: number }>(),
+          byProvider: new Map<UsageProviderKind, PeriodProviderTotals>(),
         };
         hour.costUsd += bucket.costUsd;
         hour.totalTokens += tokens;
@@ -531,8 +583,7 @@ export function mergeUsage(
           costUsd: 0,
           totalTokens: 0,
         };
-        hourProvider.costUsd += bucket.costUsd;
-        hourProvider.totalTokens += tokens;
+        addPeriodProvider(hourProvider, bucket, tokens);
         hour.byProvider.set(bucket.provider, hourProvider);
         hourlyAccumulator.set(bucket.hourStart, hour);
       }
@@ -545,9 +596,13 @@ export function mergeUsage(
     .map(([provider, totals]) => ({
       provider,
       costUsd: totals.costUsd,
+      ...(totals.reportedCredits === undefined
+        ? {}
+        : { reportedCredits: totals.reportedCredits, creditRecords: totals.creditRecords ?? 0 }),
       totalTokens: totals.totalTokens,
       records: totals.records,
       sessions: totals.sessions,
+      unpricedRecords: totals.unpricedRecords ?? 0,
       costShare: costUsd === 0 ? 0 : totals.costUsd / costUsd,
       tokenShare: totalTokens === 0 ? 0 : totals.totalTokens / totalTokens,
     }))
@@ -558,6 +613,9 @@ export function mergeUsage(
       model: key.slice(key.indexOf(" ") + 1),
       provider: totals.provider,
       costUsd: totals.costUsd,
+      ...(totals.reportedCredits === undefined
+        ? {}
+        : { reportedCredits: totals.reportedCredits, creditRecords: totals.creditRecords ?? 0 }),
       totalTokens: totals.totalTokens,
       tokens: totals.tokens,
       records: totals.records,

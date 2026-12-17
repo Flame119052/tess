@@ -36,13 +36,28 @@ export interface EnvironmentUsageStatus {
   readonly summary: UsageSummary | null;
 }
 
-const usageByWindowAtom = Atom.family((windowKey: string) =>
-  Atom.make((get): readonly EnvironmentUsageStatus[] => {
-    const input = JSON.parse(windowKey) as UsageSummaryInput;
+const usageByWindowAtom = Atom.family((key: string) => {
+  const [windowKey, ids] = JSON.parse(key) as readonly [string, readonly EnvironmentId[] | null];
+  const selected = ids === null ? null : new Set(ids);
+  const input = JSON.parse(windowKey) as UsageSummaryInput;
+  return Atom.make((get): readonly EnvironmentUsageStatus[] => {
     const presentations = get(environmentPresentations.presentationsAtom);
 
     const statuses: EnvironmentUsageStatus[] = [];
     for (const [environmentId, presentation] of presentations) {
+      if (selected !== null && !selected.has(environmentId)) {
+        statuses.push({
+          environmentId,
+          label: presentation.entry.target.label,
+          isConnected: presentation.connection.phase === "connected",
+          canReadDiagnostics: false,
+          accessRequests: [],
+          isPending: false,
+          error: null,
+          summary: null,
+        });
+        continue;
+      }
       const sessionResult = get(environmentSession.sessionStateAtom(environmentId));
       const access = resolveUsageAccess(
         {
@@ -93,8 +108,8 @@ const usageByWindowAtom = Atom.family((windowKey: string) =>
       });
     }
     return statuses;
-  }).pipe(Atom.withLabel(`mobile-usage:window:${windowKey}`)),
-);
+  }).pipe(Atom.withLabel(`mobile-usage:window:${windowKey}`));
+});
 
 /** Every environment usage can come from, without asking any of them for usage. */
 const usageEnvironmentsAtom = Atom.make((get): readonly EnvironmentUsageStatus[] =>
@@ -150,7 +165,14 @@ export function useUsage(
   // Reads each environment's config, which every provider check rewrites; a retained, hidden
   // Usage tab holds its last value until shown.
   const markedEnvironments = useAtomValueWhileVisible(
-    load ? usageByWindowAtom(windowKey) : usageEnvironmentsAtom,
+    load
+      ? usageByWindowAtom(
+          JSON.stringify([
+            windowKey,
+            selectedEnvironmentIds === null ? null : [...selectedEnvironmentIds].sort(),
+          ]),
+        )
+      : usageEnvironmentsAtom,
     use(NativeWorkspaceTabActivityContext)?.active ?? true,
   );
   const environments = useMemo(

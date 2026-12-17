@@ -152,6 +152,19 @@ const PROVIDER_SYNC_MAP: Readonly<Record<string, ProviderSyncEntry>> = {
       "The Gemini API key setting syncs; Antigravity's profile OAuth tokens do not copy and still need a sign-in on each machine. " +
       ROTATING_REFRESH,
   },
+  qoder: {
+    driver: "qoder",
+    binaries: ["qodercli"],
+    ownInstallDirs: [],
+    credentialFiles: [],
+    keychain: [],
+    installer: {
+      kind: "manual",
+      reason: "Install Qoder CLI on this machine.",
+    },
+    support: "sign-in-here",
+    signInReason: "Sign in to Qoder CLI on this machine. Tess keeps Qoder logins local.",
+  },
   kiro: {
     driver: "kiro",
     binaries: ["kiro-cli"],

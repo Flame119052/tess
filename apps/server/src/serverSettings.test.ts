@@ -1313,13 +1313,14 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
     }).pipe(Effect.provide(layerServerSettings())),
   );
 
-  it.effect("keeps saved registry Devin and Vibe instance IDs on their native drivers", () =>
+  it.effect("keeps saved registry Devin, Qoder and Vibe instance IDs on their native drivers", () =>
     Effect.gen(function* () {
       const config = yield* ServerConfig.ServerConfig;
       const fs = yield* FileSystem.FileSystem;
       const service = yield* ServerSettingsModule.ServerSettingsService;
       const devin = ProviderInstanceId.make("acpRegistry_devin");
       const vibe = ProviderInstanceId.make("acpRegistry_mistral-vibe");
+      const qoder = ProviderInstanceId.make("acpRegistry_qoder");
       yield* fs.writeFileString(
         config.settingsPath,
         JSON.stringify({
@@ -1329,6 +1330,12 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
               driver: "acpRegistry",
               displayName: "Work Devin",
               config: { agentId: "devin", customModels: ["my-model"] },
+            },
+            [qoder]: {
+              driver: "acpRegistry",
+              displayName: "My Qoder",
+              usageAccess: "denied",
+              config: { agentId: "qoder", commandPath: "/tools/qodercli" },
             },
             [vibe]: {
               driver: "acpRegistry",
@@ -1345,6 +1352,13 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
         displayName: "Work Devin",
         enabled: true,
         config: { customModels: ["my-model"] },
+      });
+      assert.deepEqual(settings.providerInstances[qoder], {
+        driver: ProviderDriverKind.make("qoder"),
+        displayName: "My Qoder",
+        enabled: true,
+        usageAccess: "denied",
+        config: { binaryPath: "/tools/qodercli" },
       });
       assert.deepEqual(settings.providerInstances[vibe], {
         driver: ProviderDriverKind.make("mistral"),

@@ -89,7 +89,28 @@ export const ServerProviderAuth = Schema.Struct({
 });
 export type ServerProviderAuth = typeof ServerProviderAuth.Type;
 
+const CreditFactor = Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0));
+export const ProviderCreditRate = Schema.Struct({
+  checkedAt: IsoDateTime,
+  priceFactor: Schema.optional(CreditFactor),
+  originalPriceFactor: Schema.optional(CreditFactor),
+  isFree: Schema.optional(Schema.Boolean),
+  promotion: Schema.optional(
+    Schema.Struct({
+      active: Schema.Boolean,
+      discountFactor: Schema.optional(CreditFactor),
+      beforePromotionPriceFactor: Schema.optional(CreditFactor),
+      windowStart: Schema.optional(TrimmedNonEmptyString),
+      windowEnd: Schema.optional(TrimmedNonEmptyString),
+      timezone: Schema.optional(TrimmedNonEmptyString),
+      badge: Schema.optional(TrimmedNonEmptyString),
+    }),
+  ),
+});
+export type ProviderCreditRate = typeof ProviderCreditRate.Type;
+
 export const ServerProviderModel = Schema.Struct({
+  creditRate: Schema.optional(ProviderCreditRate),
   slug: TrimmedNonEmptyString,
   name: TrimmedNonEmptyString,
   shortName: Schema.optional(TrimmedNonEmptyString),

@@ -39,6 +39,58 @@ function managedChatGpt(instanceId: string, displayName: string): ServerProvider
 }
 
 describe("UsageLimitsPooled", () => {
+  it("identifies an unnamed plan and its machine instead of repeating the provider", async () => {
+    const account: ServerProvider = {
+      ...managedChatGpt("qoder", "Qoder"),
+      driver: ProviderDriverKind.make("qoder"),
+      usageLimits: {
+        checkedAt,
+        plan: "pro",
+        windows: [{ id: "plan", label: "Plan credits", kind: "monthly", usedPercent: 30 }],
+      },
+    };
+    const presentations = new Map([
+      [
+        EnvironmentId.make("studio"),
+        { entry: { target: { label: "Studio" } }, serverConfig: { providers: [account] } },
+      ],
+    ]);
+    await using screen = await render(
+      <UsageLimitsPooled presentations={presentations} now={Date.parse(checkedAt)} />,
+      { router: "/usage" },
+    );
+    expect(screen.container.textContent).toContain("Pro");
+    expect(screen.container.textContent).toContain("Studio");
+    expect(screen.container.textContent?.match(/Qoder/g)).toHaveLength(1);
+  });
+  it("distinguishes two unnamed accounts on the same plan without repeating each machine", async () => {
+    const presentations = new Map(
+      ["Desk", "Studio"].map((label) => {
+        const account: ServerProvider = {
+          ...managedChatGpt("qoder", "Qoder"),
+          driver: ProviderDriverKind.make("qoder"),
+          usageLimits: {
+            checkedAt,
+            plan: "pro",
+            credentialFingerprint: label,
+            windows: [{ id: "plan", label: "Plan credits", kind: "monthly", usedPercent: 30 }],
+          },
+        };
+        return [
+          EnvironmentId.make(label),
+          { entry: { target: { label } }, serverConfig: { providers: [account] } },
+        ] as const;
+      }),
+    );
+    await using screen = await render(
+      <UsageLimitsPooled presentations={presentations} now={Date.parse(checkedAt)} />,
+      { router: "/usage" },
+    );
+    expect(screen.container.textContent?.match(/Plan credits/g)).toHaveLength(2);
+    for (const machine of ["Desk", "Studio"]) {
+      expect(screen.container.innerText.split(machine)).toHaveLength(2);
+    }
+  });
   it("gives a direct account setup path when no limits are reported", async () => {
     await using screen = await render(
       <UsageLimitsPooled presentations={new Map()} now={Date.parse(checkedAt)} />,

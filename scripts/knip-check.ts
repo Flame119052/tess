@@ -40,6 +40,7 @@ const EXPORT_WORKSPACES = [
   "packages/provider-kiro",
   "packages/provider-devin",
   "packages/provider-mistral",
+  "packages/provider-qoder",
   "packages/secret-provider-core",
   "packages/secret-provider-definitions",
   "packages/secret-provider-onepassword",
