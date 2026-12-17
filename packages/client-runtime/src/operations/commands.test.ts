@@ -570,12 +570,14 @@ describe("V2 environment commands", () => {
       yield* TestClock.adjust("1 minute");
 
       expect(sendFiber.pollUnsafe()).toBeDefined();
-      expect((yield* Fiber.join(sendFiber))._tag).toBe("EnvironmentRpcUnavailableError");
+      const timedOut = yield* Fiber.join(sendFiber);
+      expect(timedOut._tag).toBe("EnvironmentRpcUnavailableError");
+      expect(timedOut).toMatchObject({ outcomeUnknown: true });
       expect(commands.map((command) => command.commandId)).toEqual(["command-unanswered"]);
     }).pipe(Effect.provide(layerTestRandom)),
   );
 
-  it.effect("holds a lost message through reconnect backoff until disconnect", () =>
+  it.effect("bounds a lost message during reconnect backoff with an outcome-unknown failure", () =>
     Effect.gen(function* () {
       const commands: OrchestrationV2Command[] = [];
       const supervisor = yield* makeSupervisor({ commands, projects: [] });
@@ -627,13 +629,89 @@ describe("V2 environment commands", () => {
         ...CONNECTED_STATE,
         phase: "backoff" as const,
       });
-      yield* TestClock.adjust("2 minutes");
+      yield* TestClock.adjust("9 seconds");
       expect(waiting.pollUnsafe()).toBeUndefined();
-      yield* SubscriptionRef.set(supervisor.state, AVAILABLE_CONNECTION_STATE);
-      expect((yield* Fiber.join(waiting))._tag).toBe("RpcClientError");
+      yield* TestClock.adjust("1 second");
+      const timedOut = yield* Fiber.join(waiting);
+      expect(timedOut._tag).toBe("EnvironmentRpcUnavailableError");
+      expect(timedOut).toMatchObject({ outcomeUnknown: true });
+      expect(timedOut).toHaveProperty("i18nMessage");
       expect(commands.map((command) => command.commandId)).toEqual([
         "command-host-gone-false",
         "command-host-gone-true",
+      ]);
+
+      // Reconnecting later must not replay the timed-out send in the background.
+      yield* SubscriptionRef.set(
+        supervisor.session,
+        Option.some({ ...healthySession, client: healthySession.client }),
+      );
+      yield* SubscriptionRef.set(supervisor.state, CONNECTED_STATE);
+      yield* Effect.yieldNow;
+      expect(commands.map((command) => command.commandId)).toEqual([
+        "command-host-gone-false",
+        "command-host-gone-true",
+      ]);
+    }).pipe(Effect.provide(layerTestRandom)),
+  );
+
+  it.effect("aborts a lost message immediately when reconnection stops", () =>
+    Effect.gen(function* () {
+      const commands: OrchestrationV2Command[] = [];
+      const supervisor = yield* makeSupervisor({ commands, projects: [] });
+      const healthySession = Option.getOrThrow(yield* SubscriptionRef.get(supervisor.session));
+      for (const phase of ["available", "offline", "blocked"] as const) {
+        const commandId = CommandId.make(`command-stopped-${phase}`);
+        const firstAttemptLost = yield* Deferred.make<void>();
+        const lostClient = {
+          ...healthySession.client,
+          [ORCHESTRATION_V2_WS_METHODS.dispatchCommand]: (command: OrchestrationV2Command) =>
+            Effect.gen(function* () {
+              commands.push(command);
+              yield* SubscriptionRef.set(supervisor.session, Option.none());
+              yield* SubscriptionRef.set(supervisor.state, {
+                ...CONNECTED_STATE,
+                phase,
+              });
+              yield* Deferred.succeed(firstAttemptLost, undefined);
+              return yield* new RpcClientError.RpcClientError({
+                reason: new RpcClientError.RpcClientDefect({
+                  message: "socket closed",
+                  cause: new Error("socket closed"),
+                }),
+              });
+            }),
+        } as unknown as WsRpcProtocolClient;
+        yield* SubscriptionRef.set(supervisor.state, CONNECTED_STATE);
+        yield* SubscriptionRef.set(
+          supervisor.session,
+          Option.some({ ...healthySession, client: lostClient }),
+        );
+        const aborted = yield* startThreadTurn({
+          commandId,
+          threadId: v2ThreadId,
+          message: {
+            messageId: MessageId.make(commandId),
+            role: "user",
+            text: "hello",
+            attachments: [],
+          },
+          runtimeMode: "full-access",
+          interactionMode: "default",
+        }).pipe(
+          Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
+          Effect.flip,
+          Effect.forkChild,
+        );
+        yield* Deferred.await(firstAttemptLost);
+        const error = yield* Fiber.join(aborted);
+        expect(error._tag).toBe("EnvironmentRpcUnavailableError");
+        expect(error).toMatchObject({ outcomeUnknown: true });
+      }
+      expect(commands.map((command) => command.commandId)).toEqual([
+        "command-stopped-available",
+        "command-stopped-offline",
+        "command-stopped-blocked",
       ]);
     }).pipe(Effect.provide(layerTestRandom)),
   );
@@ -696,6 +774,28 @@ describe("V2 environment commands", () => {
         }),
     },
   ] as const;
+
+  it.effect("bounds the first message on a socket that never acknowledges a launch", () =>
+    Effect.gen(function* () {
+      const supervisor = yield* makeSupervisor({ commands: [], projects: [], launches: [] });
+      const session = Option.getOrThrow(yield* SubscriptionRef.get(supervisor.session));
+      const client = {
+        ...session.client,
+        [ORCHESTRATION_V2_WS_METHODS.launchThread]: () => Effect.never,
+      } as unknown as WsRpcProtocolClient;
+      yield* SubscriptionRef.set(supervisor.session, Option.some({ ...session, client }));
+      const sending = yield* turnSends[0]
+        .send(CommandId.make("silent-launch"))
+        .pipe(
+          Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
+          Effect.flip,
+          Effect.forkChild,
+        );
+      yield* TestClock.adjust("1 minute");
+      expect(sending.pollUnsafe()).toBeDefined();
+      expect(yield* Fiber.join(sending)).toMatchObject({ outcomeUnknown: true });
+    }).pipe(Effect.provide(layerTestRandom)),
+  );
 
   const sendFailingFirstAttempt = Effect.fn("TestEnvironmentCommands.sendFailingFirstAttempt")(
     function* (turnSend: (typeof turnSends)[number], failure: Effect.Effect<never, Refused>) {

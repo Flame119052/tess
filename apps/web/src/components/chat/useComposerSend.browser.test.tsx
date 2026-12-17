@@ -1,6 +1,8 @@
 import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
+import { EnvironmentRpcUnavailableError } from "@t3tools/client-runtime/rpc";
 import {
   AuthOrchestrationOperateScope,
+  AuthSessionId,
   type AuthSessionState,
   EnvironmentId,
   ProviderDriverKind,
@@ -19,7 +21,7 @@ import { expect, it, vi } from "vite-plus/test";
 
 import { act, render } from "../../../test/render";
 import type { ComposerHandleRef } from "../../composerHandleContext";
-import { useComposerDraftStore } from "../../composerDraftStore";
+import { DraftId, useComposerDraftStore } from "../../composerDraftStore";
 import {
   __resetClientSettingsPersistenceForTests,
   __setClientSettingsForTests,
@@ -29,18 +31,19 @@ import { threadEnvironment } from "../../state/threads";
 import { useComposerSend } from "./useComposerSend";
 
 class SendRefused extends Schema.TaggedError<SendRefused>()("SendRefused", {}) {}
-type SendFailure = RpcClientError.RpcClientError | SendRefused;
+type SendFailure = RpcClientError.RpcClientError | EnvironmentRpcUnavailableError | SendRefused;
 
 const state = {
   startTurnCalls: [] as Array<{
     readonly threadId: string;
     readonly message: { readonly messageId: string; readonly text: string };
     readonly commandId?: string;
+    readonly bootstrap?: unknown;
   }>,
   results: [] as Array<Effect.Effect<void, SendFailure>>,
 };
 
-const sessionState = AsyncResult.success({
+const authSessionState = {
   authenticated: true,
   scopes: [AuthOrchestrationOperateScope],
   auth: {
@@ -49,16 +52,32 @@ const sessionState = AsyncResult.success({
     sessionMethods: ["browser-session-cookie"],
     sessionCookieName: "t3_session",
   },
-} as const satisfies AuthSessionState);
-const sessionStateAtom = Atom.make(sessionState);
+} as const satisfies AuthSessionState;
+type SessionStateAtom = Atom.Atom<AsyncResult.AsyncResult<AuthSessionState>>;
+const sessionState = AsyncResult.success(authSessionState);
+const sessionStateAtom: SessionStateAtom = Atom.make(sessionState);
 const ok: Effect.Effect<void> = Effect.void;
 
-function setup() {
+function sessionStateAtomWithId(sessionId: string): SessionStateAtom {
+  return Atom.make(
+    AsyncResult.success({
+      ...authSessionState,
+      sessionId: AuthSessionId.make(sessionId),
+    } satisfies AuthSessionState),
+  );
+}
+
+function setup(options?: { readonly sessionStateAtom?: SessionStateAtom }) {
   __resetClientSettingsPersistenceForTests();
   __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
+  for (let index = localStorage.length - 1; index >= 0; index -= 1) {
+    const key = localStorage.key(index);
+    if (key?.startsWith(SEND_IDENTITY_KEY_PREFIX)) localStorage.removeItem(key);
+  }
+  let activeSessionStateAtom = options?.sessionStateAtom ?? sessionStateAtom;
   const session = vi
     .spyOn(environmentSession, "sessionStateAtom")
-    .mockImplementation((() => sessionStateAtom) as never);
+    .mockImplementation((() => activeSessionStateAtom) as never);
   const startTurn = vi.spyOn(threadEnvironment.startTurn, "run").mockImplementation(((
     _registry: unknown,
     value: { readonly input: (typeof state.startTurnCalls)[number] },
@@ -67,6 +86,9 @@ function setup() {
     return state.results.shift() ?? ok;
   }) as never);
   return {
+    setSessionStateAtom(next: SessionStateAtom) {
+      activeSessionStateAtom = next;
+    },
     [Symbol.dispose]() {
       startTurn.mockRestore();
       session.mockRestore();
@@ -102,10 +124,34 @@ function sendContext(prompt: () => string) {
   };
 }
 
-function makeHarness(threadKey: string) {
+function makeHarness(threadKey: string, options?: { readonly localDraft?: boolean }) {
   const threadId = ThreadId.make(`thread-${threadKey}`);
-  const target = scopeThreadRef(environmentId, threadId);
-  const routeThreadKey = scopedThreadKey(target);
+  const draftId = options?.localDraft ? DraftId.make(`draft-${threadKey}`) : null;
+  const target = draftId ?? scopeThreadRef(environmentId, threadId);
+  const routeThreadKey = scopedThreadKey(scopeThreadRef(environmentId, threadId));
+  const draftThread = draftId
+    ? {
+        threadId,
+        environmentId,
+        projectId,
+        logicalProjectKey: `project:${environmentId}:${projectId}`,
+        createdAt: "2026-01-01T00:00:00.000Z",
+        runtimeMode: "full-access" as const,
+        interactionMode: "default" as const,
+        branch: null,
+        worktreePath: null,
+        envMode: "local" as const,
+        startFromOrigin: false,
+      }
+    : null;
+  if (draftId !== null && draftThread !== null) {
+    useComposerDraftStore.setState((current) => ({
+      draftThreadsByThreadKey: {
+        ...current.draftThreadsByThreadKey,
+        [draftId]: draftThread,
+      },
+    }));
+  }
   const promptRef = { current: "Retry me" };
   const composerRef: ComposerHandleRef = {
     current: {
@@ -121,15 +167,15 @@ function makeHarness(threadKey: string) {
     environmentId,
     routeThreadKey,
     currentRouteThreadKeyRef: { current: routeThreadKey },
-    draftId: null,
-    draftThread: null,
+    draftId,
+    draftThread,
     activeThread: {
       id: threadId,
       environmentId,
       title: "Retry thread",
       worktreePath: null,
       createdAt: "2026-01-01T00:00:00.000Z",
-      activeProviderThreadId: "provider-thread",
+      activeProviderThreadId: options?.localDraft ? null : "provider-thread",
     },
     activeThreadKey: routeThreadKey,
     activeThreadBranch: null,
@@ -141,9 +187,9 @@ function makeHarness(threadKey: string) {
     },
     activeProjectIsScratch: false,
     activeProjectDefaultModelSelection: modelSelection,
-    activeMessageCount: 1,
-    isServerThread: true,
-    isLocalDraftThread: false,
+    activeMessageCount: options?.localDraft ? 0 : 1,
+    isServerThread: !options?.localDraft,
+    isLocalDraftThread: options?.localDraft === true,
     isGitRepo: true,
     knownIsGitRepo: true,
     phase: "idle",
@@ -247,12 +293,47 @@ function refused(): Effect.Effect<never, SendRefused> {
   return Effect.fail(new SendRefused());
 }
 
-async function renderHarness(threadKey: string) {
-  state.startTurnCalls.length = 0;
-  state.results.length = 0;
-  const harness = makeHarness(threadKey);
-  useComposerDraftStore.getState().clearComposerContent(harness.target);
-  useComposerDraftStore.getState().setPrompt(harness.target, "Retry me");
+function unavailable(): Effect.Effect<never, EnvironmentRpcUnavailableError> {
+  return Effect.fail(
+    new EnvironmentRpcUnavailableError({
+      environmentId,
+      message: "Not connected.",
+    }),
+  );
+}
+
+function outcomeUnknownUnavailable(): Effect.Effect<never, EnvironmentRpcUnavailableError> {
+  return Effect.fail(
+    new EnvironmentRpcUnavailableError({
+      environmentId,
+      outcomeUnknown: true,
+      message: "Not connected.",
+    }),
+  );
+}
+
+const SEND_IDENTITY_KEY_PREFIX = "tess:send-identity:v1:";
+
+function sendIdentityStorageEntries() {
+  const entries: Array<[string, string]> = [];
+  for (let index = 0; index < localStorage.length; index += 1) {
+    const key = localStorage.key(index);
+    if (!key?.startsWith(SEND_IDENTITY_KEY_PREFIX)) continue;
+    const value = localStorage.getItem(key);
+    if (value !== null) entries.push([key, value]);
+  }
+  return entries;
+}
+
+function replaceSendIdentityStorage(entries: ReadonlyArray<readonly [string, string]>) {
+  for (let index = localStorage.length - 1; index >= 0; index -= 1) {
+    const key = localStorage.key(index);
+    if (key?.startsWith(SEND_IDENTITY_KEY_PREFIX)) localStorage.removeItem(key);
+  }
+  for (const [key, value] of entries) localStorage.setItem(key, value);
+}
+
+async function mountHarness(harness: ReturnType<typeof makeHarness>) {
   const sendRef: { current: ReturnType<typeof useComposerSend> | null } = { current: null };
   const screen = await render(
     <Harness
@@ -270,6 +351,15 @@ async function renderHarness(threadKey: string) {
       await screen[Symbol.asyncDispose]();
     },
   };
+}
+
+async function renderHarness(threadKey: string, options?: { readonly localDraft?: boolean }) {
+  state.startTurnCalls.length = 0;
+  state.results.length = 0;
+  const harness = makeHarness(threadKey, options);
+  useComposerDraftStore.getState().clearComposerContent(harness.target);
+  useComposerDraftStore.getState().setPrompt(harness.target, "Retry me");
+  return mountHarness(harness);
 }
 
 async function withHarness(
@@ -312,6 +402,130 @@ it("reuses the message id and command id when retrying after a lost reply", asyn
     expect(second.message.messageId).toBe(first.message.messageId);
     expect(second.commandId).toBe(first.commandId);
   });
+});
+
+it("reuses the message id and command id after an outcome-unknown unavailable failure", async () => {
+  await withHarness("unavailable-marked-retry", async (ctx) => {
+    state.results.push(outcomeUnknownUnavailable(), ok);
+    await send(ctx.sendRef);
+    expect(state.startTurnCalls).toHaveLength(1);
+    const first = state.startTurnCalls[0]!;
+
+    await send(ctx.sendRef);
+    expect(state.startTurnCalls).toHaveLength(2);
+    const second = state.startTurnCalls[1]!;
+    expect(second.message.messageId).toBe(first.message.messageId);
+    expect(second.commandId).toBe(first.commandId);
+  });
+});
+
+it("starts a fresh send after an unavailable failure that may not have been applied", async () => {
+  await withHarness("unavailable-unmarked", async (ctx) => {
+    state.results.push(unavailable(), ok);
+    await send(ctx.sendRef);
+    expect(state.startTurnCalls).toHaveLength(1);
+    const first = state.startTurnCalls[0]!;
+    expect(sendIdentityStorageEntries()).toHaveLength(0);
+
+    await send(ctx.sendRef);
+    expect(state.startTurnCalls).toHaveLength(2);
+    const second = state.startTurnCalls[1]!;
+    expect(second.message.messageId).not.toBe(first.message.messageId);
+    expect(second.commandId).not.toBe(first.commandId);
+  });
+});
+
+it("reuses the message id and command id after reloading an uncertain send", async () => {
+  using _setup = setup();
+  await using ctx = await renderHarness("reloaded-uncertain");
+  state.results.push(outcomeUnknownUnavailable(), ok);
+  await send(ctx.sendRef);
+  expect(state.startTurnCalls).toHaveLength(1);
+  const first = state.startTurnCalls[0]!;
+  expect(useComposerDraftStore.getState().getComposerDraft(ctx.target)?.prompt).toBe("Retry me");
+
+  const stored = sendIdentityStorageEntries();
+  expect(stored.length).toBeGreaterThan(0);
+  expect(stored.map(([, value]) => value).join("\n")).not.toContain("Retry me");
+
+  await ctx.screen.unmount();
+  replaceSendIdentityStorage(stored);
+  await using reloaded = await mountHarness(makeHarness("reloaded-uncertain"));
+  await send(reloaded.sendRef);
+  expect(state.startTurnCalls).toHaveLength(2);
+  const second = state.startTurnCalls[1]!;
+  expect(second.threadId).toBe(first.threadId);
+  expect(second.message.messageId).toBe(first.message.messageId);
+  expect(second.commandId).toBe(first.commandId);
+});
+
+it("reuses the message and thread ids after reloading an uncertain new-thread launch", async () => {
+  using _setup = setup();
+  await using ctx = await renderHarness("reloaded-draft-launch", { localDraft: true });
+  state.results.push(outcomeUnknownUnavailable(), ok);
+  await send(ctx.sendRef);
+  expect(state.startTurnCalls).toHaveLength(1);
+  const first = state.startTurnCalls[0]!;
+  expect(first.bootstrap).toBeDefined();
+  expect(useComposerDraftStore.getState().getComposerDraft(ctx.target)?.prompt).toBe("Retry me");
+
+  const stored = sendIdentityStorageEntries();
+  expect(stored.length).toBeGreaterThan(0);
+  await ctx.screen.unmount();
+  replaceSendIdentityStorage(stored);
+  await using reloaded = await mountHarness(
+    makeHarness("reloaded-draft-launch", { localDraft: true }),
+  );
+  await send(reloaded.sendRef);
+  expect(state.startTurnCalls).toHaveLength(2);
+  const second = state.startTurnCalls[1]!;
+  expect(second.threadId).toBe(first.threadId);
+  expect(second.message.messageId).toBe(first.message.messageId);
+  expect(second.commandId).toBe(first.commandId);
+});
+
+it("starts fresh after the account session changes following a reload", async () => {
+  using appSetup = setup({ sessionStateAtom: sessionStateAtomWithId("session-one") });
+  await using ctx = await renderHarness("reloaded-session-change");
+  state.results.push(outcomeUnknownUnavailable(), ok);
+  await send(ctx.sendRef);
+  expect(state.startTurnCalls).toHaveLength(1);
+  const first = state.startTurnCalls[0]!;
+
+  const stored = sendIdentityStorageEntries();
+  expect(stored.length).toBeGreaterThan(0);
+  await ctx.screen.unmount();
+  replaceSendIdentityStorage(stored);
+  appSetup.setSessionStateAtom(sessionStateAtomWithId("session-two"));
+  await using reloaded = await mountHarness(makeHarness("reloaded-session-change"));
+  expect(sendIdentityStorageEntries()).toHaveLength(0);
+  await send(reloaded.sendRef);
+  expect(state.startTurnCalls).toHaveLength(2);
+  const second = state.startTurnCalls[1]!;
+  expect(second.message.messageId).not.toBe(first.message.messageId);
+  expect(second.commandId).not.toBe(first.commandId);
+});
+
+it("starts fresh after clearing and retyping the restored draft following a reload", async () => {
+  using _setup = setup();
+  await using ctx = await renderHarness("reloaded-cleared");
+  state.results.push(outcomeUnknownUnavailable(), ok);
+  await send(ctx.sendRef);
+  expect(state.startTurnCalls).toHaveLength(1);
+  const first = state.startTurnCalls[0]!;
+
+  const stored = sendIdentityStorageEntries();
+  await ctx.screen.unmount();
+  replaceSendIdentityStorage(stored);
+  await using reloaded = await mountHarness(makeHarness("reloaded-cleared"));
+  useComposerDraftStore.getState().clearComposerContent(reloaded.target);
+  useComposerDraftStore.getState().setPrompt(reloaded.target, "Retry me");
+  reloaded.promptRef.current = "Retry me";
+  await send(reloaded.sendRef);
+  expect(state.startTurnCalls).toHaveLength(2);
+  const second = state.startTurnCalls[1]!;
+  expect(second.message.messageId).not.toBe(first.message.messageId);
+  expect(second.commandId).not.toBe(first.commandId);
 });
 
 it("starts a fresh send after a definite failure", async () => {

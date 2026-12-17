@@ -401,7 +401,16 @@ export function isAtomCommandInterrupted(result: AtomCommandResult<unknown, unkn
 
 /** The command may have been applied even though its reply was lost with the socket. */
 export function isAtomCommandOutcomeUnknown(result: AtomCommandResult<unknown, unknown>): boolean {
-  return result._tag === "Failure" && isLostTransportCause(result.cause);
+  return (
+    result._tag === "Failure" &&
+    (isLostTransportCause(result.cause) ||
+      result.cause.reasons.some(
+        (reason) =>
+          reason._tag === "Fail" &&
+          isEnvironmentRpcUnavailable(reason.error) &&
+          reason.error.outcomeUnknown === true,
+      ))
+  );
 }
 
 export function squashAtomCommandFailure(result: {
