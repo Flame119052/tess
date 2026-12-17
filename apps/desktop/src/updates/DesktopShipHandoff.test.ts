@@ -202,10 +202,14 @@ describe("DesktopShipHandoff", () => {
         Effect.gen(function* () {
           const handoff = yield* DesktopShipHandoff.DesktopShipHandoff;
           yield* handoff.install("1.2.4");
-          assert.equal((yield* spawnedText(home)).trim(), "tess-ship install --from-app 1.2.4");
+          assert.equal(
+            (yield* spawnedText(home)).trim(),
+            "tess-ship install --from-app 1.2.4 confirmed=1.2.4",
+          );
         }),
       {
-        tessToolScript: (home) => `#!/bin/zsh\nprint -r -- tess-ship "$@" >> ${home}/spawned\n`,
+        tessToolScript: (home) =>
+          `#!/bin/zsh\nprint -r -- tess-ship "$@" "confirmed=$TESS_SHIP_CONFIRMED_QUIT" >> ${home}/spawned\n`,
       },
     ),
   );

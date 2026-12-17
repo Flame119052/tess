@@ -120,7 +120,7 @@ const requestDesktopShutdownAndWait = Effect.fn("desktop.lifecycle.requestShutdo
 interface QuitState {
   // "choosing": user choice pending (no dialog/shutdown/exit yet). "waiting":
   // confirmed quit in progress, so stalled-shutdown recovery applies.
-  phase: "running" | "choosing" | "waiting" | "allowed";
+  phase: "running" | "choosing" | "staged" | "waiting" | "allowed";
   waitingSinceNanos: bigint;
   activeIntentKind: DesktopQuitIntent.DesktopQuitIntentKind;
   // Monotonic-ms time of an unconsumed powerMonitor "shutdown", or null.
@@ -384,8 +384,9 @@ function handleBeforeQuit(
   }
 
   // Only a consumed powerMonitor "shutdown" labels this a shutdown.
+  const staged = quit.phase === "staged";
   const intentKind = consumePendingShutdownIntent(quit);
-  quit.activeIntentKind = intentKind;
+  quit.activeIntentKind = staged ? "update" : intentKind;
   quit.phase = "choosing";
   void runEffect(
     Effect.gen(function* () {
@@ -393,21 +394,23 @@ function handleBeforeQuit(
       const electronWindow = yield* ElectronWindow.ElectronWindow;
       yield* Ref.set(state.quitting, true);
       yield* logLifecycleInfo("before-quit received", {
-        intentKind,
+        intentKind: quit.activeIntentKind,
         source: "before-quit",
         positiveShutdownEvidence: intentKind === "shutdown",
       });
-      const tessChoice = yield* tessQuitChoice(intentKind, platform, quit).pipe(
-        Effect.catchCause((cause) =>
-          Effect.gen(function* () {
-            yield* logLifecycleError("quit choice failed; keeping the app running", {
-              intentKind,
-              cause,
-            });
-            return "cancel" as const;
-          }),
-        ),
-      );
+      const tessChoice = staged
+        ? "allow"
+        : yield* tessQuitChoice(intentKind, platform, quit).pipe(
+            Effect.catchCause((cause) =>
+              Effect.gen(function* () {
+                yield* logLifecycleError("quit choice failed; keeping the app running", {
+                  intentKind,
+                  cause,
+                });
+                return "cancel" as const;
+              }),
+            ),
+          );
       if (quit.phase !== "choosing") {
         // The updater took over the quit while the choice was pending.
         yield* logLifecycleInfo("quit choice superseded; updater owns the quit", { intentKind });
@@ -574,6 +577,44 @@ export const make = DesktopLifecycle.of({
       activeIntentKind: "quit",
       pendingShutdownIntentAtMs: null,
     };
+    // The installer watches this PID for one minute. A decision or a failed move may take longer.
+    const state = yield* DesktopState.DesktopState;
+    const stagedUpdateQuit = Effect.fn("DesktopLifecycle.prepareUpdateQuit")(function* <E>(
+      prepare: Effect.Effect<void, E>,
+    ) {
+      if (quit.phase !== "running") return false;
+      quit.phase = "choosing";
+      quit.activeIntentKind = "update";
+      return yield* tessQuitChoice("update", environment.platform, quit).pipe(
+        Effect.provide(context),
+        Effect.flatMap((choice) =>
+          choice === "allow" && quit.phase === "choosing"
+            ? prepare.pipe(
+                Effect.andThen(() => {
+                  quit.phase = "staged";
+                  return electronApp.quit;
+                }),
+                Effect.as(true),
+                Effect.uninterruptible,
+              )
+            : Effect.succeed(false),
+        ),
+        Effect.onExit((exit) =>
+          Effect.sync(() => {
+            if (
+              (exit._tag === "Failure" || !exit.value) &&
+              (quit.phase === "choosing" || quit.phase === "staged")
+            ) {
+              quit.phase = "running";
+              quit.activeIntentKind = "quit";
+            }
+          }),
+        ),
+      );
+    });
+    yield* Effect.acquireRelease(Ref.set(state.stagedUpdateQuit, stagedUpdateQuit), () =>
+      Ref.set(state.stagedUpdateQuit, null),
+    );
     yield* electronTheme.onUpdated(() => {
       void runEffect(
         desktopWindow.syncAppearance.pipe(Effect.withSpan("desktop.lifecycle.themeUpdated")),

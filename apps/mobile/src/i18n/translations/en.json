@@ -2801,6 +2801,7 @@
   "60cda93de4503e9b": "Hint: Try again. If the problem continues, copy the trace ID.",
   "c659e909c7ffdaed": "Your DNS or firewall may be blocking the connection. Try another network, such as a different Wi-Fi or mobile data.",
   "6fe2a1d2cdd2b639": "It may be overloaded, asleep, or off the network.",
+  "849d98121b8e81c5": [["host"], " is not connected."],
   "94bf1f38fc8b649e": [["host"], " did not confirm the message within 60 seconds."],
   "68f1d0b04342b1d7": [["host"], " did not confirm Stop in time. Try again after reconnecting."],
   "43f8b64a91308514": "Git URL",
@@ -2826,7 +2827,6 @@
   "92e9afbfdc86045e": "This server's host blocks the sandbox its browser runs in. Run this once on the host, then try again:",
   "edb75d060a9d1e01": "This server's host is missing libraries its browser needs. Run this once on the host, then try again:",
   "3d04fa76db44a4c8": ["This connection requires ", ["scope"], "."],
-  "849d98121b8e81c5": [["host"], " is not connected."],
   "0521142bfed308ba": [
     "Remote environment endpoint ",
     ["url"],
@@ -3208,6 +3208,7 @@
   ],
   "bea831d808c58a30": "Server update failed:",
   "7d58eea9b7b3617b": "Could not synchronize environment data.",
+  "0a4b7360680d94a4": "Stop pending",
   "1f18ce565b54190e": [
     [
       "count",
@@ -9962,6 +9963,8 @@
   "4ae50f4e814f3569": "Keep a machine's related threads together in the thread list, with threads from other projects and machines. Its agents can read and change groups. Turn it on for each machine. Long press a thread to add it to a group, or a group's heading to rename or ungroup it.",
   "1c1929d5704758d3": "Linked environments",
   "c7bf5f50c9f01bd4": "Let agents on a machine work on your other machines, and theirs on it. Turn it on for each machine. While off, nothing new starts over a link; running tasks finish.",
+  "a9b2b7b25dd625aa": "Keep links active",
+  "b61cbb83cc5c1aac": "Check outgoing links in the week before they expire so the other machine can renew them. Requires Linked environments. Revoked links stay disconnected.",
   "268aca356c4cef5b": "Automatic linking",
   "1a14e2df495f27c0": "When a machine is linked at full access, it is offered to the other linked machines and they link both ways. A machine removed on a machine stays removed there.",
   "eaa192350a5a77de": "Fast worktree checkout",

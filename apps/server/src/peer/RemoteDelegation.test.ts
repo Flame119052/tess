@@ -1979,6 +1979,7 @@ it.effect.each([
       const client = Context.get(linking, PeerMcpClient.PeerMcpClient);
       const queries: Array<Record<string, unknown>> = [];
       const legacy = Context.add(linking, PeerMcpClient.PeerMcpClient, {
+        checkReady: client.checkReady,
         call: (input) => {
           if (input.tool === "orchestrator_capabilities") {
             queries.push(input.arguments);
@@ -3937,7 +3938,21 @@ it.effect(
           resultBranch,
         });
         const thread = yield* makeBoxThread;
-        const b = yield* serveBox(thread, "always", [boxClaude], workerEnv.compute);
+        // The branch landed, but the worker turns down the first receipt.
+        // Follow through to a fresh pull even if Git already has this snapshot.
+        const receiptAttempts = yield* Ref.make(0);
+        const b = yield* serveBox(thread, "always", [boxClaude], {
+          ...workerEnv.compute,
+          ackOutboxEntry: (input) =>
+            Effect.gen(function* () {
+              const attempt = yield* Ref.updateAndGet(receiptAttempts, (n) => n + 1);
+              if (attempt === 1)
+                return yield* Effect.fail(
+                  `Compute result ${input.resultId} changed after it was pulled; pull it again before acknowledging.`,
+                );
+              return yield* workerEnv.compute.ackOutboxEntry(input);
+            }),
+        });
         const offers = yield* SubscriptionRef.make<
           ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
         >([]);
@@ -3947,7 +3962,7 @@ it.effect(
           handoffGit: hostEnv.handoffGit,
           projectWorkspaceRoot: hostRepo,
           repositoryKey: "github.com/acme/app",
-        });
+        }).pipe(Effect.provideService(RemoteDelegation.FollowRetrySchedule, Schedule.forever));
         yield* linkTo(a.links, b, "full-access");
         yield* seedParent(a);
         yield* Ref.set(thread.launched, taskThreadId);
@@ -3970,6 +3985,7 @@ it.effect(
         expect(yield* computeGit(hostEnv, hostRepo, ["show", `${resultBranch}:app.ts`])).toBe(
           "export const v = 3;",
         );
+        expect(yield* Ref.get(receiptAttempts)).toBe(2);
         expect(yield* workerEnv.compute.listOutbox()).toEqual([]);
         expect(yield* fileSystem.exists(worktreePath)).toBe(false);
         expect(Option.isNone(yield* workerEnv.compute.forkById(computeId))).toBe(true);

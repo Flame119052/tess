@@ -1001,7 +1001,12 @@ export const computeOutboxAck = Effect.fn("computeOutboxAck")(function* (
   const { peerEnvironmentId } = yield* requireComputeOutboxCaller("acknowledge a compute result");
   const compute = yield* requireComputeOutbox;
   const acknowledged = yield* compute
-    .ackOutboxEntry({ resultId: input.resultId, hostEnvironmentId: peerEnvironmentId })
+    .ackOutboxEntry({
+      resultId: input.resultId,
+      hostEnvironmentId: peerEnvironmentId,
+      ...(input.snapshot === undefined ? {} : { snapshot: input.snapshot }),
+      ...(input.revision === undefined ? {} : { revision: input.revision }),
+    })
     .pipe(Effect.mapError(computeOutboxFailure));
   return { resultId: input.resultId, acknowledged };
 });

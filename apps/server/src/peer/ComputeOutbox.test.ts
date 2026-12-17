@@ -64,6 +64,7 @@ const watcherThreadId = ThreadId.make("thread:box-watcher");
 const recoveryThreadId = ThreadId.make("thread:box-recovery");
 const refreshThreadId = ThreadId.make("thread:box-refresh");
 const deliverRefreshThreadId = ThreadId.make("thread:box-deliver-refresh");
+const ackRaceThreadId = ThreadId.make("thread:box-ack-race");
 
 const setup = Effect.gen(function* () {
   const fileSystem = yield* FileSystem.FileSystem;
@@ -819,4 +820,291 @@ it.effect("an unreachable host keeps the result pending; ack cleans up", () =>
       ),
     ),
   ),
+);
+
+// A host pulls snapshot A, a later turn refreshes the pending result to B, and
+// the host's ack for A arrives: it must not clean up B, which the host never
+// pulled or landed. Pulling B and acknowledging again then cleans up normally.
+it.effect.each(["current", "pre-upgrade"])(
+  "acknowledging a %s snapshot cannot clean a newer refreshed result",
+  (version) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const { root, host, box, outDir } = yield* setup;
+        const git = yield* HandoffGit.HandoffGit.pipe(
+          Effect.provide(
+            Layer.mergeAll(NodeServices.layer, NodeCrypto.layer).pipe(
+              Layer.provideMerge(VcsProcess.layer),
+              Layer.provideMerge(HandoffGit.layer),
+            ),
+          ),
+        );
+        const packedBase = yield* git.packCommit({ cwd: host, name: "base", outDir });
+        const worktreePath = path.join(root, "box-compute-ack-race");
+        yield* git.applyCommit({
+          repoRoot: box,
+          worktreePath,
+          branch: "compute/ack-race",
+          bundlePath: packedBase.bundlePath,
+          tip: packedBase.tip,
+        });
+        yield* fileSystem.writeFileString(
+          path.join(worktreePath, ".tess-compute-worktree"),
+          "ack-race\n",
+        );
+        yield* fileSystem.writeFileString(
+          path.join(worktreePath, "app.ts"),
+          "export const v = 20;\n",
+        );
+        yield* sh(worktreePath, ["commit", "--quiet", "-am", "first turn"]);
+
+        const hostId = EnvironmentId.make("environment-host");
+        const runs = yield* Ref.make<
+          ReadonlyArray<{ id: string; ordinal: number; status: string }>
+        >([{ id: "run:1", ordinal: 1, status: "completed" }]);
+        const messages = yield* Ref.make<
+          ReadonlyArray<{ runId: string; role: string; text: string; streaming: boolean }>
+        >([{ runId: "run:1", role: "assistant", text: "first reply", streaming: false }]);
+        const worker = ComputeService.layerWithThreads({
+          getThreadRecords: (threadId) =>
+            Effect.gen(function* () {
+              return {
+                thread: { id: threadId, providerInstanceId: ProviderInstanceId.make("codex") },
+                messages: yield* Ref.get(messages),
+                runs: yield* Ref.get(runs),
+              } as never;
+            }),
+          streamDomainEvents: Stream.empty as never,
+        });
+        const configLayer = ServerConfig.layerTest(process.cwd(), {
+          prefix: "t3-compute-outbox-ack-race-",
+        }).pipe(Layer.provide(NodeServices.layer));
+        const base = Layer.mergeAll(
+          configLayer,
+          NodeServices.layer,
+          NodeCrypto.layer,
+          Layer.succeed(ServerEnvironment.ServerEnvironment, {
+            getDescriptor: Effect.succeed(descriptorOf("environment-box", "Box")),
+            getEnvironmentId: Effect.succeed(EnvironmentId.make("environment-box")),
+          }),
+          Layer.succeed(RepositoryIdentityResolver.RepositoryIdentityResolver, {
+            resolve: () => Effect.succeed({ canonicalKey: "github.com/acme/app" }) as never,
+          }),
+        ).pipe(Layer.provideMerge(VcsProcess.layer));
+        const withGit = Layer.mergeAll(base, HandoffGit.layer.pipe(Layer.provide(base)));
+        const ctx = yield* Layer.build(
+          Layer.mergeAll(withGit, worker.pipe(Layer.provide(withGit))),
+        );
+        const compute = Context.get(ctx, ComputeService.ComputeService);
+        const record: ComputeService.ComputeForkRecord = {
+          computeId: "ack-race",
+          threadId: ackRaceThreadId,
+          projectId: "project:box",
+          repoRoot: box,
+          worktreePath,
+          branch: "compute/ack-race",
+          baseCommit: packedBase.tip,
+          baseBranch: "main",
+          hostEnvironmentId: hostId,
+          hostThreadId: "thread:host-parent",
+          resultBranch: "remote/host/ack-race",
+          createdAt: "2026-01-01T00:00:00.000Z",
+        };
+        yield* compute.registerFork(record);
+        yield* compute.prepareResult(record, "completed", "first reply");
+
+        // Host pulls the first snapshot completely.
+        const pulledFirst = yield* compute.pullOutboxEntry({
+          resultId: record.computeId,
+          hostEnvironmentId: hostId,
+        });
+        assert.isTrue(pulledFirst.complete);
+        const firstSnapshot = pulledFirst.entry.snapshot;
+        assert.isTrue(pulledFirst.bundleBytes > 0);
+        const land = (pulled: typeof pulledFirst) =>
+          Effect.gen(function* () {
+            const bundlePath = path.join(root, "received.bundle");
+            const bytes = Result.getOrThrow(Base64.decode(pulled.chunkBase64));
+            yield* fileSystem.writeFile(bundlePath, bytes);
+            return yield* compute.landOnHost({
+              repoRoot: host,
+              branch: record.resultBranch,
+              bundlePath,
+              tip: pulled.entry.tip,
+              snapshot: pulled.entry.snapshot,
+              resultId: record.computeId,
+              status: pulled.entry.status,
+              summary: pulled.entry.summary,
+            });
+          });
+        assert.isFalse((yield* land(pulledFirst)).alreadyLanded);
+        if (version === "pre-upgrade") {
+          const { stateDir } = Context.get(ctx, ServerConfig.ServerConfig);
+          const entryPath = path.join(stateDir, "compute", "outbox", "ack-race.json");
+          const legacy: Record<string, unknown> = JSON.parse(
+            yield* fileSystem.readFileString(entryPath),
+          );
+          delete legacy.revision;
+          delete legacy.offeredSnapshot;
+          delete legacy.firstPulledRevision;
+          yield* fileSystem.writeFileString(entryPath, JSON.stringify(legacy));
+        }
+
+        // A later turn finishes: refreshing packs snapshot B for the same result.
+        yield* fileSystem.writeFileString(
+          path.join(worktreePath, "app.ts"),
+          "export const v = 21;\n",
+        );
+        yield* sh(worktreePath, ["commit", "--quiet", "-am", "second turn"]);
+        yield* Ref.set(runs, [
+          { id: "run:1", ordinal: 1, status: "completed" },
+          { id: "run:2", ordinal: 2, status: "completed" },
+        ]);
+        yield* Ref.set(messages, [
+          { runId: "run:2", role: "assistant", text: "second reply", streaming: false },
+        ]);
+        // Delivery is unwired here, so it refreshes to B and then fails before landing.
+        const failed = yield* compute.deliver(record.computeId);
+        assert.isFalse(failed.delivered);
+        const refreshed = (yield* compute.listOutbox()).find(
+          (candidate) => candidate.resultId === record.computeId,
+        );
+        assert.isDefined(refreshed);
+        assert.equal(refreshed.summary, "second reply");
+        assert.notEqual(refreshed.snapshot, firstSnapshot);
+
+        // The in-flight ack for A must be refused instead of destroying B.
+        const staleAck = yield* Effect.result(
+          compute.ackOutboxEntry({ resultId: record.computeId, hostEnvironmentId: hostId }),
+        );
+        assert.isTrue(Result.isFailure(staleAck));
+        assert.isTrue(yield* fileSystem.exists(worktreePath));
+        const kept = (yield* compute.listOutbox()).find(
+          (candidate) => candidate.resultId === record.computeId,
+        );
+        assert.isDefined(kept);
+        assert.equal(kept.snapshot, refreshed.snapshot);
+        assert.isTrue(Option.isSome(yield* compute.forkById(record.computeId)));
+
+        // Pulling and acknowledging the newer snapshot cleans everything up.
+        const pulledSecond = yield* compute.pullOutboxEntry({
+          resultId: record.computeId,
+          hostEnvironmentId: hostId,
+        });
+        assert.isTrue(pulledSecond.complete);
+        assert.equal(pulledSecond.entry.snapshot, refreshed.snapshot);
+        assert.isFalse((yield* land(pulledSecond)).alreadyLanded);
+        assert.isTrue((yield* land(pulledSecond)).alreadyLanded);
+        assert.isTrue((yield* land(pulledFirst)).alreadyLanded);
+        const receipt = Option.getOrThrow(yield* compute.landed(record.computeId));
+        assert.equal(receipt.snapshot, refreshed.snapshot);
+        assert.equal(receipt.summary, "second reply");
+        const oldHostAck = yield* Effect.result(
+          compute.ackOutboxEntry({
+            resultId: record.computeId,
+            hostEnvironmentId: hostId,
+          }),
+        );
+        assert.isTrue(Result.isFailure(oldHostAck));
+        assert.equal(
+          yield* sh(host, ["show", `${record.resultBranch}:app.ts`]),
+          "export const v = 21;",
+        );
+        assert.equal(yield* sh(host, ["rev-parse", record.resultBranch]), refreshed.snapshot);
+        const lateFirstAck = yield* Effect.result(
+          compute.ackOutboxEntry({
+            resultId: record.computeId,
+            hostEnvironmentId: hostId,
+            snapshot: firstSnapshot,
+            revision: pulledFirst.entry.revision,
+          }),
+        );
+        assert.isTrue(Result.isFailure(lateFirstAck));
+        assert.isTrue(yield* fileSystem.exists(worktreePath));
+        const completedRuns = yield* Ref.get(runs);
+        yield* Ref.set(runs, [...completedRuns, { id: "run:3", ordinal: 3, status: "running" }]);
+        const whileRunning = yield* Effect.result(
+          compute.ackOutboxEntry({
+            resultId: record.computeId,
+            hostEnvironmentId: hostId,
+            snapshot: refreshed.snapshot,
+            revision: pulledSecond.entry.revision,
+          }),
+        );
+        assert.isTrue(Result.isFailure(whileRunning));
+        const stalePull = yield* Effect.result(
+          compute.pullOutboxEntry({
+            resultId: record.computeId,
+            hostEnvironmentId: hostId,
+          }),
+        );
+        assert.isTrue(Result.isFailure(stalePull));
+        assert.isTrue(yield* fileSystem.exists(worktreePath));
+        yield* Ref.set(runs, completedRuns);
+        assert.isTrue(
+          yield* compute.ackOutboxEntry({
+            resultId: record.computeId,
+            hostEnvironmentId: hostId,
+            snapshot: refreshed.snapshot,
+            revision: pulledSecond.entry.revision,
+          }),
+        );
+        assert.isFalse(yield* fileSystem.exists(worktreePath));
+        assert.equal(
+          (yield* compute.listOutbox()).some(
+            (candidate) => candidate.resultId === record.computeId,
+          ),
+          false,
+        );
+        assert.isTrue(Option.isNone(yield* compute.forkById(record.computeId)));
+        const dirty = {
+          ...record,
+          computeId: "dirty",
+          branch: "compute/dirty",
+          resultBranch: "remote/host/dirty",
+        };
+        yield* sh(box, ["worktree", "add", "-qb", dirty.branch, worktreePath, packedBase.tip]);
+        yield* fileSystem.writeFileString(
+          path.join(worktreePath, ".tess-compute-worktree"),
+          "dirty\n",
+        );
+        const file = path.join(worktreePath, "new.ts");
+        yield* fileSystem.writeFileString(file, "export const x = 3;\n");
+        yield* compute.registerFork(dirty);
+        yield* compute.prepareResult(dirty, "completed", "new file");
+        const { entry } = yield* compute.pullOutboxEntry({
+          resultId: dirty.computeId,
+          hostEnvironmentId: hostId,
+        });
+        assert.equal(
+          yield* sh(worktreePath, ["show", `${entry.snapshot}:new.ts`]),
+          "export const x = 3;",
+        );
+        assert.notInclude(
+          yield* sh(worktreePath, ["ls-tree", "--name-only", entry.snapshot]),
+          ".tess-compute-worktree",
+        );
+        assert.isTrue(
+          yield* compute.ackOutboxEntry({
+            resultId: dirty.computeId,
+            hostEnvironmentId: hostId,
+            snapshot: entry.snapshot,
+            revision: entry.revision,
+          }),
+        );
+        assert.equal(yield* fileSystem.readFileString(file), "export const x = 3;\n");
+        assert.isTrue(Option.isNone(yield* compute.forkById(dirty.computeId)));
+        assert.isEmpty(yield* compute.listOutbox());
+      }),
+    ).pipe(
+      Effect.scoped,
+      Effect.provide(
+        VcsProcess.layer.pipe(
+          Layer.provideMerge(NodeServices.layer),
+          Layer.provideMerge(NodeCrypto.layer),
+        ),
+      ),
+    ),
 );

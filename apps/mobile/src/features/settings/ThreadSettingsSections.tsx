@@ -81,6 +81,13 @@ export function SettingsLabsRouteScreen() {
           description={gt`Let agents on a machine work on your other machines, and theirs on it. Turn it on for each machine. While off, nothing new starts over a link; running tasks finish.`}
         />
         <MachineBetaSection
+          title={gt`Keep links active`}
+          icon="link"
+          capability="peerLinkChecks"
+          setting="checkLinkedEnvironments"
+          description={gt`Check outgoing links in the week before they expire so the other machine can renew them. Requires Linked environments. Revoked links stay disconnected.`}
+        />
+        <MachineBetaSection
           title={gt`Automatic linking`}
           icon="link"
           capability="peerAutoLink"
@@ -296,6 +303,7 @@ export function NewThreadSettingsSection() {
 
 type MachineBetaSetting =
   | "linkedEnvironmentsEnabled"
+  | "checkLinkedEnvironments"
   | "autoLinkEnvironmentsEnabled"
   | "fastWorktreeCheckout"
   | "threadGroupsEnabled"
@@ -311,7 +319,12 @@ function MachineBetaSection({
 }: {
   readonly title: string;
   readonly icon: ComponentProps<typeof SettingsSwitchRow>["icon"];
-  readonly capability?: "peerLinks" | "peerAutoLink" | "fastWorktreeCheckout" | "threadGroups";
+  readonly capability?:
+    | "peerLinks"
+    | "peerAutoLink"
+    | "peerLinkChecks"
+    | "fastWorktreeCheckout"
+    | "threadGroups";
   readonly setting: MachineBetaSetting;
   readonly description: string;
 }) {

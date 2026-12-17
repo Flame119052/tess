@@ -2861,6 +2861,7 @@
   "60cda93de4503e9b": "Sugerencia: vuelve a intentarlo. Si el problema continúa, copia el ID de traza.",
   "c659e909c7ffdaed": "Your DNS or firewall may be blocking the connection. Try another network, such as a different Wi-Fi or mobile data.",
   "6fe2a1d2cdd2b639": "Puede que esté sobrecargado, en reposo o fuera de la red.",
+  "849d98121b8e81c5": [["host"], " no está conectado."],
   "94bf1f38fc8b649e": [["host"], " no confirmó el mensaje en 60 segundos."],
   "68f1d0b04342b1d7": [
     ["host"],
@@ -2889,7 +2890,6 @@
   "92e9afbfdc86045e": "El host de este servidor bloquea el sandbox en el que se ejecuta su navegador. Ejecuta esto una vez en el host y vuelve a intentarlo:",
   "edb75d060a9d1e01": "Al host de este servidor le faltan bibliotecas que necesita su navegador. Ejecuta esto una vez en el host y vuelve a intentarlo:",
   "3d04fa76db44a4c8": ["Esta conexión requiere ", ["scope"], "."],
-  "849d98121b8e81c5": [["host"], " no está conectado."],
   "0521142bfed308ba": [
     "El endpoint del entorno remoto ",
     ["url"],
@@ -3286,6 +3286,7 @@
   ],
   "bea831d808c58a30": "Falló la actualización del servidor:",
   "7d58eea9b7b3617b": "No se pudieron sincronizar los datos del entorno.",
+  "0a4b7360680d94a4": "Detención pendiente",
   "1f18ce565b54190e": [
     [
       "count",
@@ -10109,6 +10110,8 @@
   "4ae50f4e814f3569": "Mantén juntos en la lista de hilos los hilos relacionados de una máquina, con hilos de otros proyectos y máquinas. Sus agentes pueden leer y cambiar los grupos. Actívalo en cada máquina. Mantén pulsado un hilo para añadirlo a un grupo, o el encabezado de un grupo para renombrarlo o desagruparlo.",
   "1c1929d5704758d3": "Entornos vinculados",
   "c7bf5f50c9f01bd4": "Permite que los agentes de una máquina trabajen en tus otras máquinas, y los de ellas en esta. Actívalo en cada máquina. Mientras esté desactivado, no se inicia nada nuevo a través de un vínculo; las tareas en curso terminan.",
+  "a9b2b7b25dd625aa": "Mantener los vínculos activos",
+  "b61cbb83cc5c1aac": "Comprobar los vínculos salientes durante la semana anterior a su vencimiento para que el otro equipo pueda renovarlos. Requiere «Entornos vinculados». Los vínculos revocados siguen desconectados.",
   "268aca356c4cef5b": "Vinculación automática",
   "1a14e2df495f27c0": "Cuando una máquina se vincula con acceso completo, se ofrece a las demás máquinas vinculadas y se vinculan en ambos sentidos. Una máquina eliminada en una máquina permanece eliminada allí.",
   "eaa192350a5a77de": "Checkout rápido de worktrees",

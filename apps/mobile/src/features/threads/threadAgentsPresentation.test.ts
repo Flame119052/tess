@@ -3,7 +3,7 @@ import {
   deriveWorkflowGroups,
   projectedSubagentsToRuntime,
 } from "@t3tools/client-runtime/state/subagentRuntime";
-import { type OrchestrationV2SubagentWorkflow } from "@t3tools/contracts";
+import { EnvironmentId, ThreadId, type OrchestrationV2SubagentWorkflow } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 
 import { resolveSubagentRowPresentation, workflowRail } from "./threadAgentsPresentation";
@@ -28,6 +28,54 @@ describe("resolveSubagentRowPresentation", () => {
     expect(row.detail).toBe("Found two problems");
     expect(row.tone).toBe("completed");
     expect(row.statusLabel).toBe("Completed");
+  });
+
+  it("shows a Stop still owed to a linked environment over the old result", () => {
+    const remoteChild = {
+      environmentId: EnvironmentId.make("env-box"),
+      threadId: ThreadId.make("thread-remote"),
+      label: "Box",
+      stoppedThere: false,
+    };
+    const subagent = {
+      ...base,
+      childThreadId: null,
+      status: "completed" as const,
+      progress: undefined,
+      result: "Found two\n  problems",
+      remoteChild,
+    };
+
+    const row = resolveSubagentRowPresentation(subagent);
+    expect(row.statusLabel).toBe("Stop pending");
+    expect(row.tone).toBe("working");
+    expect(row.detail).toBe("Found two problems");
+
+    for (const stoppedThere of [true, undefined] as const) {
+      const settled = resolveSubagentRowPresentation({
+        ...subagent,
+        remoteChild: { ...remoteChild, stoppedThere },
+      });
+      expect(settled.statusLabel).toBe("Completed");
+      expect(settled.tone).toBe("completed");
+    }
+    for (const status of ["interrupted", "cancelled"] as const) {
+      const stopped = { ...subagent, status };
+      expect(
+        resolveSubagentRowPresentation({
+          ...stopped,
+          remoteChild: { ...remoteChild, stoppedThere: undefined },
+        }).statusLabel,
+      ).toBe("Stop pending");
+      for (const child of [undefined, { ...remoteChild, stoppedThere: true }]) {
+        expect(
+          resolveSubagentRowPresentation({
+            ...stopped,
+            remoteChild: child,
+          }).statusLabel,
+        ).not.toBe("Stop pending");
+      }
+    }
   });
 });
 

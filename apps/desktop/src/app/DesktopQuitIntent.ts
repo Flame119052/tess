@@ -5,10 +5,13 @@ export type DesktopQuitIntentKind = "quit" | "shutdown" | "session-end" | "updat
 
 export type DesktopQuitMoveIntentKind = Extract<
   DesktopQuitIntentKind,
-  "quit" | "shutdown" | "session-end"
+  "quit" | "shutdown" | "session-end" | "update"
 >;
 
-export type DesktopQuitDialogIntentKind = Extract<DesktopQuitIntentKind, "quit" | "shutdown">;
+export type DesktopQuitDialogIntentKind = Extract<
+  DesktopQuitIntentKind,
+  "quit" | "shutdown" | "update"
+>;
 
 export interface DesktopQuitIntentCopy {
   readonly moveReason: string;
@@ -24,6 +27,7 @@ export interface DesktopQuitDialogCopy extends DesktopQuitIntentCopy {
 
 const MOVE_REASONS: Record<DesktopQuitMoveIntentKind, string> = {
   quit: "The user is quitting Tess.",
+  update: "The user is restarting Tess to install an update.",
   shutdown: "The active computer is shutting down.",
   "session-end": "The active computer's session is ending.",
 };
@@ -36,6 +40,20 @@ const dialogCopy = {
     detail: m(msg("Move Tess to a linked computer to keep working after you quit this app.")),
     failureMessage: m(msg("Tess could not move before quitting.")),
     failureDetail: m(msg("No linked computer took over in time. You can quit Tess anyway.")),
+  }),
+  update: () => ({
+    moveReason: MOVE_REASONS.update,
+    moveButton: m(msg("Move Tess and update")),
+    overrideButton: m(msg("Restart and install")),
+    detail: m(
+      msg(
+        "Move Tess to a linked computer to keep working during the update. Restarting here may interrupt active work.",
+      ),
+    ),
+    failureMessage: m(msg("Tess could not move before the update.")),
+    failureDetail: m(
+      msg("Restarting now may interrupt active work. Cancel to keep working and install later."),
+    ),
   }),
   shutdown: () => ({
     moveReason: MOVE_REASONS.shutdown,

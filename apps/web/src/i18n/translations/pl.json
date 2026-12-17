@@ -3487,6 +3487,7 @@
   "60cda93de4503e9b": "Wskazówka: spróbuj ponownie. Jeśli problem się utrzymuje, skopiuj Trace ID.",
   "c659e909c7ffdaed": "Your DNS or firewall may be blocking the connection. Try another network, such as a different Wi-Fi or mobile data.",
   "6fe2a1d2cdd2b639": "Może być przeciążony, uśpiony lub poza siecią.",
+  "849d98121b8e81c5": [["host"], " nie jest połączony."],
   "94bf1f38fc8b649e": [["host"], " nie potwierdził wiadomości w ciągu 60 sekund."],
   "68f1d0b04342b1d7": [
     ["host"],
@@ -3515,7 +3516,6 @@
   "92e9afbfdc86045e": "Host tego serwera blokuje piaskownicę, w której działa jego przeglądarka. Uruchom to raz na hoście, a następnie spróbuj ponownie:",
   "edb75d060a9d1e01": "Hostowi tego serwera brakuje bibliotek potrzebnych jego przeglądarce. Uruchom to raz na hoście, a następnie spróbuj ponownie:",
   "3d04fa76db44a4c8": ["To połączenie wymaga ", ["scope"], "."],
-  "849d98121b8e81c5": [["host"], " nie jest połączony."],
   "0521142bfed308ba": [
     "Zdalny punkt końcowy środowiska ",
     ["url"],
@@ -3927,6 +3927,7 @@
   ],
   "bea831d808c58a30": "Aktualizacja serwera nie powiodła się:",
   "7d58eea9b7b3617b": "Nie udało się zsynchronizować danych środowiska.",
+  "0a4b7360680d94a4": "Oczekiwanie na zatrzymanie",
   "1f18ce565b54190e": [
     [
       "count",
@@ -18960,6 +18961,8 @@
   "4d8fc9313e363b2d": "Otwórz wątek w osobnym oknie z menu jego tytułu lub menu pod prawym przyciskiem myszy.",
   "d5955ff43dc976f4": "Osobne okna wątków",
   "1c1929d5704758d3": "Powiązane środowiska",
+  "b61cbb83cc5c1aac": "Sprawdzaj połączenia wychodzące w tygodniu przed ich wygaśnięciem, aby drugi komputer mógł je odnowić. Wymaga włączenia opcji „Powiązane środowiska”. Cofnięte połączenia pozostaną rozłączone.",
+  "a9b2b7b25dd625aa": "Utrzymuj aktywne połączenia",
   "268aca356c4cef5b": "Automatyczne łączenie",
   "2b79b5731f000114": "Run multi-step workflows from files in the workflows folder of this server's Tess home. Open them from the command palette. While off, nothing in that folder runs; runs wait until it is on again.",
   "b43641ed4dc3539a": "Przepływy pracy",
@@ -23871,6 +23874,7 @@
   "c5fe746ec731243f": "dostępność a11y czytnik ekranu nvda jaws voiceover orca narrator mowa ogłaszaj czytaj na głos wiadomości aktywność kroki",
   "6a6e92b79568d715": "dostępność a11y czytnik ekranu nvda jaws voiceover orca narrator tytuł okna tytuł karty alt tab pasek zadań status wątku kolejność praca zatwierdzenie",
   "5100b41c18d510a4": "beta link inna maszyna vps peer agenci praca tam deleguj",
+  "6f9259ee3ca72801": "połączenie komputer odnowienie wygaśnięcie ponowne połączenie",
   "83c9cc87e236ad2a": "auto łączenie nowa maszyna siatka wprowadź połączone środowiska obie strony",
   "250a9fc4b7e8bbda": "beta przepływ pracy trwałe uruchomienia automatyzacja kroki harmonogram webhook folder",
   "ad9c3407cab83d7a": "workflow przepływ pracy historia retencja usuwanie stare pominięte uruchomienia webhook",

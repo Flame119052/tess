@@ -1,10 +1,27 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  isSubagentStopPending,
   subagentCardDetail,
   subagentCardPreview,
   subagentDetailPreview,
+  subagentStopPendingLabel,
 } from "./subagentDisplay.js";
+
+describe("subagent stop pending", () => {
+  it("is shown only while the linked environment has not acknowledged the Stop", () => {
+    expect(isSubagentStopPending({ stoppedThere: false })).toBe(true);
+    expect(isSubagentStopPending({ stoppedThere: true })).toBe(false);
+    expect(isSubagentStopPending({})).toBe(false);
+    expect(isSubagentStopPending(undefined)).toBe(false);
+    for (const status of ["cancelled", "interrupted"] as const) {
+      expect(isSubagentStopPending({}, status)).toBe(true);
+      expect(isSubagentStopPending({ stoppedThere: true }, status)).toBe(false);
+      expect(isSubagentStopPending(undefined, status)).toBe(false);
+    }
+    expect(subagentStopPendingLabel()).toBe("Stop pending");
+  });
+});
 
 describe("subagentDetailPreview", () => {
   it("prefers progress for live work and results for settled work", () => {

@@ -174,6 +174,7 @@ export class HandoffGit extends Context.Service<
       readonly cwd: string;
       readonly handoffId: string;
       readonly outDir: string;
+      readonly computeResult?: { readonly previousSnapshot?: string | undefined };
       readonly trackedFolders?: ReadonlyArray<{ readonly path: string; readonly name: string }>;
       /** A new subagent checkout, or a branch carried by a previous move. */
       readonly extras?: ReadonlyArray<Pick<HandoffExtra, "branch" | "cwd">>;
@@ -251,7 +252,7 @@ export class HandoffGit extends Context.Service<
       readonly tip: string;
       readonly snapshot: string;
     }) => Effect.Effect<
-      { readonly branch: string; readonly alreadyLanded: boolean },
+      { readonly branch: string; readonly alreadyLanded: boolean; readonly superseded?: boolean },
       HandoffGitError
     >;
     /** `compute/…` branches in `repoRoot` with their creation times (epoch ms). */
@@ -274,7 +275,9 @@ export class HandoffGit extends Context.Service<
       readonly expectedTip?: string | undefined;
       /** The marker content (compute id) the worktree must still carry. */
       readonly expectedMarker?: string | undefined;
-    }) => Effect.Effect<void, HandoffGitError>;
+      /** An acknowledged result may settle while the worker keeps its uncommitted files. */
+      readonly deliveredSnapshot?: string;
+    }) => Effect.Effect<void | "kept", HandoffGitError>;
   }
 >()("t3/peer/handoff/HandoffGit") {}
 
@@ -511,11 +514,20 @@ const make = Effect.gen(function* () {
   const ok = (cwd: string, args: ReadonlyArray<string>) =>
     git(cwd, args, { allowNonZeroExit: true }).pipe(Effect.map((result) => result.exitCode === 0));
 
-  const streamNullRecords = (
+  const streamRecords = (
     cwd: string,
     args: ReadonlyArray<string>,
     onRecord: (record: string) => void,
-    options: { readonly env?: NodeJS.ProcessEnv } = {},
+    {
+      separator = "\0",
+      ...options
+    }: {
+      readonly separator?: "\n" | "\0";
+      readonly env?: NodeJS.ProcessEnv;
+      readonly stdin?: string;
+      readonly timeoutMs?: number;
+      readonly allowNonZeroExit?: boolean;
+    } = {},
   ) =>
     Effect.suspend(() => {
       const decoder = new TextDecoder("utf-8");
@@ -524,7 +536,7 @@ const make = Effect.gen(function* () {
         ...options,
         onStdoutChunk: (chunk) => {
           const text = partial + decoder.decode(chunk, { stream: true });
-          const parts = text.split("\0");
+          const parts = text.split(separator);
           partial = parts.pop() ?? "";
           for (const part of parts) {
             if (part !== "") onRecord(part);
@@ -543,7 +555,7 @@ const make = Effect.gen(function* () {
   const listTreeGitlinks = (repoRoot: string, tree: string) =>
     Effect.suspend(() => {
       const gitlinks = new Map<string, string>();
-      return streamNullRecords(repoRoot, ["ls-tree", "-r", "-z", "--full-tree", tree], (entry) => {
+      return streamRecords(repoRoot, ["ls-tree", "-r", "-z", "--full-tree", tree], (entry) => {
         if (!entry.startsWith("160000 ")) return;
         const tab = entry.indexOf("\t");
         if (tab === -1) return;
@@ -559,7 +571,7 @@ const make = Effect.gen(function* () {
       const unmerged = new Set<string>();
       const unmergedFiles = new Set<string>();
       let flagged = false;
-      return streamNullRecords(
+      return streamRecords(
         repoRoot,
         ["ls-files", "-v", "--stage", "-z", "--full-name"],
         (record) => {
@@ -832,18 +844,14 @@ const make = Effect.gen(function* () {
     tree: string,
   ) {
     const candidates = new Set<string>();
-    yield* streamNullRecords(
-      repoRoot,
-      ["ls-tree", "-r", "-l", "-z", "--full-tree", tree],
-      (entry) => {
-        const tab = entry.indexOf("\t");
-        if (tab === -1) return;
-        const [, type, oid, size] = entry.slice(0, tab).split(/ +/);
-        if (type === "blob" && oid !== undefined && Number(size) < LFS_POINTER_MAX_BYTES) {
-          candidates.add(oid);
-        }
-      },
-    );
+    yield* streamRecords(repoRoot, ["ls-tree", "-r", "-l", "-z", "--full-tree", tree], (entry) => {
+      const tab = entry.indexOf("\t");
+      if (tab === -1) return;
+      const [, type, oid, size] = entry.slice(0, tab).split(/ +/);
+      if (type === "blob" && oid !== undefined && Number(size) < LFS_POINTER_MAX_BYTES) {
+        candidates.add(oid);
+      }
+    });
     const blobs = [...candidates];
     const pointers = new Set<string>();
     for (let start = 0; start < blobs.length; start += LFS_GREP_BATCH) {
@@ -928,7 +936,7 @@ const make = Effect.gen(function* () {
     let unstaged = false;
     if (checkout && checkout.index !== checkout.working) {
       let header = true;
-      yield* streamNullRecords(
+      yield* streamRecords(
         topLevel,
         [
           "diff-tree",
@@ -959,7 +967,7 @@ const make = Effect.gen(function* () {
       if (pushed) bases.push(tip);
       for (const base of bases) {
         if (pointers.size === 0) break;
-        yield* streamNullRecords(
+        yield* streamRecords(
           topLevel,
           ["ls-tree", "-r", "-z", "--full-tree", "--format=%(objectname)", base],
           (blob) => pointers.delete(blob),
@@ -1171,6 +1179,7 @@ const make = Effect.gen(function* () {
     readonly indexPath: string;
     readonly message: string;
     readonly extra?: boolean;
+    readonly computeResult?: { readonly previousSnapshot?: string | undefined } | undefined;
     readonly env: NodeJS.ProcessEnv;
   }) {
     const { topLevel, tip, indexPath } = input;
@@ -1197,6 +1206,14 @@ const make = Effect.gen(function* () {
           ? fileSystem.copyFile(userIndex, indexPath)
           : fileSystem.remove(indexPath, { force: true })
       ).pipe(Effect.mapError((cause) => new HandoffGitStepError({ step: "index", cause })));
+      // Exclude the worker's marker from the saved index and from the working
+      // tree after read-tree restores anything committed by a blanket git add.
+      const excludeMarker = git(
+        topLevel,
+        [...NO_HOOKS_ARGS, "update-index", "--force-remove", "--", ".tess-compute-worktree"],
+        { env },
+      );
+      if (input.computeResult && stat) yield* excludeMarker;
       const indexGitlinks = yield* listIndexGitlinks(topLevel, env);
       if (indexGitlinks.unmerged.length > 0) {
         return yield* new HandoffGitStepError({
@@ -1211,7 +1228,7 @@ const make = Effect.gen(function* () {
         });
       }
       const forceAdded: Array<string> = [];
-      yield* streamNullRecords(
+      yield* streamRecords(
         topLevel,
         ["ls-files", "-z", "--cached", "--ignored", "--exclude-standard", "--full-name"],
         (entry) => forceAdded.push(entry),
@@ -1242,7 +1259,18 @@ const make = Effect.gen(function* () {
         yield* git(topLevel, [...NO_HOOKS_ARGS, "read-tree", tip], { env });
       }
       // `:/` is the whole working tree, wherever in it the thread's checkout sits.
-      yield* git(topLevel, [...NO_HOOKS_ARGS, "add", "--all", "--", ":/"], { env });
+      yield* git(
+        topLevel,
+        [
+          ...NO_HOOKS_ARGS,
+          "add",
+          "--all",
+          "--",
+          ":/",
+          ...(input.computeResult ? [":(top,exclude,literal).tess-compute-worktree"] : []),
+        ],
+        { env },
+      );
       // `add --all` skips ignored paths that HEAD lacks, even when the user force-added them.
       // A directory now at a force-added path would pull in every ignored file beneath it.
       const onDisk = yield* Effect.filter(forceAdded, (entry) =>
@@ -1267,6 +1295,7 @@ const make = Effect.gen(function* () {
           { env: { ...env, GIT_LITERAL_PATHSPECS: "1" } },
         );
       }
+      if (input.computeResult) yield* excludeMarker;
       const tree = (yield* git(topLevel, [...NO_HOOKS_ARGS, "write-tree"], { env })).stdout.trim();
       const snapshotGitlinks = yield* listTreeGitlinks(topLevel, tree);
       const tipGitlinks =
@@ -1308,10 +1337,23 @@ const make = Effect.gen(function* () {
           depth: 0,
         });
       }
-      const commitTree = (treeId: string, parent: string, message: string) =>
-        git(topLevel, [...NO_HOOKS_ARGS, "commit-tree", treeId, "-p", parent, "-m", message], {
-          env,
-        }).pipe(Effect.map((result) => result.stdout.trim()));
+      const commitTree = (treeId: string, parent: string, message: string, previous?: string) =>
+        git(
+          topLevel,
+          [
+            ...NO_HOOKS_ARGS,
+            "commit-tree",
+            treeId,
+            "-p",
+            parent,
+            ...(previous && previous !== parent ? ["-p", previous] : []),
+            "-m",
+            message,
+          ],
+          {
+            env,
+          },
+        ).pipe(Effect.map((result) => result.stdout.trim()));
       // The main checkout restores its index separately. On a branch, a distinct staged
       // version lives in the commit immediately before the working tree.
       const staged =
@@ -1322,7 +1364,12 @@ const make = Effect.gen(function* () {
       const snapshot =
         input.extra && !uncommitted
           ? tip
-          : yield* commitTree(tree, input.extra ? (staged ?? tip) : tip, input.message);
+          : yield* commitTree(
+              tree,
+              input.extra ? (staged ?? tip) : tip,
+              input.message,
+              input.computeResult?.previousSnapshot,
+            );
       return { snapshot, staged, uncommitted, tipTree, indexTree, tree };
     }).pipe(
       Effect.ensuring(
@@ -1437,6 +1484,7 @@ const make = Effect.gen(function* () {
       indexPath,
       message: `Tess handoff ${input.handoffId}`,
       env: packNoHooksEnv,
+      computeResult: input.computeResult,
     });
     // `origin` first: the peer most likely has it. The branch's own remote covers a clone without one.
     const baseRemote = yield* readFirstRemote(topLevel, [
@@ -2239,13 +2287,9 @@ const make = Effect.gen(function* () {
             // A checkout can claim the branch without moving its tip. Check again on undo.
             const branchAvailable = Effect.gen(function* () {
               let available = true;
-              yield* streamNullRecords(
-                repoRoot,
-                ["worktree", "list", "--porcelain", "-z"],
-                (field) => {
-                  if (field === `branch ${ref}`) available = false;
-                },
-              );
+              yield* streamRecords(repoRoot, ["worktree", "list", "--porcelain", "-z"], (field) => {
+                if (field === `branch ${ref}`) available = false;
+              });
               return available;
             });
             const existing = yield* git(repoRoot, ["rev-parse", "--verify", "--quiet", ref], {
@@ -2410,49 +2454,72 @@ const make = Effect.gen(function* () {
     );
   });
 
-  // Deleted and rewound branches leave tracking refs behind. Only widen a shared
-  // tip into a patch if origin confirms another base we can still build on.
-  const advertisedBase = Effect.fn("HandoffGit.advertisedBase")(function* (
+  // A tracking ref can point at a deleted branch even when the tip has local commits.
+  // Feed all confirmed heads to Git over stdin so merges can exclude both parents and
+  // repositories with many branches stay within Windows command line limits.
+  const advertisedExclusions = Effect.fn("HandoffGit.advertisedExclusions")(function* (
     cwd: string,
     tip: string,
   ) {
-    const heads = yield* git(cwd, ["ls-remote", "--heads", "origin"], {
-      env: NON_INTERACTIVE_ENV,
-      timeoutMs: 5_000,
-      allowNonZeroExit: true,
-      outputMode: "error",
-    }).pipe(Effect.option);
-    if (Option.isNone(heads) || heads.value.exitCode !== 0) return null;
-    const advertised = new Set(
-      heads.value.stdout
-        .split("\n")
-        .map((line) => line.split("\t")[0])
-        .filter((oid): oid is string => oid?.length === tip.length && /^[0-9a-f]+$/.test(oid)),
-    );
-    if (advertised.has(tip)) return tip;
-    if (advertised.size === 0) return null;
-    // A rewind can leave no matching tracking ref, even though the old base is local.
-    const local = yield* git(cwd, ["cat-file", "--batch-check=%(objectname) %(objecttype)"], {
-      stdin: `${[...advertised].join("\n")}\n`,
-      env: { GIT_NO_LAZY_FETCH: "1" },
-      outputMode: "error",
-    }).pipe(Effect.option);
-    if (Option.isNone(local)) return null;
-    const confirmed = local.value.stdout
-      .split("\n")
-      .filter((line) => line.endsWith(" commit"))
-      .map((line) => line.slice(0, tip.length));
-    // Limit each argument list for Windows without excluding later branches.
-    for (let offset = 0; offset < confirmed.length; offset += 250) {
-      const candidates = confirmed.slice(offset, offset + 250);
-      const base = yield* git(cwd, ["merge-base", tip, ...candidates], {
+    const advertised = new Set<string>();
+    const branchNames = new Set<string>();
+    const heads = yield* streamRecords(
+      cwd,
+      ["ls-remote", "--heads", "origin"],
+      (line) => {
+        const [oid, ref] = line.split("\t", 2);
+        if (
+          oid?.length !== tip.length ||
+          !/^[0-9a-f]+$/.test(oid) ||
+          !ref?.startsWith("refs/heads/")
+        )
+          return;
+        advertised.add(oid);
+        branchNames.add(ref.slice("refs/heads/".length));
+      },
+      {
+        separator: "\n",
+        env: NON_INTERACTIVE_ENV,
+        timeoutMs: 5_000,
         allowNonZeroExit: true,
+      },
+    ).pipe(Effect.option);
+    if (Option.isNone(heads) || heads.value.exitCode !== 0 || advertised.size === 0) return null;
+    if (advertised.has(tip)) return `^${tip}\n`;
+
+    const confirmed: string[] = [];
+    const local = yield* streamRecords(
+      cwd,
+      ["cat-file", "--batch-check=%(objectname) %(objecttype)"],
+      (line) => {
+        const oid = line.slice(0, tip.length);
+        if (line.endsWith(" commit") && advertised.has(oid)) confirmed.push(`^${oid}\n`);
+      },
+      {
+        separator: "\n",
+        stdin: `${[...advertised].join("\n")}\n`,
         env: { GIT_NO_LAZY_FETCH: "1" },
-      });
-      const oid = base.stdout.trim();
-      if (base.exitCode === 0 && oid.length === tip.length && /^[0-9a-f]+$/.test(oid)) return oid;
-    }
-    return null;
+        allowNonZeroExit: true,
+      },
+    ).pipe(Effect.option);
+    if (Option.isNone(local) || local.value.exitCode !== 0) return null;
+    if (confirmed.length > 0) return confirmed.join("");
+
+    // Every advertised tip moved since the last fetch. Limit the offline heuristic to
+    // branches still on the remote, without fetching into the user's checkout.
+    const tracked: string[] = [];
+    const refs = yield* streamRecords(
+      cwd,
+      ["for-each-ref", "--format=%(objectname)%09%(refname:strip=3)", "refs/remotes/origin/"],
+      (line) => {
+        const [oid, name] = line.split("\t", 2);
+        if (name && branchNames.has(name)) tracked.push(`^${oid}\n`);
+      },
+      { separator: "\n", allowNonZeroExit: true },
+    ).pipe(Effect.option);
+    return Option.isSome(refs) && refs.value.exitCode === 0 && tracked.length > 0
+      ? tracked.join("")
+      : null;
   });
 
   const packCommit: HandoffGit["Service"]["packCommit"] = Effect.fn("HandoffGit.packCommit")(
@@ -2472,13 +2539,16 @@ const make = Effect.gen(function* () {
       });
       const origin =
         remote.exitCode === 0 && remote.stdout.trim() !== "" ? remote.stdout.trim() : null;
-      let exclusions = origin === null ? [] : ["--not", "--remotes=origin"];
+      const confirmed = origin === null ? null : yield* advertisedExclusions(topLevel, tip);
+      const exclusions =
+        confirmed !== null ? ["--stdin"] : origin !== null ? ["--not", "--remotes=origin"] : [];
+      const options = confirmed === null ? {} : { stdin: confirmed };
       const shared =
-        origin !== null && (yield* out(topLevel, ["rev-list", "-1", tip, ...exclusions])) === "";
-      const base = shared ? yield* advertisedBase(topLevel, tip) : null;
-      if (shared && (base === null || base === tip)) {
-        // git bundle create refuses an empty range. Advertise the tip as its own
-        // prerequisite and let Git produce a valid zero-object pack for this repository.
+        origin !== null &&
+        (yield* git(topLevel, ["rev-list", "-1", tip, ...exclusions], options)).stdout.trim() ===
+          "";
+      if (shared) {
+        // Git refuses to bundle an empty range. The receiver must already have or fetch the tip.
         const version =
           tip.length === 64 ? "# v3 git bundle\n@object-format=sha256" : "# v2 git bundle";
         const chunks: Uint8Array[] = [
@@ -2495,8 +2565,7 @@ const make = Effect.gen(function* () {
           .pipe(Effect.mapError((cause) => new HandoffGitStepError({ step: "bundle", cause })));
       } else {
         // Git needs a named ref to advertise. A packing error must not widen the range.
-        if (base !== null) exclusions = ["--not", base];
-        yield* git(topLevel, ["bundle", "create", bundlePath, "HEAD", ...exclusions]);
+        yield* git(topLevel, ["bundle", "create", bundlePath, "HEAD", ...exclusions], options);
         if (
           (yield* out(topLevel, ["bundle", "list-heads", bundlePath, "HEAD"])) !== `${tip} HEAD`
         ) {
@@ -2703,6 +2772,18 @@ const make = Effect.gen(function* () {
     },
   );
 
+  // An earlier result may have landed before its receipt reached the worker.
+  // Keep it as a second parent so the host can still insist on fast-forward only.
+  const isResultOf = (line: string, snapshot: string, tip: string) => {
+    const [head, first, previous, extra] = line.split(" ");
+    return (
+      head === snapshot &&
+      first === tip &&
+      extra === undefined &&
+      (previous === undefined || (previous.length === tip.length && /^[a-f0-9]+$/.test(previous)))
+    );
+  };
+
   const landBundle: HandoffGit["Service"]["landBundle"] = Effect.fn("HandoffGit.landBundle")(
     function* (input) {
       if (!input.branch.startsWith("remote/")) {
@@ -2760,14 +2841,14 @@ const make = Effect.gen(function* () {
           });
         }
         const lineage = yield* out(repoRoot, ["rev-list", "--parents", "-n", "1", fetched]);
-        if (lineage !== `${input.snapshot} ${input.tip}`) {
+        if (!isResultOf(lineage, input.snapshot, input.tip)) {
           return yield* new HandoffGitStepError({
             step: "fetch",
             detail: "The snapshot was not made on the commit it was sent with.",
           });
         }
         const branchRef = `refs/heads/${input.branch}`;
-        const alreadyLanded = yield* repoLocks.withLock(
+        const outcome = yield* repoLocks.withLock(
           resolvedCommonDir,
           Effect.gen(function* () {
             const existing = yield* git(repoRoot, ["rev-parse", "--verify", "--quiet", branchRef], {
@@ -2775,10 +2856,13 @@ const make = Effect.gen(function* () {
             });
             if (existing.exitCode === 0) {
               const current = existing.stdout.trim();
-              if (current === input.snapshot) return true;
+              if (current === input.snapshot) return "same" as const;
               if (
                 !(yield* ok(repoRoot, ["merge-base", "--is-ancestor", current, input.snapshot]))
               ) {
+                if (yield* ok(repoRoot, ["merge-base", "--is-ancestor", input.snapshot, current])) {
+                  return "superseded" as const;
+                }
                 return yield* new HandoffBranchDivergedError({ branch: input.branch });
               }
               yield* git(
@@ -2788,15 +2872,19 @@ const make = Effect.gen(function* () {
                   env: noHooksEnv,
                 },
               );
-              return false;
+              return "advanced" as const;
             }
             yield* git(repoRoot, [...NO_HOOKS_ARGS, "update-ref", branchRef, input.snapshot, ""], {
               env: noHooksEnv,
             });
-            return false;
+            return "advanced" as const;
           }),
         );
-        return { branch: input.branch, alreadyLanded };
+        return {
+          branch: input.branch,
+          alreadyLanded: outcome !== "advanced",
+          ...(outcome === "superseded" ? { superseded: true } : {}),
+        };
       }).pipe(
         Effect.ensuring(
           git(repoRoot, [...NO_HOOKS_ARGS, "update-ref", "-d", fetched], {
@@ -2806,6 +2894,47 @@ const make = Effect.gen(function* () {
       );
     },
   );
+
+  // A result can contain files that are untracked on the worker. Compare against
+  // the delivered tree in a private index. Never reset, stage or force-remove local edits.
+  const matchesDeliveredTree = (cwd: string, tip: string, snapshot: string) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(snapshot)) return false;
+        if (
+          !isResultOf(
+            yield* out(cwd, ["rev-list", "--parents", "-n", "1", snapshot]),
+            snapshot,
+            tip,
+          )
+        )
+          return false;
+        const dir = yield* fileSystem
+          .makeTempDirectoryScoped({ prefix: "tess-compute-check-" })
+          .pipe(Effect.mapError((cause) => new HandoffGitStepError({ step: "index", cause })));
+        const env = { ...(yield* noHooksEnvFor(cwd)), GIT_INDEX_FILE: path.join(dir, "index") };
+        yield* git(cwd, [...NO_HOOKS_ARGS, "read-tree", snapshot], { env });
+        const diff = yield* git(cwd, ["diff", "--quiet", "--no-ext-diff", snapshot, "--"], {
+          env,
+          allowNonZeroExit: true,
+        });
+        if (diff.exitCode !== 0) return false;
+        const extras = yield* git(
+          cwd,
+          [
+            "ls-files",
+            "-z",
+            "--others",
+            "--exclude-standard",
+            "--",
+            ":/",
+            ":(top,exclude,literal).tess-compute-worktree",
+          ],
+          { env },
+        );
+        return extras.stdout === "";
+      }),
+    );
 
   const removeComputeWorktree: HandoffGit["Service"]["removeComputeWorktree"] = Effect.fn(
     "HandoffGit.removeComputeWorktree",
@@ -2902,6 +3031,13 @@ const make = Effect.gen(function* () {
               (line) => line.trim() !== "" && line.slice(3).trim() !== ".tess-compute-worktree",
             );
           if (dirtyLine !== undefined) {
+            if (
+              input.expectedMarker &&
+              input.deliveredSnapshot &&
+              (yield* matchesDeliveredTree(wtTop, expectedTip, input.deliveredSnapshot))
+            ) {
+              return "kept" as const;
+            }
             return yield* refuse(
               `Compute worktree ${input.worktreePath} has uncommitted changes (${dirtyLine.slice(3).trim()}), refusing to remove it.`,
             );
@@ -2910,10 +3046,12 @@ const make = Effect.gen(function* () {
           if (tipAfterChecks !== expectedTip) {
             return yield* refuse(tipMismatch(tipAfterChecks));
           }
-          // The verified marker is untracked and would block an unforced
-          // removal; delete just it, and restore it if removal then fails.
+          // A committed marker must stay in place for Git's unforced removal.
           let markerRemoved = false;
-          if (input.expectedMarker !== undefined) {
+          if (
+            input.expectedMarker !== undefined &&
+            !(yield* ok(wtTop, ["ls-files", "--error-unmatch", "--", ".tess-compute-worktree"]))
+          ) {
             yield* fileSystem
               .remove(markerPath, { force: true })
               .pipe(Effect.mapError(() => refuse(`Could not clear the marker in ${wtTop}.`)));

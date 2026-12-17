@@ -205,6 +205,7 @@ export const TESS_SETTING_SCOPE_ENTRIES: ReadonlyArray<TessSettingScopeEntry> = 
       "githubStarPromptDismissed",
       "guestSharingEnabled",
       "linkedEnvironmentsEnabled",
+      "checkLinkedEnvironments",
       "autoLinkEnvironmentsEnabled",
       "homeEnvironmentIds",
       "threadGroupsEnabled",

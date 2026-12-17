@@ -188,6 +188,34 @@ describe("new thread model fallback", () => {
     ).toEqual(selection);
   });
 
+  it.each([
+    { label: "ChatGPT", type: "chatgpt" },
+    { type: "chatgpt" },
+    { label: "ChatGPT" },
+    { subscriptionSharing: true },
+    { label: "ChatGPT Subscription" },
+  ])("keeps an unknown ChatGPT tier on its own account (%j)", (auth) => {
+    const primary = { ...limited, auth: { status: "authenticated" as const, ...auth } };
+    for (const label of ["ChatGPT Pro 200 Subscription", "ChatGPT Subscription"]) {
+      const other = provider({
+        instanceId: ProviderInstanceId.make("codex_other"),
+        auth: { status: "authenticated", label },
+      });
+      const result = resolveNewThreadModelSelection({
+        ...defaults,
+        fallbackSelection: { ...selection, instanceId: other.instanceId },
+        providers: [primary, other],
+      });
+      expect(result).toEqual({ selection, fallback: null });
+    }
+    expect(
+      resolveNewThreadModelSelection({ ...defaults, providers: [primary, available] }),
+    ).toEqual({
+      selection,
+      fallback: null,
+    });
+  });
+
   it("keeps plan scope so a Plus-only request never falls back to Pro or another subscription", () => {
     const plusSelection = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-6.1-sol" };
     const plus = provider({

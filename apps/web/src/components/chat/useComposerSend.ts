@@ -29,7 +29,6 @@ import {
   type ComposerContextRecord,
   DEFAULT_MODEL,
   type EnvironmentId,
-  type MessageId,
   type ModelSelection,
   type PreviewAnnotationPayload,
   type ResponseContextRecord,
@@ -93,7 +92,6 @@ import {
   composerTargetKey,
   type ComposerFileAttachment,
   type ComposerImageAttachment,
-  type ComposerThreadDraftState,
   type DraftThreadEnvMode,
   useComposerDraftStore,
   DraftId,
@@ -148,7 +146,23 @@ import {
   fileAttachmentCapabilityBlockReason,
 } from "./composerAttachmentFiles";
 import { useLinkedEnvironments } from "../../state/peerLinks";
-import { readEnvironmentScope, readPreparedConnection } from "../../state/session";
+import {
+  environmentSession,
+  readEnvironmentScope,
+  readPreparedConnection,
+} from "../../state/session";
+import { AsyncResult } from "effect/reactivity";
+import {
+  canonicalPreservedSendIdentityJson,
+  hashPreservedSendIdentityPayload,
+  makePreservedSendIdentityStore,
+  preservedSendDraftHash,
+  preservedSendIdentityScopeKey,
+  preservedSendIdentityStorageKey,
+  type PersistedPreservedSendIdentity,
+  type PreservedSendIdentityInput,
+  type PreservedSendIdentityScope,
+} from "./preservedSendIdentity";
 import { ensureWorktreeLayoutApproved } from "../../worktreeLayoutApproval";
 import { useOrchestrationCommand } from "../../state/use-orchestration-command";
 import {
@@ -224,29 +238,52 @@ function draftHasNonPromptContent(target: ComposerThreadTarget) {
   return draft ? composerDraftHasUserContent({ ...draft, prompt: "" }) : false;
 }
 
-interface PreservedSendIdentity {
-  readonly messageId: MessageId;
-  readonly commandId: CommandId;
-  readonly fingerprint: string;
-  readonly draft: ComposerThreadDraftState;
-}
-
 // Only a send whose reply may have been lost keeps its identity for a retry. The
-// fingerprint is the payload the draft would dispatch, so editing it starts fresh.
-const preservedSendIdentities = new Map<string, PreservedSendIdentity>();
+// payload and draft hashes only validate that retry; prompt text never enters storage.
+const preservedSendIdentityStore = makePreservedSendIdentityStore(() => window.localStorage);
 const preservedSendWatchers = new Map<string, () => void>();
 const pausedPreservedWatchers = new Set<string>();
 
-function forgetPreservedSendIdentity(key: string) {
-  preservedSendIdentities.delete(key);
-  const stop = preservedSendWatchers.get(key);
-  if (stop !== undefined) {
-    preservedSendWatchers.delete(key);
-    stop();
-  }
+function preservedSendIdentityKey(environmentId: EnvironmentId, targetKey: string) {
+  return preservedSendIdentityStorageKey(environmentId, targetKey);
 }
 
-function pausePreservedWatcher<T>(key: string, run: () => T): T {
+function readEnvironmentSessionId(environmentId: EnvironmentId): string | null {
+  return (
+    AsyncResult.getOrElse(
+      appAtomRegistry.get(environmentSession.sessionStateAtom(environmentId)),
+      () => null,
+    )?.sessionId ?? null
+  );
+}
+
+/** `undefined` while the host has not answered; `null` for a resolved session without an id. */
+function readResolvedEnvironmentSessionId(environmentId: EnvironmentId): string | null | undefined {
+  const result = appAtomRegistry.get(environmentSession.sessionStateAtom(environmentId));
+  if (!AsyncResult.isSuccess(result)) return undefined;
+  return result.value.sessionId ?? null;
+}
+
+function stopPreservedSendWatcher(key: string) {
+  const stop = preservedSendWatchers.get(key);
+  if (stop === undefined) return;
+  preservedSendWatchers.delete(key);
+  stop();
+}
+
+function forgetPreservedSendIdentity(environmentId: EnvironmentId, targetKey: string) {
+  const key = preservedSendIdentityKey(environmentId, targetKey);
+  stopPreservedSendWatcher(key);
+  pausedPreservedWatchers.delete(key);
+  preservedSendIdentityStore.forget({ environmentId, targetKey });
+}
+
+function pausePreservedWatcher<T>(
+  environmentId: EnvironmentId,
+  targetKey: string,
+  run: () => T,
+): T {
+  const key = preservedSendIdentityKey(environmentId, targetKey);
   pausedPreservedWatchers.add(key);
   try {
     return run();
@@ -255,23 +292,68 @@ function pausePreservedWatcher<T>(key: string, run: () => T): T {
   }
 }
 
-function preserveSendIdentity(
-  key: string,
+function watchPreservedSendIdentity(
+  environmentId: EnvironmentId,
   target: ComposerThreadTarget,
-  identity: PreservedSendIdentity,
+  targetKey: string,
+  record: PersistedPreservedSendIdentity,
 ) {
-  forgetPreservedSendIdentity(key);
-  preservedSendIdentities.set(key, identity);
-  const stop = useComposerDraftStore.subscribe((state) => {
-    if (pausedPreservedWatchers.has(key)) return;
-    if (!composerDraftContentChanged(identity.draft, state.getComposerDraft(target))) return;
+  const key = preservedSendIdentityKey(environmentId, targetKey);
+  stopPreservedSendWatcher(key);
+  let active = true;
+  let unsubscribe: () => void = () => undefined;
+  const stop = () => {
+    if (!active) return;
+    active = false;
+    unsubscribe();
+    if (preservedSendWatchers.get(key) === stop) preservedSendWatchers.delete(key);
+  };
+  const draft = () => useComposerDraftStore.getState().getComposerDraft(target);
+  let previousDraft: ReturnType<typeof draft> | undefined;
+  const check = () => {
+    if (!active || pausedPreservedWatchers.has(key)) return;
+    const currentDraft = draft();
+    if (previousDraft === currentDraft) return;
+    previousDraft = currentDraft;
+    if (preservedSendDraftHash(currentDraft) === record.draftHash) return;
     stop();
-    if (preservedSendIdentities.get(key) === identity) {
-      preservedSendIdentities.delete(key);
-      preservedSendWatchers.delete(key);
+    const stored = preservedSendIdentityStore.readTarget(environmentId, targetKey);
+    if (
+      stored !== null &&
+      stored.scopeKey === record.scopeKey &&
+      stored.draftHash === record.draftHash &&
+      stored.commandId === record.commandId
+    ) {
+      preservedSendIdentityStore.forget({ environmentId, targetKey });
     }
-  });
+  };
+  unsubscribe = useComposerDraftStore.subscribe(check);
   preservedSendWatchers.set(key, stop);
+  check();
+}
+
+function readPreservedSendIdentity(
+  scope: PreservedSendIdentityScope,
+): PersistedPreservedSendIdentity | null {
+  const record = preservedSendIdentityStore.read(scope);
+  if (record === null) {
+    stopPreservedSendWatcher(preservedSendIdentityKey(scope.environmentId, scope.targetKey));
+  }
+  return record;
+}
+
+function preserveSendIdentity(input: {
+  readonly environmentId: EnvironmentId;
+  readonly target: ComposerThreadTarget;
+  readonly targetKey: string;
+  readonly scope: PreservedSendIdentityScope;
+  readonly identity: PreservedSendIdentityInput;
+}) {
+  const key = preservedSendIdentityKey(input.environmentId, input.targetKey);
+  stopPreservedSendWatcher(key);
+  pausedPreservedWatchers.delete(key);
+  const record = preservedSendIdentityStore.write(input.scope, input.identity);
+  watchPreservedSendIdentity(input.environmentId, input.target, input.targetKey, record);
 }
 
 function preservedSendFingerprint(input: {
@@ -283,7 +365,7 @@ function preservedSendFingerprint(input: {
   readonly dispatchMode: string;
 }): string {
   const { snapshot } = input;
-  return JSON.stringify({
+  return canonicalPreservedSendIdentityJson({
     text: input.text,
     context: input.context ?? null,
     modelSelection: input.modelSelection,
@@ -301,8 +383,6 @@ function preservedSendFingerprint(input: {
       mimeType: image.mimeType,
       sizeBytes: image.sizeBytes,
       source: image.source,
-      fileLastModified: image.file.lastModified,
-      fileSize: image.file.size,
     })),
     files: snapshot.files.map((file) => ({
       id: file.id,
@@ -502,17 +582,68 @@ export function useComposerSend(input: ComposerSendInput) {
     linkCheckoutPullRequest,
   } = input;
   const composerDraftTargetKey = composerTargetKey(composerDraftTarget);
+  const composerDraftThreadId =
+    typeof composerDraftTarget === "string" ? null : composerDraftTarget.threadId;
   const activeDraftTargetKeyRef = useRef<string | null>(composerDraftTargetKey);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- drops preserved retry ids when the composer target changes or the composer unmounts
+  const activeDraftEnvironmentIdRef = useRef<EnvironmentId | null>(environmentId);
+  const activePreservedTargetRef = useRef<{
+    readonly environmentId: EnvironmentId;
+    readonly targetKey: string;
+  } | null>(null);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tracks the committed composer target and drops retry ids only when that target changes
   useLayoutEffect(() => {
+    const previous = activePreservedTargetRef.current;
+    if (
+      previous !== null &&
+      (previous.environmentId !== environmentId || previous.targetKey !== composerDraftTargetKey)
+    ) {
+      forgetPreservedSendIdentity(previous.environmentId, previous.targetKey);
+    }
+    activePreservedTargetRef.current = { environmentId, targetKey: composerDraftTargetKey };
     activeDraftTargetKeyRef.current = composerDraftTargetKey;
+    activeDraftEnvironmentIdRef.current = environmentId;
+    const watchedTarget: ComposerThreadTarget =
+      composerDraftThreadId === null
+        ? DraftId.make(composerDraftTargetKey)
+        : scopeThreadRef(environmentId, composerDraftThreadId);
+    const storedIdentity = preservedSendIdentityStore.readTarget(
+      environmentId,
+      composerDraftTargetKey,
+    );
+    if (storedIdentity !== null) {
+      const resolvedSessionId = readResolvedEnvironmentSessionId(environmentId);
+      if (
+        resolvedSessionId !== undefined &&
+        storedIdentity.scopeKey !==
+          preservedSendIdentityScopeKey({
+            environmentId,
+            sessionId: resolvedSessionId,
+            targetKey: composerDraftTargetKey,
+          })
+      ) {
+        forgetPreservedSendIdentity(environmentId, composerDraftTargetKey);
+      } else {
+        watchPreservedSendIdentity(
+          environmentId,
+          watchedTarget,
+          composerDraftTargetKey,
+          storedIdentity,
+        );
+      }
+    } else {
+      stopPreservedSendWatcher(preservedSendIdentityKey(environmentId, composerDraftTargetKey));
+    }
     return () => {
       if (activeDraftTargetKeyRef.current === composerDraftTargetKey) {
         activeDraftTargetKeyRef.current = null;
       }
-      forgetPreservedSendIdentity(composerDraftTargetKey);
+      if (activeDraftEnvironmentIdRef.current === environmentId) {
+        activeDraftEnvironmentIdRef.current = null;
+      }
+      // A reload or StrictMode replay must keep storage; only a target change above forgets it.
+      stopPreservedSendWatcher(preservedSendIdentityKey(environmentId, composerDraftTargetKey));
     };
-  }, [composerDraftTargetKey]);
+  }, [composerDraftTargetKey, composerDraftThreadId, environmentId]);
   const linkedEnvironments = useLinkedEnvironments(environmentId);
   const handleNewThread = useNewThreadHandler();
   const navigate = useNavigate();
@@ -1591,21 +1722,36 @@ export function useComposerSend(input: ComposerSendInput) {
       return;
     }
     const sendIdentityKey = composerDraftTargetKey;
-    const sendFingerprint = preservedSendFingerprint({
-      snapshot: sendSnapshot,
-      text: outgoingMessageText,
-      context: outgoingMessageContext ?? null,
-      modelSelection: ctxSelectedModelSelection,
-      runtimeMode,
-      dispatchMode: turnDispatchMode,
-    });
-    const preservedIdentity = preservedSendIdentities.get(sendIdentityKey);
+    const sendTargetIsActive = () =>
+      activeDraftTargetKeyRef.current === sendIdentityKey &&
+      activeDraftEnvironmentIdRef.current === environmentId;
+    const sendIdentityScope: PreservedSendIdentityScope = {
+      environmentId,
+      sessionId: readEnvironmentSessionId(environmentId),
+      targetKey: sendIdentityKey,
+    };
+    const sendFingerprintHash = hashPreservedSendIdentityPayload(
+      preservedSendFingerprint({
+        snapshot: sendSnapshot,
+        text: outgoingMessageText,
+        context: outgoingMessageContext ?? null,
+        modelSelection: ctxSelectedModelSelection,
+        runtimeMode,
+        dispatchMode: turnDispatchMode,
+      }),
+    );
+    const sendDraftHash = preservedSendDraftHash(
+      useComposerDraftStore.getState().getComposerDraft(composerDraftTarget),
+    );
+    const preservedIdentity = readPreservedSendIdentity(sendIdentityScope);
     const reusedIdentity =
-      preservedIdentity !== undefined && preservedIdentity.fingerprint === sendFingerprint
+      preservedIdentity !== null &&
+      preservedIdentity.fingerprintHash === sendFingerprintHash &&
+      preservedIdentity.draftHash === sendDraftHash
         ? preservedIdentity
         : null;
-    if (preservedIdentity !== undefined && reusedIdentity === null) {
-      forgetPreservedSendIdentity(sendIdentityKey);
+    if (preservedIdentity !== null && reusedIdentity === null) {
+      forgetPreservedSendIdentity(environmentId, sendIdentityKey);
     }
     const messageIdForSend = reusedIdentity?.messageId ?? newMessageId();
     const commandIdForSend = reusedIdentity?.commandId ?? CommandId.make(randomUUID());
@@ -1659,7 +1805,9 @@ export function useComposerSend(input: ComposerSendInput) {
       : null;
     // Keep new-thread flows from reusing this draft while attachments and worktree setup settle.
     if (sentDraftThreadRef) markPromotedDraftThreadByRef(sentDraftThreadRef);
-    pausePreservedWatcher(sendIdentityKey, () => clearComposerDraftContent(composerDraftTarget));
+    pausePreservedWatcher(environmentId, sendIdentityKey, () =>
+      clearComposerDraftContent(composerDraftTarget),
+    );
     // The prompt ref and cursor belong to the thread on screen, which may no longer be this one.
     if (currentRouteThreadKeyRef.current === routeThreadKey) {
       promptRef.current = "";
@@ -1841,8 +1989,8 @@ export function useComposerSend(input: ComposerSendInput) {
         turnStartFailure = startResult;
       } else {
         turnStartSucceeded = true;
-        if (activeDraftTargetKeyRef.current === sendIdentityKey) {
-          forgetPreservedSendIdentity(sendIdentityKey);
+        if (sendTargetIsActive()) {
+          forgetPreservedSendIdentity(environmentId, sendIdentityKey);
         }
         if (isSkillReloadCommand(trimmed)) {
           void refreshProviders({
@@ -1900,13 +2048,13 @@ export function useComposerSend(input: ComposerSendInput) {
     }
 
     if (failure !== null) {
+      const failureError = squashAtomCommandFailure(failure);
       const uncertainTurnStart =
         turnStartFailure !== null &&
         (isAtomCommandInterrupted(turnStartFailure) ||
           isAtomCommandOutcomeUnknown(turnStartFailure));
       let failedDraftRestored = false;
       if (isLocalDraftThread && draftId && draftThread) {
-        const failureError = squashAtomCommandFailure(failure);
         restoreFailedDraftThread(
           draftId,
           draftThread,
@@ -2032,7 +2180,7 @@ export function useComposerSend(input: ComposerSendInput) {
           }),
         );
       } else {
-        const retryComposerImages = pausePreservedWatcher(sendIdentityKey, () =>
+        const retryComposerImages = pausePreservedWatcher(environmentId, sendIdentityKey, () =>
           restoreComposerDraft(composerDraftTarget, sendSnapshot),
         );
         failedDraftRestored = true;
@@ -2051,23 +2199,29 @@ export function useComposerSend(input: ComposerSendInput) {
           });
         }
       }
-      if (turnStartFailure !== null && activeDraftTargetKeyRef.current === sendIdentityKey) {
+      if (turnStartFailure !== null && sendTargetIsActive()) {
         const restoredDraft = failedDraftRestored
           ? useComposerDraftStore.getState().getComposerDraft(composerDraftTarget)
           : null;
         if (uncertainTurnStart && restoredDraft !== null) {
-          preserveSendIdentity(sendIdentityKey, composerDraftTarget, {
-            messageId: messageIdForSend,
-            commandId: commandIdForSend,
-            fingerprint: sendFingerprint,
-            draft: restoredDraft,
+          preserveSendIdentity({
+            environmentId,
+            target: composerDraftTarget,
+            targetKey: sendIdentityKey,
+            scope: sendIdentityScope,
+            identity: {
+              messageId: messageIdForSend,
+              commandId: commandIdForSend,
+              fingerprintHash: sendFingerprintHash,
+              draftHash: preservedSendDraftHash(restoredDraft),
+            },
           });
         } else {
-          forgetPreservedSendIdentity(sendIdentityKey);
+          forgetPreservedSendIdentity(environmentId, sendIdentityKey);
         }
       }
       if (!isAtomCommandInterrupted(failure)) {
-        const error = squashAtomCommandFailure(failure);
+        const error = failureError;
         setThreadError(
           threadIdForSend,
           thrownErrorMessage(error, m) ?? m(msg("Failed to send message.")),

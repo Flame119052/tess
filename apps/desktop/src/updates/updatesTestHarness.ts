@@ -1,7 +1,9 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import type { DesktopUpdateState } from "@t3tools/contracts";
+import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as Ref from "effect/Ref";
 import * as FileSystem from "effect/FileSystem";
 import * as PlatformError from "effect/PlatformError";
 import * as Layer from "effect/Layer";
@@ -55,6 +57,7 @@ export interface UpdatesHarnessOptions {
   readonly shipHandoff?: {
     /** What the tool has already staged; defaults to nothing. */
     readonly stagedVersion?: string;
+    readonly confirm?: Effect.Effect<boolean>;
     readonly stagedUpdates?: Stream.Stream<Option.Option<DesktopShipHandoff.StagedUpdate>>;
     readonly stage?: (
       version: string,
@@ -364,7 +367,22 @@ export function makeHarness(options: UpdatesHarnessOptions = {}) {
     Layer.provideMerge(layerSshEnvironment),
     Layer.provideMerge(layerElectronApp),
     Layer.provideMerge(layerShipHandoff),
-    Layer.provideMerge(DesktopState.layer),
+    Layer.provideMerge(
+      DesktopState.layer.pipe(
+        Layer.tap((context) => {
+          const state = Context.get(context, DesktopState.DesktopState);
+          const quit = Effect.fn("UpdatesTestHarness.quit")(function* <E>(
+            prepare: Effect.Effect<void, E>,
+          ) {
+            if (!(yield* options.shipHandoff?.confirm ?? Effect.succeed(true))) return false;
+            yield* prepare;
+            installSteps.push("appQuit");
+            return true;
+          });
+          return Ref.set(state.stagedUpdateQuit, quit);
+        }),
+      ),
+    ),
     Layer.provideMerge(layerSettings),
     Layer.provideMerge(
       DesktopConfig.layerTest({

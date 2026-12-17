@@ -2847,6 +2847,7 @@
   "60cda93de4503e9b": "Dica: tente novamente. Se o problema continuar, copie o ID de rastreamento.",
   "c659e909c7ffdaed": "Your DNS or firewall may be blocking the connection. Try another network, such as a different Wi-Fi or mobile data.",
   "6fe2a1d2cdd2b639": "Ele pode estar sobrecarregado, em repouso ou fora da rede.",
+  "849d98121b8e81c5": [["host"], " não está conectado."],
   "94bf1f38fc8b649e": [["host"], " não confirmou a mensagem em 60 segundos."],
   "68f1d0b04342b1d7": [
     ["host"],
@@ -2875,7 +2876,6 @@
   "92e9afbfdc86045e": "O host deste servidor bloqueia o sandbox em que o navegador roda. Execute isto uma vez no host e tente novamente:",
   "edb75d060a9d1e01": "Faltam no host deste servidor bibliotecas de que o navegador precisa. Execute isto uma vez no host e tente novamente:",
   "3d04fa76db44a4c8": ["Esta conexão exige ", ["scope"], "."],
-  "849d98121b8e81c5": [["host"], " não está conectado."],
   "0521142bfed308ba": [
     "O endpoint do ambiente remoto ",
     ["url"],
@@ -3284,6 +3284,7 @@
   ],
   "bea831d808c58a30": "Falha ao atualizar o servidor:",
   "7d58eea9b7b3617b": "Não foi possível sincronizar os dados do ambiente.",
+  "0a4b7360680d94a4": "Parada pendente",
   "1f18ce565b54190e": [
     [
       "count",
@@ -17572,6 +17573,8 @@
   "4d8fc9313e363b2d": "Abra uma thread em sua própria janela pelo menu do título ou pelo menu do botão direito.",
   "d5955ff43dc976f4": "Janelas destacadas de thread",
   "1c1929d5704758d3": "Ambientes vinculados",
+  "b61cbb83cc5c1aac": "Verificar os vínculos de saída na semana anterior ao vencimento para que o outro computador possa renová-los. Requer “Ambientes vinculados”. Os vínculos revogados permanecem desconectados.",
+  "a9b2b7b25dd625aa": "Manter vínculos ativos",
   "268aca356c4cef5b": "Vinculação automática",
   "2b79b5731f000114": "Run multi-step workflows from files in the workflows folder of this server's Tess home. Open them from the command palette. While off, nothing in that folder runs; runs wait until it is on again.",
   "b43641ed4dc3539a": "Workflows",
@@ -22370,6 +22373,7 @@
   "c5fe746ec731243f": "acessibilidade a11y leitor de tela nvda jaws voiceover orca narrador fala anunciar ler em voz alta mensagens atividade etapas",
   "6a6e92b79568d715": "acessibilidade a11y leitor de tela nvda jaws voiceover orca narrador título da janela título da aba alt tab barra de tarefas status da thread ordem trabalhando aprovação",
   "5100b41c18d510a4": "beta vincular outra máquina vps par agentes trabalham lá delegar",
+  "6f9259ee3ca72801": "vínculo computador renovação expiração reconectar",
   "83c9cc87e236ad2a": "vínculo automático nova máquina malha introduzir ambientes vinculados ambos sentidos",
   "250a9fc4b7e8bbda": "beta workflow execuções duráveis automação etapas agendamento webhook pasta",
   "ad9c3407cab83d7a": "workflow histórico retenção excluir antigas execuções ignoradas webhook history retention skipped runs",

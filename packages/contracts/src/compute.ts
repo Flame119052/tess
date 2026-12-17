@@ -73,6 +73,8 @@ export type ComputeLandResult = typeof ComputeLandResult.Type;
  * count and last error, and discardable only by an explicit ask.
  */
 export const ComputeOutboxEntry = Schema.Struct({
+  /** Increases when a later turn replaces the result, even if no files changed. */
+  revision: Schema.optional(NonNegativeInt),
   resultId: TrimmedNonEmptyString,
   threadId: ThreadId,
   projectId: Schema.NullOr(ProjectId),
@@ -156,6 +158,9 @@ export type ComputeOutboxPullResult = typeof ComputeOutboxPullResult.Type;
 export const ComputeOutboxAckInput = Schema.Struct({
   environmentId: OrchestratorMcpEnvironmentTarget,
   resultId: TrimmedNonEmptyString,
+  /** Older hosts only sent a result ID, which can span multiple completed turns. */
+  snapshot: Schema.optional(TrimmedNonEmptyString),
+  revision: Schema.optional(NonNegativeInt),
 });
 export type ComputeOutboxAckInput = typeof ComputeOutboxAckInput.Type;
 

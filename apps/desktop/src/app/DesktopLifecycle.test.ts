@@ -1,6 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
@@ -496,6 +497,59 @@ describe("DesktopLifecycle", () => {
         }),
       ).pipe(Effect.provide(layer));
     }),
+  );
+
+  it.effect(
+    "keeps the installer disarmed during the update dialog and guards the real quit exactly once",
+    () =>
+      Effect.gen(function* () {
+        const answer = yield* Deferred.make<Electron.MessageBoxReturnValue>();
+        const harness = yield* makeQuitGuardHarness({
+          status: () => ({ activeHostId: "local", localHostId: "local" }),
+          answerDialog: (attempt) =>
+            attempt === 1 ? Deferred.await(answer) : Effect.succeed(messageBoxResult(1)),
+        });
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const lifecycle = yield* DesktopLifecycle.DesktopLifecycle;
+            yield* lifecycle.register;
+            const state = yield* DesktopState.DesktopState;
+            const install = yield* Ref.get(state.stagedUpdateQuit);
+            assert.isNotNull(install);
+            const event = { preventDefault: () => undefined } as Electron.Event;
+            let armed = 0;
+            const prepare = Effect.sync(() => {
+              armed += 1;
+            });
+            const pending = yield* Effect.forkChild(install!(prepare));
+            yield* TestClock.adjust("245 seconds");
+            assert.equal(armed, 0);
+            assert.deepEqual(harness.dialogCalls[0]?.buttons, [
+              "Move Tess and update",
+              "Restart and install",
+              "Cancel",
+            ]);
+            harness.appListeners.get("before-quit")?.(event);
+            assert.isFalse(yield* install!(prepare));
+            assert.equal(harness.dialogCalls.length, 1);
+            assert.equal(harness.quitCalls(), 0);
+            yield* Deferred.succeed(answer, messageBoxResult(2));
+            assert.isFalse(yield* Fiber.join(pending));
+            assert.equal(armed, 0);
+            assert.isFalse(yield* Deferred.isDone(harness.shutdownRequested));
+            assert.isTrue(yield* Effect.isFailure(install!(Effect.fail("stage replaced"))));
+            assert.equal(harness.quitCalls(), 0);
+            assert.isTrue(yield* install!(prepare));
+            assert.equal(armed, 1);
+            assert.equal(harness.quitCalls(), 1);
+            harness.appListeners.get("before-quit")?.(event);
+            yield* Deferred.await(harness.shutdownRequested);
+            assert.equal(harness.dialogCalls.length, 3);
+            assert.deepEqual(harness.exitCodes, []);
+            yield* Deferred.succeed(harness.allowShutdown, undefined);
+          }),
+        ).pipe(Effect.provide(harness.layer));
+      }),
   );
 
   it.effect(

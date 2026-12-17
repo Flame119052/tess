@@ -2870,6 +2870,7 @@
   "60cda93de4503e9b": "Astuce : réessayez. Si le problème persiste, copiez l’ID de trace.",
   "c659e909c7ffdaed": "Your DNS or firewall may be blocking the connection. Try another network, such as a different Wi-Fi or mobile data.",
   "6fe2a1d2cdd2b639": "Il est peut-être surchargé, en veille ou hors réseau.",
+  "849d98121b8e81c5": [["host"], " n’est pas connecté."],
   "94bf1f38fc8b649e": [["host"], " n’a pas confirmé le message dans les 60 secondes."],
   "68f1d0b04342b1d7": [
     ["host"],
@@ -2898,7 +2899,6 @@
   "92e9afbfdc86045e": "L’hôte de ce serveur bloque le bac à sable dans lequel tourne son navigateur. Exécutez ceci une fois sur l’hôte, puis réessayez :",
   "edb75d060a9d1e01": "Il manque à l’hôte de ce serveur des bibliothèques nécessaires à son navigateur. Exécutez ceci une fois sur l’hôte, puis réessayez :",
   "3d04fa76db44a4c8": ["Cette connexion nécessite ", ["scope"], "."],
-  "849d98121b8e81c5": [["host"], " n’est pas connecté."],
   "0521142bfed308ba": [
     "Le point de terminaison distant de l’environnement ",
     ["url"],
@@ -3295,6 +3295,7 @@
   ],
   "bea831d808c58a30": "Échec de la mise à jour du serveur :",
   "7d58eea9b7b3617b": "Impossible de synchroniser les données de l’environnement.",
+  "0a4b7360680d94a4": "Arrêt en attente",
   "1f18ce565b54190e": [
     [
       "count",
@@ -10132,6 +10133,8 @@
   "4ae50f4e814f3569": "Garde ensemble dans la liste des fils les fils liés d'une machine, avec des fils d'autres projets et machines. Ses agents peuvent lire et modifier les groupes. Activez-le pour chaque machine. Appuyez longuement sur un fil pour l'ajouter à un groupe, ou sur l'en-tête d'un groupe pour le renommer ou le dégrouper.",
   "1c1929d5704758d3": "Environnements associés",
   "c7bf5f50c9f01bd4": "Permet aux agents d’une machine de travailler sur vos autres machines, et aux leurs de travailler sur celle-ci. Activez l’option sur chaque machine. Tant qu’elle est désactivée, rien de nouveau ne démarre via une association ; les tâches en cours se terminent.",
+  "a9b2b7b25dd625aa": "Garder les liaisons actives",
+  "b61cbb83cc5c1aac": "Vérifier les liaisons sortantes dans la semaine précédant leur expiration pour que l’autre ordinateur puisse les renouveler. Nécessite « Environnements associés ». Les liaisons révoquées restent désactivées.",
   "268aca356c4cef5b": "Liaison automatique",
   "1a14e2df495f27c0": "Lorsqu'une machine est liée avec un accès complet, elle est proposée aux autres machines liées et elles se lient dans les deux sens. Une machine supprimée sur une machine y reste supprimée.",
   "eaa192350a5a77de": "Checkout rapide des worktrees",

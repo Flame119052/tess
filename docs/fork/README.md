@@ -229,14 +229,19 @@ and **Tess updates** when applicable, with the newest version first.
 If Tess Ship stages a newer build before you update, the button offers it and keeps the intervening builds’ notes.
 Closing the notes or quitting Nightly leaves the stage available.
 
-Click **Update** and use **Restart and install** to apply the build. Nightly asks Tess Ship to install that version,
-shuts down cleanly, and Tess Ship swaps in the build and reopens the app. Nightly uses the local stage for this
-fork’s Mac updates. The regular desktop updater still checks its feed on other builds.
+Click **Update** and use **Restart and install** to apply the build. If this computer is hosting Tess, choose
+whether to move her or restart here. You can take your time. Cancel keeps the download ready. Once you confirm,
+Nightly asks Tess Ship to install the selected version and shuts down cleanly. Tess Ship verifies the selection,
+swaps in the build and reopens the app. Other builds still use the regular desktop updater.
 
-The first rollout of this flow needs a compatible app and helper together. Older Nightly builds use the same
-helper command on startup and when you click the button. The new helper accepts only the versioned command from
-the new app, so the Update button in an older Nightly fails. Move an older Nightly over once by hand: with the new
-build staged and Nightly open, run `tess-ship install --from-app <version>`, then quit Nightly.
+Upgrading from a Nightly that starts its installer before the quit dialog adds one step. After Nightly closes,
+choose **Install and reopen** in the Mac dialog. **Leave staged** keeps the installed copy and download intact.
+If Nightly was reopened or the download changed, use **Update** again. The older app cannot report cancellation,
+so the helper waits up to 15 minutes for it to close and always checks with you before replacing it.
+You can press **Update** again immediately after cancelling. The new request replaces the earlier one.
+
+For very old builds that cannot pass a version to the helper, run `tess-ship install --from-app <version>`
+once with the selected build staged and Nightly open. Then quit Nightly and choose **Install and reopen**.
 
 ## Krish's other machines
 

@@ -19,6 +19,7 @@ import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
+import * as KeyedLock from "@t3tools/shared/KeyedLock";
 
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
@@ -115,6 +116,9 @@ const MAX_OUTBOX_ENTRIES = 200;
 const MAX_OUTBOX_BYTES = 512 * 1024 * 1024;
 const MAX_OUTBOX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
 const TOMBSTONE_RETENTION_MS = MAX_OUTBOX_AGE_MS;
+export const changedResultMessage = (resultId: string) =>
+  `Compute result ${resultId} changed after it was pulled; pull it again before acknowledging.`;
+
 const TERMINAL_RUN_STATUSES: ReadonlySet<string> = new Set([
   "completed",
   "failed",
@@ -203,6 +207,8 @@ export class ComputeService extends Context.Service<
      * Returns false when there is no pending entry, so repeats are harmless.
      */
     readonly ackOutboxEntry: (input: {
+      readonly revision?: number | undefined;
+      readonly snapshot?: string;
       readonly resultId: string;
       readonly hostEnvironmentId: EnvironmentId;
     }) => Effect.Effect<boolean, string>;
@@ -350,6 +356,12 @@ const make = Effect.fn("ComputeService.make")(function* (reader?: ComputeThreads
 
   const handoffGit = yield* Effect.serviceOption(HandoffGit.HandoffGit);
 
+  /**
+   * Per-result lock for worker outbox mutations and host branch/receipt updates.
+   * Never take the same key twice in one fiber; other results stay concurrent.
+   */
+  const resultLocks = yield* KeyedLock.make<string>();
+
   const landOnHost: ComputeService["Service"]["landOnHost"] = Effect.fn(
     "ComputeService.landOnHost",
   )(function* (input) {
@@ -359,26 +371,33 @@ const make = Effect.fn("ComputeService.make")(function* (reader?: ComputeThreads
         detail: "Landing a compute result is not available on this machine.",
       });
     }
-    const landedResult = yield* handoffGit.value.landBundle({
-      repoRoot: input.repoRoot,
-      bundlePath: input.bundlePath,
-      branch: input.branch,
-      tip: input.tip,
-      snapshot: input.snapshot,
-    });
-    yield* recordLanded({
-      resultId: input.resultId,
-      branch: input.branch,
-      ...(input.senderEnvironmentId === undefined
-        ? {}
-        : { senderEnvironmentId: input.senderEnvironmentId }),
-      tip: input.tip,
-      snapshot: input.snapshot,
-      status: input.status,
-      summary: input.summary,
-      landedAt: DateTime.formatIso(yield* DateTime.now),
-    });
-    return landedResult;
+    return yield* resultLocks.withLock(
+      input.resultId,
+      Effect.gen(function* () {
+        const landedResult = yield* handoffGit.value.landBundle({
+          repoRoot: input.repoRoot,
+          bundlePath: input.bundlePath,
+          branch: input.branch,
+          tip: input.tip,
+          snapshot: input.snapshot,
+        });
+        // A delayed replay must never overwrite the record for a newer landing.
+        if (landedResult.superseded) return { branch: landedResult.branch, alreadyLanded: true };
+        yield* recordLanded({
+          resultId: input.resultId,
+          branch: input.branch,
+          ...(input.senderEnvironmentId === undefined
+            ? {}
+            : { senderEnvironmentId: input.senderEnvironmentId }),
+          tip: input.tip,
+          snapshot: input.snapshot,
+          status: input.status,
+          summary: input.summary,
+          landedAt: DateTime.formatIso(yield* DateTime.now),
+        });
+        return landedResult;
+      }),
+    );
   });
 
   const threadsSvc =
@@ -462,6 +481,10 @@ const make = Effect.fn("ComputeService.make")(function* (reader?: ComputeThreads
     nextAttemptAt: Schema.Number,
     /** The terminal run whose reply and work were packed; internal, never on the wire. */
     sourceRunId: Schema.optional(Schema.String),
+    /** A legacy receipt is ambiguous if a host pulled an earlier revision. */
+    firstPulledRevision: Schema.optional(Schema.Number),
+    /** A successful upload or pull can reach the host before we hear back. */
+    offeredSnapshot: Schema.optional(Schema.String),
   });
   type StoredEntry = typeof storedEntrySchema.Type;
   const decodeStored = Schema.decodeUnknownEffect(Schema.fromJsonString(storedEntrySchema));
@@ -471,6 +494,8 @@ const make = Effect.fn("ComputeService.make")(function* (reader?: ComputeThreads
       bundlePath: _bundlePath,
       nextAttemptAt: _next,
       sourceRunId: _sourceRunId,
+      firstPulledRevision: _firstPulledRevision,
+      offeredSnapshot: _offeredSnapshot,
       ...entry
     } = stored;
     return entry;
@@ -483,15 +508,17 @@ const make = Effect.fn("ComputeService.make")(function* (reader?: ComputeThreads
   });
 
   const writeStored = Effect.fn("ComputeService.writeStored")(function* (stored: StoredEntry) {
-    yield* fileSystem
-      .makeDirectory(outboxDir, { recursive: true })
-      .pipe(Effect.orElseSucceed(() => undefined));
-    yield* fileSystem
-      .writeFileString(
-        outboxEntryPath(stored.resultId),
-        `${yield* encodeStored(stored).pipe(Effect.orElseSucceed(() => "{}"))}\n`,
-      )
-      .pipe(Effect.ignore);
+    // Readers outside the per-result lock (including recovery) must always
+    // see one complete entry paired with its own bundle.
+    const target = outboxEntryPath(stored.resultId);
+    const staging = `${target}.tmp`;
+    return yield* Effect.gen(function* () {
+      yield* fileSystem.makeDirectory(outboxDir, { recursive: true });
+      const json = yield* encodeStored(stored);
+      yield* fileSystem.writeFileString(staging, `${json}\n`);
+      yield* fileSystem.rename(staging, target);
+      return true;
+    }).pipe(Effect.orElseSucceed(() => false));
   });
 
   const listStored = Effect.fn("ComputeService.listStored")(function* () {
@@ -513,6 +540,14 @@ const make = Effect.fn("ComputeService.make")(function* (reader?: ComputeThreads
       .map((entry) => entry.value)
       .toSorted((a, b) => a.createdAt.localeCompare(b.createdAt));
   });
+
+  const samePackedResult = (a: StoredEntry, b: StoredEntry) =>
+    a.revision === b.revision &&
+    a.tip === b.tip &&
+    a.snapshot === b.snapshot &&
+    a.status === b.status &&
+    a.summary === b.summary &&
+    a.sourceRunId === b.sourceRunId;
 
   const EXPIRED_PENDING_MESSAGE =
     "Expired after 30 days in the outbox; retained for delivery retry or explicit discard.";
@@ -537,15 +572,29 @@ const make = Effect.fn("ComputeService.make")(function* (reader?: ComputeThreads
         entryAgeMs(entry, nowMs) > MAX_OUTBOX_AGE_MS &&
         entry.lastError !== EXPIRED_PENDING_MESSAGE
       ) {
-        yield* writeStored({
-          ...entry,
-          lastError: EXPIRED_PENDING_MESSAGE,
-          updatedAt: DateTime.formatIso(now),
-          nextAttemptAt: nowMs + MAX_OUTBOX_AGE_MS,
-        });
-        yield* Effect.logWarning("compute janitor marked a stale result expired (retained)", {
-          resultId: entry.resultId,
-        });
+        yield* resultLocks.withLock(
+          entry.resultId,
+          Effect.gen(function* () {
+            const currentOpt = yield* readStored(entry.resultId);
+            if (Option.isNone(currentOpt)) return;
+            const current = currentOpt.value;
+            if (
+              entryAgeMs(current, nowMs) <= MAX_OUTBOX_AGE_MS ||
+              current.lastError === EXPIRED_PENDING_MESSAGE
+            ) {
+              return;
+            }
+            yield* writeStored({
+              ...current,
+              lastError: EXPIRED_PENDING_MESSAGE,
+              updatedAt: DateTime.formatIso(now),
+              nextAttemptAt: nowMs + MAX_OUTBOX_AGE_MS,
+            });
+            yield* Effect.logWarning("compute janitor marked a stale result expired (retained)", {
+              resultId: current.resultId,
+            });
+          }),
+        );
       }
     }
     const names = yield* fileSystem
@@ -567,7 +616,7 @@ const make = Effect.fn("ComputeService.make")(function* (reader?: ComputeThreads
     }
   });
 
-  const prepareResultInternal = Effect.fn("ComputeService.prepareResultInternal")(function* (
+  const prepareResultLocked = Effect.fn("ComputeService.prepareResultInternal")(function* (
     record: ComputeForkRecord,
     status: ComputeResultStatus,
     summary: string,
@@ -581,7 +630,6 @@ const make = Effect.fn("ComputeService.make")(function* (reader?: ComputeThreads
         detail: "Packing a compute result is not available on this machine.",
       });
     }
-    yield* pruneExpired();
     const pending = yield* listStored();
     if (pending.length >= MAX_OUTBOX_ENTRIES) {
       return yield* new HandoffGit.HandoffGitStepError({
@@ -610,6 +658,7 @@ const make = Effect.fn("ComputeService.make")(function* (reader?: ComputeThreads
       cwd: record.worktreePath,
       handoffId: record.computeId,
       outDir: outboxDir,
+      computeResult: {},
     });
     const repositoryKey = Option.isSome(identitiesSvc)
       ? ((yield* identitiesSvc.value
@@ -618,6 +667,7 @@ const make = Effect.fn("ComputeService.make")(function* (reader?: ComputeThreads
       : null;
     const now = DateTime.formatIso(yield* DateTime.now);
     const stored: StoredEntry = {
+      revision: 0,
       resultId: record.computeId,
       threadId: ThreadIdValue.make(record.threadId),
       projectId: record.projectId === "" ? null : ProjectIdValue.make(record.projectId),
@@ -639,14 +689,32 @@ const make = Effect.fn("ComputeService.make")(function* (reader?: ComputeThreads
       nextAttemptAt: 0,
       ...(sourceRunId === undefined ? {} : { sourceRunId }),
     };
-    yield* writeStored(stored);
+    if (!(yield* writeStored(stored))) {
+      return yield* new HandoffGit.HandoffGitStepError({
+        step: "pack",
+        detail: "Could not save the result to the compute outbox. The working files were kept.",
+      });
+    }
     return wireEntry(stored);
+  });
+
+  const prepareResultForRecord = Effect.fn("ComputeService.prepareResultForRecord")(function* (
+    record: ComputeForkRecord,
+    status: ComputeResultStatus,
+    summary: string,
+    sourceRunId?: string,
+  ) {
+    yield* pruneExpired();
+    return yield* resultLocks.withLock(
+      record.computeId,
+      prepareResultLocked(record, status, summary, sourceRunId),
+    );
   });
 
   const prepareResult: ComputeService["Service"]["prepareResult"] = Effect.fn(
     "ComputeService.prepareResult",
   )(function* (record, status, summary) {
-    return yield* prepareResultInternal(record, status, summary);
+    return yield* prepareResultForRecord(record, status, summary);
   });
 
   const listOutbox: ComputeService["Service"]["listOutbox"] = Effect.fn(
@@ -655,16 +723,49 @@ const make = Effect.fn("ComputeService.make")(function* (reader?: ComputeThreads
     return (yield* listStored()).map(wireEntry);
   });
 
+  /** The thread's latest run, when it ended and carries an id to compare across packs. */
+  const latestTerminalRun = Effect.fn("ComputeService.latestTerminalRun")(function* (
+    threadId: ThreadId,
+  ) {
+    if (Option.isNone(threadsSvc)) {
+      return Option.none<{ readonly id: string; readonly status: ComputeResultStatus }>();
+    }
+    const reads = yield* threadsSvc.value
+      .getThreadRecords(threadId, ["runs"])
+      .pipe(Effect.orElseSucceed(() => null));
+    const latest = reads?.runs.at(-1);
+    if (latest === undefined || !TERMINAL_RUN_STATUSES.has(latest.status)) {
+      return Option.none<{ readonly id: string; readonly status: ComputeResultStatus }>();
+    }
+    const id = String(latest.id ?? "");
+    if (id === "") {
+      return Option.none<{ readonly id: string; readonly status: ComputeResultStatus }>();
+    }
+    return Option.some({ id, status: terminalStatus(latest.status) });
+  });
+
+  // A new turn may start after packing, even before it touches any files.
+  const stillLatestRun = Effect.fn("ComputeService.stillLatestRun")(function* (
+    stored: StoredEntry,
+  ) {
+    if (stored.sourceRunId === undefined || Option.isNone(threadsSvc)) return true;
+    const run = yield* latestTerminalRun(ThreadIdValue.make(stored.threadId));
+    return Option.isSome(run) && run.value.id === stored.sourceRunId;
+  });
+
   /**
    * After the host's ack (or an explicit discard): worktree, branch, entry,
    * record. Removal failure fails everything before bundle/entry/record go,
-   * so the pending result stays retryable.
+   * so the pending result stays retryable. Callers hold resultLocks.
    */
-  const cleanupEntry = Effect.fn("ComputeService.cleanupEntry")(function* (stored: StoredEntry) {
+  const cleanupEntry = Effect.fn("ComputeService.cleanupEntry")(function* (
+    stored: StoredEntry,
+    disposition: "discard" | "delivered",
+  ) {
     if (Option.isSome(handoffGit)) {
       const record = yield* forkById(stored.resultId);
       const repoRoot = Option.isSome(record) ? record.value.repoRoot : stored.worktreePath;
-      yield* handoffGit.value.removeComputeWorktree({
+      const removal = yield* handoffGit.value.removeComputeWorktree({
         repoRoot,
         worktreePath: stored.worktreePath,
         branch: stored.branch,
@@ -672,8 +773,14 @@ const make = Effect.fn("ComputeService.make")(function* (reader?: ComputeThreads
         // a moved tip or post-pack edits fail the removal inside HandoffGit.
         expectedTip: stored.tip,
         expectedMarker: stored.resultId,
+        ...(disposition === "delivered" ? { deliveredSnapshot: stored.snapshot } : {}),
       });
-      if (yield* fileSystem.exists(stored.worktreePath)) {
+      if (removal === "kept") {
+        yield* Effect.logInfo("Kept the worker checkout with uncommitted changes after delivery", {
+          resultId: stored.resultId,
+          branch: stored.branch,
+        });
+      } else if (yield* fileSystem.exists(stored.worktreePath)) {
         return yield* Effect.fail<string>(
           `Compute worktree ${stored.worktreePath} is still present after removal.`,
         );
@@ -686,67 +793,141 @@ const make = Effect.fn("ComputeService.make")(function* (reader?: ComputeThreads
 
   const discard: ComputeService["Service"]["discard"] = Effect.fn("ComputeService.discard")(
     function* (resultId) {
-      const stored = yield* readStored(resultId);
-      if (Option.isNone(stored)) return false;
-      const cleaned = yield* cleanupEntry(stored.value).pipe(Effect.option);
-      if (Option.isNone(cleaned)) {
-        yield* Effect.logWarning("compute discard cleanup failed; result kept pending", {
-          resultId,
-        });
-        return false;
-      }
-      yield* writeTombstone(resultId, "discarded");
-      return true;
+      return yield* resultLocks.withLock(
+        resultId,
+        Effect.gen(function* () {
+          const stored = yield* readStored(resultId);
+          if (Option.isNone(stored)) return false;
+          const cleaned = yield* cleanupEntry(stored.value, "discard").pipe(Effect.option);
+          if (Option.isNone(cleaned)) {
+            yield* Effect.logWarning("compute discard cleanup failed; result kept pending", {
+              resultId,
+            });
+            return false;
+          }
+          yield* writeTombstone(resultId, "discarded");
+          return true;
+        }),
+      );
     },
   );
 
   const backoffMs = (attempts: number) =>
     Math.min(30 * 60_000, 30_000 * 2 ** Math.min(attempts, 10));
 
-  /**
-   * One delivery attempt. Automatic attempts (`deliverDue`) never destroy an
-   * expired-marked pending result — checked at entry and again immediately
-   * before cleanup, since a concurrent prune may mark it mid-upload — while
-   * an explicit `deliver` retry clears the mark and proceeds.
-   */
+  /** Record a failed attempt against the same packed result, never a removed or newer one. */
+  const recordFailureLocked = Effect.fn("ComputeService.recordFailure")(function* (
+    stored: StoredEntry,
+    text: string,
+  ) {
+    const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+    const stillPending = yield* readStored(stored.resultId);
+    if (Option.isNone(stillPending)) return;
+    const fresh = stillPending.value;
+    if (!samePackedResult(stored, fresh)) return;
+    yield* writeStored({
+      ...fresh,
+      attempts: fresh.attempts + 1,
+      lastError: text,
+      updatedAt: DateTime.formatIso(yield* DateTime.now),
+      nextAttemptAt: nowMs + backoffMs(fresh.attempts),
+    });
+  });
+
+  // Never hold the result lock over a network call. On return, check for a
+  // newer result or expiry before cleanup. Only explicit retries clear expiry.
   const deliverWithMode = Effect.fn("ComputeService.deliver")(function* (
     resultId: string,
     automatic: boolean,
   ) {
-    const storedOpt = yield* readStored(resultId);
-    if (Option.isNone(storedOpt)) {
-      const tombstone = yield* readTombstone(resultId);
-      return {
-        resultId,
-        delivered: false,
-        branch: null,
-        error:
-          Option.isSome(tombstone) && tombstone.value.kind === "discarded"
-            ? `Discarded result ${resultId} in this machine's outbox.`
-            : Option.isSome(tombstone)
-              ? `Expired result ${resultId} in this machine's outbox.`
-              : `No pending result ${resultId} in this machine's outbox.`,
-      };
-    }
-    let stored = storedOpt.value;
-    if (
-      automatic &&
-      (stored.lastError === EXPIRED_PENDING_MESSAGE ||
-        entryAgeMs(stored, DateTime.toEpochMillis(yield* DateTime.now)) > MAX_OUTBOX_AGE_MS)
-    ) {
-      return { resultId, delivered: false, branch: null, error: EXPIRED_PENDING_MESSAGE };
-    }
-    if (!automatic && stored.lastError === EXPIRED_PENDING_MESSAGE) {
-      // An explicit retry overrides the expiry backoff.
-      stored = {
-        ...stored,
-        lastError: null,
-        updatedAt: DateTime.formatIso(yield* DateTime.now),
-        nextAttemptAt: 0,
-      };
-      yield* writeStored(stored);
-    }
-    stored = yield* refreshPendingResult(stored);
+    type PreparedDelivery =
+      | {
+          readonly kind: "done";
+          readonly result: {
+            readonly resultId: string;
+            readonly delivered: boolean;
+            readonly branch: string | null;
+            readonly error: string | null;
+          };
+        }
+      | {
+          readonly kind: "ready";
+          readonly stored: StoredEntry;
+          readonly bytes: Uint8Array;
+        };
+    const prepared: PreparedDelivery = yield* resultLocks.withLock(
+      resultId,
+      Effect.gen(function* () {
+        const missing = (tombstone: Option.Option<Tombstone>) =>
+          Effect.succeed<PreparedDelivery>({
+            kind: "done" as const,
+            result: {
+              resultId,
+              delivered: false,
+              branch: null,
+              error:
+                Option.isSome(tombstone) && tombstone.value.kind === "discarded"
+                  ? `Discarded result ${resultId} in this machine's outbox.`
+                  : Option.isSome(tombstone)
+                    ? `Expired result ${resultId} in this machine's outbox.`
+                    : `No pending result ${resultId} in this machine's outbox.`,
+            },
+          });
+        const storedOpt = yield* readStored(resultId);
+        if (Option.isNone(storedOpt)) return yield* missing(yield* readTombstone(resultId));
+        let stored = storedOpt.value;
+        if (
+          automatic &&
+          (stored.lastError === EXPIRED_PENDING_MESSAGE ||
+            entryAgeMs(stored, DateTime.toEpochMillis(yield* DateTime.now)) > MAX_OUTBOX_AGE_MS)
+        ) {
+          return {
+            kind: "done" as const,
+            result: { resultId, delivered: false, branch: null, error: EXPIRED_PENDING_MESSAGE },
+          };
+        }
+        if (!automatic && stored.lastError === EXPIRED_PENDING_MESSAGE) {
+          // An explicit retry overrides the expiry backoff.
+          stored = {
+            ...stored,
+            lastError: null,
+            updatedAt: DateTime.formatIso(yield* DateTime.now),
+            nextAttemptAt: 0,
+          };
+          yield* writeStored(stored);
+        }
+        const refreshed = yield* refreshPendingResultLocked(stored);
+        if (Option.isNone(refreshed)) {
+          return {
+            kind: "done" as const,
+            result: {
+              resultId,
+              delivered: false,
+              branch: null,
+              error: changedResultMessage(resultId),
+            },
+          };
+        }
+        stored = refreshed.value;
+        const bytes = yield* fileSystem.readFile(stored.bundlePath).pipe(
+          Effect.mapError(() => "The result bundle could not be read."),
+          Effect.result,
+        );
+        if (Result.isFailure(bytes)) {
+          const text = bytes.failure;
+          yield* recordFailureLocked(stored, text);
+          return {
+            kind: "done" as const,
+            result: { resultId, delivered: false, branch: null, error: text },
+          };
+        }
+        return { kind: "ready" as const, stored, bytes: bytes.success };
+      }),
+    );
+    if (prepared.kind === "done") return prepared.result;
+    const stored = prepared.stored;
+    const bytes = prepared.bytes;
+    const bundleBytes = bytes.byteLength;
     const attempt = Effect.gen(function* () {
       if (Option.isNone(forwardingSvc) || Option.isNone(linksSvc) || Option.isNone(httpSvc)) {
         return yield* Effect.fail("delivery is not wired on this machine");
@@ -776,11 +957,7 @@ const make = Effect.fn("ComputeService.make")(function* (reader?: ComputeThreads
         capabilities: new Set(["orchestration"]),
         issuedAt: 0,
       };
-      const bundleBytes = Number(
-        (yield* fileSystem.stat(stored.bundlePath).pipe(Effect.mapError((error) => error.message)))
-          .size,
-      );
-      const prepared = yield* forwarding
+      const preparedUpload = yield* forwarding
         .call(
           scope,
           AttachmentToolkit.tools.t3_attachment_prepare_upload,
@@ -798,12 +975,9 @@ const make = Effect.fn("ComputeService.make")(function* (reader?: ComputeThreads
       const resolved = yield* links
         .resolve(stored.hostEnvironmentId)
         .pipe(Effect.mapError((error) => error.message));
-      const bytes = yield* fileSystem
-        .readFile(stored.bundlePath)
-        .pipe(Effect.mapError(() => "The result bundle could not be read."));
       const response = yield* httpClient
         .execute(
-          HttpClientRequest.post(`${resolved.url}${prepared.relativeUrl}`).pipe(
+          HttpClientRequest.post(`${resolved.url}${preparedUpload.relativeUrl}`).pipe(
             HttpClientRequest.setBody(HttpBody.uint8Array(bytes, "application/x-git-bundle")),
           ),
         )
@@ -819,6 +993,20 @@ const make = Effect.fn("ComputeService.make")(function* (reader?: ComputeThreads
           Effect.map((link) => Option.getOrUndefined(link)?.label),
           Effect.orElseSucceed(() => undefined),
         )) ?? hereId;
+      yield* resultLocks.withLock(
+        resultId,
+        Effect.gen(function* () {
+          const pending = yield* readStored(resultId);
+          if (Option.isNone(pending) || !samePackedResult(stored, pending.value)) {
+            return yield* Effect.fail(changedResultMessage(resultId));
+          }
+          if (pending.value.offeredSnapshot !== stored.snapshot) {
+            if (!(yield* writeStored({ ...pending.value, offeredSnapshot: stored.snapshot }))) {
+              return yield* Effect.fail("The result could not be marked for delivery. Try again.");
+            }
+          }
+        }),
+      );
       const landed = yield* forwarding
         .call(scope, ProjectToolkit.tools.t3_compute_land, stored.hostEnvironmentId, {
           environmentId: stored.hostEnvironmentId,
@@ -832,48 +1020,59 @@ const make = Effect.fn("ComputeService.make")(function* (reader?: ComputeThreads
           snapshot: stored.snapshot,
           status: stored.status,
           summary: stored.summary,
-          attachmentId: prepared.attachmentId,
+          attachmentId: preparedUpload.attachmentId,
         })
         .pipe(Effect.mapError(() => "the delegating host refused to land the result"));
-      if (automatic) {
-        const fresh = yield* readStored(stored.resultId);
-        if (Option.isNone(fresh)) {
-          // A concurrent explicit delivery already cleaned up.
-          return { resultId: stored.resultId, delivered: true, branch: landed.branch, error: null };
-        }
-        if (
-          fresh.value.lastError === EXPIRED_PENDING_MESSAGE ||
-          entryAgeMs(fresh.value, DateTime.toEpochMillis(yield* DateTime.now)) > MAX_OUTBOX_AGE_MS
-        ) {
+      return yield* resultLocks.withLock(
+        stored.resultId,
+        Effect.gen(function* () {
+          const fresh = yield* readStored(stored.resultId);
+          if (Option.isNone(fresh)) {
+            // A concurrent explicit delivery already cleaned up.
+            return {
+              resultId: stored.resultId,
+              delivered: true,
+              branch: landed.branch,
+              error: null,
+            };
+          }
+          if (
+            automatic &&
+            (fresh.value.lastError === EXPIRED_PENDING_MESSAGE ||
+              entryAgeMs(fresh.value, DateTime.toEpochMillis(yield* DateTime.now)) >
+                MAX_OUTBOX_AGE_MS)
+          ) {
+            return {
+              resultId: stored.resultId,
+              delivered: false,
+              branch: null,
+              error: EXPIRED_PENDING_MESSAGE,
+            };
+          }
+          if (!samePackedResult(stored, fresh.value) || !(yield* stillLatestRun(fresh.value))) {
+            // A newer result was packed while this snapshot was uploading; keep it pending.
+            return {
+              resultId: stored.resultId,
+              delivered: false,
+              branch: null,
+              error: changedResultMessage(stored.resultId),
+            };
+          }
+          yield* cleanupEntry(fresh.value, "delivered");
           return {
             resultId: stored.resultId,
-            delivered: false,
-            branch: null,
-            error: EXPIRED_PENDING_MESSAGE,
+            delivered: true,
+            branch: landed.branch,
+            error: null,
           };
-        }
-      }
-      yield* cleanupEntry(stored);
-      return { resultId: stored.resultId, delivered: true, branch: landed.branch, error: null };
+        }),
+      );
     });
     return yield* attempt.pipe(
       Effect.catch((message) =>
         Effect.gen(function* () {
           const text = typeof message === "string" ? message : errorText(message);
-          const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
-          // A concurrent successful delivery (or discard) may already have
-          // removed this entry; recording the failure against the copy read at
-          // attempt start would resurrect it as a phantom pending result.
-          const stillPending = yield* readStored(stored.resultId);
-          if (Option.isSome(stillPending)) {
-            yield* writeStored({
-              ...stillPending.value,
-              attempts: stillPending.value.attempts + 1,
-              lastError: text,
-              updatedAt: DateTime.formatIso(yield* DateTime.now),
-              nextAttemptAt: nowMs + backoffMs(stillPending.value.attempts),
-            });
-          }
+          yield* resultLocks.withLock(stored.resultId, recordFailureLocked(stored, text));
           return {
             resultId: stored.resultId,
             delivered: false,
@@ -921,37 +1120,20 @@ const make = Effect.fn("ComputeService.make")(function* (reader?: ComputeThreads
       );
   });
 
-  /** The thread's latest run, when it ended and carries an id to compare across packs. */
-  const latestTerminalRun = Effect.fn("ComputeService.latestTerminalRun")(function* (
-    threadId: ThreadId,
-  ) {
-    if (Option.isNone(threadsSvc)) {
-      return Option.none<{ readonly id: string; readonly status: ComputeResultStatus }>();
-    }
-    const reads = yield* threadsSvc.value
-      .getThreadRecords(threadId, ["runs"])
-      .pipe(Effect.orElseSucceed(() => null));
-    const latest = reads?.runs.at(-1);
-    if (latest === undefined || !TERMINAL_RUN_STATUSES.has(latest.status)) {
-      return Option.none<{ readonly id: string; readonly status: ComputeResultStatus }>();
-    }
-    const id = String(latest.id ?? "");
-    if (id === "") {
-      return Option.none<{ readonly id: string; readonly status: ComputeResultStatus }>();
-    }
-    return Option.some({ id, status: terminalStatus(latest.status) });
-  });
-
   /**
    * Repacks a pending result when a later terminal run finished on its thread:
    * the reply and the worktree tip/bundle move together instead of freezing
-   * the first turn's summary and commits.
+   * the first turn's summary and commits. Caller holds resultLocks.
    */
-  const refreshStoredResult = Effect.fn("ComputeService.refreshStoredResult")(function* (
+  const refreshStoredResultLocked = Effect.fn("ComputeService.refreshStoredResult")(function* (
     stored: StoredEntry,
     latest: { readonly id: string; readonly status: ComputeResultStatus },
   ) {
     if (stored.sourceRunId === latest.id || Option.isNone(handoffGit)) return stored;
+    const revision = (stored.revision ?? 0) + 1;
+    // A pre-upgrade result may have reached its host before we tracked offers.
+    const previousSnapshot =
+      stored.offeredSnapshot ?? (stored.revision === undefined ? stored.snapshot : undefined);
     const summary = Option.getOrElse(
       yield* assistantSummary(ThreadIdValue.make(stored.threadId)),
       () => stored.summary,
@@ -959,8 +1141,9 @@ const make = Effect.fn("ComputeService.make")(function* (reader?: ComputeThreads
     const packed = yield* handoffGit.value
       .pack({
         cwd: stored.worktreePath,
-        handoffId: stored.resultId,
+        handoffId: `${stored.resultId}.revision.${revision}`,
         outDir: outboxDir,
+        computeResult: { previousSnapshot },
       })
       .pipe(Effect.option);
     if (Option.isNone(packed)) {
@@ -971,6 +1154,10 @@ const make = Effect.fn("ComputeService.make")(function* (reader?: ComputeThreads
     }
     const refreshed: StoredEntry = {
       ...stored,
+      revision,
+      ...(stored.revision === undefined
+        ? { firstPulledRevision: 0, offeredSnapshot: stored.snapshot }
+        : {}),
       tip: packed.value.tip,
       snapshot: packed.value.snapshot,
       status: latest.status,
@@ -982,15 +1169,26 @@ const make = Effect.fn("ComputeService.make")(function* (reader?: ComputeThreads
       updatedAt: DateTime.formatIso(yield* DateTime.now),
       nextAttemptAt: 0,
     };
-    yield* writeStored(refreshed);
+    if (!(yield* writeStored(refreshed))) return stored;
+    if (refreshed.bundlePath !== stored.bundlePath) {
+      yield* fileSystem.remove(stored.bundlePath, { force: true }).pipe(Effect.ignore);
+    }
     return refreshed;
   });
 
-  const refreshPendingResult = Effect.fn("ComputeService.refreshPendingResult")(function* (
-    stored: StoredEntry,
+  const refreshPendingResultLocked = Effect.fn("ComputeService.refreshPendingResult")(function* (
+    current: StoredEntry,
   ) {
-    const latest = yield* latestTerminalRun(ThreadIdValue.make(stored.threadId));
-    return Option.isSome(latest) ? yield* refreshStoredResult(stored, latest.value) : stored;
+    const latest = yield* latestTerminalRun(ThreadIdValue.make(current.threadId));
+    if (Option.isNone(latest)) {
+      return current.sourceRunId === undefined || Option.isNone(threadsSvc)
+        ? Option.some(current)
+        : Option.none<StoredEntry>();
+    }
+    const refreshed = yield* refreshStoredResultLocked(current, latest.value);
+    return refreshed.sourceRunId === latest.value.id
+      ? Option.some(refreshed)
+      : Option.none<StoredEntry>();
   });
 
   const prepareAndDeliver = Effect.fn("ComputeService.prepareAndDeliver")(function* (
@@ -1002,7 +1200,6 @@ const make = Effect.fn("ComputeService.make")(function* (reader?: ComputeThreads
     if (Option.isNone(record)) return;
     const existing = yield* readStored(record.value.computeId);
     if (Option.isSome(existing)) {
-      yield* refreshPendingResult(existing.value);
       yield* deliverWithMode(record.value.computeId, true);
       return;
     }
@@ -1011,7 +1208,7 @@ const make = Effect.fn("ComputeService.make")(function* (reader?: ComputeThreads
       { concurrency: 2 },
     );
     const summary = Option.getOrElse(summaryOpt, () => "(The compute task ended without a reply.)");
-    yield* prepareResultInternal(
+    yield* prepareResultForRecord(
       record.value,
       terminalStatus(status),
       summary,
@@ -1025,72 +1222,106 @@ const make = Effect.fn("ComputeService.make")(function* (reader?: ComputeThreads
   const pullOutboxEntry: ComputeService["Service"]["pullOutboxEntry"] = Effect.fn(
     "ComputeService.pullOutboxEntry",
   )(function* (input) {
-    const storedOpt = yield* readStored(input.resultId);
-    if (Option.isNone(storedOpt)) {
-      return yield* Effect.fail(`No pending result ${input.resultId} in this machine's outbox.`);
-    }
-    if (storedOpt.value.hostEnvironmentId !== input.hostEnvironmentId) {
-      return yield* Effect.fail("This result was delegated to another environment.");
-    }
-    const stored = yield* refreshPendingResult(storedOpt.value);
-    const info = yield* fileSystem
-      .stat(stored.bundlePath)
-      .pipe(Effect.mapError(() => "The result bundle could not be read."));
-    const bundleBytes = Number(info.size);
-    const offset = input.offset ?? 0;
-    if (offset > bundleBytes) {
-      return yield* Effect.fail(
-        `The pull offset ${offset} is past the end of result ${input.resultId}'s bundle (${bundleBytes} bytes).`,
-      );
-    }
-    const maxBytes = Math.max(
-      1,
-      Math.min(input.maxBytes ?? MAX_COMPUTE_OUTBOX_PULL_BYTES, MAX_COMPUTE_OUTBOX_PULL_BYTES),
+    return yield* resultLocks.withLock(
+      input.resultId,
+      Effect.gen(function* () {
+        const storedOpt = yield* readStored(input.resultId);
+        if (Option.isNone(storedOpt)) {
+          return yield* Effect.fail(
+            `No pending result ${input.resultId} in this machine's outbox.`,
+          );
+        }
+        if (storedOpt.value.hostEnvironmentId !== input.hostEnvironmentId) {
+          return yield* Effect.fail("This result was delegated to another environment.");
+        }
+        const refreshed = yield* refreshPendingResultLocked(storedOpt.value);
+        if (Option.isNone(refreshed))
+          return yield* Effect.fail(changedResultMessage(input.resultId));
+        const stored = refreshed.value;
+        const info = yield* fileSystem
+          .stat(stored.bundlePath)
+          .pipe(Effect.mapError(() => "The result bundle could not be read."));
+        const bundleBytes = Number(info.size);
+        const offset = input.offset ?? 0;
+        if (offset > bundleBytes) {
+          return yield* Effect.fail(
+            `The pull offset ${offset} is past the end of result ${input.resultId}'s bundle (${bundleBytes} bytes).`,
+          );
+        }
+        const maxBytes = Math.max(
+          1,
+          Math.min(input.maxBytes ?? MAX_COMPUTE_OUTBOX_PULL_BYTES, MAX_COMPUTE_OUTBOX_PULL_BYTES),
+        );
+        const length = Math.min(maxBytes, bundleBytes - offset);
+        const chunk =
+          length === 0
+            ? new Uint8Array(0)
+            : yield* Effect.scoped(
+                Effect.gen(function* () {
+                  const file = yield* fileSystem.open(stored.bundlePath, { flag: "r" });
+                  const out = new Uint8Array(length);
+                  let filled = 0;
+                  while (filled < length) {
+                    const bytes = yield* file.readAlloc(length - filled, {
+                      position: BigInt(offset + filled),
+                    });
+                    if (Option.isNone(bytes) || bytes.value.byteLength === 0) break;
+                    out.set(bytes.value, filled);
+                    filled += bytes.value.byteLength;
+                  }
+                  return filled === length ? out : out.subarray(0, filled);
+                }),
+              ).pipe(Effect.mapError(() => "The result bundle could not be read."));
+        const nextOffset = offset + chunk.byteLength;
+        const complete = nextOffset >= bundleBytes;
+        if (
+          complete &&
+          (stored.firstPulledRevision === undefined || stored.offeredSnapshot !== stored.snapshot)
+        ) {
+          const saved = yield* writeStored({
+            ...stored,
+            firstPulledRevision: stored.firstPulledRevision ?? stored.revision ?? 0,
+            offeredSnapshot: stored.snapshot,
+          });
+          if (!saved) return yield* Effect.fail("Could not record the pull. Try again.");
+        }
+        return {
+          resultId: stored.resultId,
+          entry: wireEntry(stored),
+          bundleBytes,
+          offset,
+          nextOffset,
+          complete,
+          chunkBase64: Base64.encode(chunk),
+        };
+      }),
     );
-    const length = Math.min(maxBytes, bundleBytes - offset);
-    const chunk =
-      length === 0
-        ? new Uint8Array(0)
-        : yield* Effect.scoped(
-            Effect.gen(function* () {
-              const file = yield* fileSystem.open(stored.bundlePath, { flag: "r" });
-              const out = new Uint8Array(length);
-              let filled = 0;
-              while (filled < length) {
-                const bytes = yield* file.readAlloc(length - filled, {
-                  position: BigInt(offset + filled),
-                });
-                if (Option.isNone(bytes) || bytes.value.byteLength === 0) break;
-                out.set(bytes.value, filled);
-                filled += bytes.value.byteLength;
-              }
-              return filled === length ? out : out.subarray(0, filled);
-            }),
-          ).pipe(Effect.mapError(() => "The result bundle could not be read."));
-    const nextOffset = offset + chunk.byteLength;
-    return {
-      resultId: stored.resultId,
-      entry: wireEntry(stored),
-      bundleBytes,
-      offset,
-      nextOffset,
-      complete: nextOffset >= bundleBytes,
-      chunkBase64: Base64.encode(chunk),
-    };
   });
 
   const ackOutboxEntry: ComputeService["Service"]["ackOutboxEntry"] = Effect.fn(
     "ComputeService.ackOutboxEntry",
   )(function* (input) {
-    const stored = yield* readStored(input.resultId);
-    if (Option.isNone(stored)) return false;
-    if (stored.value.hostEnvironmentId !== input.hostEnvironmentId) {
-      return yield* Effect.fail("This result was delegated to another environment.");
-    }
-    yield* cleanupEntry(stored.value).pipe(
-      Effect.mapError((error) => (typeof error === "string" ? error : error.message)),
+    return yield* resultLocks.withLock(
+      input.resultId,
+      Effect.gen(function* () {
+        const stored = yield* readStored(input.resultId);
+        if (Option.isNone(stored)) return false;
+        if (stored.value.hostEnvironmentId !== input.hostEnvironmentId) {
+          return yield* Effect.fail("This result was delegated to another environment.");
+        }
+        if (
+          !(yield* stillLatestRun(stored.value)) ||
+          (input.snapshot !== undefined && input.snapshot !== stored.value.snapshot) ||
+          (input.revision ?? stored.value.firstPulledRevision ?? 0) !== (stored.value.revision ?? 0)
+        ) {
+          return yield* Effect.fail(changedResultMessage(input.resultId));
+        }
+        yield* cleanupEntry(stored.value, "delivered").pipe(
+          Effect.mapError((error) => (typeof error === "string" ? error : error.message)),
+        );
+        return true;
+      }),
     );
-    return true;
   });
 
   /** A finished run that was never packed (crash, restart) is recovered here. */
@@ -1108,7 +1339,6 @@ const make = Effect.fn("ComputeService.make")(function* (reader?: ComputeThreads
       const resultId = record.value.computeId;
       const existing = yield* readStored(resultId);
       if (Option.isSome(existing)) {
-        yield* refreshPendingResult(existing.value);
         yield* deliverWithMode(resultId, true);
         continue;
       }

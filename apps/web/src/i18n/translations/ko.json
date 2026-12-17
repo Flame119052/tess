@@ -2511,6 +2511,7 @@
   "60cda93de4503e9b": "도움말: 다시 시도하세요. 문제가 계속되면 추적 ID를 복사하세요.",
   "c659e909c7ffdaed": "Your DNS or firewall may be blocking the connection. Try another network, such as a different Wi-Fi or mobile data.",
   "6fe2a1d2cdd2b639": "과부하 상태이거나, 절전 중이거나, 네트워크에 연결되어 있지 않을 수 있습니다.",
+  "849d98121b8e81c5": [["host"], "이(가) 연결되어 있지 않습니다."],
   "94bf1f38fc8b649e": [["host"], "이(가) 60초 안에 메시지를 확인하지 않았습니다."],
   "68f1d0b04342b1d7": [
     "제한 시간 내에 ",
@@ -2540,7 +2541,6 @@
   "92e9afbfdc86045e": "이 서버의 호스트가 브라우저 실행에 필요한 샌드박스를 차단합니다. 호스트에서 다음을 한 번 실행한 후 다시 시도하세요:",
   "edb75d060a9d1e01": "이 서버의 호스트에 브라우저에 필요한 라이브러리가 없습니다. 호스트에서 다음을 한 번 실행한 후 다시 시도하세요:",
   "3d04fa76db44a4c8": ["이 연결에는 ", ["scope"], "이(가) 필요합니다."],
-  "849d98121b8e81c5": [["host"], "이(가) 연결되어 있지 않습니다."],
   "0521142bfed308ba": [
     "원격 환경 엔드포인트 ",
     ["url"],
@@ -2935,6 +2935,7 @@
   ],
   "bea831d808c58a30": "서버 업데이트에 실패했습니다:",
   "7d58eea9b7b3617b": "환경 데이터를 동기화할 수 없습니다.",
+  "0a4b7360680d94a4": "중지 확인 대기 중",
   "1f18ce565b54190e": [
     [
       "count",
@@ -16602,6 +16603,8 @@
   "4d8fc9313e363b2d": "제목 메뉴나 마우스 오른쪽 버튼 메뉴에서 스레드를 별도 창으로 열 수 있습니다.",
   "d5955ff43dc976f4": "스레드 팝아웃 창",
   "1c1929d5704758d3": "연결된 환경",
+  "b61cbb83cc5c1aac": "만료 전 일주일 동안 이 기기에서 시작한 연결을 확인해 상대 기기가 갱신할 수 있도록 합니다. ‘연결된 환경’을 켜야 합니다. 해제된 연결은 복원되지 않습니다.",
+  "a9b2b7b25dd625aa": "연결 유지",
   "268aca356c4cef5b": "자동 연결",
   "2b79b5731f000114": "Run multi-step workflows from files in the workflows folder of this server's Tess home. Open them from the command palette. While off, nothing in that folder runs; runs wait until it is on again.",
   "b43641ed4dc3539a": "워크플로",
@@ -21270,6 +21273,7 @@
   "c5fe746ec731243f": "접근성 a11y 화면 낭독기 nvda jaws voiceover orca 내레이터 음성 알림 소리 내어 읽기 메시지 활동 단계",
   "6a6e92b79568d715": "접근성 a11y 화면 낭독기 nvda jaws voiceover orca 내레이터 창 제목 탭 제목 alt tab 작업 표시줄 스레드 상태 순서 작업 중 승인",
   "5100b41c18d510a4": "베타 다른 머신 연결 vps 피어 에이전트 원격 작업 위임",
+  "6f9259ee3ca72801": "기기 연결 갱신 만료 재연결",
   "83c9cc87e236ad2a": "자동 연결 새 컴퓨터 메쉬 소개 연결된 환경 양방향",
   "250a9fc4b7e8bbda": "베타 워크플로 workflow 지속 실행 자동화 단계 일정 webhook 폴더",
   "ad9c3407cab83d7a": "워크플로 기록 보관 삭제 오래된 건너뛴 실행 webhook workflow history retention skipped runs",

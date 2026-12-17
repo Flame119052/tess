@@ -1,5 +1,6 @@
 import type {
   ModelSelection,
+  OrchestrationV2RemoteTaskChild,
   OrchestrationV2TurnItemStatus,
   OrchestrationV2ThreadShell,
   OrchestrationProjectShell,
@@ -12,6 +13,19 @@ import { resolveModelShortName } from "../providerClients.ts";
 import { isTerminalSubagentStatus } from "./subagentRuntime.ts";
 import { mFallback, msg, plural, part } from "gt-i18n";
 import type { M } from "gt-i18n";
+
+export function isSubagentStopPending(
+  remoteChild: Pick<OrchestrationV2RemoteTaskChild, "stoppedThere"> | null | undefined,
+  status?: OrchestrationV2TurnItemStatus,
+): boolean {
+  if (!remoteChild || remoteChild.stoppedThere === true) return false;
+  // A first cancellation can have no flag. Stopping an already settled task sets false.
+  return remoteChild.stoppedThere === false || status === "cancelled" || status === "interrupted";
+}
+
+export function subagentStopPendingLabel(resolve: M = mFallback): string {
+  return resolve(msg`Stop pending`);
+}
 
 export function subagentGroupSummary(
   members: ReadonlyArray<{ readonly status: OrchestrationV2TurnItemStatus }>,

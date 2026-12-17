@@ -34,6 +34,8 @@ import type { RpcSession } from "../rpc/session.ts";
 export class EnvironmentRpcUnavailableError extends Schema.TaggedError<EnvironmentRpcUnavailableError>()(
   "EnvironmentRpcUnavailableError",
   {
+    /** Dispatch started, but there was no receipt. A retry must keep its command ID. */
+    outcomeUnknown: Schema.optionalKey(Schema.Literal(true)),
     environmentId: Schema.String,
     message: Schema.String,
     i18nMessage: Schema.optionalKey(MarkedText),

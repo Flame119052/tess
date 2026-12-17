@@ -12,11 +12,14 @@ import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
+import * as SqlClient from "effect/sql/SqlClient";
 import { Tool, Toolkit } from "effect/ai";
 import * as TestClock from "effect/testing/TestClock";
 import { HttpClient, HttpClientError, HttpClientResponse } from "effect/http";
 
+import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import * as McpHttpServer from "../mcp/McpHttpServer.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as McpToolAccess from "../mcp/McpToolAccess.ts";
@@ -209,11 +212,108 @@ it.effect("keeps the expiry the peer answers with, so a used link outlives its f
 
       // Idle for the whole window, the link expires on both sides.
       yield* TestClock.adjust("30 days");
+      yield* Context.get(context, ServerSettings.ServerSettingsService).updateSettings({
+        checkLinkedEnvironments: true,
+      });
+      const requests = (yield* Ref.get(b.bearers)).length;
+      yield* PeerMcpClient.checkDueLinks.pipe(Effect.provide(context));
+      expect((yield* Ref.get(b.bearers)).length).toBe(requests);
       expect((yield* call.pipe(Effect.flip)).code).toBe("capability_denied");
       expect((yield* links.list)[0]?.status).toBe("expired");
       expect(yield* b.linkedSessions).toEqual([]);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect(
+  "checks approved links before expiry across restart without running queued work twice",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        let jobs = 0;
+        const handlers = McpToolAccess.toLayer(toolkit, {
+          probe: McpToolAccess.reads(() => Effect.sync(() => ({ modes: String(++jobs) }))),
+          hold: McpToolAccess.reads(() => Effect.succeed({ modes: "" })),
+          refuse: McpToolAccess.reads(() => Effect.fail(refusal)),
+        });
+        const box = descriptorOf("environment-box", "Box");
+        const peer = yield* servePeer(box, McpHttpServer.toolkitRegistration(toolkit, handlers));
+        const home = descriptorOf("environment-a", "A");
+        const first = yield* Layer.build(layerLinkingEnvironment(home));
+        const links = Context.get(first, PeerLinks.PeerLinks);
+        const settings = Context.get(first, ServerSettings.ServerSettingsService);
+        const linked = yield* linkTo(links, peer);
+        const day = 86_400_000;
+        const start = linked.linkedAt.epochMilliseconds;
+        const expires = (store: PeerLinks.PeerLinks["Service"]) =>
+          store.storedLinks.pipe(Effect.map((rows) => rows[0]?.expiresAt.epochMilliseconds));
+        const check = PeerMcpClient.checkDueLinks.pipe(Effect.provide(first));
+        yield* TestClock.adjust("24 days");
+        yield* check;
+        expect(yield* expires(links)).toBe(start + 30 * day);
+        yield* settings.updateSettings({ checkLinkedEnvironments: true });
+        const requests = (yield* Ref.get(peer.bearers)).length;
+        yield* Ref.set(peer.descriptor, descriptorOf("environment-other", "Other"));
+        yield* check;
+        expect((yield* Ref.get(peer.bearers)).length).toBe(requests);
+        expect(yield* expires(links)).toBe(start + 30 * day);
+        yield* Ref.set(peer.descriptor, box);
+        yield* check;
+        expect(yield* expires(links)).toBe(start + 54 * day);
+        const probes = yield* Ref.get(peer.probes);
+        yield* check;
+        expect(yield* Ref.get(peer.probes)).toBe(probes);
+
+        const restarted = yield* Layer.build(
+          layerLinkingEnvironment(
+            home,
+            Layer.succeed(
+              ServerSecretStore.ServerSecretStore,
+              Context.get(first, ServerSecretStore.ServerSecretStore),
+            ),
+            Layer.succeed(SqlClient.SqlClient, Context.get(first, SqlClient.SqlClient)),
+            Layer.succeed(ServerSettings.ServerSettingsService, settings),
+          ),
+        );
+        const restored = Context.get(restarted, PeerLinks.PeerLinks);
+        const afterRestart = PeerMcpClient.checkDueLinks.pipe(Effect.provide(restarted));
+        yield* TestClock.adjust("25 days");
+        const ready = yield* Deferred.make<void>();
+        const client = Context.get(restarted, PeerMcpClient.PeerMcpClient);
+        const run = yield* Effect.forkScoped(
+          Deferred.await(ready).pipe(
+            Effect.andThen(
+              client.call({
+                environmentId: box.environmentId,
+                tool: "probe",
+                arguments: {},
+                limits: { runtimeMode: "full-access", interactionMode: "default" },
+                success: Result,
+              }),
+            ),
+          ),
+        );
+        yield* settings.updateSettings({ linkedEnvironmentsEnabled: false });
+        yield* afterRestart;
+        expect(yield* expires(restored)).toBe(start + 54 * day);
+        yield* settings.updateSettings({ linkedEnvironmentsEnabled: true });
+        yield* afterRestart;
+        expect(yield* expires(restored)).toBe(start + 79 * day);
+        expect(jobs).toBe(0);
+        yield* TestClock.adjust("12 days");
+        yield* Deferred.succeed(ready, undefined);
+        expect(yield* Fiber.join(run)).toEqual({ modes: "1" });
+        expect(jobs).toBe(1);
+        const [session] = yield* peer.linkedSessions;
+        yield* peer.auth.revokeSession(session!.sessionId);
+        yield* TestClock.adjust("24 days");
+        yield* afterRestart;
+        expect((yield* restored.list)[0]?.status).toBe("expired");
+        yield* afterRestart;
+        expect(yield* peer.linkedSessions).toEqual([]);
+        expect(jobs).toBe(1);
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
 it.effect("renews a missing peer session once and reuses its replacement", () =>

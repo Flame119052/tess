@@ -11,7 +11,11 @@ import {
   deriveWorkflowGroups,
   projectedSubagentsToRuntime,
 } from "@t3tools/client-runtime/state/subagentRuntime";
-import { formatSubagentDisplayTitle } from "@t3tools/client-runtime/state/subagent-display";
+import {
+  formatSubagentDisplayTitle,
+  isSubagentStopPending,
+  subagentStopPendingLabel,
+} from "@t3tools/client-runtime/state/subagent-display";
 import { deriveProviderSubagentStatus } from "@t3tools/client-runtime/state/thread-execution";
 import {
   deriveThreadRelationshipGraph,
@@ -337,7 +341,8 @@ function RemoteSubagentRow(props: {
       : null,
   );
   const status = props.agent.status;
-  const failed = status === "failed";
+  const stopPending = isSubagentStopPending(remoteChild, status);
+  const failed = status === "failed" && !stopPending;
   const timing = {
     status,
     startedAt: props.agent.startedAt ? DateTime.formatIso(props.agent.startedAt) : null,
@@ -371,6 +376,7 @@ function RemoteSubagentRow(props: {
             anyInstanceBadge={props.anyInstanceBadge}
             fallbackIcon={BotIcon}
             status={status}
+            stopPending={stopPending}
           />
           <span className="min-w-0 flex-1">
             <span className="block truncate text-left text-sm font-medium leading-4 text-foreground/85">
@@ -378,7 +384,7 @@ function RemoteSubagentRow(props: {
             </span>
           </span>
           <span
-            className={`flex max-w-1/2 shrink-0 gap-1 text-2xs ${failed ? "text-destructive" : "text-muted-foreground"}`}
+            className={`flex max-w-1/2 shrink-0 gap-1 text-2xs ${failed ? "text-destructive" : stopPending ? "text-info" : "text-muted-foreground"}`}
           >
             <span className="truncate">
               <T>
@@ -387,7 +393,9 @@ function RemoteSubagentRow(props: {
             </span>
             <span className="shrink-0 tabular-nums">
               ·{" "}
-              {showElapsed ? (
+              {stopPending ? (
+                subagentStopPendingLabel(m)
+              ) : showElapsed ? (
                 <AgentElapsed agent={timing} compact />
               ) : (
                 threadRelationshipStatusLabel(status, m)

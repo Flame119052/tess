@@ -68,6 +68,9 @@ built=2026-12-02 20:00" >"$STAGED/info"
 
 install_test_doubles() {
   local root="$1" mode="$2"
+  print -r -- "$$" >"$STATE/waiter.pid"
+  TESS_SHIP_CONFIRMED_QUIT=1.1.0
+  confirm_legacy_install() { die "a confirmed install asked for another decision"; }
   INSTALL_MODE="$mode"
   CASE_ROOT="$root"
   CASE_PIDS="$root/pids"
@@ -148,6 +151,49 @@ scenario_waiter_timeout() {
   grep -Fq 'Nightly did not quit after requesting the update' "$root/output"
   [[ ! -e "$root/opens" && ! -e "$PENDING" && -f "$STAGED/info" ]]
   [[ "$(plist "$APP" CFBundleShortVersionString)" == 1.0.0 ]]
+}
+
+scenario_older_app() {
+  local root="$1" action="$2"
+  setup_case "$root"
+  prepare_staged_update
+  install_test_doubles "$root" success
+  unset TESS_SHIP_CONFIRMED_QUIT
+  local waiting=1 decisions=0 reopened=0
+  app_pids() { (( waiting )) && print 12345 || true; }
+  app_running() { (( ${waiting:-0} || ${reopened:-0} || ${APP_OPENED:-0} )); }
+  copy_bundle() {
+    print -r -- "$(( ! waiting ))" >"$CASE_ROOT/copy-polls"
+    /bin/cp -Rcp "$1" "$2"
+  }
+  sleep() {
+    if (( waiting )); then
+      SECONDS=$(( SECONDS + 245 ))
+      waiting=0
+    else
+      SECONDS=$(( SECONDS + $1 ))
+    fi
+  }
+  confirm_legacy_install() {
+    [[ "$1" == 1.1.0 && ! -d "$PENDING" ]] || die "unexpected update confirmation"
+    (( ! waiting && ! OWN_LOCK )) || die "confirmation blocked the running app or held the lock"
+    (( ++decisions ))
+    case "$action" in
+      cancel) return 1 ;;
+      reopen) reopened=1 ;;
+      replace) print -r -- 'version=1.1.0
+commit=other' >"$STAGED/info" ;;
+      retry) print -r -- 12346 >"$STATE/waiter.pid" ;;
+    esac
+    return 0
+  }
+  press_update >"$root/output" 2>&1
+  (( decisions == 1 )) || die "missed the install decision after the delayed quit"
+  if [[ "$action" == install ]]; then
+    [[ "$(plist "$APP" CFBundleShortVersionString)" == 1.1.0 && -e "$root/opens" && ! -e "$PENDING" ]]
+  else
+    [[ ! -e "$root/opens" && ! -e "$PENDING" && -f "$STAGED/info" && "$(plist "$APP" CFBundleShortVersionString)" == 1.0.0 ]]
+  fi
 }
 
 scenario_failure() {
@@ -330,16 +376,19 @@ import os, sys
 exe = sys.argv[1]
 main = os.fork()
 if main == 0:
-    for extra in ("--require", "snapShot"):
-        os.posix_spawn("/bin/sh", [exe, "-c", "sleep 30; :", extra], os.environ)
-    os.execv("/bin/sh", [exe, "-c", "sleep 30; :"])
+    children = [os.posix_spawn("/bin/sleep", [exe, "30"], os.environ) for _ in range(2)]
+    with open(sys.argv[2], "w") as f:
+        print(*children, file=f)
+    os.execv("/bin/sleep", [exe, "30"])
 print(main, flush=True)
-' "$APP_EXEC" >"$root/main.pid"
+' "$APP_EXEC" "$root/children" >"$root/main.pid"
   local main_pid; main_pid=$(<"$root/main.pid")
   sleep 1
   print -r -- "$main_pid" >"$root/expected"
   app_pids >"$root/matched"
-  /usr/bin/pkill -P "$main_pid" 2>/dev/null; kill "$main_pid" 2>/dev/null || true
+  local first_child second_child
+  read -r first_child second_child <"$root/children"
+  kill "$first_child" "$second_child" "$main_pid" 2>/dev/null || true
 }
 
 scenario_app_pids_skips_outside_bridge() {
@@ -378,6 +427,7 @@ if [[ "${1:-}" == __scenario ]]; then
     ordinary-quit) scenario_ordinary_quit "$scenario_root" ;;
     superseded-selection) scenario_superseded_selection "$scenario_root" ;;
     waiter-timeout) scenario_waiter_timeout "$scenario_root" ;;
+    legacy-confirm-*) scenario_older_app "$scenario_root" "${scenario_name#legacy-confirm-}" ;;
     success) scenario_success "$scenario_root" ;;
     missing-staged) scenario_missing_staged "$scenario_root" ;;
     refused) scenario_refused "$scenario_root" ;;
@@ -1971,7 +2021,12 @@ run_unshipped_case() {
 failed=0
 run_case "ordinary-quit-leaves-the-update-staged" ordinary-quit validate_missing_staged_case || failed=1
 run_case "superseded-selection-cannot-install-another-build" superseded-selection validate_missing_staged_case || failed=1
-run_case "a-cancelled-update-expires-before-the-next-quit" waiter-timeout validate_missing_staged_case || failed=1
+run_case "a-confirmed-update-expires-if-quit-stalls" waiter-timeout validate_missing_staged_case || failed=1
+run_case "an-older-app-can-wait-four-minutes-and-decline" legacy-confirm-cancel validate_missing_staged_case || failed=1
+run_case "reopening-an-older-app-prevents-the-swap" legacy-confirm-reopen validate_missing_staged_case || failed=1
+run_case "replacing-the-stage-during-the-prompt-prevents-the-swap" legacy-confirm-replace validate_missing_staged_case || failed=1
+run_case "an-older-app-can-wait-four-minutes-and-update" legacy-confirm-install validate_success_case || failed=1
+run_case "a-new-request-supersedes-the-older-dialog" legacy-confirm-retry validate_missing_staged_case || failed=1
 run_case "rolled-back-install-stays-closed" failure validate_failure_case || failed=1
 run_case "successful-install-reopens" success validate_success_case || failed=1
 run_case "aborted-install-stays-closed" missing-staged validate_missing_staged_case || failed=1
