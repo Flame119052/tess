@@ -95,6 +95,7 @@ const fixture = () => {
     truncated: false,
     unreachable: false,
     failStep: "" as "" | "setup" | "pair" | "port",
+    startedDuringConfirmation: false,
     failInventory: false,
     failRemove: false,
     failUnlink: false,
@@ -117,6 +118,8 @@ const fixture = () => {
       enabled: boolean;
       expectedLinkedAt: string | null;
     }>,
+    confirmations: [] as Array<{ accountId: string; boxId: string }>,
+    confirmMissing: "missing" as "missing" | "present" | "error",
   };
   const link = initialLink;
   const heldLink = () => state.replacement ?? state.cardLink;
@@ -139,6 +142,28 @@ const fixture = () => {
       Effect.sync(() => {
         state.purchases++;
         return box;
+      }),
+    confirmMissingBox: (input) =>
+      Effect.suspend(() => {
+        state.confirmations.push({ accountId: input.accountId, boxId: input.boxId });
+        if (state.startedDuringConfirmation) state.running = true;
+        if (state.accountId !== input.accountId)
+          return Effect.fail(
+            new SandboxProvider.SandboxProviderError({
+              operation: "remove",
+              stage: "account-mismatch",
+              boxId: input.boxId,
+            }),
+          );
+        if (state.confirmMissing === "error")
+          return Effect.fail(
+            new SandboxProvider.SandboxProviderError({
+              operation: "remove",
+              stage: "process-failed",
+              boxId: input.boxId,
+            }),
+          );
+        return Effect.succeed(state.confirmMissing === "missing");
       }),
     removeBox: (input) =>
       state.failRemove
@@ -830,6 +855,242 @@ describe("sandbox setup and management", () => {
       });
       expect(state.unlinks).toEqual([target]);
       expect(state.linked).toBe(false);
+    }),
+  );
+  it.effect(
+    "automatically retires a box deleted directly once its absence and missing id are confirmed",
+    () =>
+      Effect.gen(function* () {
+        const { state, link, open } = fixture();
+        const service = yield* open;
+        yield* service.connect(consent);
+        state.boxes = [];
+        yield* service.list;
+        yield* service.list;
+        const quarantined = (yield* service.list).links?.[0];
+        expect(quarantined?.state).toBe("quarantined");
+        expect(state.unlinks).toEqual([]);
+        expect(state.confirmations).toEqual([]);
+
+        yield* service.retryLinkCleanup;
+        expect(state.confirmations).toEqual([{ accountId: box.accountId, boxId: box.boxId }]);
+        expect(state.unlinks).toEqual([target]);
+        expect(state.unlinkRequests).toEqual([
+          { environmentId: target, expectedLinkedAt: DateTime.formatIso(link.linkedAt) },
+        ]);
+        expect(state.linked).toBe(false);
+        expect((yield* service.list).links).toEqual([]);
+      }),
+  );
+  it.effect(
+    "requires repeated absence and a fresh exact provider confirmation before cleanup",
+    () =>
+      Effect.gen(function* () {
+        const { state, open } = fixture();
+        const service = yield* open;
+        yield* service.connect(consent);
+        state.boxes = [];
+        expect((yield* service.list).links?.[0]?.state).toBe("active");
+        yield* service.retryLinkCleanup;
+        expect(state.confirmations).toEqual([]);
+        expect(state.unlinks).toEqual([]);
+        expect(state.linked).toBe(true);
+
+        expect((yield* service.list).links?.[0]?.state).toBe("quarantined");
+        state.confirmMissing = "error";
+        yield* service.retryLinkCleanup;
+        expect(state.unlinks).toEqual([]);
+        expect(state.linked).toBe(true);
+        expect((yield* service.list).links?.[0]?.state).toBe("quarantined");
+
+        state.confirmMissing = "present";
+        yield* service.retryLinkCleanup;
+        expect(state.unlinks).toEqual([]);
+        expect(state.linked).toBe(true);
+        expect((yield* service.list).links?.[0]?.state).toBe("quarantined");
+
+        state.confirmMissing = "missing";
+        yield* service.retryLinkCleanup;
+        expect(state.unlinks).toEqual([target]);
+        expect(state.linked).toBe(false);
+        expect((yield* service.list).links).toEqual([]);
+      }),
+  );
+  it.effect("keeps a replaced link paired at the same address and still quarantined", () =>
+    Effect.gen(function* () {
+      const { state, link, open } = fixture();
+      const service = yield* open;
+      yield* service.connect(consent);
+      state.boxes = [];
+      yield* service.list;
+      yield* service.list;
+      state.replacement = {
+        ...link,
+        linkedAt: DateTime.makeUnsafe("2026-12-13T10:00:00Z"),
+      };
+      yield* service.retryLinkCleanup;
+      expect(state.confirmations).toEqual([]);
+      expect(state.unlinks).toEqual([]);
+      expect(state.linked).toBe(true);
+      expect((yield* service.list).links?.[0]).toMatchObject({ state: "quarantined" });
+    }),
+  );
+  it.effect("keeps a quarantined link whose address is not the box's own", () =>
+    Effect.gen(function* () {
+      const { state, link, open } = fixture();
+      const service = yield* open;
+      yield* service.connect(consent);
+      state.boxes = [];
+      yield* service.list;
+      yield* service.list;
+      state.replacement = { ...link, urls: ["https://3774-recreated.instabox.tech"] };
+      yield* service.retryLinkCleanup;
+      expect(state.confirmations).toEqual([]);
+      expect(state.unlinks).toEqual([]);
+      expect(state.linked).toBe(true);
+      expect((yield* service.list).links?.[0]).toMatchObject({ state: "quarantined" });
+    }),
+  );
+  it.effect("keeps a quarantined link with running work, then retires it after work drains", () =>
+    Effect.gen(function* () {
+      const { state, open } = fixture();
+      const service = yield* open;
+      yield* service.connect(consent);
+      state.boxes = [];
+      yield* service.list;
+      yield* service.list;
+      state.running = true;
+      yield* service.retryLinkCleanup;
+      expect(state.confirmations).toEqual([]);
+      expect(state.unlinks).toEqual([]);
+      expect(state.linked).toBe(true);
+      expect((yield* service.list).links?.[0]).toMatchObject({ state: "quarantined" });
+      state.running = false;
+      yield* service.retryLinkCleanup;
+      expect(state.confirmations).toEqual([{ accountId: box.accountId, boxId: box.boxId }]);
+      expect(state.unlinks).toEqual([target]);
+      expect(state.linked).toBe(false);
+      expect((yield* service.list).links).toEqual([]);
+    }),
+  );
+  it.effect("requires the fresh confirmation on the record's own account", () =>
+    Effect.gen(function* () {
+      const { state, open } = fixture();
+      const service = yield* open;
+      yield* service.connect(consent);
+      state.boxes = [];
+      yield* service.list;
+      yield* service.list;
+      state.accountId = "other";
+      yield* service.retryLinkCleanup;
+      expect(state.confirmations).toEqual([{ accountId: box.accountId, boxId: box.boxId }]);
+      expect(state.unlinks).toEqual([]);
+      expect(state.linked).toBe(true);
+      state.accountId = box.accountId;
+      expect((yield* service.list).links?.[0]).toMatchObject({ state: "quarantined" });
+      yield* service.retryLinkCleanup;
+      expect(state.unlinks).toEqual([target]);
+      expect(state.linked).toBe(false);
+    }),
+  );
+  it.effect("keeps an unprovable quarantined link for its owner", () =>
+    Effect.gen(function* () {
+      const { state, open } = fixture();
+      const service = yield* open;
+      state.linked = true;
+      yield* service.connect(consent);
+      state.boxes = [];
+      yield* service.list;
+      yield* service.list;
+      expect((yield* service.list).links?.[0]).toMatchObject({ state: "quarantined" });
+      yield* service.retryLinkCleanup;
+      expect(state.confirmations).toEqual([]);
+      expect(state.unlinks).toEqual([]);
+      expect(state.linked).toBe(true);
+    }),
+  );
+  it.effect("keeps auto-retired cleanup pending for the next retry and notifies on unlink", () =>
+    Effect.gen(function* () {
+      const { state, open } = fixture();
+      const service = yield* open;
+      yield* service.connect(consent);
+      state.boxes = [];
+      yield* service.list;
+      yield* service.list;
+      state.failUnlink = true;
+      yield* service.retryLinkCleanup;
+      expect(state.confirmations).toHaveLength(1);
+      expect(state.unlinkFailures).toBe(1);
+      expect(state.linked).toBe(true);
+      expect(yield* Stream.runHead(service.linkRevisions)).toEqual(Option.some(0));
+      state.failUnlink = false;
+      yield* service.retryLinkCleanup;
+      expect(state.confirmations).toHaveLength(1);
+      expect(state.unlinks).toEqual([target]);
+      expect(state.linked).toBe(false);
+      expect(yield* Stream.runHead(service.linkRevisions)).toEqual(Option.some(1));
+    }),
+  );
+  it.effect(
+    "automatically confirms deletion after two background checks without opening Settings",
+    () =>
+      Effect.gen(function* () {
+        const { state, open } = fixture();
+        const service = yield* open;
+        yield* service.connect(consent);
+        state.boxes = [];
+        yield* service.pollManagedLinks;
+        expect(state.unlinks).toEqual([]);
+        state.failInventory = true;
+        yield* service.pollManagedLinks;
+        expect(state.confirmations).toEqual([]);
+        state.failInventory = false;
+        yield* service.pollManagedLinks;
+        expect(state.unlinks).toEqual([target]);
+        expect(state.removals).toBe(0);
+      }),
+  );
+  it.effect("keeps a deleted sandbox linked when a task starts during the confirmation", () =>
+    Effect.gen(function* () {
+      const { state, open } = fixture();
+      const service = yield* open;
+      yield* service.connect(consent);
+      state.boxes = [];
+      yield* service.list;
+      yield* service.list;
+      state.startedDuringConfirmation = true;
+      yield* service.pollManagedLinks;
+      expect(state.confirmations).toHaveLength(1);
+      expect(state.unlinks).toEqual([]);
+      state.running = false;
+      state.startedDuringConfirmation = false;
+      yield* service.pollManagedLinks;
+      expect(state.unlinks).toEqual([target]);
+    }),
+  );
+  it.effect("skips background inventory on a host with no managed boxes", () =>
+    Effect.gen(function* () {
+      const { state, open } = fixture();
+      const service = yield* open;
+      yield* service.pollManagedLinks;
+      expect(state.inventoryChecks).toBe(0);
+      expect(state.confirmations).toHaveLength(0);
+    }),
+  );
+  it.effect("does no provider work on idle cleanup retries", () =>
+    Effect.gen(function* () {
+      const { state, open } = fixture();
+      const service = yield* open;
+      yield* service.connect(consent);
+      const invocations = state.invocations;
+      const checks = state.inventoryChecks;
+      yield* service.retryLinkCleanup;
+      yield* service.retryLinkCleanup;
+      yield* service.retryLinkCleanup;
+      expect(state.confirmations).toEqual([]);
+      expect(state.invocations).toBe(invocations);
+      expect(state.inventoryChecks).toBe(checks);
+      expect(state.unlinks).toEqual([]);
     }),
   );
   it.effect("keeps the link when a provider list or delete fails transiently", () =>

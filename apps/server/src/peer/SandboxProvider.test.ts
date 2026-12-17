@@ -39,6 +39,10 @@ const setup = Effect.gen(function* () {
   const rawLs = yield* Ref.make<unknown>(null);
   const useGetOverride = yield* Ref.make(false);
   const getOverride = yield* Ref.make<unknown>(null);
+  const missingMode = yield* Ref.make<
+    "exact" | "wrong-id" | "wrong-text" | "exit-zero" | "stdout" | "truncated" | "process-error"
+  >("exact");
+  const switchUserOnGet = yield* Ref.make<number | null>(null);
   const failOn = yield* Ref.make("");
   const createAdds = yield* Ref.make(true);
   const createReply = yield* Ref.make<"ok" | "lost" | "account-changed">("ok");
@@ -63,6 +67,19 @@ const setup = Effect.gen(function* () {
             stderr: "",
             stdoutTruncated,
             stderrTruncated: false,
+          });
+        const reply = (
+          exitCode: number,
+          stdout: string,
+          stderr: string,
+          flags: { readonly stderrTruncated?: boolean } = {},
+        ) =>
+          Effect.succeed({
+            exitCode: ChildProcessSpawner.ExitCode(exitCode),
+            stdout,
+            stderr,
+            stdoutTruncated: false,
+            stderrTruncated: flags.stderrTruncated ?? false,
           });
         const failProcess = Effect.fail(
           new VcsProcessExitError({
@@ -118,14 +135,40 @@ const setup = Effect.gen(function* () {
           );
         }
         if (args[0] === "get") {
+          const switchTo = yield* Ref.get(switchUserOnGet);
           if (yield* Ref.get(useGetOverride)) {
+            if (switchTo !== null) yield* Ref.set(userId, switchTo);
             return yield* succeed(JSON.stringify(yield* Ref.get(getOverride)));
           }
           const wanted = args[1];
           const found = (yield* Ref.get(boxes)).find(
             (box) => String(box.id) === wanted || box.name === wanted,
           );
-          if (found === undefined) return yield* failProcess;
+          if (found === undefined) {
+            if (input.allowNonZeroExit === true) {
+              if (switchTo !== null) yield* Ref.set(userId, switchTo);
+              const mode = yield* Ref.get(missingMode);
+              const exact = `instabox: no sandbox with ID or name "${wanted}"\n`;
+              switch (mode) {
+                case "exact":
+                  return yield* reply(1, "", exact);
+                case "wrong-id":
+                  return yield* reply(1, "", 'instabox: no sandbox with ID or name "box-other"\n');
+                case "wrong-text":
+                  return yield* reply(1, "", "instabox: no sandbox with that name\n");
+                case "exit-zero":
+                  return yield* reply(0, "", exact);
+                case "stdout":
+                  return yield* reply(1, "[]", exact);
+                case "truncated":
+                  return yield* reply(1, "", exact, { stderrTruncated: true });
+                case "process-error":
+                  return yield* failProcess;
+              }
+            }
+            return yield* failProcess;
+          }
+          if (switchTo !== null) yield* Ref.set(userId, switchTo);
           return yield* succeed(
             JSON.stringify({ ...found, secretToken: "SECRET-OUTPUT", host: "secret-host" }),
           );
@@ -187,6 +230,8 @@ const setup = Effect.gen(function* () {
     rawLs,
     useGetOverride,
     getOverride,
+    missingMode,
+    switchUserOnGet,
     failOn,
     createAdds,
     createReply,
@@ -650,6 +695,102 @@ it.effect(
         );
         assert.equal(unconfirmed.stage, "removal-unconfirmed");
         yield* Ref.set(s.rmRemoves, true);
+      }),
+    ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+it.effect(
+  "confirms a missing immutable id only from the exact CLI response on the same account",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const s = yield* setup;
+        yield* Ref.set(s.userId, -4207);
+        assert.isTrue(yield* s.service.confirmMissingBox({ accountId: "-4207", boxId: "box-1" }));
+        assert.deepEqual(callLines(yield* Ref.get(s.calls)), [
+          "whoami --json",
+          "get box-1 --json",
+          "whoami --json",
+        ]);
+
+        yield* Ref.set(s.calls, []);
+        yield* Ref.set(s.boxes, [{ id: "box-1", name: "alpha", state: "running", userId: -4207 }]);
+        assert.isFalse(yield* s.service.confirmMissingBox({ accountId: "-4207", boxId: "box-1" }));
+        assert.deepEqual(callLines(yield* Ref.get(s.calls)), [
+          "whoami --json",
+          "get box-1 --json",
+          "whoami --json",
+        ]);
+
+        yield* Ref.set(s.calls, []);
+        yield* Ref.set(s.boxes, []);
+        const wrongAccount = yield* Effect.flip(
+          s.service.confirmMissingBox({ accountId: "4207", boxId: "box-1" }),
+        );
+        assert.equal(wrongAccount.stage, "account-mismatch");
+        assert.deepEqual(callLines(yield* Ref.get(s.calls)), ["whoami --json"]);
+
+        yield* Ref.set(s.calls, []);
+        yield* Ref.set(s.switchUserOnGet, 8102);
+        const switched = yield* Effect.flip(
+          s.service.confirmMissingBox({ accountId: "-4207", boxId: "box-1" }),
+        );
+        assert.equal(switched.stage, "account-mismatch");
+        assert.deepEqual(callLines(yield* Ref.get(s.calls)), [
+          "whoami --json",
+          "get box-1 --json",
+          "whoami --json",
+        ]);
+        yield* Ref.set(s.switchUserOnGet, null);
+        yield* Ref.set(s.userId, -4207);
+
+        for (const [mode, stage] of [
+          ["wrong-id", "process-failed"],
+          ["wrong-text", "process-failed"],
+          ["exit-zero", "invalid-output"],
+          ["stdout", "invalid-output"],
+          ["truncated", "invalid-output"],
+          ["process-error", "process-failed"],
+        ] as const) {
+          yield* Ref.set(s.calls, []);
+          yield* Ref.set(s.missingMode, mode);
+          const error = yield* Effect.flip(
+            s.service.confirmMissingBox({ accountId: "-4207", boxId: "box-1" }),
+          );
+          assert.equal(error.stage, stage);
+          assert.notInclude(error.message, "SECRET-OUTPUT");
+          assert.notInclude(JSON.stringify(error), "SECRET-OUTPUT");
+        }
+        yield* Ref.set(s.missingMode, "exact");
+
+        yield* Ref.set(s.calls, []);
+        yield* Ref.set(s.useGetOverride, true);
+        yield* Ref.set(s.getOverride, { bad: true });
+        const malformed = yield* Effect.flip(
+          s.service.confirmMissingBox({ accountId: "-4207", boxId: "box-1" }),
+        );
+        assert.equal(malformed.stage, "invalid-output");
+        yield* Ref.set(s.getOverride, {
+          id: "box-other",
+          name: "alpha",
+          state: "running",
+          userId: -4207,
+        });
+        const differentId = yield* Effect.flip(
+          s.service.confirmMissingBox({ accountId: "-4207", boxId: "box-1" }),
+        );
+        assert.equal(differentId.stage, "confirmation-failed");
+        yield* Ref.set(s.useGetOverride, false);
+
+        yield* Ref.set(s.calls, []);
+        for (const input of [
+          { accountId: "-4207", boxId: "bad id" },
+          { accountId: "0", boxId: "box-1" },
+        ]) {
+          const invalid = yield* Effect.flip(s.service.confirmMissingBox(input));
+          assert.equal(invalid.stage, "invalid-input");
+        }
+        assert.deepEqual(yield* Ref.get(s.calls), []);
       }),
     ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
