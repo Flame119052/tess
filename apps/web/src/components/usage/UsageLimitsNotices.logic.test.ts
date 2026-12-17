@@ -16,11 +16,53 @@ function entry(overrides: Partial<LimitNoticeEntry>): LimitNoticeEntry {
     kind: "signedOut",
     canInstall: false,
     syncCovered: true,
+    configured: true,
+    readyElsewhere: false,
     ...overrides,
   };
 }
 
 describe("groupLimitNotices", () => {
+  it("keeps sign-outs quiet when the provider runs on another selected machine", () => {
+    const qoder = ProviderDriverKind.make("qoder");
+    const { urgent, quiet } = groupLimitNotices([
+      entry({ driver: qoder, instanceId: "qoder", subject: "Qoder", readyElsewhere: true }),
+      entry({
+        driver: qoder,
+        instanceId: "qoder",
+        subject: "Qoder",
+        environmentId: "en",
+        environmentLabel: "EN",
+        readyElsewhere: true,
+      }),
+    ]);
+    expect(urgent).toEqual([]);
+    expect(quiet.map((group) => group.key)).toEqual(["qoder"]);
+  });
+
+  it("quiets a failing default nobody set up while the provider runs elsewhere", () => {
+    const opencode = ProviderDriverKind.make("opencode");
+    const failing = {
+      driver: opencode,
+      instanceId: "opencode",
+      subject: "OpenCode",
+      kind: "failedToRun" as const,
+      configured: false,
+    };
+    expect(groupLimitNotices([entry({ ...failing, readyElsewhere: true })]).urgent).toEqual([]);
+    // With no working copy anywhere it is the only signal, so it stays visible.
+    expect(groupLimitNotices([entry(failing)]).urgent).toHaveLength(1);
+  });
+
+  it("still raises a set-up provider that fails here even when it runs elsewhere", () => {
+    const { urgent } = groupLimitNotices([
+      entry({ kind: "failedToRun", message: "Crashed.", readyElsewhere: true }),
+      entry({ environmentId: "en", environmentLabel: "EN", readyElsewhere: true }),
+    ]);
+    expect(urgent).toHaveLength(1);
+    expect(urgent[0]!.primary).toMatchObject({ kind: "failedToRun", environmentId: "omarchy" });
+  });
+
   it("puts one provider's problems on every machine into one group", () => {
     const { urgent, quiet } = groupLimitNotices([
       entry({}),

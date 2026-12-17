@@ -11,9 +11,10 @@ import {
   resolveProviderInstanceEnabled,
   isUnconfiguredDefaultInstanceEnabled,
   peerLinkProviderLoginSync,
+  homeOffersProviderSignIns,
   resolveProviderInstanceSyncToLinkedMachines,
   isSecretReference,
-  type EnvironmentId,
+  EnvironmentId,
   type PeerLink,
   type ProviderCredentialSyncStatusItem,
   type ProviderInstanceConfig,
@@ -23,6 +24,9 @@ import {
   type ProviderSyncInstance,
   type ProviderSyncEnvelope,
   type ProviderSyncPayload,
+  type ProviderSyncReason,
+  type ProviderSyncDeliveryItem,
+  isProviderSyncReason,
   type ProviderSyncInstancePullRequest,
   type ProviderSyncInstancePushRequest,
   type ProviderSyncInstancePushResult,
@@ -90,6 +94,7 @@ import {
   makeNodeProviderCredentialFs,
   mergeSyncedRecords,
   partitionSyncKeychainEntries,
+  providerAccountKey,
   providerSecretSlotInstanceId,
   isProviderSecretSlot,
   CREDENTIAL_STORE_SERVICE_PREFIX,
@@ -113,6 +118,10 @@ import { mapSettingsSecretValues, SECRET_REDACTED } from "../settingsSecrets.ts"
 const INSTALL_TIMEOUT_MS = 600_000;
 /** One request to a peer; a sleeping or unreachable machine must never hold a sync (or an unlink) open. */
 const PEER_REQUEST_TIMEOUT = "10 seconds";
+// A backup stands in only after every home above it has been silent here this long; heartbeats
+// come every resync, so three missed passes are needed. A backup's own check must be this fresh.
+const FAILOVER_LEASE_MS = 15 * 60_000;
+const FAILOVER_CHECK_MAX_AGE_MS = 2 * 60_000;
 /** Keychain items and API keys have no file to watch; a cheap re-read catches their changes. */
 const RESYNC_INTERVAL = "5 minutes";
 /** A first sync answered in the settings action stays bounded; the ordinary pass owns retries. */
@@ -143,6 +152,19 @@ const acpAgentId = (instance: ProviderInstanceConfig): string | undefined =>
 
 const entryForInstance = (instance: ProviderInstanceConfig): ProviderSyncEntry =>
   providerSyncEntryFor(instance.driver, acpAgentId(instance));
+
+// Only the driver's own allowlisted sign-in variables travel, and only as stored sensitive values.
+const syncedEnvironmentNames = (instance: ProviderInstanceConfig): ReadonlyArray<string> => {
+  const allowed = entryForInstance(instance).secretEnvironment ?? [];
+  return (instance.environment ?? [])
+    .filter((variable) => variable.sensitive && allowed.includes(variable.name))
+    .map((variable) => variable.name);
+};
+
+const providerEnvironmentSecretSlot = (instanceId: string, name: string): string => {
+  const segment = (value: string) => Buffer.from(value, "utf8").toString("base64url");
+  return `provider-env-${segment(instanceId)}-${segment(name)}`;
+};
 
 const isProviderInstanceId = Schema.is(ProviderInstanceId);
 const isProviderDriverKind = Schema.is(ProviderDriverKind);
@@ -358,6 +380,7 @@ export class ProviderCredentialSync extends Context.Service<
         readonly providersDeclined?: number;
         readonly providersPending?: number;
         readonly noShareableAccounts?: boolean;
+        readonly providers?: ReadonlyArray<ProviderSyncDeliveryItem>;
       }>
     >;
     /** Removes one provider's synced credentials from every linked full-access machine. */
@@ -539,7 +562,11 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
   type SignInSourcePolicy =
     | { readonly kind: "linked" }
     | { readonly kind: "off" }
-    | { readonly kind: "home"; readonly environmentId: string }
+    | {
+        readonly kind: "home";
+        readonly environmentId: string;
+        readonly backups: ReadonlyArray<string>;
+      }
     | { readonly kind: "invalid" };
 
   const signInSourcePolicy = (current: ServerSettingsValue | undefined): SignInSourcePolicy => {
@@ -555,9 +582,81 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
       typeof source.environmentId === "string" &&
       source.environmentId.length > 0
     ) {
-      return { kind: "home", environmentId: source.environmentId };
+      const environmentId = source.environmentId;
+      const backups = Array.isArray(source.backups)
+        ? [
+            ...new Set(
+              source.backups.filter(
+                (id): id is string =>
+                  typeof id === "string" && id.length > 0 && id !== environmentId,
+              ),
+            ),
+          ]
+        : [];
+      return { kind: "home", environmentId, backups };
     }
     return { kind: "invalid" };
+  };
+
+  // 0 for the chosen home, 1.. for its backups in order; undefined for any other machine.
+  const sourceRank = (
+    current: ServerSettingsValue | undefined,
+    environmentId: string,
+  ): number | undefined => {
+    if (!rosterAllows(environmentId, current?.homeEnvironmentIds)) return undefined;
+    const policy = signInSourcePolicy(current);
+    if (policy.kind !== "home") return undefined;
+    if (policy.environmentId === environmentId) return 0;
+    const index = policy.backups.indexOf(environmentId);
+    return index < 0 ? undefined : index + 1;
+  };
+
+  /** The homes ranked above a backup sender, or undefined when the sender is no backup here. */
+  const failoverAbove = (
+    current: ServerSettingsValue | undefined,
+    environmentId: string,
+  ): ReadonlyArray<string> | undefined => {
+    const rank = sourceRank(current, environmentId);
+    const policy = signInSourcePolicy(current);
+    if (rank === undefined || rank === 0 || policy.kind !== "home") return undefined;
+    return [policy.environmentId, ...policy.backups.slice(0, rank - 1)];
+  };
+
+  const takesBackCopy = (
+    current: ServerSettingsValue,
+    entry: ProviderSyncProvenanceEntry,
+    sender: string,
+    rank: number,
+  ) =>
+    entry.sourceEnvironmentId !== sender &&
+    ((rank === 0 && entry.stoodInFor?.includes(sender) === true) ||
+      (sourceRank(current, entry.sourceEnvironmentId) ?? -1) > rank);
+
+  // Authenticated contact from each sender, in memory. A restart counts as contact from everyone,
+  // so a backup never stands in before a full lease has passed here.
+  const startedAtMs = yield* Clock.currentTimeMillis;
+  const lastContactMs = new Map<string, number>();
+  const heardFromRecently = (environmentIds: ReadonlyArray<string>, nowMs: number) =>
+    environmentIds.some((id) => nowMs - (lastContactMs.get(id) ?? startedAtMs) < FAILOVER_LEASE_MS);
+
+  type FailoverState = "standing-in" | "primary-active" | "primary-unknown";
+  const failoverState = (
+    current: ServerSettingsValue | undefined,
+    senderEnvironmentId: string,
+    check: ProviderSyncPayload["failover"] | undefined,
+    nowMs: number,
+  ): FailoverState | undefined => {
+    const above = failoverAbove(current, senderEnvironmentId);
+    if (above === undefined) return undefined;
+    if (heardFromRecently(above, nowMs)) return "primary-active";
+    if (
+      check === undefined ||
+      nowMs - check.checkedAtMs > FAILOVER_CHECK_MAX_AGE_MS ||
+      check.checkedAtMs - nowMs > FAILOVER_CHECK_MAX_AGE_MS ||
+      !above.every((id) => check.unreachable.some((unreachable) => String(unreachable) === id))
+    )
+      return "primary-unknown";
+    return "standing-in";
   };
 
   const acceptsSignInsFrom = (
@@ -574,6 +673,14 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
   const refusalStatus = (current: ServerSettingsValue | undefined) =>
     signInSourcePolicy(current).kind === "invalid" ? ("error" as const) : ("opted-out" as const);
 
+  const refusalReason = (
+    current: ServerSettingsValue | undefined,
+    senderEnvironmentId: string,
+  ): ProviderSyncReason => {
+    if (!rosterAllows(senderEnvironmentId, current?.homeEnvironmentIds)) return "not-a-home";
+    return signInSourcePolicy(current).kind === "home" ? "other-home" : "sign-ins-off";
+  };
+
   const canActAsHomeSource = Effect.gen(function* () {
     const [descriptor, current] = yield* Effect.all([
       environment.getDescriptor.pipe(Effect.option),
@@ -581,6 +688,36 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
     ]);
     if (Option.isNone(descriptor) || Option.isNone(current)) return false;
     return rosterAllows(String(descriptor.value.environmentId), current.value.homeEnvironmentIds);
+  });
+
+  // One home-wide choice covers every worker that lists this home, including ones linked later;
+  // a link's own switch still works alone. Unknown settings fall back to the link's switch.
+  const signInLinkPolicy = Effect.gen(function* () {
+    const [descriptor, current] = yield* Effect.all([
+      environment.getDescriptor.pipe(Effect.option),
+      settings.getSettings.pipe(Effect.option),
+    ]);
+    return (link: Pick<PeerLink, "providerLoginSync" | "environmentId">): boolean =>
+      peerLinkProviderLoginSync(link) ||
+      (Option.isSome(current) &&
+        Option.isSome(descriptor) &&
+        homeOffersProviderSignIns(
+          current.value,
+          descriptor.value.environmentId,
+          link.environmentId,
+        ));
+  });
+
+  // Instance id to account digest, for the accounts this machine's providers report signed in.
+  const liveAccountKeys = Effect.gen(function* () {
+    if (Option.isNone(providerRegistry)) return new Map<string, string>();
+    const providers = yield* providerRegistry.value.getProviders;
+    return new Map(
+      providers.flatMap((provider) => {
+        const key = providerAccountKey(provider.driver, provider.auth);
+        return key === undefined ? [] : [[String(provider.instanceId), key] as const];
+      }),
+    );
   });
 
   const secretChangedAtMs = (name: string) =>
@@ -661,6 +798,16 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
       }
       return value;
     });
+    const instance = current.providerInstances[instanceId as ProviderInstanceId];
+    if (instance !== undefined) {
+      const names = syncedEnvironmentNames(instance);
+      for (const variable of instance.environment ?? []) {
+        if (!names.includes(variable.name)) continue;
+        slots.set(providerEnvironmentSecretSlot(instanceId, variable.name), {
+          externalReference: typeof variable.value !== "string",
+        });
+      }
+    }
     return slots;
   };
 
@@ -720,6 +867,7 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
     const secretConfig = Option.isSome(current)
       ? secretConfigSkeleton(current.value, instanceId)
       : undefined;
+    const secretEnvironment = syncedEnvironmentNames(instance);
     return {
       instanceId,
       driver: instance.driver,
@@ -732,6 +880,7 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
       ...(instance.usageAccess === undefined ? {} : { usageAccess: instance.usageAccess }),
       ...(agentId === undefined ? {} : { agentId }),
       ...(secretConfig === undefined ? {} : { secretConfig }),
+      ...(secretEnvironment.length === 0 ? {} : { secretEnvironment }),
     } satisfies ProviderSyncInstance;
   });
 
@@ -799,10 +948,22 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
       );
   });
 
-  /**
-   * Count of providers the peer took, the drivers it left installing, and the
-   * providers it did not deliver, or null when the push did not complete.
-   */
+  // Only a link that finds no address answering as the peer says it is down; an expired, replaced,
+  // disabled or slow link says nothing either way.
+  const reachability = (environmentId: EnvironmentId) =>
+    Option.isNone(peerLinksOption)
+      ? Effect.succeed("unknown" as const)
+      : peerLinksOption.value.resolve(environmentId).pipe(
+          Effect.timeout(PEER_REQUEST_TIMEOUT),
+          Effect.match({
+            onSuccess: () => "up" as const,
+            onFailure: (error) =>
+              error._tag === "PeerLinkError" && error.reason === "unreachable"
+                ? ("down" as const)
+                : ("unknown" as const),
+          }),
+        );
+
   const sendBatch = Effect.fn("ProviderCredentialSync.sendBatch")(function* (input: {
     readonly environmentId: EnvironmentId;
     readonly expectedLinkedAt?: PeerLink["linkedAt"];
@@ -833,6 +994,31 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
           provider.keychain.length > 0,
       );
     if (needsExactInstanceIdentity && receiver.value.exactInstanceIdentity !== true) return null;
+    const above = input.payload.action === "sync" ? (receiver.value.failoverAbove ?? []) : [];
+    const agreesWithWorker = (current: ServerSettingsValue) =>
+      current.providerSignInBackups === true &&
+      current.providerSignInsToWorkers === true &&
+      current.homeEnvironmentIds[above.length] === input.payload.sourceEnvironmentId &&
+      above.every((id, index) => current.homeEnvironmentIds[index] === id);
+    // A worker that was offline can still name this machine as a backup after the owner
+    // changed the order or turned backups off. Check both before and after reaching the homes.
+    let standby: ProviderSyncReason | undefined;
+    let failover: ProviderSyncPayload["failover"];
+    if (above.length && (input.eligibilityOnly || input.payload.providers.some(hasCredentials))) {
+      if (!Option.exists(yield* settings.getSettings.pipe(Effect.option), agreesWithWorker)) {
+        standby = "backup-changed";
+      } else if (receiver.value.acceptsSignIns === false) {
+        standby = "primary-active";
+      } else {
+        const reach = yield* Effect.forEach(above, reachability, { concurrency: "unbounded" });
+        if (reach.every((state) => state === "down")) {
+          failover = { unreachable: above, checkedAtMs: yield* Clock.currentTimeMillis };
+        } else {
+          standby = reach.includes("up") ? "primary-active" : "primary-unknown";
+        }
+      }
+    }
+    const accountKeys = yield* liveAccountKeys;
     // Last recheck before the encrypted push: a worker (even with a stale opted-in
     // link) sends nothing, not even install tells. Explicit removals are not syncs
     // and keep flowing so a previous sender can always take its credentials back.
@@ -840,12 +1026,15 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
       const maySendAsSource = yield* canActAsHomeSource;
       if (!maySendAsSource) return null;
     }
+    // Sent only under the home-wide choice, not the link's own switch.
+    let homeWideOnly = false;
     // The owner may have turned off sharing, or the instance's credential identity may
     // have become ambiguous, while this peer was preparing the transfer.
     if (input.payload.action === "sync") {
       const current = yield* peerLinksOption.value
         .get(input.environmentId)
         .pipe(Effect.option, Effect.map(Option.flatten));
+      homeWideOnly = Option.isSome(current) && !peerLinkProviderLoginSync(current.value);
       if (
         Option.isNone(current) ||
         current.value.access !== "full-access" ||
@@ -853,12 +1042,26 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
         (input.expectedLinkedAt &&
           !DateTime.Equivalence(current.value.linkedAt, input.expectedLinkedAt)) ||
         (input.payload.providers.some(hasCredentials) &&
-          !peerLinkProviderLoginSync(current.value)) ||
+          !(yield* signInLinkPolicy)(current.value)) ||
         DateTime.isLessThanOrEqualTo(current.value.expiresAt, yield* DateTime.now)
       )
         return null;
       const currentSettings = yield* settings.getSettings.pipe(Effect.option);
       if (Option.isNone(currentSettings)) return null;
+      // The roster can arrive before the worker's source choice. A separate home must
+      // never seed the account while the new worker still accepts any linked sender.
+      const waitingForOrder =
+        !above.length &&
+        receiver.value.acceptsSignIns !== false &&
+        receiver.value.pinnedSender !== true &&
+        currentSettings.value.providerSignInBackups &&
+        currentSettings.value.providerSignInsToWorkers &&
+        currentSettings.value.homeEnvironmentIds.indexOf(input.payload.sourceEnvironmentId) > 0 &&
+        !currentSettings.value.homeEnvironmentIds.includes(input.environmentId);
+      if (waitingForOrder || (failover && !agreesWithWorker(currentSettings.value))) {
+        standby = "backup-changed";
+        failover = undefined;
+      }
       for (const provider of input.payload.providers) {
         const incoming = provider.instance;
         if (incoming === undefined || incoming.driver !== provider.driver) return null;
@@ -897,10 +1100,35 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
         ? input.payload.providers.filter((p) => input.eligibilityOnly || hasCredentials(p))
         : [],
     );
-    const providers = input.payload.providers.filter((p) => !withheld.has(p));
+    // The home-wide choice reaches only machines whose own home list names this one; a legacy
+    // or other-fleet machine (or an older one that cannot say) needs the link's own switch.
+    const outsideFleet = new Set(
+      input.payload.action === "sync" && homeWideOnly && receiver.value.listsSender !== true
+        ? input.payload.providers.filter(
+            (p) => !withheld.has(p) && (input.eligibilityOnly || hasCredentials(p)),
+          )
+        : [],
+    );
+    for (const provider of outsideFleet) withheld.add(provider);
+    if (standby !== undefined) {
+      for (const provider of input.payload.providers) {
+        if (input.eligibilityOnly || hasCredentials(provider)) withheld.add(provider);
+      }
+    }
+    const providers = input.payload.providers
+      .filter((p) => !withheld.has(p))
+      .map((provider) => {
+        const accountKey =
+          provider.instance === undefined
+            ? undefined
+            : accountKeys.get(String(provider.instance.instanceId));
+        return accountKey === undefined || !hasCredentials(provider)
+          ? provider
+          : { ...provider, accountKey };
+      });
     // Complete even an empty exchange to release the peer's bounded preparation slot.
     const envelope = encryptProviderSyncPayload(
-      { ...input.payload, providers },
+      { ...input.payload, providers, ...(failover === undefined ? {} : { failover }) },
       receiver.value.publicKey,
       receiver.value.handoffId,
     );
@@ -923,6 +1151,14 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
     const declined = [...withheld].map(providerRetryKey);
     const undelivered = [...declined];
     const kept = new Map<string, ProviderSyncDriverCredentials>();
+    const outsideFleetKeys = new Set([...outsideFleet].map(providerRetryKey));
+    const decline = receiver.value.declineReason;
+    const refused = decline === "not-a-home" || decline === "other-home" ? decline : "sign-ins-off";
+    const reasons = new Map<string, ProviderSyncReason>(
+      declined.map(
+        (key) => [key, outsideFleetKeys.has(key) ? "outside-fleet" : (standby ?? refused)] as const,
+      ),
+    );
     for (const result of decoded.value.results) {
       const matches = unmatched.filter(
         (provider) =>
@@ -932,6 +1168,12 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
       const provider = matches[0];
       if (matches.length !== 1 || provider === undefined) return null;
       unmatched.splice(unmatched.indexOf(provider), 1);
+      const reason = isProviderSyncReason(result.reason)
+        ? result.reason
+        : !result.installed && result.installAttempted
+          ? "installing"
+          : undefined;
+      if (reason !== undefined) reasons.set(providerRetryKey(provider), reason);
       if (input.payload.action === "remove") {
         if (result.status !== "removed") return null;
         continue;
@@ -971,6 +1213,8 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
       installPending,
       undelivered,
       declined,
+      reasons,
+      reclaim: receiver.value.reclaim === true,
     };
   });
 
@@ -1012,6 +1256,7 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
         refusals.blocksAutomaticOffer(input.environmentId, key, provider)
       ) {
         check.declined.push(key);
+        if (!check.reasons.has(key)) check.reasons.set(key, "declined-earlier");
         return false;
       }
       return true;
@@ -1023,6 +1268,7 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
       ...sent,
       undelivered: [...check.undelivered, ...sent.undelivered],
       declined: [...check.declined, ...sent.declined],
+      reasons: new Map([...check.reasons, ...sent.reasons]),
     };
   });
 
@@ -1255,35 +1501,103 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
     });
   };
 
+  // Sign-ins report every outcome; an install tell reports only a setup that went wrong.
+  const deliveryItems = (
+    outgoing: ReadonlyArray<ProviderSyncDriverCredentials>,
+    pushed: {
+      readonly installPending: ReadonlyArray<string>;
+      readonly undelivered: ReadonlyArray<string>;
+      readonly declined: ReadonlyArray<string>;
+      readonly reasons: ReadonlyMap<string, ProviderSyncReason>;
+    },
+  ): Array<ProviderSyncDeliveryItem> =>
+    outgoing.flatMap((provider) => {
+      const instanceId = provider.instance?.instanceId;
+      if (instanceId === undefined) return [];
+      const key = providerRetryKey(provider);
+      const reason = pushed.reasons.get(key);
+      const outcome = pushed.declined.includes(key)
+        ? ("declined" as const)
+        : pushed.undelivered.includes(key) ||
+            (!hasCredentials(provider) && pushed.installPending.includes(key))
+          ? ("pending" as const)
+          : ("synced" as const);
+      if (
+        !hasCredentials(provider) &&
+        reason !== "install-failed" &&
+        (outcome !== "pending" || reason === "sign-in-here")
+      ) {
+        return [];
+      }
+      return [
+        {
+          instanceId,
+          driver: provider.driver,
+          outcome,
+          ...(reason === undefined ? {} : { reason }),
+        },
+      ];
+    });
+
   // Only what changed since a link last took it is sent, so watching busy
   // credential folders never turns into a push per prompt.
   const syncLinksNow = Effect.fn("ProviderCredentialSync.syncLinksNow")(function* (input: {
     readonly links: ReadonlyArray<PeerLink>;
     readonly forceReceipt?: boolean;
+    readonly periodic?: boolean;
   }) {
     // A worker stays silent: no peer contact, no secret reads, no install tells.
     const maySendAsSource = yield* canActAsHomeSource;
     if (!maySendAsSource)
-      return { providersSynced: 0, providersDeclined: 0, providersPending: 0, completed: false };
+      return {
+        providersSynced: 0,
+        providersDeclined: 0,
+        providersPending: 0,
+        items: [],
+        completed: false,
+      };
     const [instances, descriptor, provenance, now] = yield* Effect.all([
       enabledInstances(),
       environment.getDescriptor.pipe(Effect.option),
       readProvenance,
       DateTime.now,
     ]);
+    const sendsSignIns = yield* signInLinkPolicy;
     const links = input.links.filter(
       (link) =>
         link.access === "full-access" &&
         !link.relinkRequired &&
         DateTime.isGreaterThan(link.expiresAt, now) &&
-        (input.forceReceipt !== true || peerLinkProviderLoginSync(link)),
+        (input.forceReceipt !== true || sendsSignIns(link)),
     );
     if (Option.isNone(descriptor) || links.length === 0) {
-      return { providersSynced: 0, providersDeclined: 0, providersPending: 0, completed: false };
+      return {
+        providersSynced: 0,
+        providersDeclined: 0,
+        providersPending: 0,
+        items: [],
+        completed: false,
+      };
     }
     if (instances.length === 0)
-      return { providersSynced: 0, providersDeclined: 0, providersPending: 0, completed: true };
+      return {
+        providersSynced: 0,
+        providersDeclined: 0,
+        providersPending: 0,
+        items: [],
+        completed: true,
+      };
     const snapshotFor = makeSnapshotCache(provenance);
+    // A primary can miss the entire interval when a backup was enabled. Check for a handback
+    // on the periodic pass even then, never on each credential directory notification.
+    const heartbeat =
+      input.periodic &&
+      Option.exists(
+        yield* settings.getSettings.pipe(Effect.option),
+        (current) =>
+          current.providerSignInBackups === true ||
+          current.homeEnvironmentIds[0] === descriptor.value.environmentId,
+      );
     const counts = yield* Effect.forEach(
       links,
       (link) =>
@@ -1291,7 +1605,7 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
           // A machine with logins turned off still gets install tells, never credentials.
           const providers = yield* buildProvidersForLink({
             instances,
-            machineLoginSync: peerLinkProviderLoginSync(link),
+            machineLoginSync: sendsSignIns(link),
             snapshotFor,
           });
           const envKey = String(link.environmentId);
@@ -1311,10 +1625,26 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
             deliveriesPending.delete(envKey);
             if (providers.length === 0) pushLedger.forget(link.environmentId);
             else batch.record();
+            if (heartbeat && sendsSignIns(link)) {
+              const beat = yield* pushToPeer({
+                environmentId: link.environmentId,
+                expectedLinkedAt: link.linkedAt,
+                payload: {
+                  action: "sync",
+                  exactInstanceIdentity: true,
+                  sourceEnvironmentId: descriptor.value.environmentId,
+                  sourceLabel: descriptor.value.label,
+                  providers: [],
+                },
+              });
+              // The worker holds a backup's copy: send every sign-in again on the next pass.
+              if (beat?.reclaim === true) pushLedger.forget(link.environmentId);
+            }
             return {
               providersSynced: 0,
               providersDeclined: 0,
               providersPending: 0,
+              items: [],
               completed: true,
             };
           }
@@ -1334,9 +1664,11 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
               providersSynced: 0,
               providersDeclined: 0,
               providersPending: 0,
+              items: [],
               completed: false,
             };
           batch.record();
+          if (pushed.reclaim === true) pushLedger.forget(link.environmentId);
           const nextInstalls = reconcilePendingKeys({
             previous: pendingInstalls,
             current: providers,
@@ -1364,6 +1696,7 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
               0,
               offered.length - pushed.providersSynced - providersDeclined,
             ),
+            items: deliveryItems(outgoing, pushed),
             completed: true,
           };
         }),
@@ -1377,16 +1710,17 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
       providersSynced,
       providersDeclined: counts.reduce((sum, count) => sum + count.providersDeclined, 0),
       providersPending: counts.reduce((sum, count) => sum + count.providersPending, 0),
+      items: counts.flatMap((count) => count.items),
       completed: counts.every((count) => count.completed),
     };
   });
 
-  const syncNow = Effect.fn("ProviderCredentialSync.syncNow")(function* () {
+  const syncNow = Effect.fn("ProviderCredentialSync.syncNow")(function* (periodic = false) {
     // Keep the worker check before listing: list probes peers, and a worker must stay silent.
     const maySendAsSource = yield* canActAsHomeSource;
     if (!maySendAsSource) return { providersSynced: 0 };
     const links = yield* fullAccessLinks();
-    const result = yield* syncLinksNow({ links });
+    const result = yield* syncLinksNow({ links, periodic });
     return { providersSynced: result.providersSynced };
   });
 
@@ -1415,6 +1749,7 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
           ...(!result.providersSynced && !result.providersDeclined && !result.providersPending
             ? { noShareableAccounts: true }
             : {}),
+          ...(result.items.length > 0 ? { providers: result.items } : {}),
         })
       : Option.none<{ providersSynced: number }>();
   });
@@ -1530,6 +1865,8 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
       };
       updateExactPending(installsPending, pushed.installPending);
       updateExactPending(deliveriesPending, pushed.undelivered);
+      const [delivery] = deliveryItems(providers, pushed);
+      if (delivery?.reason !== undefined) return delivery;
       return pushed.providersSynced > 0 ? ("completed" as const) : ("delivery-failed" as const);
     },
   );
@@ -1550,7 +1887,7 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
       targetLink.relinkRequired ||
       targetLink.access !== "full-access" ||
       DateTime.isLessThanOrEqualTo(targetLink.expiresAt, now) ||
-      !peerLinkProviderLoginSync(targetLink)
+      !(yield* signInLinkPolicy)(targetLink)
     ) {
       return { outcome: "denied" as const };
     }
@@ -1566,6 +1903,12 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
     if (pushed === "completed") return { outcome: "completed" as const };
     if (pushed === "denied") return { outcome: "denied" as const };
     if (pushed === "no-credential") return { outcome: "unavailable" as const, noSignIn: true };
+    if (typeof pushed === "object") {
+      return {
+        outcome: pushed.outcome === "synced" ? ("completed" as const) : ("unavailable" as const),
+        delivery: pushed,
+      };
+    }
     return { outcome: "unavailable" as const };
   });
 
@@ -1579,7 +1922,7 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
       );
       // This machine's owner decides per destination: logins off for the asking machine
       // means no push.
-      if (link === undefined || !peerLinkProviderLoginSync(link)) return refused;
+      if (link === undefined || !(yield* signInLinkPolicy)(link)) return refused;
       // Only an enrolled home source answers a pull; a worker refuses before
       // any credential is read, whatever its stale outgoing link allows.
       const maySendAsSource = yield* canActAsHomeSource;
@@ -1590,8 +1933,9 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
         request,
       });
       return {
-        accepted: pushed === "completed" || pushed === "delivery-failed",
-        completed: pushed === "completed",
+        accepted: pushed !== "denied" && pushed !== "no-credential",
+        completed:
+          pushed === "completed" || (typeof pushed === "object" && pushed.outcome === "synced"),
       };
     },
   );
@@ -1886,12 +2230,23 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
     if (Option.isNone(current)) return false;
     const existing = current.value.providerInstances[incoming.instanceId];
     const incomingSecretConfig = syncedSecretConfig(incoming.secretConfig);
+    // This machine's own allowlist decides which variables a sender may fill in.
+    const allowedEnvironment = (
+      providerSyncEntryFor(incoming.driver, incoming.agentId).secretEnvironment ?? []
+    ).filter((name) => incoming.secretEnvironment?.includes(name) === true);
+    const existingEnvironment = existing?.environment ?? [];
+    const addedEnvironment = allowedEnvironment
+      .filter((name) => !existingEnvironment.some((variable) => variable.name === name))
+      .map((name) => ({ name, value: "", sensitive: true, valueRedacted: true }));
     const validationInstance = {
       ...instanceConfigFromSync(incoming, incomingSecretConfig),
       config: {
         ...(existing === undefined ? {} : configRecord(existing)),
         ...incomingSecretConfig,
       },
+      ...(existingEnvironment.length + addedEnvironment.length === 0
+        ? {}
+        : { environment: [...existingEnvironment, ...addedEnvironment] }),
     };
     const validationSettings = {
       ...current.value,
@@ -1908,13 +2263,17 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
         return slotNames.some((name) => name === prefix || name.startsWith(`${prefix}-`));
       }),
     );
+    const environment = addedEnvironment.filter((variable) =>
+      slotNames.includes(providerEnvironmentSecretSlot(incoming.instanceId, variable.name)),
+    );
     if (existing === undefined) {
+      const created = instanceConfigFromSync(incoming, secretConfig);
       const updated = yield* settings
         .updateProviderInstance(
           {
             operation: "upsert",
             instanceId: incoming.instanceId,
-            instance: instanceConfigFromSync(incoming, secretConfig),
+            instance: environment.length === 0 ? created : { ...created, environment },
             fromSync: true,
           },
           {},
@@ -1929,13 +2288,19 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
     const missing = Object.entries(secretConfig).filter(
       ([field]) => existingConfig[field] === undefined || existingConfig[field] === "",
     );
-    if (missing.length === 0) return true;
+    if (missing.length === 0 && environment.length === 0) return true;
     const updated = yield* settings
       .updateProviderInstance(
         {
           operation: "upsert",
           instanceId: incoming.instanceId,
-          instance: { ...existing, config: { ...existingConfig, ...Object.fromEntries(missing) } },
+          instance: {
+            ...existing,
+            config: { ...existingConfig, ...Object.fromEntries(missing) },
+            ...(environment.length === 0
+              ? {}
+              : { environment: [...existingEnvironment, ...environment] }),
+          },
         },
         {},
       )
@@ -1968,6 +2333,7 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
     readonly valueBase64: string;
     readonly updatedAtMs: number;
     readonly synced: ReadonlyArray<SyncedCredentialRecord> | undefined;
+    readonly yieldSynced?: boolean;
   }) {
     const bytes = Buffer.from(input.valueBase64, "base64");
     const current = yield* secretStoreService
@@ -1987,6 +2353,7 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
                 digest: credentialDigest(local),
                 changedAtMs: secretChangedAtMs(input.name),
                 record: findSyncedRecord(input.synced, { kind: "secret", name: input.name }),
+                yieldSynced: input.yieldSynced,
               }),
             },
       incoming: { digest, updatedAtMs: input.updatedAtMs, usable: hasValue(bytes) },
@@ -2060,6 +2427,17 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
       return yield* syncError("The provider sync sender did not match its link.");
     }
 
+    // A backup home counts as this machine's source only while it stands in for every home above it.
+    const accepts = (current: ServerSettingsValue | undefined) =>
+      acceptsSignInsFrom(current, sender.environmentId) ||
+      failoverState(current, sender.environmentId, payload.failover, nowMs) === "standing-in";
+    const refusal = (current: ServerSettingsValue | undefined): ProviderSyncReason => {
+      const state = failoverState(current, sender.environmentId, payload.failover, nowMs);
+      return state === "primary-active" || state === "primary-unknown"
+        ? state
+        : refusalReason(current, sender.environmentId);
+    };
+
     const paths = syncPaths();
     const provenance = yield* readProvenance;
     let nextProvenance: ProviderSyncProvenance = provenance;
@@ -2075,7 +2453,7 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
       : undefined;
     const senderMaySync = rosterAllows(sender.environmentId, homeRoster);
     const signInSourceAllowed = Option.isSome(receiverSettings)
-      ? acceptsSignInsFrom(receiverSettings.value, sender.environmentId)
+      ? accepts(receiverSettings.value)
       : false;
     // The sender id here is the authenticated link identity, already matched
     // against the payload above. Outside the enrolled sources a sync is refused
@@ -2094,6 +2472,7 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
           appliedFiles: noFiles,
           skippedNewerLocalFiles: noFiles,
           removedFiles: noFiles,
+          reason: "not-a-home" satisfies ProviderSyncReason,
         });
       }
       return { results };
@@ -2292,6 +2671,7 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
           appliedFiles: noFiles,
           skippedNewerLocalFiles: noFiles,
           removedFiles: noFiles,
+          reason: refusal(Option.getOrUndefined(receiverSettings)) satisfies ProviderSyncReason,
         });
         continue;
       }
@@ -2306,21 +2686,31 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
           appliedFiles: noFiles,
           skippedNewerLocalFiles: noFiles,
           removedFiles: noFiles,
+          reason: "needs-update" satisfies ProviderSyncReason,
         });
         continue;
       }
 
       const target = yield* resolveIncomingTarget(credentials, { allowCreate: true });
       if (target === undefined) {
+        // Removing a provider here is a choice to report, not a failure to retry.
+        const removedHere =
+          credentials.instance !== undefined &&
+          Option.isSome(receiverSettings) &&
+          receiverSettings.value.removedProviderInstanceIds.includes(
+            credentials.instance.instanceId,
+          ) &&
+          receiverSettings.value.providerInstances[credentials.instance.instanceId] === undefined;
         results.push({
           driver: credentials.driver,
           ...(resultInstanceId === undefined ? {} : { instanceId: resultInstanceId }),
-          status: "error" as const,
+          status: removedHere ? ("opted-out" as const) : ("error" as const),
           installAttempted: false,
           installed: false,
           appliedFiles: noFiles,
           skippedNewerLocalFiles: noFiles,
           removedFiles: noFiles,
+          reason: removedHere ? "removed-here" : ("instance-mismatch" satisfies ProviderSyncReason),
         });
         continue;
       }
@@ -2340,6 +2730,7 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
           appliedFiles: noFiles,
           skippedNewerLocalFiles: noFiles,
           removedFiles: noFiles,
+          reason: "custom-sign-in" satisfies ProviderSyncReason,
         });
         continue;
       }
@@ -2353,6 +2744,7 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
           appliedFiles: noFiles,
           skippedNewerLocalFiles: noFiles,
           removedFiles: noFiles,
+          reason: enabled ? "sync-off-here" : ("turned-off-here" satisfies ProviderSyncReason),
         });
         continue;
       }
@@ -2369,6 +2761,7 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
           appliedFiles: noFiles,
           skippedNewerLocalFiles: noFiles,
           removedFiles: noFiles,
+          reason: "instance-mismatch" satisfies ProviderSyncReason,
         });
         continue;
       }
@@ -2399,10 +2792,11 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
           appliedFiles: noFiles,
           skippedNewerLocalFiles: noFiles,
           removedFiles: noFiles,
+          reason: "instance-mismatch" satisfies ProviderSyncReason,
         });
         continue;
       }
-      if (offersCredentials && !acceptsSignInsFrom(target.current, sender.environmentId)) {
+      if (offersCredentials && !accepts(target.current)) {
         results.push({
           driver: credentials.driver,
           ...(resultInstanceId === undefined ? {} : { instanceId: resultInstanceId }),
@@ -2412,6 +2806,7 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
           appliedFiles: noFiles,
           skippedNewerLocalFiles: noFiles,
           removedFiles: noFiles,
+          reason: refusal(target.current) satisfies ProviderSyncReason,
         });
         continue;
       }
@@ -2429,6 +2824,7 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
           appliedFiles: noFiles,
           skippedNewerLocalFiles: noFiles,
           removedFiles: noFiles,
+          reason: "setup-failed" satisfies ProviderSyncReason,
         });
         continue;
       }
@@ -2454,10 +2850,11 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
           appliedFiles: noFiles,
           skippedNewerLocalFiles: noFiles,
           removedFiles: noFiles,
+          reason: "changed-during-setup" satisfies ProviderSyncReason,
         });
         continue;
       }
-      if (offersCredentials && !acceptsSignInsFrom(latestSettings.value, sender.environmentId)) {
+      if (offersCredentials && !accepts(latestSettings.value)) {
         results.push({
           driver: credentials.driver,
           ...(resultInstanceId === undefined ? {} : { instanceId: resultInstanceId }),
@@ -2467,6 +2864,7 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
           appliedFiles: noFiles,
           skippedNewerLocalFiles: noFiles,
           removedFiles: noFiles,
+          reason: refusal(latestSettings.value) satisfies ProviderSyncReason,
         });
         continue;
       }
@@ -2485,6 +2883,7 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
           appliedFiles: noFiles,
           skippedNewerLocalFiles: noFiles,
           removedFiles: noFiles,
+          reason: "vault-reference" satisfies ProviderSyncReason,
         });
         continue;
       }
@@ -2500,6 +2899,7 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
           appliedFiles: noFiles,
           skippedNewerLocalFiles: noFiles,
           removedFiles: noFiles,
+          reason: "custom-sign-in" satisfies ProviderSyncReason,
         });
         continue;
       }
@@ -2516,6 +2916,9 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
           appliedFiles: noFiles,
           skippedNewerLocalFiles: noFiles,
           removedFiles: noFiles,
+          reason: resolveProviderInstanceEnabled(latestInstance)
+            ? "sync-off-here"
+            : ("turned-off-here" satisfies ProviderSyncReason),
         });
         continue;
       }
@@ -2525,6 +2928,13 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
         instance: latestInstance,
       });
       const { installed, installAttempted } = install;
+      const installReason: ProviderSyncReason | undefined = installed
+        ? undefined
+        : installAttempted && !install.installFailed
+          ? "installing"
+          : installAttempted
+            ? "install-failed"
+            : undefined;
 
       if (activeEntry.support !== "synced") {
         const unexpectedCredentials =
@@ -2542,6 +2952,11 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
           appliedFiles: noFiles,
           skippedNewerLocalFiles: noFiles,
           removedFiles: noFiles,
+          reason: (unexpectedCredentials
+            ? "instance-mismatch"
+            : installed
+              ? "sign-in-here"
+              : (installReason ?? "install-failed")) satisfies ProviderSyncReason,
         });
         continue;
       }
@@ -2559,6 +2974,9 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
           appliedFiles: noFiles,
           skippedNewerLocalFiles: noFiles,
           removedFiles: noFiles,
+          reason: activeSafety.singleIdentity
+            ? "custom-sign-in"
+            : ("shared-sign-in" satisfies ProviderSyncReason),
         });
         continue;
       }
@@ -2570,7 +2988,7 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
         );
         const instance = current?.providerInstances[instanceId];
         const declined =
-          !acceptsSignInsFrom(current, sender.environmentId) ||
+          !accepts(current) ||
           (instance !== undefined &&
             (!resolveProviderInstanceSyncToLinkedMachines(instance) ||
               !resolveProviderInstanceEnabled(instance)));
@@ -2591,6 +3009,9 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
             appliedFiles: noFiles,
             skippedNewerLocalFiles: noFiles,
             removedFiles: noFiles,
+            reason: declined
+              ? refusal(current)
+              : ("changed-during-setup" satisfies ProviderSyncReason),
           });
           continue;
         }
@@ -2610,6 +3031,31 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
         legacyPrevious.sourceEnvironmentId === payload.sourceEnvironmentId
           ? mergeSyncedRecords(legacyPrevious.synced, exactPrevious.synced)
           : previous?.synced;
+      // A backup's copy needs the account this machine already holds, never one it cannot name.
+      if (offersCredentials && !acceptsSignInsFrom(latestSettings.value, sender.environmentId)) {
+        const expected =
+          (yield* liveAccountKeys).get(String(instanceId)) ?? exactPrevious?.accountKey;
+        if (expected === undefined || credentials.accountKey !== expected) {
+          results.push({
+            driver: credentials.driver,
+            ...(resultInstanceId === undefined ? {} : { instanceId: resultInstanceId }),
+            status: "opted-out" as const,
+            installAttempted,
+            installed,
+            appliedFiles: noFiles,
+            skippedNewerLocalFiles: noFiles,
+            removedFiles: noFiles,
+            reason: "other-account" satisfies ProviderSyncReason,
+          });
+          continue;
+        }
+      }
+      // A higher-ranked home takes back what a backup wrote, unless it changed here since.
+      const senderRank = sourceRank(latestSettings.value, payload.sourceEnvironmentId);
+      const yieldSynced =
+        previous !== undefined &&
+        senderRank !== undefined &&
+        takesBackCopy(latestSettings.value, previous, payload.sourceEnvironmentId, senderRank);
       const outcome = applyProviderCredentials({
         entry: activeEntry,
         credentials: {
@@ -2621,6 +3067,7 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
         fs,
         keychain,
         synced,
+        yieldSynced,
       });
       const written: Array<SyncedCredentialRecord> = [...outcome.written];
       const ownershipRecords: Array<SyncedCredentialRecord> = [
@@ -2682,6 +3129,7 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
               valueBase64: item.valueBase64,
               updatedAtMs: item.updatedAtMs,
               synced,
+              yieldSynced,
             }),
           );
         }
@@ -2695,6 +3143,7 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
             valueBase64: item.valueBase64,
             updatedAtMs: item.updatedAtMs,
             synced,
+            yieldSynced,
           });
           if (applied.decision === "apply" || applied.decision === "same") {
             settingsSecretMaterializationNeeded = true;
@@ -2705,6 +3154,9 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
         undelivered += slotItems.length;
       }
       if (written.length > 0) refreshInstanceIds.add(instanceId);
+      const accountKey =
+        credentials.accountKey ?? (fromThisSender ? previous?.accountKey : undefined);
+      const stoodInFor = failoverAbove(latestSettings.value, payload.sourceEnvironmentId);
       if (ownershipRecords.length > 0 || fromThisSender) {
         nextProvenance = recordProviderSyncProvenance(nextProvenance, provenanceKey, {
           sourceEnvironmentId: payload.sourceEnvironmentId,
@@ -2712,6 +3164,8 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
           syncedAtMs: written.length > 0 || previous === undefined ? nowMs : previous.syncedAtMs,
           senderSessionId: sender.sessionId,
           synced: mergeSyncedRecords(fromThisSender ? (synced ?? []) : [], ownershipRecords),
+          ...(accountKey === undefined ? {} : { accountKey }),
+          ...(stoodInFor === undefined ? {} : { stoodInFor }),
         });
         if (legacyPrevious?.sourceEnvironmentId === payload.sourceEnvironmentId) {
           nextProvenance = dropProviderSyncProvenance(nextProvenance, credentials.driver);
@@ -2732,6 +3186,17 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
         ...(keptLocal > 0 ? { keptNewerLocal: true } : {}),
         skippedNewerLocalFiles: [...outcome.skippedNewerLocalFiles],
         removedFiles: noFiles,
+        ...(undelivered > 0
+          ? {
+              reason: (outcome.rejectedKeychain.length > 0
+                ? "keychain-failed"
+                : "write-failed") satisfies ProviderSyncReason,
+            }
+          : keptLocal > 0
+            ? { reason: "kept-newer-local" satisfies ProviderSyncReason }
+            : installReason === undefined
+              ? {}
+              : { reason: installReason }),
       });
     }
     // A provider rebuild must see the new key, even when the settings file didn't change.
@@ -2747,9 +3212,25 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
     senderEnvironmentId: string,
   ) {
     const current = yield* settings.getSettings.pipe(Effect.option);
-    const acceptsSignIns =
-      Option.isSome(current) && acceptsSignInsFrom(current.value, senderEnvironmentId);
     const nowMs = yield* Clock.currentTimeMillis;
+    const currentValue = Option.getOrUndefined(current);
+    const above = failoverAbove(currentValue, senderEnvironmentId);
+    // Read before this contact counts, so a backup's own prepare never vouches for itself.
+    const acceptsSignIns =
+      currentValue !== undefined &&
+      (acceptsSignInsFrom(currentValue, senderEnvironmentId) ||
+        (above !== undefined && !heardFromRecently(above, nowMs)));
+    lastContactMs.set(senderEnvironmentId, nowMs);
+    const listsSender =
+      currentValue !== undefined &&
+      currentValue.homeEnvironmentIds.some((id) => String(id) === senderEnvironmentId);
+    const senderRank = sourceRank(currentValue, senderEnvironmentId);
+    const reclaim =
+      senderRank !== undefined &&
+      currentValue !== undefined &&
+      Object.values((yield* readProvenance).incoming).some((entry) =>
+        takesBackCopy(currentValue, entry, senderEnvironmentId, senderRank),
+      );
     for (const [handoffId, receiver] of receivers) {
       if (receiver.expiresAtMs <= nowMs) receivers.delete(handoffId);
     }
@@ -2758,7 +3239,22 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
     }
     const receiver = makeProviderSyncReceiver(nowMs);
     receivers.set(receiver.handoffId, receiver);
-    return { ...receiver.prepareResponse, exactInstanceIdentity: true, acceptsSignIns };
+    return {
+      ...receiver.prepareResponse,
+      exactInstanceIdentity: true,
+      acceptsSignIns,
+      ...(!acceptsSignIns && above === undefined
+        ? { declineReason: refusalReason(currentValue, senderEnvironmentId) }
+        : {}),
+      listsSender,
+      ...(senderRank === 0 &&
+      currentValue?.providerSignInSource?.mode === "home" &&
+      (currentValue.providerSignInSource.backups?.length ?? 0) === 0
+        ? { pinnedSender: true }
+        : {}),
+      ...(above === undefined ? {} : { failoverAbove: above.map((id) => EnvironmentId.make(id)) }),
+      ...(reclaim ? { reclaim } : {}),
+    };
   }, withCapturedRequirements);
 
   const status = Effect.fn("ProviderCredentialSync.status")(function* () {
@@ -2928,12 +3424,13 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
     if (Option.isNone(peerLinksOption) || !(yield* canActAsHomeSource)) return;
     // Listing probes every machine. Read stored grants so a save contacts only sign-in recipients.
     const peers = peerLinksOption.value;
+    const sendsSignIns = yield* signInLinkPolicy;
     const links: PeerLink[] = [];
     for (const { environmentId } of yield* peers.names) {
       const stored = yield* peers
         .get(environmentId)
         .pipe(Effect.option, Effect.map(Option.flatten));
-      if (Option.isSome(stored) && peerLinkProviderLoginSync(stored.value)) {
+      if (Option.isSome(stored) && sendsSignIns(stored.value)) {
         links.push(stored.value);
       }
     }
@@ -2963,13 +3460,15 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
       Effect.ignore,
       Effect.forkScoped,
     );
-  yield* syncNowEffect.pipe(
-    withCapturedRequirements,
-    Effect.catchDefect(() => Effect.void),
-    Effect.ignore,
-    Effect.repeat(Schedule.spaced(RESYNC_INTERVAL)),
-    Effect.forkScoped,
-  );
+  yield* syncLock
+    .withPermits(1)(syncNow(true))
+    .pipe(
+      withCapturedRequirements,
+      Effect.catchDefect(() => Effect.void),
+      Effect.ignore,
+      Effect.repeat(Schedule.spaced(RESYNC_INTERVAL)),
+      Effect.forkScoped,
+    );
   yield* watchCredentialChanges().pipe(Effect.ignore);
 
   const removeFromLinkedMachinesBoundary = Effect.fn(
@@ -2995,6 +3494,7 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
         readonly providersDeclined?: number;
         readonly providersPending?: number;
         readonly noShareableAccounts?: boolean;
+        readonly providers?: ReadonlyArray<ProviderSyncDeliveryItem>;
       }>
     >
   >();

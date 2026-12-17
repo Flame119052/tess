@@ -40,6 +40,7 @@ import {
   subscribeDraftThreadPromotion,
   useComposerDraftStore,
 } from "./composerDraftStore";
+import { startHomeRosterSync } from "./hooks/homeRosterSync";
 import { startProviderInstanceSync } from "./hooks/providerInstanceSync";
 import { startSharedSettingsSync } from "./hooks/sharedSettingsSync";
 import { startDefaultThemeAdoption } from "./hooks/useDefaultTheme";
@@ -315,6 +316,7 @@ export function startAppServices(): AppRouter {
   startDefaultThemeAdoption();
   startModelPreferencesMigration();
   startProviderInstanceSync(router);
+  startHomeRosterSync();
   startSharedSettingsSync();
   startAgentOpenedPreviews();
   if (isElectron) startElectronBrowserHost();

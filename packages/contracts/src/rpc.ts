@@ -58,6 +58,7 @@ import {
 } from "./peerLink.ts";
 import {
   ProviderCredentialSyncStatus,
+  ProviderSyncDeliveryItem,
   ProviderSyncInstancePullRequest,
   ProviderSyncInstancePushRequest,
   ProviderSyncInstancePushResult,
@@ -1241,6 +1242,8 @@ const WsProviderCredentialSyncToMachineRpc = Rpc.make(WS_METHODS.providerCredent
     providersDeclined: Schema.optionalKey(Schema.Int),
     providersPending: Schema.optionalKey(Schema.Int),
     noShareableAccounts: Schema.optionalKey(Schema.Boolean),
+    /** Per-provider outcomes; hosts before this field send only the counts. */
+    providers: Schema.optionalKey(Schema.Array(ProviderSyncDeliveryItem)),
   }),
   error: Schema.Union([EnvironmentAuthorizationError]),
 });
@@ -1294,6 +1297,8 @@ const WsPeerLinksSetProviderLoginSyncRpc = Rpc.make(WS_METHODS.peerLinksSetProvi
     providersDeclined: Schema.optionalKey(Schema.Int),
     providersPending: Schema.optionalKey(Schema.Int),
     noShareableAccounts: Schema.optionalKey(Schema.Boolean),
+    /** Per-provider outcomes; hosts before this field send only the counts. */
+    providers: Schema.optionalKey(Schema.Array(ProviderSyncDeliveryItem)),
   }),
   error: Schema.Union([PeerLinkError, EnvironmentAuthorizationError]),
 });

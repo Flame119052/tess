@@ -5450,10 +5450,24 @@ it.effect.each([
     expectedSyncCalls: 0,
     expectedProvidersSynced: undefined,
   },
+  ...(["all-workers", "other-home", "worker-source"] as const).map((outcome) => ({
+    name: `Sync now follows the saved home-wide selection (${outcome})`,
+    outcome,
+    enabled: false,
+    expectedSyncCalls: 0,
+    expectedProvidersSynced: undefined,
+  })),
 ])("peerLinks.setProviderLoginSync $name", (row) =>
   Effect.gen(function* () {
     const scopes = [AuthAccessWriteScope, AuthProvidersManageScope];
     const environmentId = EnvironmentId.make("provider-sync-target");
+    const sourceId = EnvironmentId.make("provider-sync-source");
+    const homeEnvironmentIds =
+      row.outcome === "other-home"
+        ? [sourceId, environmentId]
+        : row.outcome === "worker-source"
+          ? [EnvironmentId.make("elsewhere")]
+          : [sourceId];
     const linkFor = (enabled: boolean): PeerLink => ({
       environmentId,
       label: "Provider sync target",
@@ -5481,7 +5495,24 @@ it.effect.each([
       Layer.mock(DirectEndpoints.DirectEndpoints)({}),
       Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({ namedProjectsRoot: "/unused" }),
       Layer.mock(ThreadWorkspaceService.ThreadWorkspaceService)({}),
-      Layer.mock(ServerEnvironment.ServerEnvironment)({}),
+      Layer.mock(ServerEnvironment.ServerEnvironment)({
+        getDescriptor: Effect.succeed({
+          environmentId: sourceId,
+          label: "Source",
+          platform: { os: "linux", arch: "x64" },
+          serverVersion: "0.0.0",
+          capabilities: { repositoryIdentity: false },
+        }),
+      }),
+      Layer.mock(ServerSettings.ServerSettingsService)({
+        getSettings: Effect.succeed({
+          ...DEFAULT_SERVER_SETTINGS,
+          homeEnvironmentIds,
+          providerSignInsToWorkers: ["all-workers", "other-home", "worker-source"].includes(
+            row.outcome,
+          ),
+        }),
+      }),
       Layer.mock(EnvironmentAuth.EnvironmentAuth)({}),
       Layer.mock(PeerLinks.PeerLinks)({
         get: (target) =>
@@ -5500,7 +5531,9 @@ it.effect.each([
               syncCalls.push(target);
               if (row.outcome === "defect") return Effect.die(new Error("targeted sync defect"));
               return Effect.succeed(
-                row.outcome === "synced" ? Option.some({ providersSynced: 2 }) : Option.none(),
+                row.outcome === "synced" || row.outcome === "all-workers"
+                  ? Option.some({ providersSynced: 2 })
+                  : Option.none(),
               );
             },
           }),
@@ -5542,8 +5575,14 @@ it.effect.each([
     );
     assert.deepEqual(syncCalls, []);
     const receipt = yield* retry({ environmentId, expectedLinkedAt });
-    assert.equal(receipt.providersSynced, row.expectedProvidersSynced);
-    assert.deepEqual(syncCalls, row.expectedSyncCalls === 0 ? [] : [environmentId]);
+    assert.equal(
+      receipt.providersSynced,
+      row.outcome === "all-workers" ? 2 : row.expectedProvidersSynced,
+    );
+    assert.deepEqual(
+      syncCalls,
+      row.expectedSyncCalls || row.outcome === "all-workers" ? [environmentId] : [],
+    );
     assert.equal(setCalls.length, 1);
     if (row.expectedProvidersSynced === undefined) {
       assert.isUndefined(result.providersSynced);

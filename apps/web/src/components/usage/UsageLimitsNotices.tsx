@@ -2,7 +2,9 @@ import { EnvironmentId, ProviderInstanceId } from "@t3tools/contracts";
 import type { LimitNoticeEntry, LimitNoticeKind } from "@t3tools/shared/usageLimitsCopy";
 import { Link } from "@tanstack/react-router";
 import { part, plural, useGT } from "gt-react";
+import { ChevronRightIcon } from "lucide-react";
 import { useState, type ReactNode } from "react";
+import { providerSignInSharingSettingsRoute } from "./useProviderSignInSync.logic";
 
 import { cn } from "../../lib/utils";
 import { providerOverviewLabel } from "../settings/providerOverview.logic";
@@ -43,10 +45,12 @@ const canRetry = (entry: LimitNoticeEntry) =>
  */
 export function LimitNotices({
   entries,
+  hasAllowances,
   onRequestSync,
   onRequestRetry,
 }: {
   readonly entries: readonly LimitNoticeEntry[];
+  readonly hasAllowances: boolean;
   readonly onRequestSync?: NoticeAction | undefined;
   readonly onRequestRetry?: NoticeAction | undefined;
 }) {
@@ -110,9 +114,14 @@ export function LimitNotices({
     />
   );
 
+  const foldRepairs = hasAllowances || urgent.length > 2;
+  const setup = foldRepairs ? [...urgent, ...quiet] : quiet;
+  const count = foldRepairs
+    ? new Set(entries.map((entry) => entry.environmentId)).size
+    : quietMachines;
   return (
     <div className="flex flex-col gap-2">
-      {urgent.length > 0 ? (
+      {!foldRepairs && urgent.length > 0 ? (
         <div
           role="alert"
           className="divide-y divide-border/50 overflow-hidden rounded-xl border"
@@ -121,16 +130,22 @@ export function LimitNotices({
           {urgent.map(renderGroup)}
         </div>
       ) : null}
-      {quiet.length > 0 ? (
-        <details className="text-xs text-muted-foreground">
-          <summary className="cursor-pointer">
-            {gt`${plural({ count: quietMachines }, { one: part`Provider setup · ${{ count: quietMachines }} machine`, other: part`Provider setup · ${{ count: quietMachines }} machines` })}`}
+      {setup.length > 0 ? (
+        <details className="group/setup border-t text-xs text-muted-foreground">
+          <summary className="flex cursor-pointer list-none flex-wrap items-center gap-x-2 gap-y-1 rounded-md py-3 hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">
+            <ChevronRightIcon className="size-3.5 group-open/setup:rotate-90" aria-hidden />
+            <span className="font-medium">{gt`${plural({ count }, { one: part`Provider setup · ${{ count }} machine`, other: part`Provider setup · ${{ count }} machines` })}`}</span>
+            {foldRepairs && urgent.length > 0 ? (
+              <span className="ms-auto">
+                {gt`${plural({ count: urgent.length }, { one: part`${{ count: urgent.length }} provider needs attention`, other: part`${{ count: urgent.length }} providers need attention` })}`}
+              </span>
+            ) : null}
           </summary>
           <div
-            className="mt-2 divide-y divide-border/50 overflow-hidden rounded-xl border"
+            className="divide-y divide-border/50 overflow-hidden rounded-xl border"
             onKeyDown={moveProviderRowFocus}
           >
-            {quiet.map(renderGroup)}
+            {setup.map(renderGroup)}
           </div>
         </details>
       ) : null}
@@ -251,9 +266,9 @@ function NoticeGroupRow({
               type="button"
               size="xs"
               variant="ghost-muted"
-              render={<Link to="/settings/connections" hash="linked-environments" />}
+              render={<Link {...providerSignInSharingSettingsRoute} />}
             >
-              {gt`Linked machines`}
+              {gt`Provider sign-ins`}
             </Button>
           ) : null}
         </div>

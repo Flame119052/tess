@@ -12,6 +12,9 @@ import { ChevronRightIcon } from "lucide-react";
 import { APP_VERSION } from "~/branding";
 import { environmentCatalog } from "~/connection/catalog";
 import type { EnvironmentPresentation } from "~/state/environments";
+import type { AddEnvironmentPrefill } from "~/state/linkedThreadView";
+import { useAtomCommand } from "~/state/use-atom-command";
+import { shouldPairAgain } from "./ConnectionsSettings.logic";
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import { useDeadlinePassed } from "../../hooks/useDeadline";
 import { useNowSecond } from "../../hooks/useNowSecond";
@@ -26,11 +29,7 @@ import { stackedThreadToast, toastManager } from "../ui/toast";
  */
 export function useConnectionDiagnosis(environment: EnvironmentPresentation) {
   const m = useMessages();
-  const environmentId = environment.environmentId;
-  const state = AsyncResult.getOrElse(
-    useAtomValue(environmentCatalog.stateAtom(environmentId)),
-    () => AVAILABLE_CONNECTION_STATE,
-  );
+  const state = useConnectionState(environment);
   const phase = environment.connection.phase;
   const diagnosis =
     environment.entry.enabled && phase !== "connected" && phase !== "unsupported"
@@ -45,6 +44,53 @@ export function useConnectionDiagnosis(environment: EnvironmentPresentation) {
         )
       : null;
   return { diagnosis, state };
+}
+
+function useConnectionState(environment: EnvironmentPresentation) {
+  return AsyncResult.getOrElse(
+    useAtomValue(environmentCatalog.stateAtom(environment.environmentId)),
+    () => AVAILABLE_CONNECTION_STATE,
+  );
+}
+
+export function RepairConnectionButton({
+  environment,
+  onPair,
+  disabled,
+  size = "xs",
+  retryLabel,
+}: {
+  readonly environment: EnvironmentPresentation;
+  readonly onPair: (target: AddEnvironmentPrefill) => void;
+  readonly disabled?: boolean;
+  readonly size?: "xs" | "sm";
+  readonly retryLabel?: string;
+}) {
+  const gt = useGT();
+  const retry = useAtomCommand(environmentCatalog.retryNow);
+  const state = useConnectionState(environment);
+  const pair = shouldPairAgain(environment.entry.target._tag, state);
+  return (
+    <Button
+      type="button"
+      size={size}
+      variant="outline"
+      disabled={disabled || environment.connection.phase === "connecting"}
+      onClick={() => {
+        if (pair) {
+          onPair({
+            environmentId: environment.environmentId,
+            label: environment.label,
+            host: environment.displayUrl,
+          });
+        } else {
+          void retry(environment.environmentId);
+        }
+      }}
+    >
+      {pair ? gt`Pair again` : (retryLabel ?? gt`Reconnect`)}
+    </Button>
+  );
 }
 
 /** The failure headline alone, for banners outside Settings. */
@@ -127,12 +173,12 @@ export function ConnectionDiagnosisSummary({
 export function ConnectionDiagnosisPanel({
   hostLabel,
   diagnosis,
-  onRetry,
+  repair,
   onAddRoute,
 }: {
   readonly hostLabel: string;
   readonly diagnosis: ConnectionDiagnosis;
-  readonly onRetry: () => void;
+  readonly repair: React.ReactNode;
   readonly onAddRoute: (() => void) | null;
 }) {
   const gt = useGT();
@@ -190,9 +236,7 @@ export function ConnectionDiagnosisPanel({
         ))}
       </dl>
       <div className="flex flex-wrap gap-2">
-        <Button type="button" size="xs" variant="outline" onClick={onRetry}>
-          <T>Retry now</T>
-        </Button>
+        {repair}
         <Button
           type="button"
           size="xs"

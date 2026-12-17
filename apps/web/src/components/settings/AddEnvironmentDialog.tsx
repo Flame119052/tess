@@ -3,7 +3,16 @@ import { m } from "~/i18n/messages";
 import { pipe } from "effect/Function";
 import { ChevronsLeftRightEllipsisIcon, PlusIcon, TerminalIcon } from "lucide-react";
 import { useAtomValue } from "@effect/atom-react";
-import { type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from "react";
+import {
+  type ChangeEvent,
+  type ClipboardEvent,
+  type FocusEvent,
+  type KeyboardEvent,
+  type ReactNode,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import { T, useGT, useMessages, Var } from "gt-react";
 import {
   type DesktopDiscoveredSshHost,
@@ -91,6 +100,9 @@ export function AddEnvironmentDialog({
 }) {
   const gt = useGT();
   const desktopBridge = window.desktopBridge;
+  const pairingAgain =
+    prefill !== null &&
+    savedEnvironments.some((entry) => entry.environmentId === prefill.environmentId);
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const connectPairing = useAtomCommand(connectPairingAtom, { reportFailure: false });
   const connectSshEnvironment = useAtomCommand(connectSshEnvironmentAtom, {
@@ -122,6 +134,13 @@ export function AddEnvironmentDialog({
   const [sshHostSuggestionsOpen, setSshHostSuggestionsOpen] = useState(false);
   const highlightedSshHostRef = useRef<DesktopDiscoveredSshHost | undefined>(undefined);
   const [isAddingSavedBackend, setIsAddingSavedBackend] = useState(false);
+  const submitLabel = isAddingSavedBackend
+    ? gt`Adding…`
+    : routeTarget
+      ? gt`Add route`
+      : pairingAgain
+        ? gt`Pair again`
+        : gt`Add environment`;
   const savedBackendSessionRef = useRef(0);
   const isSshDiscoveryActive = desktopBridge !== undefined && open && savedBackendMode === "ssh";
   const desktopSshHosts = useEnvironmentQuery(
@@ -272,11 +291,11 @@ export function AddEnvironmentDialog({
     }
     handleOpenChange(false);
     toastManager.add(
-      routeTarget
+      routeTarget || pairingAgain
         ? {
             type: "success",
-            title: gt`Route added`,
-            description: gt`${{ environment: routeTarget.label }} now has another way to connect.`,
+            title: gt`Environment connected`,
+            description: (routeTarget ?? prefill)?.label,
           }
         : {
             type: "success",
@@ -361,14 +380,32 @@ export function AddEnvironmentDialog({
     }
   };
 
-  const handleSavedBackendHostChange = (value: string) => {
-    const parsedPairingUrl = parsePairingUrlFields(value);
-    if (parsedPairingUrl) {
-      setSavedBackendHost(parsedPairingUrl.host);
-      setSavedBackendPairingCode(parsedPairingUrl.pairingCode);
-      return;
-    }
-    setSavedBackendHost(value);
+  const acceptPairingLink = (value: string) => {
+    const parsed = parsePairingUrlFields(value);
+    if (!parsed) return false;
+    setSavedBackendHost(parsed.host);
+    setSavedBackendPairingCode(parsed.pairingCode);
+    return true;
+  };
+  const pairingInput = (value: string, setValue: (next: string) => void) => {
+    return {
+      value,
+      onPaste: (event: ClipboardEvent<HTMLInputElement>) => {
+        if (acceptPairingLink(event.clipboardData.getData("text/plain"))) event.preventDefault();
+      },
+      onChange: (event: ChangeEvent<HTMLInputElement>) => {
+        const next = event.target.value;
+        // A URL with only the first character of the code already parses as a link.
+        if (
+          (next.length === value.length + 1 && next.startsWith(value)) ||
+          !acceptPairingLink(next)
+        )
+          setValue(next);
+      },
+      onBlur: (event: FocusEvent<HTMLInputElement>) => {
+        acceptPairingLink(event.target.value);
+      },
+    };
   };
   const renderConnectionModeCard = (input: {
     readonly mode: "remote" | "ssh";
@@ -423,8 +460,7 @@ export function AddEnvironmentDialog({
             <T>Host</T>
           </span>
           <Input
-            value={savedBackendHost}
-            onChange={(event) => handleSavedBackendHostChange(event.target.value)}
+            {...pairingInput(savedBackendHost, setSavedBackendHost)}
             placeholder="backend.example.com"
             disabled={isAddingSavedBackend}
             spellCheck={false}
@@ -435,8 +471,7 @@ export function AddEnvironmentDialog({
             <T>Pairing code</T>
           </span>
           <Input
-            value={savedBackendPairingCode}
-            onChange={(event) => setSavedBackendPairingCode(event.target.value)}
+            {...pairingInput(savedBackendPairingCode, setSavedBackendPairingCode)}
             placeholder={gt`PAIRCODE`}
             disabled={isAddingSavedBackend}
             spellCheck={false}
@@ -445,7 +480,7 @@ export function AddEnvironmentDialog({
       </div>
       <div>
         <span className="mt-1 block text-2xs text-muted-foreground">
-          <T>Paste a full pairing URL here to fill both fields automatically.</T>
+          <T>Paste a pairing link into either field to fill in both.</T>
         </span>
       </div>
     </div>
@@ -461,7 +496,7 @@ export function AddEnvironmentDialog({
         onClick={() => void handleAddSavedBackend()}
       >
         <PlusIcon className="size-3.5" />
-        {isAddingSavedBackend ? gt`Adding…` : routeTarget ? gt`Add route` : gt`Add environment`}
+        {submitLabel}
       </Button>
     </div>
   );
@@ -592,7 +627,7 @@ export function AddEnvironmentDialog({
           onClick={() => void handleAddSavedBackend()}
         >
           <PlusIcon className="size-3.5" />
-          {isAddingSavedBackend ? gt`Adding…` : routeTarget ? gt`Add route` : gt`Add environment`}
+          {submitLabel}
         </Button>
       </div>
     </div>

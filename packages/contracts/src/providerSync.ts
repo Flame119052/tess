@@ -20,8 +20,20 @@ export const ProviderSyncPrepareResponse = Schema.Struct({
   publicKey: TessEntitySecretHandoffPublicKey,
   /** Gated on the receiver's current policy for the authenticated sending machine. */
   acceptsSignIns: Schema.optionalKey(Schema.Boolean),
+  declineReason: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(64))),
   /** Present only on receivers that match, write and remove credentials by exact provider instance. */
   exactInstanceIdentity: Schema.optionalKey(Schema.Boolean),
+  /** The receiver's own home list names the sender; absent on receivers that cannot say. */
+  listsSender: Schema.optionalKey(Schema.Boolean),
+  /** The worker explicitly chose this sender alone, even if it is a backup for other workers. */
+  pinnedSender: Schema.optionalKey(Schema.Boolean),
+  /**
+   * The sender is one of the receiver's backup homes: the homes ranked above it, which must all be
+   * out of reach from the sender before it offers a sign-in. Absent for a main home or any other.
+   */
+  failoverAbove: Schema.optionalKey(Schema.Array(EnvironmentId).check(Schema.isMaxLength(8))),
+  /** A backup's copy stands in for the sender's here: send every sign-in again on the next pass. */
+  reclaim: Schema.optionalKey(Schema.Boolean),
 });
 export type ProviderSyncPrepareResponse = typeof ProviderSyncPrepareResponse.Type;
 
@@ -67,6 +79,15 @@ export const ProviderSyncInstance = Schema.Struct({
    * marker, so the receiver's settings point at the API keys it stores.
    */
   secretConfig: Schema.optionalKey(Schema.Record(Schema.String, Schema.Unknown)),
+  /**
+   * Sensitive environment variables whose stored value travels as a settings secret, so the
+   * receiver's instance reads the token it stores. Older receivers drop this and refuse the slot.
+   */
+  secretEnvironment: Schema.optionalKey(
+    Schema.Array(TrimmedNonEmptyString.check(Schema.isMaxLength(128))).check(
+      Schema.isMaxLength(16),
+    ),
+  ),
 });
 export type ProviderSyncInstance = typeof ProviderSyncInstance.Type;
 
@@ -75,6 +96,8 @@ export const ProviderSyncDriverCredentials = Schema.Struct({
   instance: Schema.optionalKey(ProviderSyncInstance),
   files: Schema.Array(ProviderSyncCredentialFile),
   keychain: Schema.Array(ProviderSyncKeychainEntry),
+  /** A one-way digest of the signed-in account, never the account itself; absent when unknown. */
+  accountKey: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u))),
 });
 export type ProviderSyncDriverCredentials = typeof ProviderSyncDriverCredentials.Type;
 
@@ -85,6 +108,13 @@ export const ProviderSyncPayload = Schema.Struct({
   sourceEnvironmentId: EnvironmentId,
   sourceLabel: Schema.String.check(Schema.isMaxLength(256)),
   providers: Schema.Array(ProviderSyncDriverCredentials),
+  /** A backup home's own check, just before sending, that every home ranked above it is unreachable. */
+  failover: Schema.optionalKey(
+    Schema.Struct({
+      unreachable: Schema.Array(EnvironmentId).check(Schema.isMaxLength(8)),
+      checkedAtMs: NonNegativeInt,
+    }),
+  ),
 });
 export type ProviderSyncPayload = typeof ProviderSyncPayload.Type;
 
@@ -108,8 +138,56 @@ export const ProviderSyncDriverResult = Schema.Struct({
   /** Includes scoped sign-ins which have no file name to report. */
   keptNewerLocal: Schema.optionalKey(Schema.Boolean),
   removedFiles: Schema.Array(Schema.String),
+  /** Why a result is not "synced"; a `ProviderSyncReason`, but any string decodes so newer reasons never fail an older sender. */
+  reason: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(64))),
 });
 export type ProviderSyncDriverResult = typeof ProviderSyncDriverResult.Type;
+
+/** Why one provider's sign-in did not land on one machine. Never carries account or secret detail. */
+const PROVIDER_SYNC_REASONS = [
+  // The receiving machine's own choices.
+  "not-a-home",
+  "sign-ins-off",
+  "other-home",
+  "removed-here",
+  "turned-off-here",
+  "sync-off-here",
+  "kept-newer-local",
+  // The sign-in cannot be tied to one account or location there.
+  "shared-sign-in",
+  "custom-sign-in",
+  "vault-reference",
+  "instance-mismatch",
+  // Setup on the receiving machine.
+  "sign-in-here",
+  "installing",
+  "install-failed",
+  "setup-failed",
+  "changed-during-setup",
+  "write-failed",
+  "keychain-failed",
+  // The sender's side.
+  "needs-update",
+  "declined-earlier",
+  "outside-fleet",
+  // Primary and backup homes.
+  "primary-active",
+  "backup-changed",
+  "primary-unknown",
+  "other-account",
+] as const;
+export type ProviderSyncReason = (typeof PROVIDER_SYNC_REASONS)[number];
+export const isProviderSyncReason = (value: unknown): value is ProviderSyncReason =>
+  typeof value === "string" && (PROVIDER_SYNC_REASONS as ReadonlyArray<string>).includes(value);
+
+/** One provider's outcome from a sync to one machine, for the receipt Settings shows. */
+export const ProviderSyncDeliveryItem = Schema.Struct({
+  instanceId: ProviderInstanceId,
+  driver: ProviderDriverKind,
+  outcome: Schema.Literals(["synced", "declined", "pending"]),
+  reason: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(64))),
+});
+export type ProviderSyncDeliveryItem = typeof ProviderSyncDeliveryItem.Type;
 
 export const ProviderSyncApplyResponse = Schema.Struct({
   results: Schema.Array(ProviderSyncDriverResult),
@@ -145,6 +223,7 @@ export type ProviderSyncInstancePushOutcome = typeof ProviderSyncInstancePushOut
 export const ProviderSyncInstancePushResult = Schema.Struct({
   outcome: ProviderSyncInstancePushOutcome,
   noSignIn: Schema.optional(Schema.Boolean),
+  delivery: Schema.optionalKey(ProviderSyncDeliveryItem),
 });
 export type ProviderSyncInstancePushResult = typeof ProviderSyncInstancePushResult.Type;
 

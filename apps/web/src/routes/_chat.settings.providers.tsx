@@ -26,6 +26,8 @@ function SettingsProvidersRoute() {
   return (
     <ProviderSettingsPanel
       environmentId={environment.environmentId}
+      // The settings scope already picks the machine; the list must not offer every machine again.
+      environmentIds={[environment.environmentId]}
       {...(target.instanceId ? { instanceId: target.instanceId } : {})}
       projectIds={
         scope.kind === "project" || scope.kind === "checkout"

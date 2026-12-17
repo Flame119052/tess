@@ -476,7 +476,7 @@ function SegmentTriggers({
         <button
           type="button"
           aria-label={segmentLabel}
-          className="flex min-w-0 cursor-pointer flex-col justify-center gap-1.5 rounded-md px-2 py-2 text-start text-xs outline-none hover:bg-muted/65 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring data-[popup-open]:bg-muted/65"
+          className="flex w-full min-w-0 cursor-pointer flex-col justify-center gap-1.5 rounded-md px-2 py-2 text-start text-xs outline-none hover:bg-muted/65 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring data-[popup-open]:bg-muted/65"
         />
       }
     >
@@ -741,9 +741,11 @@ function PoolSection({
               ) ?? member.window;
             return [{ window, key, details, reported, reset: resets.get(account.key) }];
           });
-          if (allowances.length > 2)
+          // A spent window that already reset must not displace a current allowance.
+          if (allowances.length > 1)
             allowances.sort(
               (a, b) =>
+                Number(expiredReport(a.reported, now)) - Number(expiredReport(b.reported, now)) ||
                 remainingPercent(a.reported) - remainingPercent(b.reported) ||
                 (a.reset?.at ?? Infinity) - (b.reset?.at ?? Infinity),
             );
@@ -765,7 +767,7 @@ function PoolSection({
           const name = account.displayName && providerOverviewLabel(account.displayName);
           const machineTitle =
             !account.email && where && name === `${label} · ${where}` ? where : null;
-          const planTitle = !account.email && (!name || name === label) ? plan : null;
+          const planTitle = !name || name === label ? plan : null;
           const showPlan = !planTitle && plan && !name?.toLowerCase().includes(plan.toLowerCase());
           const details = [showPlan ? plan : null, machineTitle ? null : where]
             .filter(Boolean)
@@ -777,6 +779,9 @@ function PoolSection({
             >
               <div className="min-w-0 py-1.5 ps-0.5">
                 <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm font-medium">
+                  {account.email && (name || planTitle) ? (
+                    <AccountChip email={account.email} />
+                  ) : null}
                   {machineTitle || planTitle ? (
                     <span className="min-w-0 wrap-anywhere">{machineTitle || planTitle}</span>
                   ) : (
@@ -799,28 +804,26 @@ function PoolSection({
                 ) : null}
               </div>
               <div className="min-w-0">
-                <div className="grid grid-cols-1 gap-x-3 @min-[23rem]/limits:grid-cols-2 @min-[48rem]/limits:gap-x-6">
-                  {cells.slice(0, 2)}
+                <div className="flex min-w-0 items-center gap-x-3">
+                  <div className="min-w-0 flex-1">{cells[0]}</div>
                   {account.limits.zeroSpendCap &&
                   !allowances.some(({ window }) => window.kind === "monthly") ? (
-                    <span className="self-center px-2 text-xs text-muted-foreground">{gt`$0 cap`}</span>
+                    <span className="shrink-0 px-2 text-xs text-muted-foreground">{gt`$0 cap`}</span>
                   ) : null}
                 </div>
-                {cells.length > 2 ? (
+                {cells.length > 1 ? (
                   <Collapsible>
                     <CollapsibleTrigger className="group flex cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-xs text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">
                       <ChevronRightIcon
                         className="size-3.5 group-data-panel-open:rotate-90"
                         aria-hidden
                       />
-                      <span className="group-data-panel-open:hidden">{gt`Show all limits`}</span>
+                      <span className="group-data-panel-open:hidden">
+                        {gt`Show all limits (${{ count: cells.length }})`}
+                      </span>
                       <span className="hidden group-data-panel-open:inline">{gt`Show less`}</span>
                     </CollapsibleTrigger>
-                    <CollapsiblePanel animate={false}>
-                      <div className="grid grid-cols-1 gap-x-3 @min-[23rem]/limits:grid-cols-2 @min-[48rem]/limits:gap-x-6">
-                        {cells.slice(2)}
-                      </div>
-                    </CollapsiblePanel>
+                    <CollapsiblePanel animate={false}>{cells.slice(1)}</CollapsiblePanel>
                   </Collapsible>
                 ) : null}
               </div>
@@ -953,6 +956,7 @@ export function UsageLimitsPooled({
       <QueuedLines queuedByEnvironment={queuedByEnvironment} />
       <LimitNotices
         entries={noticeEntries}
+        hasAllowances={pools.length > 0 || quotaSources.some((s) => s.quotaAccounts?.length)}
         onRequestSync={onRequestSync}
         onRequestRetry={onRequestRetry}
       />

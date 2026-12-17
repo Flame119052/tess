@@ -237,7 +237,8 @@ export type LimitPresentations = ReadonlyMap<
     readonly entry: { readonly target: { readonly label: string } };
     readonly serverConfig: {
       readonly providers: readonly ServerProvider[];
-      readonly settings?: Pick<ServerSettings, "providerInstances">;
+      readonly settings?: Pick<ServerSettings, "providerInstances"> &
+        Partial<Pick<ServerSettings, "providerSignInSource" | "homeEnvironmentIds">>;
       readonly usageLimitSources?: UsageLimitSourceSnapshots | undefined;
     } | null;
   }

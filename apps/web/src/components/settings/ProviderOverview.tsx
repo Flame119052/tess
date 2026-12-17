@@ -11,8 +11,8 @@ import {
   usageLimitDisplayPercent,
 } from "@t3tools/shared/usageLimits";
 import { collectLimitNoticeEntries } from "@t3tools/shared/usageLimitsCopy";
-import { PlusIcon, SearchIcon } from "lucide-react";
-import { T, useGT, useMessages } from "gt-react";
+import { ChevronRightIcon, PlusIcon, SearchIcon } from "lucide-react";
+import { T, part, plural, useGT, useMessages } from "gt-react";
 import { useRef, useState } from "react";
 
 import { useClientSettings } from "../../hooks/useSettings";
@@ -23,7 +23,7 @@ import { environmentPresentations } from "../../state/presentation";
 import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
-import { Collapsible, CollapsiblePanel } from "../ui/collapsible";
+import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "../ui/input-group";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import {
@@ -84,7 +84,12 @@ function accountOn(
     (candidate) =>
       candidate.environmentId === selected.environmentId && candidate.state !== "notPresent",
   );
-  return machine?.accounts[0] ?? null;
+  return (
+    machine?.accounts.find((account) => account.active && account.state === "ready") ??
+    machine?.accounts.find((account) => account.active) ??
+    machine?.accounts[0] ??
+    null
+  );
 }
 
 /**
@@ -242,6 +247,7 @@ export function ProviderOverviewList({
 }) {
   const gt = useGT();
   const { query, setQuery, openChoices, setOpen, forgetOpen } = state;
+  const [showTurnedOff, setShowTurnedOff] = useState(false);
   const needle = query.trim().toLocaleLowerCase();
   const groups = needle
     ? overview.groups.filter((group) =>
@@ -333,12 +339,27 @@ export function ProviderOverviewList({
       <div className="divide-y divide-border/50" onKeyDown={moveProviderRowFocus}>
         {inUse.map(renderRow)}
         {turnedOff.length > 0 ? (
-          <div>
-            <p className="px-3 pt-3 pb-1 text-xs font-medium text-muted-foreground sm:px-4">
-              {gt`Turned off`}
-            </p>
-            {turnedOff.map(renderRow)}
-          </div>
+          // Folded unless it holds the open provider or a search hit, so off providers don't crowd the list.
+          <Collapsible
+            open={
+              showTurnedOff ||
+              needle !== "" ||
+              turnedOff.some((group) => group.key === selectedGroupKey)
+            }
+            onOpenChange={setShowTurnedOff}
+          >
+            <CollapsibleTrigger
+              className="group flex w-full cursor-pointer items-center gap-1.5 px-3 pt-3 pb-1 text-left text-xs font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:text-foreground sm:px-4"
+              data-provider-row-trigger
+            >
+              <ChevronRightIcon
+                className="size-3 shrink-0 transition-transform duration-150 group-data-panel-open:rotate-90 motion-reduce:transition-none"
+                aria-hidden
+              />
+              {gt`Turned off (${{ count: turnedOff.length }})`}
+            </CollapsibleTrigger>
+            <CollapsiblePanel animate={false}>{turnedOff.map(renderRow)}</CollapsiblePanel>
+          </Collapsible>
         ) : null}
         {needle && groups.length === 0 && unused.length === 0 ? (
           <p className="px-3 py-3 text-sm text-muted-foreground sm:px-4">
@@ -403,17 +424,16 @@ function ProviderOverviewRow({
   const turnedOff = isTurnedOff(group);
   const machine = group.machines.length === 1 ? group.machines[0] : undefined;
   const account = machine?.accounts.length === 1 ? machine.accounts[0] : undefined;
+  const count = machine?.accounts.length ?? 0;
+  const active =
+    machine?.state === "connected" ? machine.accounts.filter((item) => item.active) : [];
+  const ready = active.filter((item) => item.state === "ready").length;
+  const partiallyReady = ready > 0 && ready < active.length;
   const direct =
     account &&
     machine?.state === "connected" &&
     machine.environmentId === selected?.environmentId &&
-    !canSyncSignIn(account) &&
-    !account.syncedFrom &&
-    account.label === group.label &&
-    (account.state === "ready" ||
-      (!account.sharingReason &&
-        account.sharing !== "signInHere" &&
-        account.sharing !== "localOnly"))
+    account.label === group.label
       ? {
           selected: isSelectedGroup,
           selectedRef,
@@ -430,14 +450,20 @@ function ProviderOverviewRow({
       direct={direct}
       open={open}
       dotClassName={
-        group.problem === null && group.readyMachines === 0
-          ? PROVIDER_STATUS_STYLES.disabled.dot
-          : providerProblemDotClassName(group.problem?.kind ?? null)
+        partiallyReady && group.problem?.kind !== "error"
+          ? STATE_DOT.ready
+          : group.problem === null && group.readyMachines === 0
+            ? PROVIDER_STATUS_STYLES.disabled.dot
+            : providerProblemDotClassName(group.problem?.kind ?? null)
       }
       detail={
-        group.problem ? (
+        partiallyReady ? (
+          <span>{gt`${{ ready }} of ${{ count: active.length }} ready`}</span>
+        ) : count > 1 && open ? (
+          <span>{gt`${plural({ count }, { one: part`${{ count }} account`, other: part`${{ count }} accounts` })}`}</span>
+        ) : group.problem ? (
           <ProviderProblemText
-            machine={direct ? null : group.problem.environmentLabel}
+            machine={direct || group.machines.length === 1 ? null : group.problem.environmentLabel}
             kind={group.problem.kind}
             more={group.otherProblems}
           />
@@ -470,15 +496,28 @@ function ProviderOverviewRow({
     />
   );
   return (
-    <div className={cn(isSelectedGroup && "bg-foreground/[0.04]")}>
+    <div
+      className={cn(
+        isSelectedGroup && "bg-foreground/[0.04]",
+        direct && "flex min-w-0 items-center",
+      )}
+    >
       {direct ? (
-        row
+        <>
+          {row}
+          {account && canSyncSignIn(account) ? (
+            <span className="pe-3">
+              <SyncAccount account={account} onSync={onSyncSignIn} />
+            </span>
+          ) : null}
+        </>
       ) : (
         <Collapsible open={open} onOpenChange={onOpenChange}>
           {row}
           <CollapsiblePanel animate={false}>
             <div className="space-y-2 pb-3 ps-9 pe-3 sm:pe-4">
-              <ProviderSharingGuidance group={group} />
+              {/* Cross-machine advice needs more than one machine in view. */}
+              {group.machines.length > 1 ? <ProviderSharingGuidance group={group} /> : null}
               {group.machines.map((machine) => (
                 <MachineDetails
                   key={machine.environmentId}
@@ -556,6 +595,30 @@ function AccountSharingBadge({ account }: { readonly account: ProviderOverviewAc
   );
 }
 
+function SyncAccount({
+  account,
+  onSync,
+}: {
+  readonly account: ProviderOverviewAccount;
+  readonly onSync: (account: ProviderOverviewAccount) => void;
+}) {
+  const gt = useGT();
+  const pending = useProviderSignInSyncPending()(account);
+  return (
+    <Button
+      type="button"
+      size="xs"
+      variant="outline"
+      className="shrink-0"
+      disabled={pending}
+      aria-busy={pending || undefined}
+      onClick={() => onSync(account)}
+    >
+      {pending ? gt`Syncing…` : gt`Sync sign-in`}
+    </Button>
+  );
+}
+
 function MachineDetails({
   group,
   machine,
@@ -577,7 +640,6 @@ function MachineDetails({
 }) {
   const gt = useGT();
   const m = useMessages();
-  const isSyncing = useProviderSignInSyncPending();
   if (machine.state === "notPresent") {
     // Drivers without a default account are added through the add dialog instead.
     const canSetUp = providerClients.get(group.driver)?.hasDefaultInstance !== false;
@@ -601,16 +663,20 @@ function MachineDetails({
   }
   return (
     <div className="min-w-0 space-y-1">
-      <ProviderMachineHeading
-        environmentId={machine.environmentId}
-        label={machine.label}
-        offline={machine.state === "offline"}
-      />
+      {/* With one machine in view, the settings scope already names it. */}
+      {group.machines.length > 1 ? (
+        <ProviderMachineHeading
+          environmentId={machine.environmentId}
+          label={machine.label}
+          offline={machine.state === "offline"}
+        />
+      ) : null}
       {machine.accounts.map((account) => {
         const isSelected =
           selected?.environmentId === account.environmentId &&
           selected.instanceId === account.instanceId;
         const canSync = machine.state === "connected" && canSyncSignIn(account);
+        const scoped = group.machines.length === 1;
         return (
           <div
             key={account.instanceId}
@@ -646,25 +712,15 @@ function MachineDetails({
                     : getProviderSummary(undefined, m).headline
                   : account.state === "disabled"
                     ? gt`Turned off`
-                    : account.state === "ready" && !account.email
-                      ? gt`Ready`
-                      : getProviderSummary(account.provider, m).headline}
+                    : scoped && account.state === "signedOut"
+                      ? gt`Not signed in`
+                      : account.state === "ready" && !account.email
+                        ? gt`Ready`
+                        : getProviderSummary(account.provider, m).headline}
               </span>
             </button>
-            <AccountSharingBadge account={account} />
-            {canSync ? (
-              <Button
-                type="button"
-                size="xs"
-                variant="outline"
-                className="shrink-0"
-                disabled={isSyncing(account)}
-                aria-busy={isSyncing(account) || undefined}
-                onClick={() => onSyncSignIn(account)}
-              >
-                {isSyncing(account) ? gt`Syncing…` : gt`Sync sign-in`}
-              </Button>
-            ) : null}
+            {!scoped || account.syncedFrom ? <AccountSharingBadge account={account} /> : null}
+            {canSync ? <SyncAccount account={account} onSync={onSyncSignIn} /> : null}
           </div>
         );
       })}

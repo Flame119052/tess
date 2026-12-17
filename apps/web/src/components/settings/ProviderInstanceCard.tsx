@@ -8,8 +8,8 @@ import {
   DownloadIcon,
   ExternalLinkIcon,
   LayersIcon,
+  MoreVerticalIcon,
   PlusIcon,
-  Trash2Icon,
   XIcon,
   LockIcon,
   LockOpenIcon,
@@ -47,6 +47,7 @@ import { normalizeProviderAccentColor } from "../../providerInstances";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { DraftInput } from "../ui/draft-input";
+import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { SecretSourceInput, type SecretSource } from "./SecretSourceInput";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import { Switch } from "../ui/switch";
@@ -782,6 +783,8 @@ interface ProviderInstanceCardProps {
   readonly onDelete?: (() => void) | undefined;
   readonly headerAction?: ReactNode | undefined;
   readonly setup?: ReactNode;
+  /** The setup section already names the signed-in account, so the status row leaves it out. */
+  readonly setupShowsAccount?: boolean | undefined;
   readonly runtime?: ReactNode;
   readonly hiddenModels: ReadonlyArray<string>;
   readonly favoriteModels: ReadonlyArray<string>;
@@ -802,6 +805,8 @@ interface ProviderInstanceCardProps {
   readonly isUpdating?: boolean | undefined;
   readonly onAcceptUrlAuth?: ((action: AcpRegistryUrlAuthAction) => void) | undefined;
   readonly environmentId?: EnvironmentId | undefined;
+  /** Names the machine in remove copy, so no one mistakes it for every machine. */
+  readonly environmentLabel?: string | undefined;
   readonly secretSources?: ReadonlyArray<SecretSource>;
   readonly projectOverride?: ProjectOverrideControl | undefined;
   readonly acpProjects?:
@@ -860,6 +865,7 @@ export function ProviderInstanceCard({
   onDelete,
   headerAction,
   setup,
+  setupShowsAccount,
   runtime,
   hiddenModels,
   favoriteModels,
@@ -877,6 +883,7 @@ export function ProviderInstanceCard({
   isUpdating = false,
   onAcceptUrlAuth,
   environmentId,
+  environmentLabel,
   acpProjects = EMPTY_ACP_PROJECTS,
   secretSources = NO_SECRET_SOURCES,
   projectOverride,
@@ -1027,10 +1034,20 @@ export function ProviderInstanceCard({
   );
   const updateUsageAccess = (allowed: boolean) =>
     onUpdate({ ...instance, usageAccess: allowed ? "allowed" : "denied" });
+  const needsQoderToken =
+    instance.driver === "qoder" &&
+    !instance.environment?.some((variable) => variable.name === "QODER_PERSONAL_ACCESS_TOKEN");
+  const qoderSharingNote = gt`Only a Qoder personal access token can be shared. A CLI sign-in stays on this machine.`;
   const updateSyncToLinkedMachines = async (share: boolean) => {
     const saved = await onUpdate({ ...instance, syncToLinkedMachines: share });
     if (!saved || !share) return saved;
-    if (!isAuthenticated) {
+    if (needsQoderToken && enabled) {
+      toastManager.add({
+        type: "info",
+        title: gt`Account sharing saved`,
+        description: qoderSharingNote,
+      });
+    } else if (!isAuthenticated) {
       toastManager.add({
         type: "info",
         title: gt`Account sharing saved`,
@@ -1169,7 +1186,8 @@ export function ProviderInstanceCard({
     !readOnly &&
     liveProvider?.installed &&
     liveProvider.auth.status === "unauthenticated" &&
-    liveProvider.setup?.canAuthenticate &&
+    (liveProvider.setup?.canAuthenticate ||
+      (setup && !instance.environment?.some((entry) => environmentFieldNames.has(entry.name)))) &&
     !hasCompatibilityWarning;
   const editorStatusTitle = (
     <span className="flex min-w-0 items-center gap-2">
@@ -1186,7 +1204,9 @@ export function ProviderInstanceCard({
     </span>
   );
   const editorStatusDetailNode =
-    isAuthenticated && authEmail ? (
+    isAuthenticated && authEmail && setupShowsAccount ? (
+      [authLabel, inlineStatusDetail].filter(Boolean).join(" · ")
+    ) : isAuthenticated && authEmail ? (
       <>
         <T>
           Authenticated as{" "}
@@ -1408,6 +1428,12 @@ export function ProviderInstanceCard({
     );
   }
 
+  const removeCopiesAvailable =
+    projectOverride === undefined &&
+    !receivingSource &&
+    syncCopy.kind !== "signInHere" &&
+    onRemoveFromLinkedMachines !== undefined &&
+    (credentialSyncStatus?.fullAccessMachines ?? 0) > 0;
   const editorHeaderAction = (
     <div className="flex shrink-0 items-center gap-1.5">
       {driverOption?.badgeLabel ? (
@@ -1424,24 +1450,77 @@ export function ProviderInstanceCard({
         className={cn("inline-flex items-center gap-1 empty:hidden", readOnly && "opacity-50")}
       >
         {titleTailNode}
-        {onDelete ? (
-          <Button
-            type="button"
-            size="icon-xs"
-            variant="ghost-destructive"
-            disabled={readOnly}
-            onClick={onDelete}
-            aria-label={gt`Delete instance ${{ instanceId }}`}
-          >
-            <Trash2Icon />
-          </Button>
+        {onDelete || removeCopiesAvailable ? (
+          <Menu>
+            <MenuTrigger
+              render={
+                <Button
+                  type="button"
+                  size="icon-xs"
+                  variant="ghost-muted"
+                  disabled={readOnly}
+                  aria-label={gt`More actions for ${{ provider: displayName }}`}
+                />
+              }
+            >
+              <MoreVerticalIcon />
+            </MenuTrigger>
+            <MenuPopup align="end">
+              {removeCopiesAvailable ? (
+                <MenuItem onClick={onRemoveFromLinkedMachines}>
+                  {gt`Remove copies from linked machines…`}
+                </MenuItem>
+              ) : null}
+              {onDelete ? (
+                <MenuItem variant="destructive" onClick={onDelete}>
+                  {environmentLabel
+                    ? gt`Remove from ${{ machine: environmentLabel }}…`
+                    : gt`Remove this account…`}
+                </MenuItem>
+              ) : null}
+            </MenuPopup>
+          </Menu>
         ) : null}
       </span>
     </div>
   );
 
+  const canReceive =
+    projectOverride === undefined &&
+    receivingSource !== undefined &&
+    receivingSource.mode !== "off" &&
+    credentialSyncStatus?.support === "synced" &&
+    credentialSyncStatus.syncEnabled &&
+    instance.syncToLinkedMachines !== false &&
+    enabled &&
+    !readOnly &&
+    environmentId &&
+    driverKind;
+  const installFromHome = Boolean(canReceive && liveProvider?.installed === false);
+  const offerHomeFirst =
+    !setupShowsAccount &&
+    (installFromHome || (canReceive && liveProvider?.auth.status === "unauthenticated"));
+  const receivingRow =
+    projectOverride === undefined &&
+    receivingSource &&
+    environmentId &&
+    driverKind &&
+    syncCopy.kind !== "signInHere" ? (
+      <ProviderReceivingRow
+        environmentId={environmentId}
+        instanceId={instanceId}
+        driver={driverKind}
+        provider={displayName}
+        source={receivingSource}
+        allowed={instance.syncToLinkedMachines ?? true}
+        enabled={enabled}
+        install={installFromHome}
+        readOnly={readOnly}
+        save={(checked) => onUpdate({ ...instance, syncToLinkedMachines: checked })}
+      />
+    ) : null;
   const statusDescription =
-    hasSignInAction && summary.detail ? (
+    (hasSignInAction || offerHomeFirst) && summary.detail ? (
       <details className="text-xs">
         <summary className="cursor-pointer hover:text-foreground">{gt`Details`}</summary>
         <div className="mt-1 [overflow-wrap:anywhere]">{summary.detail}</div>
@@ -1570,8 +1649,21 @@ export function ProviderInstanceCard({
           status={statusActions}
           control={<span className="flex shrink-0 items-center gap-1">{enabledControl}</span>}
         />
-        {setup}
-        {!foldSignIn ? signInFields : null}
+        {receivingRow}
+        {offerHomeFirst && (setup || signInFields) ? (
+          <details>
+            <summary className="cursor-pointer py-3 text-sm text-muted-foreground hover:text-foreground">
+              {gt`Set up manually`}
+            </summary>
+            {setup}
+            {!foldSignIn ? signInFields : null}
+          </details>
+        ) : (
+          <>
+            {setup}
+            {!foldSignIn ? signInFields : null}
+          </>
+        )}
         <SettingsRow
           title={gt`Display name`}
           control={
@@ -1618,29 +1710,22 @@ export function ProviderInstanceCard({
             }
           />
         ) : null}
-        {projectOverride !== undefined ? null : receivingSource &&
-          environmentId &&
-          driverKind &&
-          syncCopy.kind !== "signInHere" ? (
-          <ProviderReceivingRow
-            environmentId={environmentId}
-            instanceId={instanceId}
-            driver={driverKind}
-            provider={displayName}
-            source={receivingSource}
-            allowed={instance.syncToLinkedMachines ?? true}
-            enabled={enabled}
-            readOnly={readOnly}
-            save={(checked) => onUpdate({ ...instance, syncToLinkedMachines: checked })}
-          />
-        ) : (
+        {projectOverride !== undefined || receivingRow ? null : (
           <SettingsRow
             className={providerInlineControlRowClassName}
-            title={syncCopy.kind === "signInHere" ? gt`Local sign-in` : gt`Share this account`}
+            title={
+              syncCopy.kind === "signInHere"
+                ? gt`Local sign-in`
+                : instance.driver === "qoder"
+                  ? gt`Share access token`
+                  : gt`Share this account`
+            }
             description={
               isAuthenticated && syncCopy.kind === "signInHere"
                 ? gt`This provider keeps each machine signed in separately.`
-                : syncDescription
+                : needsQoderToken && syncCopy.kind !== "signInHere" && syncCopy.kind !== "localOnly"
+                  ? qoderSharingNote
+                  : syncDescription
             }
             control={
               syncCopy.kind === "signInHere" ? null : (
@@ -1654,28 +1739,6 @@ export function ProviderInstanceCard({
             }
           />
         )}
-        {mode === "editor" &&
-        projectOverride === undefined &&
-        !receivingSource &&
-        syncCopy.kind !== "signInHere" &&
-        onRemoveFromLinkedMachines !== undefined &&
-        (credentialSyncStatus?.fullAccessMachines ?? 0) > 0 ? (
-          <SettingsRow
-            title={gt`Copies on other machines`}
-            description={gt`Remove this provider's copied sign-in from your linked machines.`}
-            control={
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                disabled={readOnly}
-                onClick={onRemoveFromLinkedMachines}
-              >
-                {gt`Remove from other machines`}
-              </Button>
-            }
-          />
-        ) : null}
       </SettingsSection>
       {foldSignIn && signInFields ? (
         <FoldedSettingsSection

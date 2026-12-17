@@ -44,6 +44,11 @@ export interface ProviderSyncEntry {
    * the binding id is the provider instance id. No credential file exists.
    */
   readonly credentialStoreNamespace?: string;
+  /**
+   * Instance environment variables whose stored sensitive value is the sign-in. Only these
+   * names travel; every other variable stays on its machine.
+   */
+  readonly secretEnvironment?: ReadonlyArray<string>;
   readonly installer: ProviderSyncInstaller;
   readonly support: "synced" | "sign-in-here";
   /** Why credentials cannot be copied, when support is sign-in-here. */
@@ -155,15 +160,17 @@ const PROVIDER_SYNC_MAP: Readonly<Record<string, ProviderSyncEntry>> = {
   qoder: {
     driver: "qoder",
     binaries: ["qodercli"],
-    ownInstallDirs: [],
+    // Tess's managed copy lives under tools/qoder/<version>/npm/bin.
+    ownInstallDirs: ["tools/qoder"],
+    // Only the instance's personal access token setting travels; a `qodercli login`
+    // session is never read or copied.
     credentialFiles: [],
     keychain: [],
-    installer: {
-      kind: "manual",
-      reason: "Install Qoder CLI on this machine.",
-    },
-    support: "sign-in-here",
-    signInReason: "Sign in to Qoder CLI on this machine. Tess keeps Qoder logins local.",
+    secretEnvironment: ["QODER_PERSONAL_ACCESS_TOKEN"],
+    installer: { kind: "command", argv: ["npm", "install", "-g", "@qoder-ai/qodercli"] },
+    support: "synced",
+    refreshNote:
+      "Only the Qoder personal access token setting syncs. A qodercli login stays on the machine that made it.",
   },
   kiro: {
     driver: "kiro",
@@ -222,11 +229,14 @@ const PROVIDER_SYNC_MAP: Readonly<Record<string, ProviderSyncEntry>> = {
   },
   mistral: {
     driver: "mistral",
-    binaries: ["vibe-acp", "vibe"],
+    binaries: ["vibe-acp"],
     ownInstallDirs: ["tools/mistral-vibe"],
     credentialFiles: [{ envDir: "VIBE_HOME", envDirFallback: ".vibe", relativePath: ".env" }],
     keychain: [],
-    installer: { kind: "manual", reason: "Install Mistral Vibe with its official installer." },
+    installer: {
+      kind: "command",
+      argv: ["uv", "tool", "install", "--python", "3.14", "mistral-vibe"],
+    },
     support: "synced",
   },
   fx: {

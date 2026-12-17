@@ -121,6 +121,10 @@ export interface LimitNoticeEntry {
   readonly kind: LimitNoticeKind;
   readonly canInstall: boolean;
   readonly syncCovered: boolean;
+  /** Set up on purpose: in the machine's settings, or a usage source someone added. Built-in defaults are not. */
+  readonly configured: boolean;
+  /** Another selected machine runs this provider instance. This does not establish account identity. */
+  readonly readyElsewhere: boolean;
 }
 
 export const isVisibleLimitNoticeKind = (kind: LimitNoticeKind): boolean =>
@@ -137,6 +141,7 @@ const LOGIN_SYNC_DRIVERS: ReadonlySet<string> = new Set([
   "pi",
   "devin",
   "mistral",
+  "qoder",
 ]);
 
 // OpenDesign needs the key to build its first snapshot. Without it the host reports the
@@ -180,10 +185,38 @@ export function collectLimitNoticeEntries(
   };
   // A failed hub read needs no notice when another report already shows the account's row.
   const failedAccounts = unshownFailedHubAccounts(presentations);
+  const readyOn = new Map<string, Set<string>>();
+  // The same driver can run different agents and different account slots.
+  const slot = (driver: string, id: string) => JSON.stringify([driver, id]);
+  for (const [environmentId, presentation] of presentations.entries()) {
+    for (const provider of presentation.serverConfig?.providers ?? []) {
+      if (
+        !provider.enabled ||
+        !provider.installed ||
+        provider.status !== "ready" ||
+        !isProviderAvailable(provider) ||
+        provider.auth.status !== "authenticated"
+      )
+        continue;
+      const key = slot(provider.driver, provider.instanceId);
+      const machines = readyOn.get(key) ?? new Set<string>();
+      machines.add(String(environmentId));
+      readyOn.set(key, machines);
+    }
+  }
+  const readyElsewhere = (driver: string, id: string, environmentId: string) => {
+    const machines = readyOn.get(slot(driver, id));
+    return machines !== undefined && (machines.size > 1 || !machines.has(environmentId));
+  };
   for (const [environmentId, presentation] of presentations.entries()) {
     const environmentLabel = presentation.entry.target.label;
     const providers = presentation.serverConfig?.providers ?? [];
-    const configured = presentation.serverConfig?.settings?.providerInstances ?? {};
+    const settings = presentation.serverConfig?.settings;
+    const configured = settings?.providerInstances ?? {};
+    const homes = settings?.homeEnvironmentIds ?? [];
+    const acceptsSignIns =
+      settings?.providerSignInSource?.mode !== "off" &&
+      (homes.length === 0 || homes.some((home) => home !== environmentId));
     const snapshotIds = new Set(
       providers
         .filter((provider) => provider.enabled || isProviderAvailable(provider))
@@ -210,8 +243,11 @@ export function collectLimitNoticeEntries(
         subject: name,
         canInstall: provider.setup?.canInstall ?? false,
         syncCovered:
+          acceptsSignIns &&
           LOGIN_SYNC_DRIVERS.has(provider.driver) &&
           configured[provider.instanceId]?.syncToLinkedMachines !== false,
+        configured: Object.hasOwn(configured, provider.instanceId),
+        readyElsewhere: readyElsewhere(provider.driver, provider.instanceId, String(environmentId)),
       };
       if (!limits) {
         const message = missingLimitsNotice(provider, resolve);
@@ -276,7 +312,11 @@ export function collectLimitNoticeEntries(
         kind: needsKey ? "signedOut" : "notSetUp",
         canInstall: false,
         syncCovered:
-          LOGIN_SYNC_DRIVERS.has(instance.driver) && instance.syncToLinkedMachines !== false,
+          acceptsSignIns &&
+          LOGIN_SYNC_DRIVERS.has(instance.driver) &&
+          instance.syncToLinkedMachines !== false,
+        configured: true,
+        readyElsewhere: readyElsewhere(instance.driver, id, String(environmentId)),
       });
     }
     for (const source of presentation.serverConfig?.usageLimitSources ?? []) {
@@ -291,6 +331,8 @@ export function collectLimitNoticeEntries(
           kind: "failedToRun",
           canInstall: false,
           syncCovered: false,
+          configured: true,
+          readyElsewhere: false,
         });
       } else if (source.accounts.length === 0 && source.unreadProviders?.length) {
         const text = resolve(
@@ -305,6 +347,8 @@ export function collectLimitNoticeEntries(
           kind: "informational",
           canInstall: false,
           syncCovered: false,
+          configured: true,
+          readyElsewhere: false,
         });
       } else if (
         (source.kind === "http" ? (source.quotaAccounts?.length ?? 0) : source.accounts.length) ===
@@ -321,6 +365,8 @@ export function collectLimitNoticeEntries(
           kind: "informational",
           canInstall: false,
           syncCovered: false,
+          configured: true,
+          readyElsewhere: false,
         });
       }
       for (const account of source.accounts) {
@@ -336,7 +382,9 @@ export function collectLimitNoticeEntries(
           text: `${label(environmentLabel, source.label)} · ${name}: ${notice}`,
           kind: limitsNoticeKind(account.usageLimits),
           canInstall: false,
-          syncCovered: LOGIN_SYNC_DRIVERS.has(account.driver),
+          syncCovered: false,
+          configured: true,
+          readyElsewhere: false,
           driver: account.driver,
         });
       }

@@ -1,6 +1,10 @@
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { isAtomCommandInterrupted } from "@t3tools/client-runtime/state/runtime";
-import type { EnvironmentId, ProviderSignInSource } from "@t3tools/contracts";
+import type {
+  EnvironmentId,
+  ProviderSignInSource,
+  ProviderSyncDeliveryItem,
+} from "@t3tools/contracts";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { T, useGT } from "gt-react";
 import { ArrowLeftIcon } from "lucide-react";
@@ -13,7 +17,9 @@ import { useAtomCommand } from "~/state/use-atom-command";
 import { Button } from "../ui/button";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { canSaveHomesList, canShareList, type HomeEditor } from "./EnvironmentsHomeMapSettings";
-import { sharingReceipt } from "./ProviderSignInRoutes";
+import { hasUnlistedIssues, sharingNeedsAttention, sharingReceipt } from "./ProviderSignInRoutes";
+import { ProviderDeliveryDetails } from "./ProviderDeliveryDetails";
+import { sameHomeIds, sameSignInSource } from "./homeEnrollment.logic";
 import { SettingsSection } from "./settingsLayout";
 import {
   formerSenders,
@@ -31,12 +37,17 @@ const canRetryList = environmentAtomList(
 );
 
 type Receipt = {
+  readonly providers?: ReadonlyArray<ProviderSyncDeliveryItem>;
   readonly message: string;
   readonly issue: boolean;
   readonly check?: { readonly id: EnvironmentId; readonly label: string };
 };
 type Repair = (machine: SignInMachine, option: SourceOption | null) => ReactNode;
-type Change = { readonly option: SourceOption | null; readonly syncOnly: boolean };
+type Change = {
+  readonly option: SourceOption | null;
+  readonly syncOnly: boolean;
+  readonly backups?: readonly EnvironmentId[];
+};
 
 function useDelivery(homeIds: readonly EnvironmentId[]) {
   const gt = useGT();
@@ -55,7 +66,7 @@ function useDelivery(homeIds: readonly EnvironmentId[]) {
   const registry = useContext(RegistryContext);
   return async (
     target: SignInMachine,
-    { option, syncOnly }: Change,
+    { option, syncOnly, backups }: Change,
     options: readonly SourceOption[],
   ): Promise<Receipt> => {
     const failure = (message: string) => ({ issue: true, message });
@@ -71,7 +82,11 @@ function useDelivery(homeIds: readonly EnvironmentId[]) {
     let oldHomePending = false;
     if (!syncOnly) {
       const providerSignInSource: ProviderSignInSource = option
-        ? { mode: "home", environmentId: option.from.id }
+        ? {
+            mode: "home",
+            environmentId: option.from.id,
+            ...(backups === undefined ? {} : { backups }),
+          }
         : { mode: "off" };
       const saved = await save({
         environmentId: target.id,
@@ -82,12 +97,7 @@ function useDelivery(homeIds: readonly EnvironmentId[]) {
           gt`Couldn’t confirm this change. Reconnect and check the source before retrying.`,
         );
       const actual = saved.value.providerSignInSource;
-      if (
-        !actual ||
-        actual.mode !== providerSignInSource.mode ||
-        (actual.mode === "home" && actual.environmentId !== option?.from.id)
-      )
-        return changed;
+      if (!sameSignInSource(actual, providerSignInSource)) return changed;
       // Restrict the destination before revoking old senders. An offline home cannot veto Off.
       const { pending, release } = formerSenders(target, option, options, homeIds);
       const releases = await Promise.all(
@@ -120,10 +130,11 @@ function useDelivery(homeIds: readonly EnvironmentId[]) {
           issue: false,
         };
     }
-    if (!option?.link || (syncOnly && !option.link.providerLoginSync)) return changed;
+    if (!option?.link || (syncOnly && !option.sharing)) return changed;
     const input = { environmentId: target.id, expectedLinkedAt: option.link.linkedAt };
     const environmentId = option.from.id;
-    const result = option.link.providerLoginSync
+    // Under the home-wide choice the link needs no grant of its own.
+    const result = option.sharing
       ? await sync({ environmentId, input })
       : await grant({ environmentId, input: { ...input, enabled: true } });
     registry.refresh(peerLinkEnvironment.list({ environmentId, input: {} }));
@@ -139,19 +150,27 @@ function useDelivery(homeIds: readonly EnvironmentId[]) {
     const receipt = result.value;
     if (receipt.providersSynced === undefined && !("link" in receipt))
       return failure(gt`No reply from the receiver. Check the connection and retry.`);
-    const summary = sharingReceipt(gt, target.label, receipt);
+    const detailed = !!receipt.providers?.length;
+    const incomplete = detailed && hasUnlistedIssues(receipt);
+    const needsAttention = sharingNeedsAttention(receipt);
     return {
-      message: oldHomePending
-        ? gt`${{ summary }} Check the previous home’s permission when it reconnects.`
-        : summary,
-      issue:
-        oldHomePending ||
-        !receipt.providersSynced ||
-        (receipt.providersDeclined ?? 0) > 0 ||
-        (receipt.providersPending ?? 0) > 0,
+      ...(detailed ? { providers: receipt.providers } : {}),
+      message: [
+        !detailed || receipt.noShareableAccounts
+          ? sharingReceipt(gt, target.label, { ...receipt, providers: [] })
+          : "",
+        incomplete
+          ? gt`Some providers did not send details. Check them on the receiving machine.`
+          : "",
+        oldHomePending ? gt`Check the previous home’s permission when it reconnects.` : "",
+      ]
+        .filter(Boolean)
+        .join(" "),
+      issue: oldHomePending || needsAttention,
       ...(receipt.noShareableAccounts
         ? { check: option.from }
-        : receipt.providersDeclined || receipt.providersPending
+        : incomplete ||
+            (!detailed && needsAttention && (receipt.providersDeclined || receipt.providersPending))
           ? { check: target }
           : {}),
     };
@@ -197,7 +216,11 @@ export function SignInMachineRow({
   readonly chooseHomes: () => void;
 }) {
   const gt = useGT();
-  const [draft, setDraft] = useState<{ id: EnvironmentId | null; key: string } | null>(null);
+  const [draft, setDraft] = useState<{
+    id: EnvironmentId | null;
+    key: string;
+    automatic: boolean;
+  } | null>(null);
   const [receipt, setReceipt] = useState<Receipt | null>(null);
   const [busy, setBusy] = useState(false);
   const inFlight = useRef(false);
@@ -206,6 +229,11 @@ export function SignInMachineRow({
   const pinned = "option" in state ? state.option : (previous ?? null);
   const pending = draft ? (options.find((item) => item.from.id === draft.id) ?? null) : null;
   const selected = draft ? pending : pinned;
+  const homeOrder = machine.homeOrder;
+  const mainHome = options.find((o) => o.from.id === homeOrder?.[0]);
+  const automatic = draft
+    ? draft.automatic
+    : machine.source?.mode === "home" && (machine.source.backups?.length ?? 0) > 0;
   const stale = draft && draft.key !== sourceKey(machine, pending, options);
   const enabled =
     machine.connected && machine.current && machine.source !== null && machine.writable;
@@ -217,16 +245,29 @@ export function SignInMachineRow({
         : state.kind === "unknown"
           ? gt`Unavailable`
           : state.kind === "linked"
-            ? gt`Choose a home`
+            ? machine.homes?.includes(machine.id)
+              ? gt`This machine`
+              : gt`Choose a home`
             : gt`Off`;
-  const label = selected?.from.label ?? (draft ? gt`Off` : fromLabel);
+  const label =
+    homeOrder && selected && !automatic
+      ? gt`${{ home: selected.from.label }} only`
+      : (selected?.from.label ?? (draft ? gt`Off` : fromLabel));
   const selectedValue =
-    (selected && !previous) || (draft && selected)
-      ? `home:${selected?.from.id}`
-      : draft || state.kind === "off"
-        ? "off"
-        : "previous";
+    automatic && mainHome
+      ? "automatic"
+      : (selected && !previous) || (draft && selected)
+        ? `home:${selected?.from.id}`
+        : draft || state.kind === "off"
+          ? "off"
+          : "previous";
   const ready = state.kind === "ready" || previous?.issue === null;
+  const backupLabels =
+    machine.source?.mode === "home"
+      ? (machine.source.backups ?? []).map(
+          (id) => options.find((item) => item.from.id === id)?.from.label ?? id,
+        )
+      : [];
   const issue = !machine.connected
     ? gt`Offline`
     : !machine.current
@@ -250,7 +291,22 @@ export function SignInMachineRow({
     setBusy(true);
     setReceipt(null);
     try {
-      setReceipt(await deliver(machine, { option: selected, syncOnly }, options));
+      const backups = draft
+        ? selected && homeOrder
+          ? draft.automatic
+            ? homeOrder.slice(1)
+            : []
+          : undefined
+        : machine.source?.mode === "home"
+          ? machine.source.backups
+          : undefined;
+      setReceipt(
+        await deliver(
+          machine,
+          { option: selected, syncOnly, ...(syncOnly || backups === undefined ? {} : { backups }) },
+          options,
+        ),
+      );
       setDraft(null);
     } catch {
       setReceipt({
@@ -295,11 +351,15 @@ export function SignInMachineRow({
                 : (issue ??
                   nextAction ??
                   (state.kind === "ready"
-                    ? gt`Automatic`
+                    ? backupLabels.length
+                      ? gt`Automatic · backup ${{ homes: backupLabels.join(", ") }}`
+                      : gt`Automatic`
                     : state.kind === "linked"
                       ? state.senders.length
                         ? gt`Existing sharing · choose one home`
-                        : gt`No home is sharing sign-ins`
+                        : machine.homes?.includes(machine.id)
+                          ? gt`Home · uses its own sign-ins`
+                          : gt`No home is sharing sign-ins`
                       : gt`Automatic sign-ins off`))}
           </p>
         </div>
@@ -310,9 +370,16 @@ export function SignInMachineRow({
               disabled={busy}
               onValueChange={(value) => {
                 if (!value || value === "previous") return;
-                const option = options.find((item) => `home:${item.from.id}` === value) ?? null;
+                const option =
+                  (value === "automatic"
+                    ? mainHome
+                    : options.find((item) => `home:${item.from.id}` === value)) ?? null;
                 if (!option && value !== "off") return;
-                setDraft({ id: option?.from.id ?? null, key: sourceKey(machine, option, options) });
+                setDraft({
+                  id: option?.from.id ?? null,
+                  key: sourceKey(machine, option, options),
+                  automatic: value === "automatic",
+                });
                 setReceipt(null);
               }}
             >
@@ -324,10 +391,13 @@ export function SignInMachineRow({
                 <SelectValue>{label}</SelectValue>
               </SelectTrigger>
               <SelectPopup alignItemWithTrigger={false}>
+                {mainHome ? (
+                  <SelectItem value="automatic">{gt`Automatic · ${{ main: mainHome.from.label }}`}</SelectItem>
+                ) : null}
                 <SelectItem value="off">{gt`Off`}</SelectItem>
                 {options.map((item) => (
                   <SelectItem key={item.from.id} value={`home:${item.from.id}`}>
-                    {item.from.label}
+                    {homeOrder ? gt`${{ home: item.from.label }} only` : item.from.label}
                     {item.issue ? ` · ${explain(item.issue, gt)}` : null}
                   </SelectItem>
                 ))}
@@ -354,9 +424,11 @@ export function SignInMachineRow({
               ? gt`Connection changed. Choose the source again.`
               : pending?.issue
                 ? gt`Resolve this connection before sharing. No sign-ins have changed.`
-                : pending
-                  ? gt`Copy eligible sign-ins from ${{ home: pending.from.label }} to ${{ destination: machine.label }} now and keep them in sync. This machine will only accept sign-ins from that home.`
-                  : gt`Stop copying sign-ins to ${{ machine: machine.label }}. This won’t sign you out.`}
+                : pending && draft.automatic
+                  ? gt`Get sign-ins from ${{ main: pending.from.label }} and use the backup homes for the same accounts.`
+                  : pending
+                    ? gt`Copy eligible sign-ins from ${{ home: pending.from.label }} to ${{ destination: machine.label }} now and keep them in sync. This machine will only accept sign-ins from that home.`
+                    : gt`Stop copying sign-ins to ${{ machine: machine.label }}. This won’t sign you out.`}
           </p>
           <Button
             size="xs"
@@ -378,15 +450,13 @@ export function SignInMachineRow({
         </div>
       ) : null}
       {receipt ? (
-        <p
-          role="status"
-          className={
-            receipt.issue
-              ? "text-xs leading-5 text-warning"
-              : "text-xs leading-5 text-muted-foreground"
-          }
-        >
-          {receipt.message}
+        <div role="status" className="space-y-1.5 text-xs leading-5 text-muted-foreground">
+          {receipt.providers?.length ? (
+            <ProviderDeliveryDetails environmentId={machine.id} providers={receipt.providers} />
+          ) : null}
+          {receipt.message ? (
+            <p className={receipt.issue ? "text-warning" : undefined}>{receipt.message}</p>
+          ) : null}
           {receipt.check ? (
             <Button
               size="xs"
@@ -396,7 +466,7 @@ export function SignInMachineRow({
               }
             >{gt`Providers on ${{ machine: receipt.check.label }}`}</Button>
           ) : null}
-        </p>
+        </div>
       ) : null}
     </li>
   );
@@ -429,6 +499,7 @@ export function SignInSourceSettings({
     writable: writable[index] === true,
     source: item.serverConfig?.settings.providerSignInSource ?? null,
     homes: item.serverConfig?.settings.homeEnvironmentIds ?? null,
+    allWorkers: item.serverConfig?.settings.providerSignInsToWorkers === true,
   }));
   const sources = machines.filter((machine) => homeIds.includes(machine.id));
   const hosts = environmentIdsKey(sources.map((machine) => machine.id));
@@ -448,6 +519,13 @@ export function SignInSourceSettings({
   const names = homeIds.map(
     (id) => sources.find((item) => item.id === id)?.label ?? gt`Unavailable machine`,
   );
+  const withBackups =
+    names.length >= 2 &&
+    environments.some(
+      (item) =>
+        homeIds.includes(item.environmentId) &&
+        item.serverConfig?.settings.providerSignInBackups === true,
+    );
   const missing = new Map<EnvironmentId, { machine: SignInMachine; option: SourceOption }>();
   for (const home of homes) {
     for (const link of home.links ?? []) {
@@ -489,14 +567,18 @@ export function SignInSourceSettings({
       >
         <div className="space-y-1 px-3 py-3 sm:px-4">
           <p className="text-sm font-medium break-words">
-            {names.length
-              ? gt`Home · ${{ names: names.join(", ") }}`
-              : gt`Where are you signed in?`}
+            {withBackups
+              ? gt`Main home · ${{ main: names[0] }} · Backups · ${{ backups: names.slice(1).join(", ") }}`
+              : names.length
+                ? gt`Home · ${{ names: names.join(", ") }}`
+                : gt`Where are you signed in?`}
           </p>
           <p className="text-xs leading-5 text-muted-foreground">
-            {names.length
-              ? gt`Choose a home for each machine. Tess keeps shared accounts signed in automatically.`
-              : gt`Choose your signed-in computer as a home, then select which machines should receive its accounts.`}
+            {withBackups
+              ? gt`Workers take sign-ins from the main home. While it is unreachable, the next home stands in for the same account. Machines set to Off keep their own.`
+              : names.length
+                ? gt`Choose a home for each machine. Tess keeps shared accounts signed in automatically.`
+                : gt`Choose your signed-in computer as a home, then select which machines should receive its accounts.`}
           </p>
         </div>
         {machines.length > 1 ||
@@ -516,7 +598,16 @@ export function SignInSourceSettings({
               return (
                 <SignInMachineRow
                   key={machine.id}
-                  machine={machine}
+                  machine={
+                    withBackups &&
+                    !homeIds.includes(machine.id) &&
+                    machine.homes &&
+                    sameHomeIds(machine.homes, homeIds) &&
+                    environments.find((e) => e.environmentId === machine.id)?.serverConfig
+                      ?.environment.capabilities.providerSignInBackups
+                      ? { ...machine, homeOrder: homeIds }
+                      : machine
+                  }
                   options={options}
                   deliver={deliver}
                   chooseHomes={chooseHomes}

@@ -84,7 +84,7 @@ import {
   homeProviderSyncAllowed,
   type HomeLinkPolicy,
 } from "./environmentsHomeMap.logic";
-import { sharingReceipt } from "./ProviderSignInRoutes";
+import { sharingNeedsAttention, sharingReceipt } from "./ProviderSignInRoutes";
 import { SettingsRow, SettingsSection } from "./settingsLayout";
 import { useLiveRefresh } from "../../hooks/useLiveRefresh";
 import { m as resolveMessage } from "../../i18n/messages";
@@ -244,12 +244,8 @@ function LinkedEnvironmentRow({
         linkFailureToast(gt`Could not update provider sign-ins`, squashAtomCommandFailure(result));
       }
     } else if (enabled) {
-      const { providersSynced, providersDeclined } = result.value;
       toastManager.add({
-        type:
-          providersSynced && !providersDeclined && !result.value.providersPending
-            ? "success"
-            : "info",
+        type: sharingNeedsAttention(result.value) ? "info" : "success",
         title: sharingReceipt(gt, link.label, result.value),
       });
     }

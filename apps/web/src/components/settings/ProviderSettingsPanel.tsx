@@ -4,6 +4,7 @@ import { RefreshIcon } from "~/components/ui/refresh-icon";
 import {
   AuthSettingsWriteScope,
   AuthProvidersManageScope,
+  homeOffersProviderSignIns,
   AuthOrchestrationReadScope,
 } from "@t3tools/contracts";
 import { useEnvironmentScope, readEnvironmentScope } from "../../state/session";
@@ -43,10 +44,11 @@ import * as Arr from "effect/Array";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import { AtomRegistry } from "effect/reactivity";
+import { accountSharingReceipt } from "./providerDelivery";
 import { providerSignInSharingSettingsRoute } from "../usage/useProviderSignInSync.logic";
 import * as Result from "effect/Result";
 import { PlusIcon } from "lucide-react";
-import { useNavigate } from "@tanstack/react-router";
+import { useNavigate, useRouter } from "@tanstack/react-router";
 import { useContext, useRef, useState, type ReactNode } from "react";
 import { msg, plural, T, useGT, useMessages, Var } from "gt-react";
 import { m as resolveNow } from "../../i18n/messages";
@@ -389,6 +391,7 @@ function ProviderSettingsPanelContent({
   readonly overviewState: ProviderOverviewState;
 }) {
   const navigate = useNavigate();
+  const router = useRouter();
   const searchableSetting = useSearchableSetting();
   const gt = useGT();
   const { environments, isReady } = useEnvironments();
@@ -512,9 +515,28 @@ function ProviderSettingsPanelContent({
           key={selectedEnvironment.environmentId}
           environment={selectedEnvironment}
           renderNavigator={renderNavigator}
-          onSelectInstance={(instanceId) =>
-            handleNavigatorSelect(selectedEnvironment.environmentId, instanceId)
-          }
+          onSelectInstance={(instanceId) => {
+            if (instanceId !== null) {
+              handleNavigatorSelect(selectedEnvironment.environmentId, instanceId);
+              return;
+            }
+            const { pathname, search } = router.latestLocation;
+            if (
+              target.scoped &&
+              target.instanceId &&
+              target.instanceId === selectedInstanceId &&
+              pathname === "/settings/providers" &&
+              search.instanceId === target.instanceId &&
+              (!search.environmentId || search.environmentId === selectedEnvironment.environmentId)
+            ) {
+              void navigate({
+                to: "/settings/providers",
+                search: { instanceId: undefined },
+                replace: true,
+              });
+            }
+            setSelectedInstanceId(null);
+          }}
           targetInstanceId={selectedInstanceId ?? undefined}
           projectIds={target.projectIds ?? []}
         />
@@ -526,7 +548,7 @@ function ProviderSettingsPanelContent({
 interface ProviderNavigatorProps {
   readonly renderNavigator?: RenderProviderNavigator | undefined;
   /** Given with renderNavigator: the parent owns which account is open. */
-  readonly onSelectInstance?: ((instanceId: ProviderInstanceId) => void) | undefined;
+  readonly onSelectInstance?: ((instanceId: ProviderInstanceId | null) => void) | undefined;
 }
 
 function RemoteSessionGatedProviderSettings({
@@ -651,7 +673,8 @@ export function EnvironmentProviderSettings({
     const approved =
       list?.links.filter(
         (link) =>
-          link.providerLoginSync === true &&
+          (link.providerLoginSync === true ||
+            homeOffersProviderSignIns(settings, environmentId, link.environmentId)) &&
           !link.relinkRequired &&
           link.status !== "expired" &&
           link.access === "full-access",
@@ -668,38 +691,33 @@ export function EnvironmentProviderSettings({
     }
     const results = await Promise.all(
       approved.map(async (link) => {
-        if (link.status !== "reachable") return false;
-        const result = await pushSignIn({
+        const machine = link.label;
+        if (link.status !== "reachable") return { machine, result: null };
+        const attempt = await pushSignIn({
           environmentId,
           input: { targetEnvironmentId: link.environmentId, instanceId, driver },
         });
-        if (result._tag !== "Success" || isAtomCommandInterrupted(result)) return false;
-        if (result.value.noSignIn) return "no-sign-in" as const;
-        return result.value.outcome === "completed";
+        return {
+          machine,
+          result:
+            attempt._tag === "Success" && !isAtomCommandInterrupted(attempt)
+              ? attempt.value
+              : undefined,
+        };
       }),
     );
-    if (results.includes("no-sign-in") && !results.includes(true)) {
-      toastManager.add({
-        type: "info",
-        title: gt`Account sharing saved`,
-        description: gt`Sign in on ${{ machine: environmentLabel }} before syncing this account.`,
-      });
-      return;
-    }
-    const missed = approved.filter((_, i) => results[i] !== true).map((link) => link.label);
-    toastManager.add(
-      missed.length
+    const receipt = accountSharingReceipt(gt, results, environmentLabel);
+    toastManager.add({
+      ...receipt,
+      ...(receipt.type === "error"
         ? {
-            type: "error",
-            title: gt`Some machines didn’t confirm the sign-in`,
-            description: gt`Check ${{ machines: missed.join(", ") }} in Provider sign-ins.`,
+            actionProps: {
+              children: gt`Manage sign-ins`,
+              onClick: () => void navigate(providerSignInSharingSettingsRoute),
+            },
           }
-        : {
-            type: "success",
-            title: gt`Sign-in synced`,
-            description: approved.map((link) => link.label).join(", "),
-          },
-    );
+        : {}),
+    });
   };
   const removeProviderFromLinkedCommand = useAtomCommand(
     peerLinkEnvironment.removeProviderFromLinkedMachines,
@@ -1020,10 +1038,15 @@ export function EnvironmentProviderSettings({
       persistInstance(instanceId, next),
   );
 
+  const clearRemovedSelection = useStableCallback((removed: ProviderInstanceId) => {
+    if (selectedInstanceId === removed) selectInstance(null);
+  });
+
   const deleteInstance = useStableCallback(
     async (instanceId: ProviderInstanceId, instance: ProviderInstanceConfig) => {
       const confirmed = await confirmProviderInstanceRemoval(
-        gt`Remove the ${{ provider: providerInstanceName(instance) }} provider instance?`,
+        gt`Remove ${{ provider: providerInstanceName(instance) }} from ${{ machine: environmentLabel }}?`,
+        ` ${gt`Other machines and the provider’s own sign-in files are not changed.`}`,
       );
       if (!confirmed) return;
       const updateResult = await persistProviderInstance({
@@ -1043,6 +1066,7 @@ export function EnvironmentProviderSettings({
         return;
       }
 
+      clearRemovedSelection(instanceId);
       if (instance.driver !== ProviderDriverKind.make("acpRegistry")) return;
       if (providerConfigString(instance.config, "source") === "local") return;
       const agentId = providerConfigString(instance.config, "agentId");
@@ -1066,6 +1090,44 @@ export function EnvironmentProviderSettings({
       }
     },
   );
+
+  // This reaches other machines, so it asks first and reports how many it changed.
+  const removeFromLinkedMachines = useStableCallback(async (instanceId: ProviderInstanceId) => {
+    const instance = settings.providerInstances?.[instanceId];
+    const provider = instance
+      ? providerInstanceName(instance)
+      : (serverProviders.find((candidate) => candidate.instanceId === instanceId)?.displayName ??
+        String(instanceId));
+    const confirmed = await settlePromise(() =>
+      ensureLocalApi().dialogs.confirm(
+        `${gt`Remove the ${{ provider }} sign-in that ${{ machine: environmentLabel }} copied to your linked machines?`}\n${gt`Only copies sent from here are removed. Sign-ins made on those machines stay.`}`,
+        { variant: "destructive" },
+      ),
+    );
+    if (confirmed._tag !== "Success" || !confirmed.value) return;
+    const result = await removeProviderFromLinkedCommand({ environmentId, input: { instanceId } });
+    if (isAtomCommandInterrupted(result)) return;
+    if (result._tag === "Failure") {
+      const error = squashAtomCommandFailure(result);
+      toastManager.add({
+        type: "error",
+        title: gt`Could not remove the copied sign-ins`,
+        description:
+          error instanceof Error
+            ? (thrownErrorMessage(error, resolveNow) ?? error.message)
+            : gt`Check the linked machines’ connections and retry.`,
+      });
+      return;
+    }
+    const removed = result.value.removedFromMachines;
+    toastManager.add({
+      type: removed > 0 ? "success" : "info",
+      title:
+        removed > 0
+          ? gt`Removed the copied ${{ provider }} sign-in from ${{ count: removed }} machines`
+          : gt`No linked machine held a ${{ provider }} sign-in copied from here`,
+    });
+  });
 
   const resetDefaultInstance = useStableCallback(async (driverKind: ProviderDriverKind) => {
     const instanceId = defaultInstanceIdForDriver(driverKind);
@@ -1124,7 +1186,7 @@ export function EnvironmentProviderSettings({
         : undefined,
     credentialSyncStatusFor: (id) => credentialSyncByInstance.get(id),
     removeFromLinkedMachines: (id) => {
-      void removeProviderFromLinkedCommand({ environmentId, input: { instanceId: id } });
+      void removeFromLinkedMachines(id);
     },
     shareAccount: (id, driver) => {
       void shareAccount(id, driver);
@@ -1372,6 +1434,7 @@ export function EnvironmentProviderSettings({
         <AddProviderInstanceDialog
           {...addInstance}
           open
+          opensAccount
           environmentId={environmentId}
           environmentLabel={environmentLabel}
           onOpenChange={(open) => {
@@ -1507,10 +1570,26 @@ function ProviderInstanceRow({
     Boolean(liveProvider.compatibilityAdvisory?.message) &&
     Boolean(recommendedVersion) &&
     liveProvider.versionAdvisory?.canInstallVersion === true;
+  const showsCodexSetup =
+    mode === "editor" && driver !== "antigravity" && codexSetupMode === "managed";
+  const showsInstaller = mode === "editor" && !readOnly && liveProvider?.setup?.canInstall;
+  const showsAuthentication =
+    mode === "editor" &&
+    driver !== "antigravity" &&
+    !showsCodexSetup &&
+    !readOnly &&
+    liveProvider !== undefined &&
+    !liveProvider.setup?.canInstall &&
+    (liveProvider.setup?.canAuthenticate === true ||
+      (liveProvider.driver === "acpRegistry" && liveProvider.installed));
 
   return (
     <ProviderInstanceCard
       environmentId={environmentId}
+      environmentLabel={environmentLabel}
+      setupShowsAccount={
+        showsCodexSetup || showsAuthentication || showsInstaller || driver === "antigravity"
+      }
       secretSources={secretSources}
       acpProjects={acpProjects}
       projectOverride={projectOverride}
@@ -1551,7 +1630,7 @@ function ProviderInstanceRow({
             managedRuntime
             showEnvironmentRow={false}
           />
-        ) : mode === "editor" && codexSetupMode === "managed" ? (
+        ) : showsCodexSetup ? (
           <CodexSetupSection
             environmentId={environmentId}
             instanceId={instanceId}
@@ -1573,7 +1652,7 @@ function ProviderInstanceRow({
               })
             }
           />
-        ) : mode === "editor" && !readOnly && liveProvider?.setup?.canInstall ? (
+        ) : showsInstaller ? (
           // The server offers install only for the default command, so no binary path is custom here.
           <ProviderSetupSection
             environmentId={environmentId}
@@ -1586,11 +1665,7 @@ function ProviderInstanceRow({
             displayName={driverOption?.label ?? liveProvider.displayName ?? String(driver)}
             showEnvironmentRow={false}
           />
-        ) : mode === "editor" &&
-          !readOnly &&
-          liveProvider &&
-          (liveProvider.setup?.canAuthenticate ||
-            (liveProvider.driver === "acpRegistry" && liveProvider.installed)) ? (
+        ) : showsAuthentication ? (
           <ProviderAuthenticationSection
             key={`${environmentId}:${instanceId}`}
             environmentId={environmentId}

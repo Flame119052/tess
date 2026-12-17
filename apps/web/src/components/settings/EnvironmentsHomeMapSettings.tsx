@@ -25,7 +25,11 @@ import { useAtomCommand } from "~/state/use-atom-command";
 import { Button } from "../ui/button";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import { toastManager } from "../ui/toast";
-import { ProviderSignInRoutes, sharingReceipt } from "./ProviderSignInRoutes";
+import {
+  ProviderSignInRoutes,
+  sharingNeedsAttention,
+  sharingReceipt,
+} from "./ProviderSignInRoutes";
 import {
   Dialog,
   DialogClose,
@@ -52,6 +56,8 @@ import {
   type SignInRoute,
   matchesEnrollmentPreview,
   enrollmentNeedsRetry,
+  chosenHomeLinksPending,
+  planAllWorkers,
   planHomeEnrollment,
   type BlockedSyncEnrollmentItem,
   type EnrollmentHostLinks,
@@ -132,6 +138,7 @@ interface EnrollmentOutcome {
   readonly label: string;
   readonly ok: boolean;
   readonly message?: string;
+  readonly attention?: boolean;
 }
 
 export function HomeEnvironmentsDialog({
@@ -159,10 +166,16 @@ export function HomeEnvironmentsDialog({
   const [section, setSection] = useState(editor.section);
   const [syncChoices, setSyncChoices] = useState<ReadonlyArray<SignInChoice>>([]);
   const [busy, setBusy] = useState(false);
+  const [allWorkersDraft, setAllWorkersDraft] = useState<boolean | null>(null);
+  const [backupsDraft, setBackupsDraft] = useState<boolean | null>(null);
   const [outcomes, setOutcomes] = useState<ReadonlyArray<EnrollmentOutcome>>([]);
   const inFlight = useRef(false);
   const selectedSection = useRef<HTMLButtonElement>(null);
   const registry = useContext(RegistryContext);
+  const syncProvidersNow = useAtomCommand(peerLinkEnvironment.syncProvidersNow, {
+    label: "send sign-ins to every worker now",
+    reportFailure: false,
+  });
   const persistSettings = useAtomCommand(serverEnvironment.updateSettings, {
     label: "enroll home machines on a linked machine",
     reportFailure: false,
@@ -281,12 +294,42 @@ export function HomeEnvironmentsDialog({
         state: "error" as const,
       },
   );
+  const machineLabel = (id: EnvironmentId | undefined) =>
+    id === undefined ? "" : (machineInputs.get(id)?.label ?? id);
   const primaryId = primary?.environmentId ?? null;
   const primaryChanged = !sameHomeIds(draftHomes, setting.ids);
+  const allWorkersPlan = planAllWorkers(
+    draftHomes,
+    environments.map((environment) => ({
+      environmentId: environment.environmentId,
+      supported:
+        environment.serverConfig?.environment.capabilities.providerSignInsToWorkers === true,
+      enabled: environment.serverConfig?.settings?.providerSignInsToWorkers === true,
+    })),
+    allWorkersDraft,
+  );
+  const allWorkers = allWorkersPlan.value;
+  const allWorkersSupported = allWorkersPlan.supported;
+  const allWorkersWrites = allWorkersPlan.writes;
+  // Backups ride on the home-wide choice and need a second home; losing either turns them off.
+  const backupHomes = environments.map((environment) => ({
+    environmentId: environment.environmentId,
+    supported: environment.serverConfig?.environment.capabilities.providerSignInBackups === true,
+    enabled: environment.serverConfig?.settings?.providerSignInBackups === true,
+  }));
+  const backupsChoice = planAllWorkers(draftHomes, backupHomes, backupsDraft);
+  const backupsOffered = backupsChoice.supported && draftHomes.length >= 2;
+  const backupsPlan = planAllWorkers(
+    draftHomes,
+    backupHomes,
+    backupsOffered && allWorkers ? backupsChoice.value : false,
+  );
+  const backups = backupsPlan.value;
+  const backupsWrites = backupsPlan.writes;
   const edited = () => setOutcomes([]);
 
   const save = async () => {
-    if (inFlight.current || busy || !editable) return;
+    if (inFlight.current || busy || !editable || readingLinks) return;
     inFlight.current = true;
     setBusy(true);
     setOutcomes([]);
@@ -342,7 +385,13 @@ export function HomeEnvironmentsDialog({
         result.value.link.providerLoginSync === enabled;
       if (ok && enabled) {
         const message = sharingReceipt(gt, label, result.value);
-        done.push({ key, label: pair, ok, message });
+        done.push({
+          key,
+          label: pair,
+          ok,
+          message,
+          attention: sharingNeedsAttention(result.value),
+        });
       } else record(key, pair, ok);
       return ok;
     };
@@ -415,6 +464,32 @@ export function HomeEnvironmentsDialog({
         }
         await writeSettings(item.environmentId, item.label);
       }
+      // Save the backup role with the grant so a new backup cannot push as a main home first.
+      for (const id of new Set([...allWorkersWrites, ...backupsWrites])) {
+        const label = machineLabel(id);
+        const sharingChanged = allWorkersWrites.includes(id);
+        const backupsChanged = backupsWrites.includes(id);
+        if (!primaryOk || settingsOk.get(id) === false || !mayWriteSettings(id)) {
+          record(`sharing:${id}`, label, false);
+          continue;
+        }
+        const result = await persistSettings({
+          environmentId: id,
+          input: {
+            patch: {
+              ...(sharingChanged ? { providerSignInsToWorkers: allWorkers } : {}),
+              ...(backupsChanged ? { providerSignInBackups: backups } : {}),
+            },
+          },
+        });
+        const saved =
+          result._tag === "Success" &&
+          !isAtomCommandInterrupted(result) &&
+          (!sharingChanged || result.value.providerSignInsToWorkers === allWorkers) &&
+          (!backupsChanged || result.value.providerSignInBackups === backups);
+        record(`sharing:${id}`, label, saved);
+        if (saved && allWorkers) void syncProvidersNow({ environmentId: id, input: {} });
+      }
       // Enables are dependent work: only when the roster and every turn-off succeeded for
       // both ends of this link.
       for (const item of plan.syncEnable) {
@@ -449,7 +524,7 @@ export function HomeEnvironmentsDialog({
     if (primaryOk && !pending && done.length > 0 && done.every((outcome) => outcome.ok)) {
       const messages = done.flatMap((item) => (item.message ? [item.message] : []));
       toastManager.add({
-        type: messages.length ? "info" : "success",
+        type: done.some((item) => item.attention) ? "info" : "success",
         title: messages.length === 1 ? messages[0]! : gt`Changes saved`,
         ...(messages.length > 1 ? { description: messages.join(" · ") } : {}),
       });
@@ -512,7 +587,12 @@ export function HomeEnvironmentsDialog({
     ]),
   ];
   const hasChanges =
-    writeLabels.size > 0 || plan.syncEnable.length > 0 || plan.syncDisable.length > 0;
+    writeLabels.size > 0 ||
+    plan.syncEnable.length > 0 ||
+    plan.syncDisable.length > 0 ||
+    allWorkersWrites.length > 0 ||
+    backupsWrites.length > 0;
+  const readingLinks = chosenHomeLinksPending(plan, draftHomes);
   const setHomes = (ids: ReadonlyArray<EnvironmentId>) => {
     edited();
     setDraftHomes(ids);
@@ -562,8 +642,55 @@ export function HomeEnvironmentsDialog({
               {m(PRIMARY_SETTINGS_UNAVAILABLE_MESSAGE)}
             </p>
           ) : null}
+          {section === "sign-ins" && allWorkersSupported ? (
+            <label className="mb-3 flex items-start justify-between gap-3 text-sm">
+              <span className="min-w-0">
+                <span className="block font-medium">{gt`Send sign-ins to every worker`}</span>
+                <span className="block text-xs text-muted-foreground">
+                  {gt`Includes workers linked later. Each worker can still turn off sign-ins or a provider.`}
+                </span>
+              </span>
+              <Switch
+                checked={allWorkers}
+                disabled={!editable || busy}
+                onCheckedChange={(checked) => {
+                  edited();
+                  setAllWorkersDraft(Boolean(checked));
+                }}
+                aria-label={gt`Send sign-ins to every worker`}
+              />
+            </label>
+          ) : null}
+          {section === "sign-ins" && allWorkersSupported && allWorkers && backupsOffered ? (
+            <label className="mb-3 flex items-start justify-between gap-3 text-sm">
+              <span className="min-w-0">
+                <span className="block font-medium">{gt`Use the other homes as backups`}</span>
+                <span className="block text-xs text-muted-foreground">
+                  {gt`Workers take sign-ins from ${{ main: machineLabel(draftHomes[0]) }}. While it is unreachable, the next home in your list stands in for the same account and gives way when it returns.`}
+                </span>
+              </span>
+              <Switch
+                checked={backups}
+                disabled={!editable || busy}
+                onCheckedChange={(checked) => {
+                  edited();
+                  setBackupsDraft(Boolean(checked));
+                }}
+                aria-label={gt`Use the other homes as backups`}
+              />
+            </label>
+          ) : null}
           {section === "sign-ins" ? (
             <ProviderSignInRoutes
+              coverage={(route) => {
+                if (!allWorkersSupported || !allWorkers || allWorkersWrites.length > 0) return null;
+                if (draftHomes.includes(route.targetId)) return "home";
+                // Mirrors the server: only a worker whose own list names this home is covered.
+                const list = machineInputs.get(route.targetId)?.currentHomeIds;
+                if (list == null) return null;
+                if (list.length === 0) return "joining";
+                return list.includes(route.hostId) ? "worker" : "outside";
+              }}
               hosts={chosenHosts}
               routes={plan.routes}
               disabled={!editable || busy}
@@ -604,6 +731,11 @@ export function HomeEnvironmentsDialog({
                       }
                     >
                       <div className="flex items-center gap-1">
+                        {home && backups ? (
+                          <span className="me-1 text-xs text-muted-foreground">
+                            {index === 0 ? gt`Main` : gt`Backup ${{ rank: index }}`}
+                          </span>
+                        ) : null}
                         {home ? (
                           <>
                             <Button
@@ -675,6 +807,13 @@ export function HomeEnvironmentsDialog({
               </p>
               {writeLabels.size > 0 ? (
                 <p>{gt`Update the home list on ${{ machines: [...writeLabels.values()].join(", ") }}`}</p>
+              ) : null}
+              {backupsWrites.length > 0 ? (
+                <p>
+                  {backups
+                    ? gt`Workers take sign-ins from ${{ main: machineLabel(draftHomes[0]) }}, then ${{ backups: draftHomes.slice(1).map(machineLabel).join(", ") }} while it is down`
+                    : gt`Workers take sign-ins from their main home only`}
+                </p>
               ) : null}
               {plan.syncDisable.map((item) => (
                 <p
@@ -753,8 +892,11 @@ export function HomeEnvironmentsDialog({
           <DialogClose disabled={busy} render={<Button variant="outline" type="button" />}>
             {outcomes.length > 0 ? gt`Close` : gt`Cancel`}
           </DialogClose>
-          <Button disabled={!editable || busy || !hasChanges} onClick={() => void save()}>
-            {busy ? gt`Saving…` : gt`Save changes`}
+          <Button
+            disabled={!editable || busy || readingLinks || !hasChanges}
+            onClick={() => void save()}
+          >
+            {busy ? gt`Saving…` : readingLinks ? gt`Reading links…` : gt`Save changes`}
           </Button>
         </DialogFooter>
       </DialogPopup>

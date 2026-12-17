@@ -1,4 +1,8 @@
-import { peerLinkProviderLoginSync, type EnvironmentId } from "@t3tools/contracts";
+import {
+  peerLinkProviderLoginSync,
+  type EnvironmentId,
+  type ProviderSyncDeliveryItem,
+} from "@t3tools/contracts";
 import { T, useGT } from "gt-react";
 import { useState, type ReactNode } from "react";
 import { Button } from "../ui/button";
@@ -6,16 +10,70 @@ import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../
 import { Switch } from "../ui/switch";
 import type { EnrollmentHostLinks, SignInRoute } from "./homeEnrollment.logic";
 
+import {
+  deliveryExplanation,
+  deliveryGroups,
+  deliveryNeedsAction,
+  deliveryProviderName,
+} from "./providerDelivery";
+
+function describeDelivery(gt: ReturnType<typeof useGT>, item: ProviderSyncDeliveryItem) {
+  return `${deliveryProviderName(item)} · ${deliveryExplanation(gt, item)}`;
+}
+
+type SharingResult = {
+  readonly providersSynced?: number;
+  readonly providersDeclined?: number;
+  readonly providersPending?: number;
+  readonly noShareableAccounts?: boolean;
+  readonly providers?: ReadonlyArray<ProviderSyncDeliveryItem>;
+};
+
+/** Whether a sharing receipt needs the user; per-provider items decide when the host sends them. */
+export function sharingNeedsAttention(result: SharingResult) {
+  const providers = result.providers ?? [];
+  if (providers.length > 0) {
+    return providers.some(deliveryNeedsAction) || hasUnlistedIssues(result);
+  }
+  return (
+    !result.providersSynced ||
+    (result.providersDeclined ?? 0) > 0 ||
+    (result.providersPending ?? 0) > 0
+  );
+}
+
+// Older senders can report a count without an instance id for every provider.
+export function hasUnlistedIssues(result: SharingResult) {
+  const itemized = (outcome: ProviderSyncDeliveryItem["outcome"]) =>
+    (result.providers ?? []).filter((item) => item.outcome === outcome).length;
+  return (
+    (result.providersDeclined ?? 0) > itemized("declined") ||
+    (result.providersPending ?? 0) > itemized("pending")
+  );
+}
+
 export function sharingReceipt(
   gt: ReturnType<typeof useGT>,
   target: string,
-  result: {
-    readonly providersSynced?: number;
-    readonly providersDeclined?: number;
-    readonly providersPending?: number;
-    readonly noShareableAccounts?: boolean;
-  },
+  result: SharingResult,
 ) {
+  const providers = result.providers ?? [];
+  if (providers.length > 0) {
+    const groups = deliveryGroups(providers);
+    const synced = groups.synced.map(deliveryProviderName);
+    const installing = groups.installing.map(deliveryProviderName);
+    const issues = groups.issues.map((item) => describeDelivery(gt, item));
+    const skipped = groups.skipped.map((item) => describeDelivery(gt, item));
+    const parts = [
+      synced.length > 0 ? gt`Synced on ${{ target }}: ${{ providers: synced.join(", ") }}.` : "",
+      installing.length > 0
+        ? gt`Installing on ${{ target }}: ${{ providers: installing.join(", ") }}.`
+        : "",
+      issues.length > 0 ? gt`Needs attention: ${{ providers: issues.join(" · ") }}.` : "",
+      skipped.length > 0 ? gt`Skipped: ${{ providers: skipped.join(" · ") }}.` : "",
+    ];
+    return parts.filter((part) => part.length > 0).join(" ");
+  }
   if (result.noShareableAccounts)
     return gt`No accounts to share. On the home machine, enable the provider, sign in and turn on Share this account.`;
   if ((result.providersPending ?? 0) > 0)
@@ -34,7 +92,10 @@ export function sharingReceipt(
     : gt`Sharing is on for ${{ target }}. No sign-ins confirmed yet.`;
 }
 
-function routeStatus(route: SignInRoute, gt: ReturnType<typeof useGT>) {
+/** How the home-wide choice reaches one target: a worker it covers, another home, or neither. */
+export type RouteCoverage = "worker" | "joining" | "home" | "outside" | null;
+
+function routeStatus(route: SignInRoute, gt: ReturnType<typeof useGT>, coverage: RouteCoverage) {
   if (route.link.relinkRequired || route.link.status === "expired")
     return gt`Reconnect to resume sharing`;
   if (route.link.status === "unreachable") return gt`Not answering right now.`;
@@ -58,7 +119,27 @@ function routeStatus(route: SignInRoute, gt: ReturnType<typeof useGT>) {
     case null: {
       if (route.enabled !== peerLinkProviderLoginSync(route.link))
         return route.enabled ? gt`Starts when you save` : gt`Stops when you save`;
-      return route.enabled ? gt`Sharing on` : gt`Sharing off`;
+      switch (coverage) {
+        case "worker":
+          return route.enabled
+            ? gt`Sharing on · every worker and this link`
+            : gt`Sharing on · every worker`;
+        case "joining":
+          return route.enabled
+            ? gt`Sharing on · this link, and every worker once it has the home list`
+            : gt`Sharing on · every worker, once it has the home list`;
+        case "home":
+          return route.enabled
+            ? gt`Sharing on · this link only`
+            : gt`Sharing off · homes keep their own sign-ins`;
+        case "outside":
+          return route.enabled
+            ? gt`Sharing on · this link only`
+            : gt`Sharing off · not one of this home’s workers`;
+        case null:
+          return route.enabled ? gt`Sharing on` : gt`Sharing off`;
+      }
+      return null;
     }
   }
 }
@@ -72,6 +153,7 @@ export function ProviderSignInRoutes({
   renderLink,
   renderRecovery,
   refresh,
+  coverage,
 }: {
   readonly hosts: ReadonlyArray<EnrollmentHostLinks>;
   readonly routes: ReadonlyArray<SignInRoute>;
@@ -81,6 +163,8 @@ export function ProviderSignInRoutes({
   readonly renderLink: (hostId: EnvironmentId) => ReactNode;
   readonly renderRecovery: (route: SignInRoute) => ReactNode;
   readonly refresh: (hostId: EnvironmentId) => void;
+  /** Set while the chosen homes send to every worker: who that choice reaches. */
+  readonly coverage?: (route: SignInRoute) => RouteCoverage;
 }) {
   const gt = useGT();
   const [selected, setSelected] = useState<EnvironmentId | null>(null);
@@ -159,7 +243,9 @@ export function ProviderSignInRoutes({
               <li key={route.targetId} className="flex items-center gap-3 py-2.5">
                 <div className="min-w-0 flex-1">
                   <p className="truncate text-sm font-medium">{route.targetLabel}</p>
-                  <p className="text-xs text-muted-foreground">{routeStatus(route, gt)}</p>
+                  <p className="text-xs text-muted-foreground">
+                    {routeStatus(route, gt, coverage?.(route) ?? null)}
+                  </p>
                 </div>
                 {reconnect || route.blocked === "destination-unavailable"
                   ? renderRecovery(route)

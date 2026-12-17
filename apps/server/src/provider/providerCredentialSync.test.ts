@@ -13,6 +13,9 @@ import {
   ProviderInstanceId,
   type ProviderInstanceConfig,
   type PeerLink,
+  PeerLinkError,
+  type ServerProvider,
+  type ProviderSyncDeliveryItem,
   type PeerLinkSummary,
   ProviderSyncEnvelope,
   type ProviderSignInSource,
@@ -213,6 +216,9 @@ const makeProviderSyncServiceHarness = (input: {
   Effect.gen(function* () {
     const initialLinkListRead = yield* Deferred.make<boolean>();
     const linksRef = yield* Ref.make(input.links);
+    const resolveFailuresRef = yield* Ref.make<ReadonlyMap<string, "unreachable" | "expired">>(
+      new Map(),
+    );
     const settingsRef = yield* Ref.make<ServerSettings>(
       input.initialSettings ?? { ...DEFAULT_SERVER_SETTINGS },
     );
@@ -274,6 +280,13 @@ const makeProviderSyncServiceHarness = (input: {
         ),
       resolve: (environmentId) =>
         Effect.gen(function* () {
+          const failure = (yield* Ref.get(resolveFailuresRef)).get(String(environmentId));
+          if (failure !== undefined) {
+            return yield* new PeerLinkError({
+              reason: failure,
+              message: `${environmentId} ${failure}`,
+            });
+          }
           const links = yield* Ref.get(linksRef);
           const found = links.find(({ stored }) => stored.environmentId === environmentId);
           if (found === undefined) {
@@ -357,6 +370,7 @@ const makeProviderSyncServiceHarness = (input: {
       initialLinkListRead,
       listReads,
       linksRef,
+      resolveFailuresRef,
       settingsRef,
       requests,
       requestRedirectPolicies,
@@ -897,6 +911,57 @@ describe("provider credential copy", () => {
       expect(NodeFS.readFileSync(targetFile, "utf8")).toContain(SECRET);
     } finally {
       cleanup(source);
+      cleanup(target);
+    }
+  });
+
+  it("tells a Keychain refusal apart from a file that could not be written", () => {
+    const target = tempDir();
+    try {
+      const entry = providerSyncEntryFor("claudeAgent");
+      const credential = JSON.stringify({ claudeAiOauth: { accessToken: SECRET } });
+      const lockedKeychain: KeychainAccess = {
+        read: () => ({ status: "missing" }),
+        write: () => false,
+        remove: () => false,
+      };
+      const outcome = applyProviderCredentials({
+        entry,
+        credentials: {
+          driver: ProviderDriverKind.make("claudeAgent"),
+          files: [],
+          keychain: [
+            {
+              service: "Claude Code-credentials",
+              account: "local-user",
+              valueBase64: Buffer.from(credential, "utf8").toString("base64"),
+              updatedAtMs: FIXED_NOW,
+            },
+          ],
+        },
+        paths: pathsFor(target, { platform: "darwin", username: "local-user" }),
+        fs,
+        keychain: lockedKeychain,
+        synced: undefined,
+      });
+      expect(outcome.rejectedKeychain).toEqual(["Claude Code-credentials:local-user"]);
+      expect(outcome.rejectedFiles).toEqual(["Claude Code-credentials:local-user"]);
+
+      const unsafePath = applyProviderCredentials({
+        entry,
+        credentials: {
+          driver: ProviderDriverKind.make("claudeAgent"),
+          files: [{ relativePath: "../outside.json", bytesBase64: "e30=", updatedAtMs: FIXED_NOW }],
+          keychain: [],
+        },
+        paths: pathsFor(target),
+        fs,
+        keychain: lockedKeychain,
+        synced: undefined,
+      });
+      expect(unsafePath.rejectedFiles).toEqual(["../outside.json"]);
+      expect(unsafePath.rejectedKeychain).toEqual([]);
+    } finally {
       cleanup(target);
     }
   });
@@ -1906,7 +1971,12 @@ describe("ProviderCredentialSyncService peer sign-in transfers", () => {
         target.stored.linkedAt,
       );
 
-      expect(result).toEqual(Option.some({ providersSynced: 1 }));
+      expect(result).toEqual(
+        Option.some({
+          providersSynced: 1,
+          providers: [{ instanceId: cursorInstanceId, driver: "cursor", outcome: "synced" }],
+        }),
+      );
       const requests = yield* Ref.get(harness.requests);
       expect(requests.map(({ path }) => path)).toEqual([
         PROVIDER_SYNC_PEER_PREPARE_PATH,
@@ -1926,7 +1996,12 @@ describe("ProviderCredentialSyncService peer sign-in transfers", () => {
       expect(fx?.keychain).toEqual([]);
       yield* Ref.set(harness.requests, []);
       const enabledAgain = yield* service.syncNowToLinkedMachine(EnvironmentId.make("worker"));
-      expect(enabledAgain).toEqual(Option.some({ providersSynced: 1 }));
+      expect(enabledAgain).toEqual(
+        Option.some({
+          providersSynced: 1,
+          providers: [{ instanceId: cursorInstanceId, driver: "cursor", outcome: "synced" }],
+        }),
+      );
       expect((yield* Ref.get(harness.requests)).map(({ path }) => path)).toEqual([
         PROVIDER_SYNC_PEER_PREPARE_PATH,
         PROVIDER_SYNC_PEER_APPLY_PATH,
@@ -2008,7 +2083,20 @@ describe("ProviderCredentialSyncService peer sign-in transfers", () => {
       const first = yield* service.syncNowToLinkedMachine(EnvironmentId.make("worker"));
       const second = yield* service.syncNow;
       expect(sizes).toEqual([0, 0]);
-      expect(first).toEqual(Option.some({ providersSynced: 0, providersDeclined: 1 }));
+      expect(first).toEqual(
+        Option.some({
+          providersSynced: 0,
+          providersDeclined: 1,
+          providers: [
+            {
+              instanceId: cursorInstanceId,
+              driver: "cursor",
+              outcome: "declined",
+              reason: "sign-ins-off",
+            },
+          ],
+        }),
+      );
       expect(second).toEqual({ providersSynced: 0 });
       allowed = true;
       expect(yield* service.syncNow).toEqual({ providersSynced: 1 });
@@ -2036,7 +2124,11 @@ describe("ProviderCredentialSyncService peer sign-in transfers", () => {
       yield* Ref.set(harness.linksRef, [peerLinkFixture("worker", { providerLoginSync: true })]);
 
       expect(yield* service.syncNowToLinkedMachine(EnvironmentId.make("worker"))).toEqual(
-        Option.some({ providersSynced: 0, providersDeclined: 1 }),
+        Option.some({
+          providersSynced: 0,
+          providersDeclined: 1,
+          providers: [{ instanceId: cursorInstanceId, driver: "cursor", outcome: "declined" }],
+        }),
       );
       expect((yield* Ref.get(harness.requests)).map(({ path }) => path)).toEqual([
         PROVIDER_SYNC_PEER_PREPARE_PATH,
@@ -2067,13 +2159,60 @@ describe("ProviderCredentialSyncService peer sign-in transfers", () => {
         yield* Ref.set(harness.linksRef, [peerLinkFixture("worker", { providerLoginSync: true })]);
 
         expect(yield* service.syncNowToLinkedMachine(EnvironmentId.make("worker"))).toEqual(
-          Option.some({ providersSynced: 0, providersPending: 1 }),
+          Option.some({
+            providersSynced: 0,
+            providersPending: 1,
+            providers: [{ instanceId: cursorInstanceId, driver: "cursor", outcome: "pending" }],
+          }),
         );
         expect((yield* Ref.get(harness.requests)).map(({ path }) => path)).toEqual([
           PROVIDER_SYNC_PEER_PREPARE_PATH,
           PROVIDER_SYNC_PEER_APPLY_PATH,
         ]);
       }).pipe(Effect.scoped),
+  );
+
+  it.effect("names the receiver's reason per provider, and ignores reasons it does not know", () =>
+    Effect.gen(function* () {
+      const receiver = makeProviderSyncReceiver(0);
+      const reasons = ["shared-sign-in", "a-reason-from-a-newer-tess"];
+      const harness = yield* makeProviderSyncServiceHarness({
+        links: [],
+        answer: (request) =>
+          Effect.succeed(
+            Response.json(
+              request.path === PROVIDER_SYNC_PEER_PREPARE_PATH
+                ? exactInstancePrepareResponse(receiver)
+                : {
+                    results: [{ ...syncedCursorResult, status: "error", reason: reasons.shift() }],
+                  },
+            ),
+          ),
+      });
+      const service = yield* buildProviderSyncService(harness);
+      yield* Deferred.await(harness.initialLinkListRead);
+      yield* Ref.set(harness.settingsRef, homeCursorSettings());
+      yield* Ref.set(harness.linksRef, [peerLinkFixture("worker", { providerLoginSync: true })]);
+
+      expect(yield* service.syncNowToLinkedMachine(EnvironmentId.make("worker"))).toEqual(
+        Option.some({
+          providersSynced: 0,
+          providersPending: 1,
+          providers: [
+            {
+              instanceId: cursorInstanceId,
+              driver: "cursor",
+              outcome: "pending",
+              reason: "shared-sign-in",
+            },
+          ],
+        }),
+      );
+      const next = yield* service.syncNowToLinkedMachine(EnvironmentId.make("worker"));
+      expect(Option.getOrThrow(next).providers).toEqual([
+        { instanceId: cursorInstanceId, driver: "cursor", outcome: "pending" },
+      ]);
+    }).pipe(Effect.scoped),
   );
 
   it.effect("omits the count when the target does not complete a transfer", () =>
@@ -2921,6 +3060,74 @@ describe("ProviderCredentialSyncService peer sign-in transfers", () => {
     }).pipe(Effect.scoped),
   );
 
+  it.effect("sends to every worker under the home-wide choice, never to another home", () =>
+    Effect.gen(function* () {
+      const worker = peerLinkFixture("worker");
+      const otherHome = peerLinkFixture("other-home");
+      const legacy = peerLinkFixture("legacy");
+      const receiver = makeProviderSyncReceiver(0);
+      const harness = yield* makeProviderSyncServiceHarness({
+        links: [],
+        answer: (request) => {
+          if (request.path === PROVIDER_SYNC_PEER_PREPARE_PATH) {
+            // Only the worker's own home list names this home; the legacy machine has none.
+            return Effect.succeed(
+              Response.json({
+                ...exactInstancePrepareResponse(receiver),
+                ...(request.origin.includes("worker") ? { listsSender: true } : {}),
+              }),
+            );
+          }
+          if (request.path === PROVIDER_SYNC_PEER_APPLY_PATH) {
+            return Effect.succeed(Response.json({ results: [] }));
+          }
+          return Effect.die(new Error(`unexpected provider-sync path ${request.path}`));
+        },
+      });
+      const service = yield* buildProviderSyncService(harness);
+      yield* Deferred.await(harness.initialLinkListRead);
+      const home = {
+        ...cursorSettings(),
+        homeEnvironmentIds: [EnvironmentId.make("receiver"), EnvironmentId.make("other-home")],
+      };
+      yield* Ref.set(harness.linksRef, [worker, otherHome, legacy]);
+      const ask = (from: string) =>
+        service.handlePeerSyncRequest(from, {
+          instanceId: cursorInstanceId,
+          driver: ProviderDriverKind.make("cursor"),
+        });
+
+      // Off: a link without its own switch gets nothing.
+      yield* Ref.set(harness.settingsRef, home);
+      expect((yield* ask("worker")).accepted).toBe(false);
+
+      yield* Ref.set(harness.settingsRef, { ...home, providerSignInsToWorkers: true });
+      expect((yield* ask("worker")).accepted).toBe(true);
+      expect((yield* ask("other-home")).accepted).toBe(false);
+      // A full-access machine outside the fleet never gets sign-ins from the home-wide choice.
+      const sentProviders = (origin: string) =>
+        Ref.get(harness.requests).pipe(
+          Effect.map((requests) =>
+            requests
+              .filter(
+                (request) =>
+                  request.origin.includes(origin) && request.path === PROVIDER_SYNC_PEER_APPLY_PATH,
+              )
+              .flatMap(
+                (request) =>
+                  decryptProviderSyncPayload(
+                    decodeProviderSyncEnvelope(request.body),
+                    receiver.privateKey,
+                  ).providers,
+              ),
+          ),
+        );
+      yield* ask("legacy");
+      expect(yield* sentProviders("legacy")).toEqual([]);
+      expect((yield* sentProviders("worker")).length).toBeGreaterThan(0);
+    }).pipe(Effect.scoped),
+  );
+
   it.effect("does not apply a pull after sharing to the asker is turned off", () =>
     Effect.gen(function* () {
       const source = peerLinkFixture("source", { providerLoginSync: true });
@@ -3647,6 +3854,52 @@ describe("ProviderCredentialSyncService peer sign-in transfers", () => {
     }).pipe(Effect.scoped),
   );
 
+  it.effect("keeps the worker's reason on a single account retry", () =>
+    Effect.gen(function* () {
+      const target = peerLinkFixture("worker", { providerLoginSync: true });
+      const receiver = makeProviderSyncReceiver(0);
+      const harness = yield* makeProviderSyncServiceHarness({
+        links: [],
+        answer: (request) =>
+          Effect.succeed(
+            Response.json(
+              request.path === PROVIDER_SYNC_PEER_PREPARE_PATH
+                ? exactInstancePrepareResponse(receiver)
+                : {
+                    results: [
+                      {
+                        ...syncedCursorResult,
+                        instanceId: cursorInstanceId,
+                        status: "opted-out",
+                        reason: "sync-off-here",
+                      },
+                    ],
+                  },
+            ),
+          ),
+      });
+      const service = yield* buildProviderSyncService(harness);
+      yield* Deferred.await(harness.initialLinkListRead);
+      yield* Ref.set(harness.settingsRef, homeCursorSettings());
+      yield* Ref.set(harness.linksRef, [target]);
+      expect(
+        yield* service.pushInstanceToLinkedMachine({
+          targetEnvironmentId: target.stored.environmentId,
+          instanceId: cursorInstanceId,
+          driver: ProviderDriverKind.make("cursor"),
+        }),
+      ).toMatchObject({
+        outcome: "unavailable",
+        delivery: {
+          driver: "cursor",
+          instanceId: cursorInstanceId,
+          outcome: "declined",
+          reason: "sync-off-here",
+        },
+      });
+    }).pipe(Effect.scoped),
+  );
+
   it.effect("reports unavailable rather than sending an empty direct push", () =>
     Effect.gen(function* () {
       const target = peerLinkFixture("worker", { providerLoginSync: true });
@@ -4343,6 +4596,8 @@ describe("ProviderCredentialSyncService instance identity", () => {
           const service = yield* buildProviderSyncService(harness);
           const response = yield* receivePayload(service, codexSyncPayload());
           expect(response.results[0]?.status).toBe("error");
+          // The sender can name why: a sibling account shares the CLI's one sign-in file.
+          expect(response.results[0]?.reason).toBe("shared-sign-in");
           expect(NodeFS.existsSync(NodePath.join(root, "home", ".codex", "auth.json"))).toBe(false);
         } finally {
           cleanup(root);
@@ -4364,7 +4619,9 @@ describe("ProviderCredentialSyncService instance identity", () => {
         });
         const service = yield* buildProviderSyncService(harness);
         const response = yield* receivePayload(service, codexSyncPayload());
-        expect(response.results[0]?.status).toBe("error");
+        // Removing it here was a choice: report it, and never recreate it.
+        expect(response.results[0]?.status).toBe("opted-out");
+        expect(response.results[0]?.reason).toBe("removed-here");
         expect(NodeFS.existsSync(NodePath.join(root, "home", ".codex", "auth.json"))).toBe(false);
         expect(
           (yield* Ref.get(harness.settingsRef)).providerInstances[codexInstanceId],
@@ -6599,6 +6856,433 @@ describe("ProviderCredentialSyncService instance identity", () => {
     }).pipe(Effect.scoped),
   );
 
+  describe("primary and backup homes", () => {
+    const studio = EnvironmentId.make("studio");
+    const laptop = EnvironmentId.make("laptop");
+    const codexId = ProviderInstanceId.make("codex");
+    const codexDriver = ProviderDriverKind.make("codex");
+    const codexInstances = { [codexId]: { driver: codexDriver, enabled: true } };
+    const fleet = [studio, laptop];
+    const mainOnly: ProviderSignInSource = { mode: "home", environmentId: studio };
+    const signInsOff: ProviderSignInSource = { mode: "off" };
+    const workerSource: ProviderSignInSource = {
+      mode: "home",
+      environmentId: studio,
+      backups: [laptop],
+    };
+
+    // A registry whose Codex account the test can change, as a real sign-in would.
+    const makeAccountRegistry = (email: string) =>
+      Effect.gen(function* () {
+        const emailRef = yield* Ref.make(email);
+        const emptyContext = yield* Layer.build(ProviderRegistry.layerEmpty);
+        const base = Context.get(emptyContext, ProviderRegistry.ProviderRegistry);
+        const registry = ProviderRegistry.ProviderRegistry.of({
+          ...base,
+          getProviders: Ref.get(emailRef).pipe(
+            Effect.map((current) => [
+              {
+                instanceId: codexId,
+                driver: codexDriver,
+                status: "ready",
+                enabled: true,
+                installed: true,
+                auth: { status: "authenticated", email: current },
+                checkedAt: "1970-01-01T00:00:00.000Z",
+                version: "1.0.0",
+                models: [],
+                slashCommands: [],
+                skills: [],
+              } satisfies ServerProvider,
+            ]),
+          ),
+          reloadSecretsAndRefresh: () => Effect.succeed([]),
+          rebuildMissingAndRefresh: Effect.succeed([]),
+        });
+        return { emailRef, layer: Layer.succeed(ProviderRegistry.ProviderRegistry, registry) };
+      });
+
+    const deliverAs =
+      (
+        receiverService: Effect.Success<ReturnType<typeof buildProviderSyncService>>,
+        environmentId: string,
+        down?: Ref.Ref<boolean>,
+      ) =>
+      (request: ProviderSyncSeenRequest) =>
+        Effect.gen(function* () {
+          if (down !== undefined && (yield* Ref.get(down))) {
+            return new Response("unavailable", { status: 503 });
+          }
+          if (request.path === PROVIDER_SYNC_PEER_PREPARE_PATH) {
+            const prepared = yield* Effect.orDie(receiverService.peerPrepare(environmentId));
+            return Response.json(prepared);
+          }
+          if (request.path === PROVIDER_SYNC_PEER_APPLY_PATH) {
+            const result = yield* Effect.orDie(
+              receiverService.peerReceive(decodeProviderSyncEnvelope(request.body), {
+                environmentId,
+                sessionId: `${environmentId}-session`,
+              }),
+            );
+            return Response.json(result);
+          }
+          return yield* Effect.die(new Error(`unexpected provider-sync path ${request.path}`));
+        });
+
+    const makeFleet = (input: {
+      readonly root: string;
+      readonly workerSource?: ProviderSignInSource;
+      readonly homes?: readonly EnvironmentId[];
+    }) =>
+      Effect.gen(function* () {
+        const homes = input.homes ?? fleet;
+        writeExecutable(NodePath.join(input.root, "bin", "codex"));
+        const workerAccount = yield* makeAccountRegistry("primary@example.com");
+        const workerHarness = yield* makeReceiveHarness({
+          root: input.root,
+          homeDir: NodePath.join(input.root, "worker-home"),
+          stateBaseDir: NodePath.join(input.root, "worker-state"),
+          environmentId: "worker",
+          providerRegistry: workerAccount.layer,
+          settings: {
+            ...codexSettings(codexInstances),
+            homeEnvironmentIds: homes,
+            providerSignInSource: input.workerSource ?? workerSource,
+          },
+        });
+        const worker = yield* buildProviderSyncService(workerHarness);
+        const makeHome = (environmentId: EnvironmentId, token: string, mtimeMs: number) =>
+          Effect.gen(function* () {
+            const homeDir = NodePath.join(input.root, `${environmentId}-home`);
+            writeCredential(
+              NodePath.join(homeDir, ".codex", "auth.json"),
+              codexAuth(token),
+              mtimeMs,
+            );
+            const account = yield* makeAccountRegistry("primary@example.com");
+            const down = yield* Ref.make(false);
+            const harness = yield* makeProviderSyncServiceHarness({
+              links: [],
+              homeDir,
+              environmentId: String(environmentId),
+              stateBaseDir: NodePath.join(input.root, `${environmentId}-state`),
+              providerRegistry: account.layer,
+              initialSettings: {
+                ...codexSettings(codexInstances),
+                homeEnvironmentIds: homes,
+                providerSignInsToWorkers: true,
+                providerSignInBackups: true,
+              },
+              answer: deliverAs(worker, String(environmentId), down),
+            });
+            const service = yield* buildProviderSyncService(harness);
+            yield* Deferred.await(harness.initialLinkListRead);
+            yield* Ref.set(harness.linksRef, [
+              peerLinkFixture("worker"),
+              ...homes
+                .filter((other) => other !== environmentId)
+                .map((other) => peerLinkFixture(String(other))),
+            ]);
+            return { harness, service, account, down };
+          });
+        const backup = yield* makeHome(laptop, "laptop-copy-of-account", FIXED_NOW + 1_000);
+        return { workerHarness, worker, workerAccount, backup, makeHome };
+      });
+
+    const workerAuth = (root: string) =>
+      NodeFS.readFileSync(NodePath.join(root, "worker-home", ".codex", "auth.json"), "utf8");
+    const workerHasAuth = (root: string) =>
+      NodeFS.existsSync(NodePath.join(root, "worker-home", ".codex", "auth.json"));
+    const reasonOf = (
+      result: Option.Option<{ readonly providers?: ReadonlyArray<ProviderSyncDeliveryItem> }>,
+    ) => Option.getOrUndefined(result)?.providers?.find((item) => item.driver === "codex");
+
+    it.effect(
+      "a backup stands in only while the main home is out of reach and silent, for the same account",
+      () =>
+        Effect.gen(function* () {
+          const root = tempDir();
+          try {
+            const { backup, workerAccount, workerHarness } = yield* makeFleet({ root });
+            const syncBackup = backup.service.syncNowToLinkedMachine(EnvironmentId.make("worker"));
+
+            // Just started, the worker has not had a full lease without its main home.
+            expect(reasonOf(yield* syncBackup)?.reason).toBe("primary-active");
+            yield* TestClock.adjust("16 minutes");
+            // The main home answers the backup, so it stays on standby.
+            expect(reasonOf(yield* syncBackup)?.reason).toBe("primary-active");
+            // A link that says nothing about the main home is no proof it is down.
+            yield* Ref.set(backup.harness.resolveFailuresRef, new Map([["studio", "expired"]]));
+            expect(reasonOf(yield* syncBackup)?.reason).toBe("primary-unknown");
+            expect(workerHasAuth(root)).toBe(false);
+
+            yield* Ref.set(backup.harness.resolveFailuresRef, new Map([["studio", "unreachable"]]));
+            // Another account on the backup is never a stand-in for this one.
+            yield* Ref.set(backup.account.emailRef, "someone-else@example.com");
+            expect(reasonOf(yield* syncBackup)?.reason).toBe("other-account");
+            expect(workerHasAuth(root)).toBe(false);
+            yield* Ref.set(backup.account.emailRef, "primary@example.com");
+            // The worker names no account it could match yet.
+            yield* Ref.set(workerAccount.emailRef, "");
+            expect(reasonOf(yield* syncBackup)?.reason).toBe("other-account");
+            yield* Ref.set(workerAccount.emailRef, "primary@example.com");
+
+            expect(reasonOf(yield* syncBackup)?.outcome).toBe("synced");
+            expect(workerAuth(root)).toBe(codexAuth("laptop-copy-of-account"));
+
+            // Turning backups off on the worker, or its sign-ins off, ends the stand-in at once.
+            for (const source of [mainOnly, signInsOff]) {
+              yield* Ref.update(workerHarness.settingsRef, (current) => ({
+                ...current,
+                providerSignInSource: source,
+              }));
+              expect(reasonOf(yield* syncBackup)?.reason).toBe(
+                source.mode === "home" ? "other-home" : "sign-ins-off",
+              );
+            }
+          } finally {
+            cleanup(root);
+          }
+        }).pipe(Effect.scoped),
+    );
+
+    it.effect(
+      "the main home's heartbeat keeps a backup on standby, and it takes its sign-in back after an outage",
+      () =>
+        Effect.gen(function* () {
+          const root = tempDir();
+          try {
+            const { backup, makeHome } = yield* makeFleet({ root });
+            const main = yield* makeHome(studio, "studio-copy-of-account", FIXED_NOW);
+            const worker = EnvironmentId.make("worker");
+            expect(reasonOf(yield* main.service.syncNowToLinkedMachine(worker))?.outcome).toBe(
+              "synced",
+            );
+            expect(workerAuth(root)).toBe(codexAuth("studio-copy-of-account"));
+
+            // The backup cannot reach the main home, but the worker still hears from it each pass.
+            yield* Ref.set(backup.harness.resolveFailuresRef, new Map([["studio", "unreachable"]]));
+            yield* TestClock.adjust("16 minutes");
+            expect(reasonOf(yield* backup.service.syncNowToLinkedMachine(worker))?.reason).toBe(
+              "primary-active",
+            );
+
+            // The main home goes quiet for a full lease: the backup stands in.
+            yield* Ref.set(main.down, true);
+            yield* Ref.set(main.harness.resolveFailuresRef, new Map([["worker", "unreachable"]]));
+            yield* TestClock.adjust("16 minutes");
+            expect(reasonOf(yield* backup.service.syncNowToLinkedMachine(worker))?.outcome).toBe(
+              "synced",
+            );
+            expect(workerAuth(root)).toBe(codexAuth("laptop-copy-of-account"));
+
+            // Back up, its next passes reclaim the unchanged copy.
+            yield* Ref.set(main.down, false);
+            yield* Ref.set(main.harness.resolveFailuresRef, new Map());
+            yield* TestClock.adjust("11 minutes");
+            expect(workerAuth(root)).toBe(codexAuth("studio-copy-of-account"));
+          } finally {
+            cleanup(root);
+          }
+        }).pipe(Effect.scoped),
+    );
+
+    it.effect.each([
+      "on the worker",
+      "everywhere",
+      "while the main home was disconnected",
+    ] as const)("automatically reclaims a stand-in after backups are disabled %s", (where) =>
+      Effect.gen(function* () {
+        const root = tempDir();
+        try {
+          const { backup, makeHome, workerHarness } = yield* makeFleet({ root });
+          const main = yield* makeHome(studio, "studio-copy-of-account", FIXED_NOW);
+          const worker = EnvironmentId.make("worker");
+          if (where === "while the main home was disconnected") {
+            yield* Ref.update(main.harness.settingsRef, (current) => ({
+              ...current,
+              providerSignInBackups: false,
+            }));
+          }
+          yield* main.service.syncNowToLinkedMachine(worker);
+          yield* Ref.set(main.down, true);
+          yield* Ref.set(main.harness.resolveFailuresRef, new Map([["worker", "unreachable"]]));
+          yield* Ref.set(backup.harness.resolveFailuresRef, new Map([["studio", "unreachable"]]));
+          yield* TestClock.adjust("16 minutes");
+          expect(reasonOf(yield* backup.service.syncNowToLinkedMachine(worker))?.outcome).toBe(
+            "synced",
+          );
+          expect(workerAuth(root)).toBe(codexAuth("laptop-copy-of-account"));
+          yield* Ref.update(workerHarness.settingsRef, (current) => ({
+            ...current,
+            providerSignInSource: mainOnly,
+          }));
+          if (where !== "on the worker") {
+            for (const home of [main, backup]) {
+              yield* Ref.update(home.harness.settingsRef, (current) => ({
+                ...current,
+                providerSignInBackups: false,
+              }));
+            }
+          }
+          yield* Ref.set(main.down, false);
+          yield* Ref.set(main.harness.resolveFailuresRef, new Map());
+          yield* TestClock.adjust("11 minutes");
+          expect(workerAuth(root)).toBe(codexAuth("studio-copy-of-account"));
+        } finally {
+          cleanup(root);
+        }
+      }).pipe(Effect.scoped),
+    );
+    it.effect(
+      "a sign-in changed on the worker during an outage stays when the main home returns",
+      () =>
+        Effect.gen(function* () {
+          const root = tempDir();
+          try {
+            const { backup, makeHome } = yield* makeFleet({ root });
+            const main = yield* makeHome(studio, "studio-copy-of-account", FIXED_NOW);
+            const worker = EnvironmentId.make("worker");
+            yield* main.service.syncNowToLinkedMachine(worker);
+            yield* Ref.set(main.down, true);
+            yield* Ref.set(backup.harness.resolveFailuresRef, new Map([["studio", "unreachable"]]));
+            yield* TestClock.adjust("16 minutes");
+            expect(reasonOf(yield* backup.service.syncNowToLinkedMachine(worker))?.outcome).toBe(
+              "synced",
+            );
+            writeCredential(
+              NodePath.join(root, "worker-home", ".codex", "auth.json"),
+              codexAuth("signed-in-again-here"),
+              FIXED_NOW + 5_000,
+            );
+            yield* Ref.set(main.down, false);
+            yield* TestClock.adjust("11 minutes");
+            expect(workerAuth(root)).toBe(codexAuth("signed-in-again-here"));
+
+            // The worker kept its own sign-in on the main home's automatic pass.
+
+            expect(reasonOf(yield* main.service.syncNowToLinkedMachine(worker))?.reason).toBe(
+              "declined-earlier",
+            );
+            expect(workerAuth(root)).toBe(codexAuth("signed-in-again-here"));
+          } finally {
+            cleanup(root);
+          }
+        }).pipe(Effect.scoped),
+    );
+
+    it.effect("a backup cannot win an enrollment race before the worker receives its order", () =>
+      Effect.gen(function* () {
+        const root = tempDir();
+        try {
+          const { backup, workerHarness } = yield* makeFleet({
+            root,
+            workerSource: { mode: "linked" },
+          });
+          const send = backup.service.syncNowToLinkedMachine(EnvironmentId.make("worker"));
+          expect(reasonOf(yield* send)?.reason).toBe("backup-changed");
+          expect(workerHasAuth(root)).toBe(false);
+          for (const choice of [{}, { backups: [] }]) {
+            yield* Ref.update(workerHarness.settingsRef, (current) => ({
+              ...current,
+              providerSignInSource: { mode: "home" as const, environmentId: laptop, ...choice },
+            }));
+            expect(reasonOf(yield* send)?.outcome).toBe("synced");
+          }
+          expect(workerAuth(root)).toBe(codexAuth("laptop-copy-of-account"));
+        } finally {
+          cleanup(root);
+        }
+      }).pipe(Effect.scoped),
+    );
+
+    it.effect("a stale worker cannot reactivate a disabled or reordered backup", () =>
+      Effect.gen(function* () {
+        const root = tempDir();
+        try {
+          const { backup } = yield* makeFleet({ root });
+          yield* TestClock.adjust("16 minutes");
+          yield* Ref.set(backup.harness.resolveFailuresRef, new Map([["studio", "unreachable"]]));
+          const syncBackup = backup.service.syncNowToLinkedMachine(EnvironmentId.make("worker"));
+          expect(workerHasAuth(root)).toBe(false);
+          for (const patch of [
+            { providerSignInBackups: false },
+            { providerSignInBackups: true, homeEnvironmentIds: [laptop, studio] },
+          ]) {
+            yield* Ref.update(backup.harness.settingsRef, (current) => ({ ...current, ...patch }));
+            expect(reasonOf(yield* syncBackup)).toMatchObject({
+              outcome: "declined",
+              reason: "backup-changed",
+            });
+            expect(workerHasAuth(root)).toBe(false);
+          }
+        } finally {
+          cleanup(root);
+        }
+      }).pipe(Effect.scoped),
+    );
+
+    it.effect(
+      "a second backup waits for both higher homes, then gives way to the first backup",
+      () =>
+        Effect.gen(function* () {
+          const root = tempDir();
+          try {
+            const spare = EnvironmentId.make("spare");
+            const { backup, makeHome } = yield* makeFleet({
+              root,
+              homes: [studio, laptop, spare],
+              workerSource: { mode: "home", environmentId: studio, backups: [laptop, spare] },
+            });
+            const second = yield* makeHome(spare, "second-backup", FIXED_NOW + 2_000);
+            const worker = EnvironmentId.make("worker");
+            const syncSecond = second.service.syncNowToLinkedMachine(worker);
+            yield* Ref.set(backup.down, true);
+            yield* TestClock.adjust("16 minutes");
+            yield* Ref.set(second.harness.resolveFailuresRef, new Map([["studio", "unreachable"]]));
+            expect(reasonOf(yield* syncSecond)?.reason).toBe("primary-active");
+            expect(workerHasAuth(root)).toBe(false);
+            yield* Ref.set(
+              second.harness.resolveFailuresRef,
+              new Map([
+                ["studio", "unreachable"],
+                ["laptop", "unreachable"],
+              ]),
+            );
+            expect(reasonOf(yield* syncSecond)?.outcome).toBe("synced");
+            expect(workerAuth(root)).toBe(codexAuth("second-backup"));
+            yield* Ref.set(backup.down, false);
+            yield* Ref.set(backup.harness.resolveFailuresRef, new Map([["studio", "unreachable"]]));
+            expect(reasonOf(yield* backup.service.syncNowToLinkedMachine(worker))?.outcome).toBe(
+              "synced",
+            );
+            expect(workerAuth(root)).toBe(codexAuth("laptop-copy-of-account"));
+          } finally {
+            cleanup(root);
+          }
+        }).pipe(Effect.scoped),
+    );
+
+    it.effect("a worker with one home and no backups never takes a second home's sign-in", () =>
+      Effect.gen(function* () {
+        const root = tempDir();
+        try {
+          const { backup } = yield* makeFleet({
+            root,
+            workerSource: mainOnly,
+          });
+          yield* Ref.set(backup.harness.resolveFailuresRef, new Map([["studio", "unreachable"]]));
+          yield* TestClock.adjust("16 minutes");
+          const result = yield* backup.service.syncNowToLinkedMachine(EnvironmentId.make("worker"));
+          expect(reasonOf(result)?.reason).toBe("other-home");
+          expect(workerHasAuth(root)).toBe(false);
+        } finally {
+          cleanup(root);
+        }
+      }).pipe(Effect.scoped),
+    );
+  });
+
   describe("receiver-side provider refresh", () => {
     const mistralDriver = ProviderDriverKind.make("mistral");
     const mistralInstanceId = ProviderInstanceId.make("mistral");
@@ -6989,6 +7673,129 @@ describe("ProviderCredentialSyncService instance identity", () => {
     );
 
     it.effect(
+      "carries only a Qoder personal access token setting, on save and on Sync now, and never a qodercli login",
+      () =>
+        Effect.gen(function* () {
+          const root = tempDir();
+          try {
+            const instanceId = ProviderInstanceId.make("qoder");
+            const driver = ProviderDriverKind.make("qoder");
+            const tokenVariable = "QODER_PERSONAL_ACCESS_TOKEN";
+            const probe = yield* makeRegistryProbe;
+            writeExecutable(NodePath.join(root, "bin", "qodercli"));
+            // A native qodercli login on the home must stay there.
+            writeCredential(
+              NodePath.join(root, "source", ".qoder", "auth.json"),
+              '{"session":"native-qoder-session"}',
+            );
+            const worker = yield* makeProviderSyncServiceHarness({
+              environmentId: "worker",
+              links: [],
+              persistedSettings: true,
+              homeDir: NodePath.join(root, "worker"),
+              stateBaseDir: NodePath.join(root, "worker-state"),
+              env: { PATH: NodePath.join(root, "bin") },
+              providerRegistry: probe.layer,
+              answer: () => Effect.die(new Error("unexpected reverse sync")),
+            });
+            const workerContext = yield* Layer.build(worker.layer);
+            const receiver = Context.get(
+              workerContext,
+              ProviderCredentialSyncService.ProviderCredentialSync,
+            );
+            const target = Context.get(workerContext, ServerSettingsService.ServerSettingsService);
+            yield* target.updateSettings({ homeEnvironmentIds: [senderEnvironmentId] });
+            const payloads: Array<string> = [];
+            const harness = yield* makeProviderSyncServiceHarness({
+              environmentId: String(senderEnvironmentId),
+              links: [],
+              persistedSettings: true,
+              homeDir: NodePath.join(root, "source"),
+              stateBaseDir: NodePath.join(root, "source-state"),
+              answer: deliverTo({
+                ...receiver,
+                peerReceive: (envelope, sender) =>
+                  receiver.peerReceive(envelope, sender).pipe(
+                    Effect.tap(({ results }) =>
+                      Effect.sync(() => {
+                        payloads.push(JSON.stringify(results));
+                      }),
+                    ),
+                  ),
+              }),
+            });
+            const context = yield* Layer.build(harness.layer);
+            const settings = Context.get(context, ServerSettingsService.ServerSettingsService);
+            const sender = Context.get(
+              context,
+              ProviderCredentialSyncService.ProviderCredentialSync,
+            );
+            yield* Deferred.await(harness.initialLinkListRead);
+            yield* Ref.set(harness.linksRef, [
+              peerLinkFixture("worker", { providerLoginSync: true }),
+            ]);
+            const saveToken = (value: string, syncToLinkedMachines = true) =>
+              settings.updateProviderInstance({
+                operation: "upsert",
+                instanceId,
+                instance: {
+                  driver,
+                  enabled: true,
+                  syncToLinkedMachines,
+                  environment: [{ name: tokenVariable, value, sensitive: true }],
+                },
+              });
+            const workerToken = Effect.map(
+              target.getSettings,
+              (current) =>
+                current.providerInstances[instanceId]?.environment?.find(
+                  (variable) => variable.name === tokenVariable,
+                )?.value,
+            );
+
+            // Saving the token pushes it without waiting for a periodic pass.
+            yield* saveToken("qoder-fixture-pat-one");
+            yield* TestClock.adjust("2 seconds");
+            expect(yield* Queue.take(probe.reloadCalls)).toBe(instanceId);
+            expect(yield* workerToken).toBe("qoder-fixture-pat-one");
+            const account = (yield* target.getSettings).providerInstances[instanceId];
+            expect(account?.driver).toBe(driver);
+            expect(account?.environment).toEqual([
+              expect.objectContaining({ name: tokenVariable, sensitive: true }),
+            ]);
+
+            // A replaced token replaces the worker's copy.
+            yield* saveToken("qoder-fixture-pat-two");
+            yield* TestClock.adjust("2 seconds");
+            expect(yield* Queue.take(probe.reloadCalls)).toBe(instanceId);
+            expect(yield* workerToken).toBe("qoder-fixture-pat-two");
+
+            // Sync now reports Qoder among the delivered accounts.
+            const manual = yield* sender.syncNowToLinkedMachine(EnvironmentId.make("worker"));
+            expect(Option.getOrThrow(manual).providers).toEqual(
+              expect.arrayContaining([
+                expect.objectContaining({ driver, instanceId, outcome: "synced" }),
+              ]),
+            );
+
+            // Turning sharing off for the account keeps the next token on the home.
+            yield* saveToken("qoder-fixture-pat-three", false);
+            yield* TestClock.adjust("2 seconds");
+            yield* sender.syncNowToLinkedMachine(EnvironmentId.make("worker"));
+            expect(yield* workerToken).toBe("qoder-fixture-pat-two");
+
+            expect(NodeFS.existsSync(NodePath.join(root, "worker", ".qoder"))).toBe(false);
+            expect(payloads.join("\n")).not.toContain("native-qoder-session");
+            expect(JSON.stringify(yield* Ref.get(harness.requests))).not.toContain(
+              "qoder-fixture-pat",
+            );
+          } finally {
+            cleanup(root);
+          }
+        }).pipe(Effect.scoped),
+    );
+
+    it.effect(
       "a fresh inbound-only worker accepts an exact home install and sign-in, then detects the CLI",
       () =>
         Effect.gen(function* () {
@@ -7147,6 +7954,51 @@ describe("ProviderCredentialSyncService instance identity", () => {
             cleanup(root);
           }
         }).pipe(Effect.scoped),
+    );
+
+    it.effect("says a provider is still installing while its CLI download runs", () =>
+      Effect.gen(function* () {
+        const root = tempDir();
+        try {
+          const downloadRequested = yield* Deferred.make<void>();
+          const harness = yield* makeReceiveHarness({
+            root,
+            settings: codexSettings({
+              [museInstanceId]: {
+                driver: museDriver,
+                enabled: true,
+                syncToLinkedMachines: true,
+              },
+            }),
+            answer: () =>
+              Deferred.succeed(downloadRequested, undefined).pipe(Effect.andThen(Effect.never)),
+          });
+          const service = yield* buildProviderSyncService(harness);
+          const response = yield* receivePayload(service, {
+            action: "sync",
+            sourceEnvironmentId: senderEnvironmentId,
+            sourceLabel: "Sender",
+            providers: [
+              {
+                driver: museDriver,
+                instance: wireInstance(museDriver, museInstanceId),
+                files: [],
+                keychain: [],
+              },
+            ],
+          });
+          expect(response.results[0]).toMatchObject({
+            driver: "muse",
+            status: "sign-in-here",
+            installAttempted: true,
+            installed: false,
+            reason: "installing",
+          });
+          yield* Deferred.await(downloadRequested);
+        } finally {
+          cleanup(root);
+        }
+      }).pipe(Effect.scoped),
     );
 
     it.effect("rebuilds missing providers after a verified managed CLI install", () =>

@@ -1,4 +1,9 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import {
+  isHostCredentialRefusal,
+  type ConnectionTarget,
+  type SupervisorConnectionState,
+} from "@t3tools/client-runtime/connection";
 import * as DateTime from "effect/DateTime";
 import type { TimestampFormat } from "@t3tools/contracts/settings";
 import { msg, plural, part as gtPart } from "gt-react";
@@ -33,6 +38,18 @@ import {
   getDesktopUpdateDownloadedVersion,
   resolveDesktopUpdateButtonAction,
 } from "../desktopUpdate.logic";
+
+export function shouldPairAgain(
+  target: ConnectionTarget["_tag"],
+  state: Pick<SupervisorConnectionState, "phase" | "lastFailure">,
+) {
+  return (
+    target === "BearerConnectionTarget" &&
+    state.phase === "blocked" &&
+    state.lastFailure !== null &&
+    isHostCredentialRefusal(state.lastFailure)
+  );
+}
 
 /** Keep terminal:read with terminal:operate to avoid creating unseen shells on every script run. */
 export function togglePairingScopeSelection(

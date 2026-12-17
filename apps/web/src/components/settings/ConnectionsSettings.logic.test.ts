@@ -1,10 +1,48 @@
 import { describe, expect, it } from "vite-plus/test";
+import { ConnectionBlockedError } from "@t3tools/client-runtime/connection";
 import {
+  shouldPairAgain,
   isServerNetworkAccessible,
   resolveCurrentOriginPairingUrl,
   selectQrEndpointOption,
   togglePairingScopeSelection,
 } from "./ConnectionsSettings.logic";
+
+describe("shouldPairAgain", () => {
+  const denied = new ConnectionBlockedError({
+    reason: "authentication",
+    detail: "Device refused",
+    hop: "server",
+  });
+  it("offers a new pairing for saved direct connections the host refused", () => {
+    expect(
+      shouldPairAgain("BearerConnectionTarget", { phase: "blocked", lastFailure: denied }),
+    ).toBe(true);
+  });
+
+  it("keeps retrying ordinary disconnections, clock errors and managed connections", () => {
+    const failure = { phase: "blocked" as const, lastFailure: denied };
+    expect(shouldPairAgain("SshConnectionTarget", failure)).toBe(false);
+    expect(shouldPairAgain("PrimaryConnectionTarget", failure)).toBe(false);
+    expect(shouldPairAgain("BearerConnectionTarget", { ...failure, phase: "connected" })).toBe(
+      false,
+    );
+    expect(shouldPairAgain("BearerConnectionTarget", { phase: "offline", lastFailure: null })).toBe(
+      false,
+    );
+    expect(
+      shouldPairAgain("BearerConnectionTarget", {
+        ...failure,
+        lastFailure: new ConnectionBlockedError({
+          reason: "authentication",
+          detail: "Check time",
+          hop: "server",
+          failureCause: "clock_skew",
+        }),
+      }),
+    ).toBe(false);
+  });
+});
 
 describe("togglePairingScopeSelection", () => {
   it.each([

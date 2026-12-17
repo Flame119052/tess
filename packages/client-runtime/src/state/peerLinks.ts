@@ -81,29 +81,35 @@ export function planProviderSignInSync(input: {
     return { kind: "off" };
   }
   if (source.mode === "home") {
-    // A pinned destination has one exact source. Never fan out or fall back.
-    const sourceEnvironmentId = source.environmentId;
-    const unavailable = (
-      reason: ProviderSignInSourceUnavailableReason,
-    ): ProviderSignInSyncPlan => ({
-      kind: "source-unavailable",
-      environmentId: sourceEnvironmentId,
-      reason,
-    });
-    if (
-      sourceEnvironmentId === input.targetEnvironmentId ||
-      !target.homeEnvironmentIds.includes(sourceEnvironmentId)
-    ) {
-      return unavailable("not-enrolled");
-    }
-    const home = machines.get(sourceEnvironmentId);
-    if (home === undefined) return unavailable("missing");
-    if (!home.available) return unavailable("offline");
-    if (!home.canManageProviders) return unavailable("unauthorized");
-    if (home.homeEnvironmentIds?.includes(sourceEnvironmentId) !== true) {
-      return unavailable("not-enrolled");
-    }
-    return { kind: "home-push", candidates: [sourceEnvironmentId], pinned: true };
+    // A pinned destination has one exact source, or its backups in order when this client
+    // cannot reach it. Never fan out: the destination still decides whether a backup may stand in.
+    const homeIssue = (
+      sourceEnvironmentId: EnvironmentId,
+    ): ProviderSignInSourceUnavailableReason | null => {
+      if (
+        sourceEnvironmentId === input.targetEnvironmentId ||
+        !target.homeEnvironmentIds?.includes(sourceEnvironmentId)
+      )
+        return "not-enrolled";
+      const home = machines.get(sourceEnvironmentId);
+      if (home === undefined) return "missing";
+      if (!home.available) return "offline";
+      if (!home.canManageProviders) return "unauthorized";
+      if (home.homeEnvironmentIds?.includes(sourceEnvironmentId) !== true) return "not-enrolled";
+      return null;
+    };
+    const mainIssue = homeIssue(source.environmentId);
+    const chosen =
+      mainIssue === null
+        ? source.environmentId
+        : (source.backups ?? []).find((backup) => homeIssue(backup) === null);
+    if (chosen === undefined)
+      return {
+        kind: "source-unavailable",
+        environmentId: source.environmentId,
+        reason: mainIssue ?? "missing",
+      };
+    return { kind: "home-push", candidates: [chosen], pinned: true };
   }
   if (target.homeEnvironmentIds.length === 0) {
     // During partial enrollment a worker may still report an empty list.

@@ -2309,6 +2309,24 @@ describe("pools", () => {
         ],
       },
       {
+        name: "Qoder shared personal credits",
+        driver: ProviderDriverKind.make("qoder"),
+        auth: { status: "authenticated", label: "Qoder access token" },
+        credentialFingerprint: "qoder-personal-one",
+        distinctCredentialFingerprint: "qoder-personal-two",
+        specs: [
+          {
+            id: "qoder-plan-credits",
+            kind: "monthly",
+            label: "Plan credits",
+            oldUsed: 40,
+            newUsed: 12,
+            oldReset,
+            newReset,
+          },
+        ],
+      },
+      {
         name: "Mistral Vibe and API spending",
         driver: ProviderDriverKind.make("mistral"),
         auth: { status: "authenticated", label: "Mistral API key" },
@@ -3562,6 +3580,10 @@ describe("external usage settings", () => {
       ],
     });
     const desktop = { entry: { target: { label: "Desktop" } }, serverConfig: hub([failed]) };
+    // A usage-only hub has no receiving instance to target.
+    expect(
+      collectLimitNoticeEntries(new Map([[EnvironmentId.make("a"), desktop]]))[0]?.syncCovered,
+    ).toBe(false);
     expect(collectLimitNotices(new Map([[EnvironmentId.make("a"), desktop]]))).toEqual([
       "hub · tg@example.com: The provider refused the hub request (HTTP 429).",
     ]);
@@ -3697,6 +3719,39 @@ describe("limit notice entries", () => {
     expect(collectLimitNotices(presentations)).toHaveLength(entries.length);
   });
 
+  it.each(["qoder", "codex"])(
+    "only offers sign-in sync for %s while the machine allows it",
+    (name) => {
+      const driver = ProviderDriverKind.make(name);
+      const instanceId = ProviderInstanceId.make(name);
+      const syncable = (mode: "off" | "linked", homes: readonly string[] = []) =>
+        collectLimitNoticeEntries(
+          new Map([
+            [
+              EnvironmentId.make("worker"),
+              {
+                entry: { target: { label: "Worker" } },
+                serverConfig: {
+                  providers: [
+                    provider({ driver, instanceId, auth: { status: "unauthenticated" } }),
+                  ],
+                  settings: {
+                    providerInstances: { [instanceId]: { driver, enabled: true } },
+                    providerSignInSource: { mode },
+                    homeEnvironmentIds: homes.map((id) => EnvironmentId.make(id)),
+                  },
+                },
+              },
+            ],
+          ]),
+        )[0];
+      expect(syncable("linked")).toMatchObject({ kind: "signedOut", syncCovered: true });
+      expect(syncable("linked", ["worker"])).toMatchObject({ syncCovered: false });
+      expect(syncable("linked", ["home"])).toMatchObject({ syncCovered: true });
+      expect(syncable("off")).toMatchObject({ kind: "signedOut", syncCovered: false });
+    },
+  );
+
   it("offers sign-in sync when an enabled OpenDesign account could not start without a key", () => {
     const driver = ProviderDriverKind.make("opendesign");
     const instanceId = ProviderInstanceId.make("opendesign");
@@ -3732,6 +3787,61 @@ describe("limit notice entries", () => {
     expect(notices({})[0]).toMatchObject({ kind: "signedOut", instanceId, syncCovered: true });
     expect(notices({}, false)[0]).toMatchObject({ kind: "signedOut", syncCovered: false });
     expect(notices({ apiKey: "[redacted]" })[0]?.kind).toBe("notSetUp");
+  });
+
+  it("does not clear another provider instance's warning just because the driver matches", () => {
+    const driver = ProviderDriverKind.make("acpRegistry");
+    const ready = provider({
+      driver,
+      instanceId: ProviderInstanceId.make("copilot"),
+      auth: { status: "authenticated" },
+    });
+    const signedOut = provider({
+      driver,
+      instanceId: ProviderInstanceId.make("cline"),
+      auth: { status: "unauthenticated" },
+    });
+    const entries = collectLimitNoticeEntries(
+      new Map([
+        [EnvironmentId.make("office"), presentationOf([ready])],
+        [EnvironmentId.make("desk"), presentationOf([signedOut])],
+      ]),
+    );
+    expect(entries.find((entry) => entry.instanceId === "cline")?.readyElsewhere).toBe(false);
+  });
+
+  it("marks a sign-out covered by another machine, and a default nobody set up", () => {
+    const ready = provider({ displayName: "Codex", auth: { status: "authenticated" } });
+    const signedOut = provider({ displayName: "Codex", auth: { status: "unauthenticated" } });
+    const configured = {
+      entry: { target: { label: "dell" } },
+      serverConfig: {
+        providers: [signedOut],
+        settings: { providerInstances: { [signedOut.instanceId]: { driver: signedOut.driver } } },
+      },
+    };
+    const entries = collectLimitNoticeEntries(
+      new Map([
+        [EnvironmentId.make("mac"), presentationOf([ready])],
+        [EnvironmentId.make("dell"), configured],
+        [
+          EnvironmentId.make("vps"),
+          { ...presentationOf([signedOut]), entry: { target: { label: "vps" } } },
+        ],
+      ]),
+    );
+    const byMachine = new Map(
+      entries
+        .filter((entry) => entry.kind === "signedOut")
+        .map((entry) => [entry.environmentId, entry]),
+    );
+    expect(byMachine.get("dell")).toMatchObject({
+      kind: "signedOut",
+      configured: true,
+      readyElsewhere: true,
+    });
+    expect(byMachine.get("vps")).toMatchObject({ configured: false, readyElsewhere: true });
+    expect(byMachine.has("mac")).toBe(false);
   });
 
   it("classifies a configured but unavailable agent as not set up", () => {

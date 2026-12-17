@@ -150,6 +150,7 @@ interface AddProviderInstanceDialogProps {
   readonly environmentLabel: string;
   readonly onOpenChange: (open: boolean) => void;
   readonly onCreated?: (instanceId: ProviderInstanceId, driver: ProviderDriverKind) => void;
+  readonly opensAccount?: boolean;
   readonly initialDriver?: ProviderDriverKind;
   /** Opens with "Show more" expanded, so the ACP Registry search is in view. */
   readonly showMoreProviders?: boolean;
@@ -163,6 +164,7 @@ export function AddProviderInstanceDialog({
   environmentLabel,
   onOpenChange,
   onCreated,
+  opensAccount = false,
   initialDriver,
   showMoreProviders: initialShowMoreProviders = false,
   offerChatGptAccount = true,
@@ -440,11 +442,13 @@ export function AddProviderInstanceDialog({
       setWizardStep(2);
       return;
     }
-    toastManager.add({
-      type: "success",
-      title: gt`Provider instance added`,
-      description: gt`${{ provider: driverOption.label }} instance '${{ instanceId }}' was added.`,
-    });
+    if (!opensAccount) {
+      toastManager.add({
+        type: "success",
+        title: gt`Provider instance added`,
+        description: nextInstance.displayName ?? driverOption.label,
+      });
+    }
     onOpenChange(false);
   };
   const handleIdentityKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {

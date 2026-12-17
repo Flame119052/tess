@@ -91,6 +91,7 @@ export const QoderUsageInfo = Schema.Struct({
   userQuota: Schema.optional(QuotaBucket),
   addOnQuota: Schema.optional(QuotaBucket),
   orgResourcePackage: Schema.optional(QuotaBucket),
+  dedicatedResourcePackages: Schema.optional(Schema.NullOr(Schema.Array(Schema.Unknown))),
 });
 export type QoderUsageInfo = typeof QoderUsageInfo.Type;
 
@@ -149,6 +150,7 @@ function bucketWindow(
 export function qoderUsageLimits(
   info: QoderUsageInfo,
   checkedAt: string,
+  personalFingerprint?: string,
 ): ServerProviderUsageLimits {
   const windows = [
     bucketWindow("qoder-plan-credits", "monthly", "Plan credits", info.userQuota),
@@ -156,17 +158,17 @@ export function qoderUsageLimits(
     bucketWindow("qoder-org-credits", "other", "Organization credits", info.orgResourcePackage),
   ].filter((window) => window !== undefined);
   const plan = info.userType?.trim();
+  const fingerprint = info.userId?.trim()
+    ? bytesToHex(sha256("qoder-account:" + info.userId.trim())).slice(0, 32)
+    : windows.length > 0
+      ? personalFingerprint
+      : undefined;
   return {
     checkedAt,
     windows,
     ...(plan ? { plan } : {}),
-    ...(info.userId?.trim() && !info.orgResourcePackage
-      ? {
-          credentialFingerprint: bytesToHex(sha256("qoder-account:" + info.userId.trim())).slice(
-            0,
-            32,
-          ),
-        }
+    ...(fingerprint && !info.orgResourcePackage && !info.dedicatedResourcePackages?.length
+      ? { credentialFingerprint: fingerprint }
       : {}),
     ...(info.isQuotaExceeded === true
       ? { notes: ["Qoder reports the Credits quota is used up."] }

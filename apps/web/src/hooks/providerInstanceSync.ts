@@ -8,6 +8,7 @@ import {
   AuthProvidersManageScope,
   PROVIDER_DISPLAY_NAMES,
   type EnvironmentId,
+  type ProviderDriverKind,
   type ProviderInstanceConfig,
   type ProviderInstanceConfigMap,
   type ProviderInstanceId,
@@ -26,6 +27,7 @@ import { primaryEnvironmentIdAtom } from "~/state/primaryEnvironment";
 import { serverEnvironment } from "~/state/server";
 import { environmentSession, sessionHasScope } from "~/state/session";
 import { stackedThreadToast, toastManager } from "~/components/ui/toast";
+import { providerInstanceSyncBatch } from "./providerInstanceSyncBatch";
 
 interface ProviderInstanceSyncTarget {
   readonly environmentId: EnvironmentId;
@@ -36,6 +38,8 @@ interface ProviderInstanceSyncTarget {
   readonly removedProviderInstanceIds: ReadonlyArray<ProviderInstanceId>;
   /** This machine's own roster, from its loaded settings. */
   readonly homeEnvironmentIds: ReadonlyArray<EnvironmentId>;
+  /** Drivers not known to be missing here; `null` until the machine reports its providers. */
+  readonly runnableDrivers: ReadonlySet<ProviderDriverKind> | null;
 }
 
 interface ProviderInstanceSyncSnapshot {
@@ -50,6 +54,22 @@ interface ProviderInstanceSyncSnapshot {
   readonly primaryHomeEnvironmentIds: ReadonlyArray<EnvironmentId> | null | undefined;
 }
 
+// A sorted driver list, so provider pushes that change only status or check times leave it
+// equal and never replan. A turned-off provider reports `installed: false` without checking,
+// so it counts as runnable: only a checked, missing, uninstallable CLI holds a copy back.
+const runnableDriversKeyAtom = Atom.family((environmentId: EnvironmentId) =>
+  Atom.make((get): string | null => {
+    const providers = get(serverEnvironment.providersValueAtom(environmentId));
+    if (providers === null) return null;
+    const drivers = new Set(
+      providers
+        .filter((provider) => !provider.enabled || provider.installed || provider.setup?.canInstall)
+        .map((provider) => String(provider.driver)),
+    );
+    return JSON.stringify([...drivers].toSorted());
+  }).pipe(Atom.withLabel(`web-provider-instance-sync-runnable:${environmentId}`)),
+);
+
 const providerInstanceSyncTargetsAtom = Atom.make((get): ProviderInstanceSyncSnapshot => {
   const catalogIds = [...get(environmentCatalog.catalogValueAtom).entries.keys()];
   const connectedWithoutSettings: Array<EnvironmentId> = [];
@@ -62,6 +82,7 @@ const providerInstanceSyncTargetsAtom = Atom.make((get): ProviderInstanceSyncSna
       },
     );
     const settings = get(serverEnvironment.settingsValueAtom(environmentId));
+    const runnableKey = get(runnableDriversKeyAtom(environmentId));
     if (generation !== null && settings === null) connectedWithoutSettings.push(environmentId);
     return generation === null || settings === null
       ? []
@@ -76,6 +97,10 @@ const providerInstanceSyncTargetsAtom = Atom.make((get): ProviderInstanceSyncSna
             instances: settings.providerInstances,
             removedProviderInstanceIds: settings.removedProviderInstanceIds,
             homeEnvironmentIds: settings.homeEnvironmentIds,
+            runnableDrivers:
+              runnableKey === null
+                ? null
+                : new Set(JSON.parse(runnableKey) as ReadonlyArray<ProviderDriverKind>),
           } satisfies ProviderInstanceSyncTarget,
         ];
   });
@@ -235,8 +260,8 @@ const providerLabel = (instance: ProviderInstanceConfig, instanceId: ProviderIns
   instance.displayName ?? PROVIDER_DISPLAY_NAMES[instance.driver] ?? instanceId;
 
 /**
- * A provider added on a machine that is not the one being used cannot be signed in from here, so
- * it says where it landed and offers that machine's provider settings, which ask for the sign-in.
+ * A provider added on a machine that is not the one being used cannot be checked from here, so
+ * it says where the settings landed and offers that machine's provider settings.
  */
 function announceProviderInstanceSync(
   router: AppRouter,
@@ -255,35 +280,52 @@ function announceProviderInstanceSync(
     byEnvironment.set(write.environmentId, entry);
   }
 
-  for (const [environmentId, { instanceId, names }] of byEnvironment) {
-    const machine = readEnvironment(environmentId)?.label ?? environmentId;
-    toastManager.add(
-      stackedThreadToast({
-        type: "info",
-        title: m(msg`Providers added on ${{ machine }}`),
-        description: m(msg`${{ providers: names.join(", ") }}. Sign in there if it asks.`),
-        actionProps: {
-          children: m(msg("Open")),
-          onClick: () => {
-            void router.navigate({
-              to: "/settings/providers",
-              search: { environmentId, instanceId },
-            });
-          },
-        },
-      }),
-    );
-  }
+  const targets = Array.from(byEnvironment, ([environmentId, { instanceId, names }]) => ({
+    environmentId,
+    machine: readEnvironment(environmentId)?.label ?? environmentId,
+    instanceId,
+    providers: names.sort().join(", "),
+  })).sort((a, b) => a.machine.localeCompare(b.machine));
+  const first = targets[0];
+  if (!first) return;
+  const sameAccounts = targets.every((target) => target.providers === first.providers);
+  const machine = targets.map((target) => target.machine).join(", ");
+  toastManager.add(
+    stackedThreadToast({
+      type: "info",
+      title: sameAccounts
+        ? m(msg`Provider settings copied to ${{ machine }}`)
+        : m(msg("Provider settings copied")),
+      description: sameAccounts
+        ? first.providers
+        : targets.map((target) => `${target.machine} · ${target.providers}`).join("\n"),
+      ...(targets.length === 1
+        ? {
+            actionProps: {
+              children: m(msg("Open")),
+              onClick: () => {
+                void router.navigate({
+                  to: "/settings/providers",
+                  search: { environmentId: first.environmentId, instanceId: first.instanceId },
+                });
+              },
+            },
+          }
+        : {}),
+    }),
+  );
 }
 
 /** Keeps every connected environment's providers in step with the others, from startup onward. */
 export function startProviderInstanceSync(router: AppRouter): () => void {
-  const sync = () => {
-    void syncProviderInstances().then((written) => {
-      if (written.length > 0) announceProviderInstanceSync(router, written);
-    });
-  };
+  const batch = providerInstanceSyncBatch(syncProviderInstances, (written) =>
+    announceProviderInstanceSync(router, written),
+  );
+  const sync = () => void batch.run();
   const unsubscribe = appAtomRegistry.subscribe(providerInstanceSyncTargetsAtom, sync);
   sync();
-  return unsubscribe;
+  return () => {
+    batch.stop();
+    unsubscribe();
+  };
 }

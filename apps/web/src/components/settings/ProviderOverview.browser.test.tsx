@@ -105,6 +105,69 @@ const rowTriggers = (container: HTMLElement) => [
 ];
 
 describe("ProviderOverviewList", () => {
+  it("leaves turned-off siblings accessible without counting them as accounts that need setup", async () => {
+    const paused = ProviderInstanceId.make("paused");
+    const accounts = buildProviderOverview({
+      machines: [
+        {
+          environmentId: mac,
+          label: "Mac",
+          connected: true,
+          providers: [
+            provider({}),
+            provider({ instanceId: claudeId, driver: claudeDriver }),
+            provider({
+              instanceId: paused,
+              driver: claudeDriver,
+              displayName: "Paused",
+              enabled: false,
+            }),
+          ],
+          instances: { [paused]: { driver: claudeDriver, displayName: "Paused", enabled: false } },
+        },
+      ],
+    });
+    await using screen = await render(<Harness overview={accounts} onSelect={vi.fn()} />);
+    const row = rowTriggers(screen.container).find((item) => item.textContent?.includes("Claude"))!;
+    expect(row.textContent).toContain("Ready");
+    expect(row.textContent).not.toContain("1 of 2 ready");
+    await userEvent.click(row);
+    await expect.element(screen.getByText("Paused", { exact: true })).toBeVisible();
+  });
+
+  it("shows the ready count and opens the usable account when its siblings need sign-in", async () => {
+    const empty = ProviderInstanceId.make("draft");
+    const accounts = buildProviderOverview({
+      machines: [
+        {
+          environmentId: mac,
+          label: "Mac",
+          connected: true,
+          providers: [
+            provider({}),
+            provider({
+              instanceId: empty,
+              driver: claudeDriver,
+              displayName: "A test",
+              auth: { status: "unauthenticated" },
+            }),
+            provider({ instanceId: claudeId, driver: claudeDriver }),
+          ],
+          instances: { [empty]: { driver: claudeDriver, displayName: "A test", enabled: true } },
+        },
+      ],
+    });
+    const onSelect = vi.fn();
+    await using screen = await render(<Harness overview={accounts} onSelect={onSelect} />);
+    const row = rowTriggers(screen.container).find((item) => item.textContent?.includes("Claude"))!;
+    expect(row.textContent).toContain("1 of 2 ready");
+    expect(row.textContent).not.toContain("Not signed in");
+    await userEvent.click(row);
+    expect(onSelect).toHaveBeenCalledWith(mac, claudeId);
+    await expect.element(screen.getByText("A test", { exact: true })).toBeVisible();
+    expect(screen.container.textContent).toContain("Not signed in");
+  });
+
   it("gives an all-ready provider one machine count", async () => {
     const allReady = buildProviderOverview({
       machines: [mac, dell].map((environmentId) => ({
@@ -231,6 +294,42 @@ describe("ProviderOverviewList", () => {
       .toBeVisible();
   });
 
+  it("gives a signed-out account a single status in the selected machine", async () => {
+    const driver = ProviderDriverKind.make("codex");
+    const account = ProviderInstanceId.make("work");
+    const single = buildProviderOverview({
+      machines: [
+        {
+          environmentId: mac,
+          label: "Mac",
+          connected: true,
+          providers: [
+            provider({}),
+            provider({
+              instanceId: account,
+              displayName: "Work",
+              auth: { status: "unauthenticated" },
+            }),
+          ],
+          instances: { [account]: { driver, enabled: true, displayName: "Work" } },
+          credentialSync: [
+            {
+              instanceId: account,
+              driver,
+              syncEnabled: true,
+              support: "synced",
+              fullAccessMachines: 1,
+            },
+          ],
+        },
+      ],
+    });
+    await using screen = await render(<Harness overview={single} />);
+    await expect.element(screen.getByRole("button", { name: /Work.*Not signed in/ })).toBeVisible();
+    expect(screen.container.textContent).not.toContain("Needs sign-in");
+    await expect.element(screen.getByRole("button", { name: "Sync sign-in" })).toBeVisible();
+  });
+
   it("opens a single local account directly without prompting an authenticated user to sign in again", async () => {
     const driver = ProviderDriverKind.make("devin");
     const instanceId = ProviderInstanceId.make("devin");
@@ -281,7 +380,7 @@ describe("ProviderOverviewList", () => {
     expect(screen.container.textContent).not.toContain("Needs local sign-in");
   });
 
-  it("lists providers in use first and turned-off ones under one heading", async () => {
+  it("lists providers in use first and folds turned-off ones under one heading", async () => {
     const turnedOffOverview = buildProviderOverview({
       machines: [
         {
@@ -298,13 +397,40 @@ describe("ProviderOverviewList", () => {
     });
     await using screen = await render(<Harness overview={turnedOffOverview} />);
 
-    await expect.element(screen.getByText("Turned off", { exact: true }).first()).toBeVisible();
-    const [first, second] = rowTriggers(screen.container);
+    const heading = screen.getByRole("button", { name: "Turned off (1)" });
+    await expect.element(heading).toHaveAttribute("aria-expanded", "false");
+    expect(screen.container.textContent).not.toContain("Claude");
+    await userEvent.click(heading);
+    await expect.element(heading).toHaveAttribute("aria-expanded", "true");
+    const [first, , third] = rowTriggers(screen.container);
     expect(first?.textContent).toContain("Codex");
-    expect(second?.textContent).toContain("Claude");
+    expect(third?.textContent).toContain("Claude");
     expect(first?.getAttribute("aria-current")).toBe("true");
     expect(first?.hasAttribute("aria-expanded")).toBe(false);
-    expect(second?.hasAttribute("aria-expanded")).toBe(false);
+    expect(third?.hasAttribute("aria-expanded")).toBe(false);
+  });
+
+  it("names no machine inside a provider when only one machine is shown", async () => {
+    const single = buildProviderOverview({
+      machines: [
+        {
+          environmentId: mac,
+          label: "Mac",
+          connected: true,
+          providers: [provider({ auth: { status: "unauthenticated" } })],
+          instances: {},
+        },
+      ],
+    });
+    const onSyncSignIn = vi.fn();
+    await using screen = await render(<Harness overview={single} onSyncSignIn={onSyncSignIn} />);
+    await expect.element(screen.getByText("Not signed in", { exact: true })).toBeVisible();
+    expect(screen.container.textContent).not.toContain("Mac");
+    expect(screen.container.textContent).not.toContain("Not authenticated");
+    await userEvent.click(screen.getByRole("button", { name: "Sync sign-in" }));
+    expect(onSyncSignIn).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ environmentId: mac, instanceId: codexId }),
+    );
   });
 
   it("opens a provider's settings with one click on the machine already shown", async () => {

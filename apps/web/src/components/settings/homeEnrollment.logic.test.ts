@@ -3,6 +3,12 @@ import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  fleetSignInSource,
+  makeWorkerAttempts,
+  planAllWorkers,
+  planWorkerRosters,
+  planWorkerSources,
+  chosenHomeLinksPending,
   matchesEnrollmentPreview,
   enrollmentNeedsRetry,
   planHomeEnrollment,
@@ -467,5 +473,335 @@ describe("enrollmentNeedsRetry", () => {
     expect(enrollmentNeedsRetry(result, false, [])).toBe(false);
     expect(enrollmentNeedsRetry(result, true, [id("Desktop")])).toBe(true);
     expect(enrollmentNeedsRetry(plan({ signInChoices: [choice()] }), false, [])).toBe(true);
+  });
+});
+
+it("waits for a chosen home's links so its machines get the home list in the same save", () => {
+  // Studio's links are in and name the worker; Laptop's are still loading.
+  const reading = plan({
+    machines: [machine("Studio"), machine("Laptop"), machine("worker")],
+    selectedHomes: [id("Studio"), id("Laptop")],
+    linksByHost: [
+      host("Studio", [link("worker")]),
+      host("Laptop", [link("worker")], { state: "loading" }),
+    ],
+  });
+  expect(chosenHomeLinksPending(reading, [id("Studio"), id("Laptop")])).toBe(true);
+
+  const loaded = plan({
+    machines: [machine("Studio"), machine("Laptop"), machine("worker")],
+    selectedHomes: [id("Studio"), id("Laptop")],
+    linksByHost: [host("Studio", [link("worker")]), host("Laptop", [link("worker")])],
+  });
+  expect(chosenHomeLinksPending(loaded, [id("Studio"), id("Laptop")])).toBe(false);
+  expect(loaded.settings.map((item) => [item.environmentId, item.kind])).toEqual([
+    [id("Studio"), "write"],
+    [id("Laptop"), "write"],
+    [id("worker"), "write"],
+  ]);
+  // A home being dropped may still be loading; that blocks a removal, not this save.
+  expect(
+    chosenHomeLinksPending(plan({ linksByHost: [host("Laptop", [], { state: "refreshing" })] }), [
+      id("Desktop"),
+    ]),
+  ).toBe(false);
+});
+
+describe("planAllWorkers", () => {
+  const studio = EnvironmentId.make("studio");
+  const laptop = EnvironmentId.make("laptop");
+  it("is one choice for every chosen home, written only where it differs", () => {
+    const homes = [
+      { environmentId: studio, supported: true, enabled: true },
+      { environmentId: laptop, supported: true, enabled: false },
+    ];
+    expect(planAllWorkers([studio, laptop], homes, null)).toEqual({
+      supported: true,
+      value: false,
+      writes: [studio],
+    });
+    expect(planAllWorkers([studio, laptop], homes, true).writes).toEqual([laptop]);
+  });
+
+  it("is not offered while a chosen home cannot honor it", () => {
+    const plan = planAllWorkers(
+      [studio, laptop],
+      [
+        { environmentId: studio, supported: true, enabled: false },
+        { environmentId: laptop, supported: false, enabled: false },
+      ],
+      true,
+    );
+    expect(plan.supported).toBe(false);
+    expect(plan.writes).toEqual([]);
+  });
+});
+
+describe("planWorkerRosters", () => {
+  const studio = EnvironmentId.make("studio");
+  const laptop = EnvironmentId.make("laptop");
+  const workshop = EnvironmentId.make("workshop");
+  const spare = EnvironmentId.make("spare");
+  const other = EnvironmentId.make("other");
+  const link = (environmentId: EnvironmentId) => ({
+    environmentId,
+    access: "full-access" as const,
+    status: "reachable" as const,
+    relinkRequired: false,
+  });
+  const machine = (environmentId: EnvironmentId, homeIds: ReadonlyArray<EnvironmentId> | null) => ({
+    environmentId,
+    connected: true,
+    writable: true,
+    homeIds,
+  });
+
+  it("gives a new worker the home list, refreshes an older one, and leaves another fleet alone", () => {
+    expect(
+      planWorkerRosters({
+        primaryId: studio,
+        roster: [studio, laptop],
+        allWorkers: true,
+        links: [link(laptop), link(workshop), link(spare), link(other)],
+        machines: [
+          machine(laptop, []),
+          machine(workshop, []),
+          machine(spare, [studio]),
+          machine(other, [EnvironmentId.make("elsewhere")]),
+        ],
+      }),
+    ).toEqual([workshop, spare]);
+  });
+
+  it("enrolls nobody unless the home sends to every worker", () => {
+    expect(
+      planWorkerRosters({
+        primaryId: studio,
+        roster: [studio],
+        allWorkers: false,
+        links: [link(workshop)],
+        machines: [machine(workshop, [])],
+      }),
+    ).toEqual([]);
+  });
+
+  it("writes nothing from a worker, or before the links or settings are known", () => {
+    const machines = [machine(workshop, [])];
+    expect(
+      planWorkerRosters({
+        primaryId: workshop,
+        roster: [studio],
+        allWorkers: true,
+        links: [link(spare)],
+        machines,
+      }),
+    ).toEqual([]);
+    expect(
+      planWorkerRosters({
+        primaryId: studio,
+        roster: [studio],
+        allWorkers: true,
+        links: null,
+        machines,
+      }),
+    ).toEqual([]);
+    expect(
+      planWorkerRosters({
+        primaryId: studio,
+        roster: [studio],
+        allWorkers: true,
+        links: [link(workshop)],
+        machines: [machine(workshop, null)],
+      }),
+    ).toEqual([]);
+  });
+});
+
+describe("fleet main home and backups", () => {
+  const studio = EnvironmentId.make("studio");
+  const laptop = EnvironmentId.make("laptop");
+  const spare = EnvironmentId.make("spare");
+  const workshop = EnvironmentId.make("workshop");
+  const elsewhere = EnvironmentId.make("elsewhere");
+  const roster = [studio, laptop];
+  const withBackups = { mode: "home" as const, environmentId: studio, backups: [laptop] };
+
+  it("leaves a worker’s explicit one-home choice in place across reorder and reconnect", () => {
+    const fixed = { mode: "home" as const, environmentId: laptop, backups: [] };
+    expect(fleetSignInSource(roster, fixed, true)).toBeNull();
+    expect(fleetSignInSource([laptop, studio], fixed, true)).toBeNull();
+    expect(fleetSignInSource(roster, fixed, false)).toBeNull();
+  });
+
+  it("points a default or in-fleet worker at the main home with the rest as backups", () => {
+    expect(fleetSignInSource(roster, undefined, true)).toEqual(withBackups);
+    expect(fleetSignInSource(roster, { mode: "linked" }, true)).toEqual(withBackups);
+    expect(fleetSignInSource(roster, { mode: "home", environmentId: laptop }, true)).toEqual(
+      withBackups,
+    );
+    expect(fleetSignInSource(roster, withBackups, true)).toBeNull();
+    // The main home changed: workers follow the new order.
+    expect(fleetSignInSource([laptop, studio], withBackups, true)).toEqual({
+      mode: "home",
+      environmentId: laptop,
+      backups: [studio],
+    });
+  });
+
+  it("keeps a worker's own Off and a home outside the fleet, and needs two homes", () => {
+    expect(fleetSignInSource(roster, { mode: "off" }, true)).toBeNull();
+    expect(fleetSignInSource(roster, { mode: "home", environmentId: elsewhere }, true)).toBeNull();
+    expect(fleetSignInSource([studio], undefined, true)).toBeNull();
+  });
+
+  it("turning backups off leaves each worker its main home alone, and changes nothing else", () => {
+    expect(fleetSignInSource(roster, withBackups, false)).toEqual({
+      mode: "home",
+      environmentId: studio,
+    });
+    expect(fleetSignInSource(roster, undefined, false)).toBeNull();
+    expect(fleetSignInSource(roster, { mode: "home", environmentId: studio }, false)).toBeNull();
+  });
+
+  const link = (environmentId: EnvironmentId) => ({
+    environmentId,
+    access: "full-access" as const,
+    status: "reachable" as const,
+    relinkRequired: false,
+  });
+  const machine = (
+    environmentId: EnvironmentId,
+    overrides: Partial<Parameters<typeof planWorkerSources>[0]["machines"][number]> = {},
+  ) => ({
+    environmentId,
+    connected: true,
+    writable: true,
+    homeIds: roster,
+    signInSource: undefined,
+    supportsBackups: true,
+    ...overrides,
+  });
+
+  it("reaches new and enrolled workers, never an older server, another fleet or an unknown one", () => {
+    expect(
+      planWorkerSources({
+        primaryId: studio,
+        roster,
+        allWorkers: true,
+        backups: true,
+        links: [
+          link(laptop),
+          link(spare),
+          link(workshop),
+          link(elsewhere),
+          link(EnvironmentId.make("old")),
+        ],
+        mainLinks: [link(spare)],
+        machines: [
+          machine(laptop),
+          machine(spare, { homeIds: [] }),
+          machine(workshop, { signInSource: { mode: "off" } }),
+          machine(elsewhere, { homeIds: [elsewhere] }),
+          machine(EnvironmentId.make("old"), { supportsBackups: false }),
+        ],
+      }),
+    ).toEqual([{ environmentId: spare, source: withBackups }]);
+    expect(
+      planWorkerSources({
+        primaryId: studio,
+        roster,
+        allWorkers: true,
+        backups: true,
+        links: [{ ...link(spare), relinkRequired: true }],
+        mainLinks: [link(spare)],
+        machines: [machine(spare)],
+      }),
+    ).toEqual([]);
+  });
+
+  it("turns backups on only with the home-wide choice, and off without it", () => {
+    const input = {
+      primaryId: studio,
+      roster,
+      links: [link(spare)],
+      mainLinks: [link(spare)],
+    };
+    expect(
+      planWorkerSources({ ...input, allWorkers: false, backups: true, machines: [machine(spare)] }),
+    ).toEqual([]);
+    expect(
+      planWorkerSources({
+        ...input,
+        allWorkers: false,
+        backups: false,
+        machines: [machine(spare, { signInSource: withBackups })],
+      }),
+    ).toEqual([{ environmentId: spare, source: { mode: "home", environmentId: studio } }]);
+  });
+
+  it("never points a worker at a main home that has no usable link to it", () => {
+    const fromLaptop = {
+      primaryId: laptop,
+      roster,
+      allWorkers: true,
+      backups: true,
+      links: [link(spare)],
+      machines: [machine(spare, { signInSource: { mode: "home", environmentId: laptop } })],
+    };
+    expect(planWorkerSources({ ...fromLaptop, mainLinks: [] })).toEqual([]);
+    expect(planWorkerSources({ ...fromLaptop, mainLinks: null })).toEqual([]);
+    expect(
+      planWorkerSources({ ...fromLaptop, mainLinks: [{ ...link(spare), status: "expired" }] }),
+    ).toEqual([]);
+    expect(planWorkerSources({ ...fromLaptop, mainLinks: [link(spare)] })).toEqual([
+      { environmentId: spare, source: withBackups },
+    ]);
+  });
+
+  it("follows the fleet when the main home is replaced or leaves the list", () => {
+    // The main home left the list: a fleet-made source moves to the new first home.
+    expect(fleetSignInSource([laptop], withBackups, true)).toEqual({
+      mode: "home",
+      environmentId: laptop,
+    });
+    expect(fleetSignInSource([laptop, spare], withBackups, true)).toEqual({
+      mode: "home",
+      environmentId: laptop,
+      backups: [spare],
+    });
+    expect(fleetSignInSource([laptop, spare], withBackups, false)).toEqual({
+      mode: "home",
+      environmentId: laptop,
+    });
+  });
+});
+
+describe("worker write attempts", () => {
+  it("runs a change again after it left the plan and came back", () => {
+    const attempts = makeWorkerAttempts();
+    expect(attempts.begin("spare", "backups-on")).toBe(true);
+    expect(attempts.finish("spare", "backups-on", false)).toBe(false);
+    expect(attempts.begin("spare", "backups-on")).toBe(false);
+    attempts.prune(new Set(["backups-off"]));
+    expect(attempts.begin("spare", "backups-off")).toBe(true);
+    attempts.finish("spare", "backups-off", false);
+    attempts.prune(new Set(["backups-on"]));
+    expect(attempts.begin("spare", "backups-on")).toBe(true);
+  });
+
+  it("sends one write per worker at a time and asks for another pass for the one it held back", () => {
+    const attempts = makeWorkerAttempts();
+    expect(attempts.begin("spare", "first")).toBe(true);
+    expect(attempts.begin("spare", "second")).toBe(false);
+    expect(attempts.begin("workshop", "first-workshop")).toBe(true);
+    expect(attempts.finish("spare", "first", false)).toBe(true);
+    expect(attempts.begin("spare", "second")).toBe(true);
+  });
+
+  it("retries a write that failed to send", () => {
+    const attempts = makeWorkerAttempts();
+    attempts.begin("spare", "change");
+    attempts.finish("spare", "change", true);
+    expect(attempts.begin("spare", "change")).toBe(true);
   });
 });

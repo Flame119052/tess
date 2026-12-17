@@ -9,12 +9,11 @@ import { ArrowRightIcon, ClockAlertIcon, PlusIcon, TriangleAlertIcon, XIcon } fr
 import { LegendList } from "@legendapp/list/react";
 import { type ReactNode, useRef, useState } from "react";
 
-import { environmentCatalog } from "~/connection/catalog";
+import { RepairConnectionButton } from "./ConnectionDiagnosisDetails";
 import { cn } from "~/lib/utils";
 import type { EnvironmentPresentation } from "~/state/environments";
 import type { AddEnvironmentPrefill } from "~/state/linkedThreadView";
 import { peerLinkEnvironment } from "~/state/peerLinks";
-import { useAtomCommand } from "~/state/use-atom-command";
 import { useClientSettings } from "../../hooks/useSettings";
 import { accessConfig } from "../auth/ConnectAgentSurface";
 import { Button } from "../ui/button";
@@ -616,23 +615,20 @@ function LinkAnother({
   );
 }
 
-function Reconnect({ environment }: { readonly environment: EnvironmentPresentation }) {
-  const gt = useGT();
+function Reconnect({
+  environment,
+  onPair,
+}: {
+  readonly environment: EnvironmentPresentation;
+  readonly onPair: (target: AddEnvironmentPrefill) => void;
+}) {
   const m = useMessages();
-  const retryNow = useAtomCommand(environmentCatalog.retryNow);
   const { phase } = environment.connection;
   if (!environment.entry.enabled || phase === "connected" || phase === "unsupported") return null;
   return (
     <div className="flex flex-wrap items-center gap-2">
       <span className="text-muted-foreground">{savedBackendStatus(environment, m).text}</span>
-      <Button
-        size="xs"
-        variant="outline"
-        disabled={phase === "connecting"}
-        onClick={() => void retryNow(environment.environmentId)}
-      >
-        {gt`Reconnect`}
-      </Button>
+      <RepairConnectionButton environment={environment} onPair={onPair} />
     </div>
   );
 }
@@ -802,7 +798,9 @@ function NodeDetails({
           />
         ) : null)}
       <div className={cn(SECTION, "space-y-3 border-t border-border/60")}>
-        {environment && saved !== null ? <Reconnect environment={environment} /> : null}
+        {environment && saved !== null ? (
+          <Reconnect environment={environment} onPair={onAddEnvironment} />
+        ) : null}
         {note ? (
           <div className="flex max-w-2xl flex-wrap items-center gap-2 text-muted-foreground">
             <p className="min-w-0 flex-1 basis-56">{note}</p>

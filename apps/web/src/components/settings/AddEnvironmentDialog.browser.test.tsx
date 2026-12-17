@@ -90,6 +90,54 @@ async function expectDefaultModeAfterReopen() {
 }
 
 describe("AddEnvironmentDialog", () => {
+  it.each(["backend.example.com", "PAIRCODE"])(
+    "fills both fields when a pairing link is pasted in %s",
+    async (placeholder) => {
+      using _bridge = setup();
+      await using _screen = await render(<Owner />);
+      await userEvent.click(page.getByRole("button", { name: "Add environment" }));
+      await userEvent.fill(
+        page.getByPlaceholder(placeholder),
+        "https://workshop.example.com:3773/pair#token=PAIRCODE",
+      );
+      await expect
+        .element(page.getByPlaceholder("backend.example.com"))
+        .toHaveValue("https://workshop.example.com:3773");
+      await expect.element(page.getByPlaceholder("PAIRCODE")).toHaveValue("PAIRCODE");
+    },
+  );
+
+  it("keeps the full code when entering a link one character at a time", async () => {
+    using _bridge = setup();
+    await using _screen = await render(<Owner />);
+    await userEvent.click(page.getByRole("button", { name: "Add environment" }));
+    await userEvent.click(page.getByPlaceholder("backend.example.com"));
+    await userEvent.keyboard("https://workshop.example.com/pair#token=TESTCODE{Tab}");
+    await expect
+      .element(page.getByPlaceholder("backend.example.com"))
+      .toHaveValue("https://workshop.example.com");
+    await expect.element(page.getByPlaceholder("PAIRCODE")).toHaveValue("TESTCODE");
+  });
+
+  it("replaces a partially filled field when a full pairing link is pasted", async () => {
+    using _bridge = setup();
+    await using _screen = await render(<Owner />);
+    await userEvent.click(page.getByRole("button", { name: "Add environment" }));
+    const code = page.getByPlaceholder("PAIRCODE");
+    await userEvent.fill(code, "OLD");
+    const clipboardData = new DataTransfer();
+    clipboardData.setData("text/plain", "https://workshop.example.com/pair#token=NEWCODE");
+    code
+      .element()
+      .dispatchEvent(
+        new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }),
+      );
+    await expect.element(code).toHaveValue("NEWCODE");
+    await expect
+      .element(page.getByPlaceholder("backend.example.com"))
+      .toHaveValue("https://workshop.example.com");
+  });
+
   it("pairs with a machine chosen elsewhere only if it answers as that machine", async () => {
     using _bridge = setup();
     const vm = EnvironmentId.make("vm");

@@ -25,6 +25,7 @@ export function ProviderReceivingRow({
   source,
   allowed,
   enabled,
+  install,
   readOnly,
   save,
 }: {
@@ -35,6 +36,7 @@ export function ProviderReceivingRow({
   readonly source: ProviderSignInSource;
   readonly allowed: boolean;
   readonly enabled: boolean;
+  readonly install: boolean;
   readonly readOnly: boolean;
   readonly save: (allowed: boolean) => Promise<boolean>;
 }) {
@@ -72,11 +74,13 @@ export function ProviderReceivingRow({
           ? gt`Automatic sign-in is off for this account.`
           : !enabled
             ? gt`Turn on this provider to receive its sign-in.`
-            : home
-              ? gt`Keep this account in sync with ${{ machine: home }}.`
-              : source.mode === "home"
-                ? gt`Uses the home chosen in Provider sign-ins.`
-                : gt`Only approved home machines can update this sign-in.`
+            : install
+              ? gt`Tess can install this provider here and use the sign-in shared by your home.`
+              : home
+                ? gt`Keep this account in sync with ${{ machine: home }}.`
+                : source.mode === "home"
+                  ? gt`Uses the home chosen in Provider sign-ins.`
+                  : gt`Only approved home machines can update this sign-in.`
       }
       control={
         <div className="flex items-center gap-3">
@@ -88,7 +92,7 @@ export function ProviderReceivingRow({
               aria-busy={pending}
               onClick={() => void sync(target)}
             >
-              {pending ? gt`Syncing…` : gt`Sync sign-in`}
+              {pending ? gt`Syncing…` : install ? gt`Install and sync` : gt`Sync sign-in`}
             </Button>
           ) : null}
           <Switch
