@@ -27,7 +27,9 @@ import {
 } from "@t3tools/client-runtime/handoff";
 import {
   formatSubagentDisplayTitle,
+  isSubagentStopPending,
   subagentCardDetail,
+  subagentStopPendingLabel,
 } from "@t3tools/client-runtime/state/subagent-display";
 import {
   ProviderDriverKind,
@@ -358,9 +360,11 @@ export function EnvironmentSubagentAvatar({
     (providers) =>
       providers?.find((provider) => provider.instanceId === providerInstanceId)?.iconUrl,
   );
+  const stopPending = isSubagentStopPending(remote, props.status);
   return (
     <SubagentAvatar
       {...props}
+      status={stopPending ? "running" : props.status}
       driver={providerDriver ?? (remote === undefined ? driver : undefined)}
       displayName={displayName}
       iconUrl={iconUrl}
@@ -486,7 +490,7 @@ function SubagentTimelineLink(props: {
     environmentThreadDetails.threadAtom(props.parentRef),
     (thread) => thread?.projection.subagents.find((agent) => agent.id === props.subagentId) ?? null,
   );
-  const remote = props.remote ?? agent?.remoteChild;
+  const remote = agent?.remoteChild ?? props.remote;
   const gt = useGT();
   const m = useMessages();
   const threadId = props.threadId;
@@ -502,17 +506,20 @@ function SubagentTimelineLink(props: {
   // A task on a connected linked environment opens there, on the main screen only.
   const panel = threadId !== null || remoteOpener?.mode === "linked";
   const liveStatus = agent?.status ?? props.status;
+  const stopPending = isSubagentStopPending(remote, liveStatus);
   const status = props.event ? props.event.status : liveStatus;
   const requests = use(TimelineRowCtx).subagentRequests;
   const request = !props.event && threadId ? requests?.get(threadId) : undefined;
   const attention = request === "approval" ? gt`Needs approval` : request ? gt`Needs input` : null;
-  const statusLabel = props.event?.label ?? attention ?? m(subagentStatusVisual(liveStatus).label);
+  const statusLabel = stopPending
+    ? subagentStopPendingLabel(m)
+    : (props.event?.label ?? attention ?? m(subagentStatusVisual(liveStatus).label));
   const result = (agent?.result ?? props.result)?.trim();
   const progress = (agent?.progress ?? props.progress)?.trim();
   const settled = SETTLED_SUBAGENT_STATUSES.has(status ?? liveStatus);
   const rawDetail = settled ? result || progress : progress || result;
   const detail = subagentCardDetail(rawDetail);
-  const failed = status === "failed";
+  const failed = status === "failed" && !stopPending;
   const timing = {
     status: liveStatus,
     startedAt: isoOrNull(agent?.startedAt ?? props.startedAt),
@@ -572,8 +579,10 @@ function SubagentTimelineLink(props: {
           </>
         ) : (
           <>
-            <AgentElapsed agent={timing} />
-            {failed ? (
+            {stopPending ? null : <AgentElapsed agent={timing} />}
+            {stopPending ? (
+              <span className="text-info">{statusLabel}</span>
+            ) : failed ? (
               <XIcon aria-hidden className="size-3.5 text-destructive" />
             ) : liveStatus === "completed" ? (
               <CheckIcon aria-hidden className="size-3.5 text-success" />
@@ -607,6 +616,7 @@ function SubagentTimelineLink(props: {
         <SubagentTimelineTooltip
           {...props}
           remote={remote}
+          stopPending={stopPending}
           elapsed={agent ? <AgentElapsed agent={projectedSubagentsToRuntime([agent])[0]!} /> : null}
           model={agent?.model ?? null}
           modelSelection={agent?.modelSelection}
@@ -624,6 +634,7 @@ function SubagentTimelineTooltip(
     model: string | null;
     modelSelection: OrchestrationV2Subagent["modelSelection"];
     elapsed: ReactNode;
+    stopPending: boolean;
   },
 ) {
   const environmentId = props.parentRef.environmentId;
@@ -657,6 +668,7 @@ function SubagentTimelineTooltip(
       driver={props.remote === undefined ? props.driver : undefined}
       elapsed={props.elapsed}
       status={props.status}
+      stopPending={props.stopPending}
       result={props.result}
       progress={props.progress}
       parentThread={parent}

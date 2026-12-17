@@ -1,8 +1,10 @@
 import {
   formatSubagentDisplayTitle,
+  isSubagentStopPending,
   resolveSubagentMetadata,
   subagentCardDetail,
   subagentCardPreview,
+  subagentStopPendingLabel,
 } from "@t3tools/client-runtime/state/subagent-display";
 import {
   isActiveSubagentStatus,
@@ -80,11 +82,14 @@ export function resolveSubagentRowPresentation(
   resolve: MessageResolver = m,
 ): SubagentRowPresentation {
   const live = isActiveSubagentStatus(subagent.status);
+  const stopPending = isSubagentStopPending(subagent.remoteChild, subagent.status);
   return {
     title: rowTitle(subagent, resolve),
     detail: subagentCardPreview(subagent),
-    statusLabel: rowStatusLabel(subagent.status, resolve),
-    tone: rowTone(subagent.status),
+    statusLabel: stopPending
+      ? subagentStopPendingLabel(resolve)
+      : rowStatusLabel(subagent.status, resolve),
+    tone: stopPending ? "working" : rowTone(subagent.status),
     live,
     canOpenThread:
       subagent.childThreadId !== null || (subagent.remoteChild !== undefined && canOpenRemote),
