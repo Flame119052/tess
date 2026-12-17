@@ -98,12 +98,13 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
-const dialog = () => (
+const dialog = (opensAccount = false) => (
   <AddProviderInstanceDialog
     open
     environmentId={remoteEnvironmentId}
     environmentLabel="Remote device"
     onOpenChange={actions.onOpenChange}
+    opensAccount={opensAccount}
   />
 );
 function button(label: string) {
@@ -135,6 +136,16 @@ function setup() {
 }
 
 describe("AddProviderInstanceDialog environment routing", () => {
+  it("does not announce an internal instance id when settings opens the new account", async () => {
+    setup();
+    await using _screen = await render(dialog(true));
+    await click("Configure manually");
+    await click("Next");
+    await click("Add instance");
+    expect(actions.onOpenChange).toHaveBeenCalledWith(false);
+    expect(actions.toast).not.toHaveBeenCalled();
+  });
+
   it("chooses an unused identity for another account without replacing configured instances", async () => {
     setup();
     settingsHooks.read.mockReturnValue({

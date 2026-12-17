@@ -7,6 +7,7 @@ import {
   mergeSharedSettingRevision,
   type SharedSettingRevision,
   type EnvironmentId,
+  type ProviderDriverKind,
   type ProviderInstanceConfig,
   type ProviderInstanceConfigMap,
   type ProviderInstanceEnvironmentVariable,
@@ -199,6 +200,12 @@ export interface ProviderInstanceSyncEnvironment {
   readonly removedProviderInstanceIds?: ReadonlyArray<ProviderInstanceId>;
   /** This machine's own roster: array known (`[]` explicitly empty), missing/`null` unknown. */
   readonly homeEnvironmentIds?: ReadonlyArray<EnvironmentId> | null;
+  /**
+   * Drivers this machine is not known to be missing. With no homes nothing installs a
+   * missing CLI, so the legacy mesh adds or switches on only these; `null` waits for the
+   * machine's report, omitted skips the check. Home sync installs CLIs, so it ignores this.
+   */
+  readonly runnableDrivers?: ReadonlySet<ProviderDriverKind> | null;
 }
 
 export interface ProviderInstanceSyncWrite {
@@ -268,58 +275,64 @@ export function planProviderInstanceSync(
       return portable === undefined ? [] : [[instanceId, portable]];
     });
 
-  return environments.flatMap(({ environmentId, instances, removedProviderInstanceIds }) => {
-    if (!writable.has(environmentId)) return [];
-    const recipientRoster = byId.get(environmentId)!.homeEnvironmentIds;
-    // Source preference is the receiving machine's order, not the fleet's.
-    const sources: ReadonlyArray<ProviderInstanceSyncEnvironment> = legacy
-      ? environments
-      : recipientRoster == null
-        ? []
-        : [...new Set(recipientRoster)].flatMap((sourceId) => {
-            const source = byId.get(sourceId);
-            if (source === undefined) return [];
-            const sourceRoster = source.homeEnvironmentIds;
-            return sourceRoster != null &&
-              sourceRoster.includes(sourceId) &&
-              primaryAllows(sourceId)
-              ? [source]
-              : [];
-          });
-
-    const candidates = new Map<ProviderInstanceId, Array<ProviderInstanceConfig>>();
-    for (const source of sources) {
-      for (const [instanceId, portable] of portableFrom(source)) {
-        const list = candidates.get(instanceId);
-        if (list === undefined) candidates.set(instanceId, [portable]);
-        else list.push(portable);
-      }
-    }
-
-    const removed = new Set(removedProviderInstanceIds);
-    return [...candidates].flatMap(
-      ([instanceId, copies]): ReadonlyArray<ProviderInstanceSyncWrite> => {
-        if (removed.has(instanceId)) return [];
-        const local = Object.hasOwn(instances, instanceId) ? instances[instanceId] : undefined;
-        const first = copies[0]!;
-        if (local === undefined) {
-          return [{ environmentId, instanceId, instance: first }];
-        }
-        // Receiving end of the opt-out: leave the copy alone, whichever source is preferred.
-        if (!resolveProviderInstanceSyncToLinkedMachines(local)) return [];
-        if (resolveProviderInstanceEnabled(local) || switchedOffOnPurpose(local)) return [];
-        // First preferred copy with exact identity: same driver, and for ACP two equal
-        // defined agentIds — one missing on either side is not a match.
-        const compatible = copies.find((source) => {
-          if (local.driver !== source.driver) return false;
-          if (local.driver !== ACP_REGISTRY_DRIVER) return true;
-          const localAgentId = acpRegistryAgentId(local);
-          return localAgentId !== undefined && localAgentId === acpRegistryAgentId(source);
-        });
-        return compatible === undefined
+  return environments.flatMap(
+    ({ environmentId, instances, removedProviderInstanceIds, runnableDrivers }) => {
+      if (!writable.has(environmentId)) return [];
+      const runnable = legacy ? runnableDrivers : undefined;
+      if (runnable === null) return [];
+      const recipientRoster = byId.get(environmentId)!.homeEnvironmentIds;
+      // Source preference is the receiving machine's order, not the fleet's.
+      const sources: ReadonlyArray<ProviderInstanceSyncEnvironment> = legacy
+        ? environments
+        : recipientRoster == null
           ? []
-          : [{ environmentId, instanceId, instance: enableInPlace(local) }];
-      },
-    );
-  });
+          : [...new Set(recipientRoster)].flatMap((sourceId) => {
+              const source = byId.get(sourceId);
+              if (source === undefined) return [];
+              const sourceRoster = source.homeEnvironmentIds;
+              return sourceRoster != null &&
+                sourceRoster.includes(sourceId) &&
+                primaryAllows(sourceId)
+                ? [source]
+                : [];
+            });
+
+      const candidates = new Map<ProviderInstanceId, Array<ProviderInstanceConfig>>();
+      for (const source of sources) {
+        for (const [instanceId, portable] of portableFrom(source)) {
+          const list = candidates.get(instanceId);
+          if (list === undefined) candidates.set(instanceId, [portable]);
+          else list.push(portable);
+        }
+      }
+
+      const removed = new Set(removedProviderInstanceIds);
+      return [...candidates].flatMap(
+        ([instanceId, copies]): ReadonlyArray<ProviderInstanceSyncWrite> => {
+          if (removed.has(instanceId)) return [];
+          const local = Object.hasOwn(instances, instanceId) ? instances[instanceId] : undefined;
+          const first = copies[0]!;
+          const driver = local?.driver ?? first.driver;
+          if (runnable !== undefined && !runnable.has(driver)) return [];
+          if (local === undefined) {
+            return [{ environmentId, instanceId, instance: first }];
+          }
+          // Receiving end of the opt-out: leave the copy alone, whichever source is preferred.
+          if (!resolveProviderInstanceSyncToLinkedMachines(local)) return [];
+          if (resolveProviderInstanceEnabled(local) || switchedOffOnPurpose(local)) return [];
+          // First preferred copy with exact identity: same driver, and for ACP two equal
+          // defined agentIds — one missing on either side is not a match.
+          const compatible = copies.find((source) => {
+            if (local.driver !== source.driver) return false;
+            if (local.driver !== ACP_REGISTRY_DRIVER) return true;
+            const localAgentId = acpRegistryAgentId(local);
+            return localAgentId !== undefined && localAgentId === acpRegistryAgentId(source);
+          });
+          return compatible === undefined
+            ? []
+            : [{ environmentId, instanceId, instance: enableInPlace(local) }];
+        },
+      );
+    },
+  );
 }

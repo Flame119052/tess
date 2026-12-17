@@ -9,6 +9,9 @@ export interface SignInMachine {
   readonly writable: boolean;
   readonly source: ProviderSignInSource | null;
   readonly homes: readonly EnvironmentId[] | null;
+  /** On a home: sends sign-ins to every worker whose list names it, whatever each link says. */
+  readonly allWorkers?: boolean;
+  readonly homeOrder?: readonly EnvironmentId[];
 }
 
 export interface SignInHome {
@@ -34,9 +37,24 @@ export function sourceOption(machine: SignInMachine, home: SignInHome) {
     if (!machine.homes?.includes(from.id)) return "homes";
     return null;
   };
+  const usable =
+    link !== undefined &&
+    link.access === "full-access" &&
+    link.status !== "expired" &&
+    !link.relinkRequired;
+  // What the home really does: its link's own switch, or its home-wide choice for a worker whose
+  // list names it (mirrors the server's rule, so a legacy or other-fleet machine is never counted).
+  const sharing =
+    link?.providerLoginSync === true ||
+    (usable &&
+      from.allWorkers === true &&
+      from.homes?.includes(from.id) === true &&
+      !from.homes.includes(machine.id) &&
+      machine.homes?.includes(from.id) === true);
   return {
     from,
     link,
+    sharing,
     issue: issue(),
     canShare: home.canShare ?? home.canSend,
     loaded: home.links !== null,
@@ -74,12 +92,12 @@ export function sourceState(machine: SignInMachine, options: readonly SourceOpti
   if (saved.mode === "linked")
     return {
       kind: "linked",
-      senders: options.filter((option) => option.link?.providerLoginSync),
+      senders: options.filter((option) => option.sharing),
     } as const;
   const option = options.find((item) => item.from.id === saved.environmentId);
   if (!option) return { kind: "missing" } as const;
   return {
-    kind: option.issue ? "blocked" : option.link?.providerLoginSync ? "ready" : "grant",
+    kind: option.issue ? "blocked" : option.sharing ? "ready" : "grant",
     option,
   } as const;
 }
@@ -92,16 +110,15 @@ export function sourceKey(
   const link = option?.link;
   return JSON.stringify([
     target.id,
-    target.source?.mode,
-    target.source?.mode === "home" ? target.source.environmentId : null,
+    target.source,
+    target.homeOrder,
     option?.from.id,
     link && DateTime.toEpochMillis(link.linkedAt),
     link?.providerLoginSync,
+    option?.sharing,
     option?.issue,
     all.flatMap((item) =>
-      item.link?.providerLoginSync
-        ? [[item.from.id, DateTime.toEpochMillis(item.link.linkedAt)]]
-        : [],
+      item.sharing && item.link ? [[item.from.id, DateTime.toEpochMillis(item.link.linkedAt)]] : [],
     ),
   ]);
 }

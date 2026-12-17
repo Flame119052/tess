@@ -33,7 +33,9 @@ Dollar figures estimate equivalent API costs. Your subscription invoice can diff
 
 ## Use Qoder
 
-Install the [Qoder CLI](https://docs.qoder.com/cli/authentication) on the computer that will run the thread. The desktop app alone may only install a launcher. Run `qodercli login` there, or enter a personal access token in **Settings → Providers → Qoder**. Enable Qoder on that computer. Sign in separately on each computer.
+Enable Qoder in **Settings → Providers**. If you use [a home machine](./remote-access.md#get-sign-ins-from-a-home-machine), enter a Qoder personal access token on the home and turn on **Share access token**. Tess can install the Qoder CLI on linked workers with npm and sync that token.
+
+For a local sign-in, install the [Qoder CLI](https://docs.qoder.com/cli/installation) on the computer that will run the thread and run [`qodercli login`](https://docs.qoder.com/cli/authentication). The desktop launcher alone may not include the CLI. A CLI login stays on that computer.
 
 Allow usage access to see plan, add-on or organization credits when Qoder reports them. The model picker shows the credit multiplier and regular or off-peak hours when available. An **≈** marks a published estimate. Check [Qoder's off-peak terms](https://docs.qoder.com/events/offpeakrate) for eligibility.
 
@@ -43,9 +45,13 @@ Tess records token counts and reported credits for new Tess turns with usage acc
 
 Open **Usage → Limits** for provider quotas across environments and configured hubs. When the provider identifies the same account and workspace on several machines, Tess groups the readings and keeps the latest figures for each window. Different organizations, or accounts that Tess cannot match safely, can appear separately. Matching balances alone never combine two accounts.
 
+For Qoder personal credits, Tess can also recognize copies of the same personal access token when the account ID is missing. Organization and dedicated allowances stay separate.
+
 On web and desktop, **Settings → Usage limits** opens this view directly. Use **Back to settings** to return to the page you were editing.
 
-Check the account and each time window before switching machines. A fresh session allowance can sit alongside an exhausted weekly allowance. Select a limit to see its reset time and account details. **Last reported** means the reading predates a reset. Refresh to check the current allowance.
+Each account shows one bar for the current limit with the least remaining. For example, a weekly limit with 10% left takes priority over a daily limit with 90% left. Use **Show all limits** to compare their reset times. A **Last reported** reading predates a reset. Refresh to check the current allowance.
+
+Open **Provider setup** to see which machines still need attention. **Retry** checks a failed reading. **Sync sign-in** asks for the selected account on that machine. To change where it gets sign-ins, open [Provider sign-ins](./remote-access.md#get-sign-ins-from-a-home-machine).
 
 - **In chat**: Run `/usage-limits` in the composer to view the current model's snapshot without running the agent, or enable **Settings → Appearance → Thread details → Usage limits** (web/desktop). Drag the grip at an item's left edge to move it on the thread details card.
 - **Reset credits**: Click an account segment/row to inspect plan details and redeem banked Codex/Claude reset credits via **Use reset** (Claude resets unavailable on macOS Keychain logins).

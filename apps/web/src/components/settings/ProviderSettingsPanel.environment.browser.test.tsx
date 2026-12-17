@@ -37,7 +37,8 @@ const state = vi.hoisted(() => ({
   updateModelPreferences: vi.fn(),
   toggleFavorite: vi.fn(),
   mutateProviderInstance: vi.fn(),
-  confirm: vi.fn<() => Promise<boolean>>(),
+  confirm: vi.fn<(message: string) => Promise<boolean>>(),
+  removeFromLinked: vi.fn(),
 }));
 
 vi.mock(import("../../state/peerLinks"), async (original) => ({
@@ -82,12 +83,14 @@ vi.mock(import("../../state/use-atom-command"), async (original) => ({
   useAtomCommand: ((command: { label?: string }) =>
     command.label === "environment-data:provider-sync:sync-now"
       ? state.syncAll
-      : ({
-          refresh: state.refresh,
-          update: state.updateProvider,
-          uninstall: state.uninstall,
-          "accept-url-auth": state.acceptUrlAuth,
-        }[command.label ?? ""] ?? vi.fn())) as never,
+      : command.label === "environment-data:provider-sync:remove"
+        ? state.removeFromLinked
+        : ({
+            refresh: state.refresh,
+            update: state.updateProvider,
+            uninstall: state.uninstall,
+            "accept-url-auth": state.acceptUrlAuth,
+          }[command.label ?? ""] ?? vi.fn())) as never,
 }));
 vi.mock(import("~/localApi"), async (original) => {
   const api = { dialogs: { confirm: state.confirm } };
@@ -386,6 +389,99 @@ describe("EnvironmentProviderSettings routing", () => {
     await expect.element(screen.getByPlaceholder("Paste API key")).toBeVisible();
   });
 
+  it("shows the account setup step once and keeps the original CLI message under Details", async () => {
+    await setup();
+    const instanceId = ProviderInstanceId.make("qoder");
+    const driver = ProviderDriverKind.make("qoder");
+    state.settings = {
+      ...DEFAULT_UNIFIED_SETTINGS,
+      providerInstances: { [instanceId]: { driver, enabled: true } },
+    };
+    const message = "Qoder CLI is installed but not signed in. Run qodercli login.";
+    await setProviders([
+      {
+        ...provider(),
+        driver,
+        instanceId,
+        displayName: "Qoder",
+        auth: { status: "unauthenticated" },
+        status: "error",
+        message,
+      },
+    ]);
+    await using screen = await render(panel({ targetInstanceId: instanceId }));
+    const detail = screen.container.querySelector<HTMLElement>("[data-provider-detail]")!;
+    expect(detail.innerText).toContain('Run "qodercli login" on Remote device');
+    expect(detail.innerText).not.toContain(message);
+    await userEvent.click(screen.getByText("Details", { exact: true }));
+    expect(detail.innerText).toContain(message);
+  });
+
+  it("puts automatic install and sign-in before manual instructions on a worker", async () => {
+    await setup();
+    const instanceId = ProviderInstanceId.make("qoder");
+    const driver = ProviderDriverKind.make("qoder");
+    const home = EnvironmentId.make("studio");
+    state.settings = {
+      ...DEFAULT_UNIFIED_SETTINGS,
+      homeEnvironmentIds: [home],
+      providerSignInSource: { mode: "home", environmentId: home },
+      providerInstances: { [instanceId]: { driver, enabled: true } },
+    };
+    state.syncStatus = [
+      { instanceId, driver, fullAccessMachines: 0, syncEnabled: true, support: "synced" },
+    ];
+    await setProviders([
+      {
+        ...provider(),
+        driver,
+        instanceId,
+        displayName: "Qoder",
+        installed: false,
+        auth: { status: "unknown" },
+        status: "error",
+        message: "Qoder CLI is missing.",
+      },
+    ]);
+    await using screen = await render(panel({ targetInstanceId: instanceId }));
+    const detail = screen.container.querySelector<HTMLElement>("[data-provider-detail]")!;
+    await expect.element(screen.getByRole("button", { name: "Install and sync" })).toBeEnabled();
+    expect(detail.innerText).not.toContain("qodercli login");
+    expect(detail.innerText.indexOf("Install and sync")).toBeLessThan(
+      detail.innerText.indexOf("Display name"),
+    );
+    await userEvent.click(screen.getByText("Set up manually", { exact: true }));
+    expect(detail.innerText).toContain("qodercli login");
+  });
+
+  it("explains that a Qoder CLI login stays here, even with account sharing enabled", async () => {
+    await setup();
+    const instanceId = ProviderInstanceId.make("qoder");
+    const driver = ProviderDriverKind.make("qoder");
+    state.syncStatus = [
+      { instanceId, driver, fullAccessMachines: 1, syncEnabled: true, support: "synced" },
+    ];
+    state.settings = {
+      ...DEFAULT_UNIFIED_SETTINGS,
+      providerInstances: { [instanceId]: { driver, enabled: true } },
+    };
+    await setProviders([
+      {
+        ...provider(),
+        instanceId,
+        driver,
+        displayName: "Qoder",
+        status: "ready",
+        auth: { status: "authenticated" },
+      },
+    ]);
+    await using screen = await render(panel({ targetInstanceId: instanceId }));
+    expect(screen.container.textContent).toContain(
+      "Only a Qoder personal access token can be shared.",
+    );
+    expect(screen.container.textContent).not.toContain("Share this account");
+  });
+
   it("does not offer to remove or copy a local-only account, and tucks away the optional token after login", async () => {
     await setup();
     const instanceId = ProviderInstanceId.make("qoder");
@@ -410,7 +506,7 @@ describe("EnvironmentProviderSettings routing", () => {
     ]);
     await using screen = await render(panel({ targetInstanceId: instanceId }));
     expect(screen.container.textContent).toContain("Local sign-in");
-    expect(screen.container.textContent).not.toContain("Remove from other machines");
+    expect(screen.container.textContent).not.toContain("Remove copies from linked machines");
     expect(screen.container.textContent).not.toContain("Share this account");
     expect(screen.container.textContent).toContain("Change sign-in");
     expect(screen.container.querySelector('input[placeholder="Paste token"]')).toBeNull();
@@ -730,6 +826,11 @@ describe("EnvironmentProviderSettings routing", () => {
 });
 
 describe("EnvironmentProviderSettings instance removal", () => {
+  const chooseAction = async (name: string | RegExp) => {
+    await userEvent.click(page.getByRole("button", { name: /More actions for/ }));
+    await userEvent.click(page.getByRole("menuitem", { name }));
+  };
+
   it("offers delete for an ACP instance whose id is a built-in driver's default id", async () => {
     await setup();
     const instanceId = ProviderInstanceId.make("antigravity");
@@ -746,8 +847,9 @@ describe("EnvironmentProviderSettings instance removal", () => {
     };
     await using _screen = await render(panel({ targetInstanceId: instanceId }));
 
+    await userEvent.click(page.getByRole("button", { name: /More actions for/ }));
     await expect
-      .element(page.getByRole("button", { name: `Delete instance ${instanceId}` }))
+      .element(page.getByRole("menuitem", { name: "Remove from Remote device…" }))
       .toBeVisible();
   });
 
@@ -760,14 +862,13 @@ describe("EnvironmentProviderSettings instance removal", () => {
       },
     };
     await using _screen = await render(panel({ targetInstanceId: customId }));
-    const remove = page.getByRole("button", { name: `Delete instance ${customId}` });
-    await userEvent.click(remove);
+    await chooseAction("Remove from Remote device…");
 
     expect(state.mutateProviderInstance).not.toHaveBeenCalled();
     expect(state.confirm).toHaveBeenCalledOnce();
 
     state.confirm.mockResolvedValue(true);
-    await userEvent.click(remove);
+    await chooseAction("Remove from Remote device…");
     await vi.waitFor(() =>
       expect(state.mutateProviderInstance).toHaveBeenCalledWith({
         operation: "remove",
@@ -775,6 +876,148 @@ describe("EnvironmentProviderSettings instance removal", () => {
       }),
     );
   });
+  it.each([true, false])(
+    "leaves a removed account only when it is still selected (%s)",
+    async (stillSelected) => {
+      await setup();
+      const driver = ProviderDriverKind.make("codex");
+      state.settings = {
+        ...DEFAULT_UNIFIED_SETTINGS,
+        providerInstances: {
+          [customId]: { driver, enabled: true, displayName: "Work" },
+          [codexId]: { driver, enabled: true },
+        },
+      };
+      await setProviders([
+        provider(),
+        { ...provider(), instanceId: customId, displayName: "Work" },
+      ]);
+      const select = vi.fn();
+      const renderAccount = (targetInstanceId: ProviderInstanceId) => (
+        <RegistryContext.Provider value={appAtomRegistry}>
+          <EnvironmentProviderSettings
+            environmentId={environmentId}
+            environmentLabel="Remote device"
+            renderNavigator={() => null}
+            targetInstanceId={targetInstanceId}
+            onSelectInstance={select}
+          />
+        </RegistryContext.Provider>
+      );
+      const saved = Promise.withResolvers<unknown>();
+      state.confirm.mockResolvedValue(true);
+      state.mutateProviderInstance.mockReturnValue(saved.promise);
+      await using screen = await render(renderAccount(customId));
+      await chooseAction("Remove from Remote device…");
+      await vi.waitFor(() => expect(state.mutateProviderInstance).toHaveBeenCalled());
+      if (!stillSelected) await screen.rerender(renderAccount(codexId));
+      expect(select).not.toHaveBeenCalled();
+      await act(async () => {
+        saved.resolve(AsyncResult.success({}));
+        await saved.promise;
+      });
+      if (stillSelected) expect(select).toHaveBeenCalledExactlyOnceWith(null);
+      else expect(select).not.toHaveBeenCalled();
+    },
+  );
+
+  it("names the machine when removing an added account, and only after confirming", async () => {
+    await setup();
+    state.settings = {
+      ...DEFAULT_UNIFIED_SETTINGS,
+      providerInstances: {
+        [customId]: {
+          driver: ProviderDriverKind.make("codex"),
+          enabled: true,
+          displayName: "Work",
+        },
+      },
+    };
+    await using _screen = await render(panel({ targetInstanceId: customId }));
+    await chooseAction("Remove from Remote device…");
+    expect(state.confirm).toHaveBeenCalledOnce();
+    expect(state.confirm.mock.calls[0]?.[0]).toContain("Remove Work from Remote device?");
+    expect(state.confirm.mock.calls[0]?.[0]).toContain(
+      "Other machines and the provider’s own sign-in files are not changed.",
+    );
+    expect(state.mutateProviderInstance).not.toHaveBeenCalled();
+  });
+
+  it("keeps the switch as the only turn-off for a built-in provider, with no removal", async () => {
+    await setup();
+    const instanceId = ProviderInstanceId.make("codex");
+    state.settings = {
+      ...DEFAULT_UNIFIED_SETTINGS,
+      providerInstances: {
+        [instanceId]: { driver: ProviderDriverKind.make("codex"), enabled: true },
+      },
+    };
+    await using _screen = await render(panel({ targetInstanceId: instanceId }));
+    // The sidebar row and the detail header carry the same switch.
+    const detailSwitch = page.getByRole("switch", { name: "Enable Codex" }).last();
+    await expect.element(detailSwitch).toBeVisible();
+    expect(page.getByRole("button", { name: /More actions for/ }).elements()).toHaveLength(0);
+    expect(page.getByRole("button", { name: "Turn off", exact: true }).elements()).toHaveLength(0);
+    await userEvent.click(detailSwitch);
+    expect(state.mutateProviderInstance).toHaveBeenCalledWith(
+      {
+        operation: "upsert",
+        instanceId,
+        instance: { driver: ProviderDriverKind.make("codex"), enabled: false },
+      },
+      {},
+    );
+  });
+
+  it.each([false, true])(
+    "names the signed-in account once and keeps its plan (can install: %s)",
+    async (canInstall) => {
+      await setup();
+      const id = canInstall ? "codex" : "claudeAgent";
+      const instanceId = ProviderInstanceId.make(id);
+      const driver = ProviderDriverKind.make(id);
+      state.settings = {
+        ...DEFAULT_UNIFIED_SETTINGS,
+        providerInstances: { [instanceId]: { driver, enabled: true } },
+      };
+      await setProviders([
+        {
+          ...provider(),
+          instanceId,
+          driver,
+          auth: { status: "authenticated", email: "person@example.com", label: "My plan" },
+          setup: { canAuthenticate: true, canInstall },
+        },
+      ]);
+      await using screen = await render(panel({ targetInstanceId: instanceId }));
+      await expect.element(screen.getByText("Account", { exact: true })).toBeVisible();
+      expect(screen.container.textContent).not.toContain("Authenticated as");
+      expect(screen.container.textContent?.match(/Signed in as/g)).toHaveLength(1);
+      expect(screen.container.querySelector("[data-provider-detail]")?.textContent).toContain(
+        "My plan",
+      );
+    },
+  );
+
+  it("asks before taking copied sign-ins back from other machines", async () => {
+    await setup();
+    const instanceId = ProviderInstanceId.make("codex");
+    const driver = ProviderDriverKind.make("codex");
+    state.syncStatus = [
+      { instanceId, driver, fullAccessMachines: 2, syncEnabled: true, support: "synced" },
+    ];
+    state.settings = {
+      ...DEFAULT_UNIFIED_SETTINGS,
+      providerInstances: { [instanceId]: { driver, enabled: true } },
+    };
+    state.removeFromLinked.mockReset();
+    await using _screen = await render(panel({ targetInstanceId: instanceId }));
+    await chooseAction("Remove copies from linked machines…");
+    await vi.waitFor(() => expect(state.confirm).toHaveBeenCalledOnce());
+    expect(state.confirm.mock.calls[0]?.[0]).toContain("Remote device copied");
+    expect(state.removeFromLinked).not.toHaveBeenCalled();
+  });
+
   it("records the latest server checkedAt on refresh completion after a concurrent provider push", async () => {
     await setup();
     const initial = provider();

@@ -2,6 +2,8 @@ import {
   type EnvironmentId,
   ProviderInstanceId,
   type ProviderDriverKind,
+  type ProviderSyncDeliveryItem,
+  type ProviderSyncInstancePushResult,
 } from "@t3tools/contracts";
 import type { ProviderSignInSyncPlan } from "@t3tools/client-runtime/state/peerLinks";
 import { msg } from "gt-react";
@@ -152,11 +154,7 @@ export type ProviderSignInSyncTarget = {
 };
 
 export type ProviderSignInSyncPushResult =
-  | {
-      readonly kind: "success";
-      readonly outcome: "completed" | "denied" | "unavailable";
-      readonly noSignIn?: boolean | undefined;
-    }
+  | ({ readonly kind: "success" } & ProviderSyncInstancePushResult)
   | { readonly kind: "error" };
 
 export type ProviderSignInSyncPullResult =
@@ -233,7 +231,7 @@ export function providerSignInSyncPendingSnapshot(): ReadonlySet<string> {
 export async function deliverProviderSignInSync(
   entry: ProviderSignInSyncTarget,
   deps: ProviderSignInSyncDeps,
-): Promise<ProviderSignInSyncOutcome | null> {
+): Promise<ProviderSignInSyncOutcome | ProviderSyncDeliveryItem | null> {
   if (entry.instanceId === undefined || entry.driver === undefined) return "missing-account";
   const syncKey = providerSignInSyncKey(entry);
   if (syncKey === null || !beginProviderSignInSync(syncKey)) return null;
@@ -252,6 +250,10 @@ export async function deliverProviderSignInSync(
       deps.refreshDestination({ environmentId, instanceId, driver });
       return "completed";
     }
+    const matchingDelivery = (result: ProviderSyncInstancePushResult) =>
+      result.delivery?.instanceId === instanceId && result.delivery.driver === driver
+        ? result.delivery
+        : undefined;
     if (plan.pinned === true) {
       const homeEnvironmentId = plan.candidates[0];
       if (homeEnvironmentId === undefined) return "source-unavailable";
@@ -264,8 +266,10 @@ export async function deliverProviderSignInSync(
       if (result.kind !== "success") return "sync-error";
       if (result.outcome === "completed") {
         deps.refreshDestination({ environmentId, instanceId, driver });
-        return "completed";
+        return matchingDelivery(result) ?? "completed";
       }
+      const delivery = matchingDelivery(result);
+      if (delivery) return delivery;
       return result.outcome === "denied"
         ? "no-matching-instance"
         : result.noSignIn
@@ -273,6 +277,7 @@ export async function deliverProviderSignInSync(
           : "no-delivery";
     }
     let onlyDenied = true;
+    let pending: ProviderSyncDeliveryItem | undefined;
     for (const homeEnvironmentId of plan.candidates) {
       const freshPlan = deps.readPlan();
       if (freshPlan.kind === "off") return "off";
@@ -293,11 +298,12 @@ export async function deliverProviderSignInSync(
       });
       if (result.kind === "success" && result.outcome === "completed") {
         deps.refreshDestination({ environmentId, instanceId, driver });
-        return "completed";
+        return matchingDelivery(result) ?? "completed";
       }
+      if (result.kind === "success") pending ??= matchingDelivery(result);
       if (result.kind !== "success" || result.outcome !== "denied") onlyDenied = false;
     }
-    return onlyDenied ? "sharing-unavailable" : "no-delivery";
+    return pending ?? (onlyDenied ? "sharing-unavailable" : "no-delivery");
   } catch {
     return "sync-error";
   } finally {

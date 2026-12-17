@@ -168,6 +168,7 @@ import {
 } from "./AuthorizedClientsSettings";
 import { ITEM_ROW_CLASSNAME } from "./itemRows";
 import { LocalEnvironmentMcpUrlRow, SavedBackendListRow } from "./SavedEnvironmentRows";
+import { RepairConnectionButton } from "./ConnectionDiagnosisDetails";
 import { AddEnvironmentDialog } from "./AddEnvironmentDialog";
 
 const DEFAULT_TAILSCALE_SERVE_PORT = 443;
@@ -291,7 +292,6 @@ function ConnectionsSettingsContent({
   const setEnvironmentEnabled = useAtomCommand(environmentCatalog.setEnabled, {
     reportFailure: false,
   });
-  const retryConnection = useAtomCommand(environmentCatalog.retryNow);
   const handleSetEnvironmentPinned = useSetEnvironmentPinned();
   const primaryEnvironmentId = primaryEnvironment?.environmentId ?? null;
   const accessEnvironment = useEnvironment(accessEnvironmentId);
@@ -1837,6 +1837,7 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
         onSetPinned={handleSetEnvironmentPinned}
         onRemove={handleRemoveSavedBackend}
         onAddRoute={openAddRoute}
+        onPair={openAddEnvironment}
       />
     ) : null;
 
@@ -1884,13 +1885,13 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
                 >{gt`Enable`}</Button>
               );
             if (!machine.connected || option?.issue === "offline") {
-              return (
-                <Button
+              return connection ? (
+                <RepairConnectionButton
+                  environment={connection}
                   size="sm"
-                  variant="outline"
-                  onClick={() => void retryConnection(connectionId)}
-                >{gt`Reconnect`}</Button>
-              );
+                  onPair={openAddEnvironment}
+                />
+              ) : null;
             }
             if (option?.link && (option.link.relinkRequired || option.link.status === "expired"))
               return (
@@ -2051,6 +2052,7 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
                         onSetPinned={handleSetEnvironmentPinned}
                         onRemove={handleRemoveSavedBackend}
                         onAddRoute={openAddRoute}
+                        onPair={openAddEnvironment}
                       />
                     </Fragment>
                   );
@@ -2144,14 +2146,11 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
             const { phase } = recipient.connection;
             if (phase === "connected" || phase === "unsupported") return null;
             return (
-              <Button
-                size="xs"
-                variant="outline"
-                disabled={busy || phase === "connecting"}
-                onClick={() => void retryConnection(route.targetId)}
-              >
-                {gt`Reconnect`}
-              </Button>
+              <RepairConnectionButton
+                environment={recipient}
+                onPair={openAddEnvironment}
+                disabled={busy}
+              />
             );
           }}
         />

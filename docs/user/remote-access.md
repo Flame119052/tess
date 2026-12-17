@@ -87,23 +87,34 @@ In **Settings → Environments → Home machines**, choose the computers you wor
 
 ### Get sign-ins from a home machine
 
-Choose the computer you normally sign in on as a home. Each receiving computer can follow one home, even if you use several. Choosing homes alone leaves sign-in sharing off.
+A **home** is a computer where you sign in to providers. A **worker** is a linked computer that can use those sign-ins. You can set up all your workers together or choose where each one gets its sign-ins.
 
-1. Update both machines. On web or desktop, open **Settings → Environments → Provider sign-ins**. Use **Choose home** or **Edit homes**, select the signed-in computer and save. If you see **Apply homes**, use it to put the same home list on both computers.
-2. On the receiving computer's row, choose the home from the menu. Check the two names and choose **Save & sync**. If you already selected the home, **Allow & sync** can enable sending from that home.
-3. Look for the delivery result next to the receiving computer. **Sync now** repeats the transfer just to that computer. For a single account, use **Sync sign-in** in **Providers** or **Usage**. If there are no accounts to share, enable the provider on the home computer, sign in and check **Share this account**. To pause automatic changes for one account, open that account on the receiving machine in **Providers** and turn off **Receive sign-in**. Other accounts continue to sync. Some providers require a local sign-in.
+1. Update Tess on the computers you want to use. In **Settings → Environments**, connect them to the app and make sure each home has a **Full access** link to its workers. A worker doesn't need a link back.
+2. Open **Provider sign-ins → Choose home** (or **Edit homes**). Select the computer you normally sign in on. Selecting a home alone leaves automatic sharing off.
+3. In the same dialog, open **Provider sign-ins**. Turn on **Send sign-ins to every worker** to include current and future workers. Choose **Save changes**. Leave this off to choose destinations individually. For a new worker, open Tess on a home with that worker connected so it can receive the home list.
+4. Check the result beside each worker. Tess installs supported tools as needed and applies eligible sign-ins. If something fails, select the provider in the result to open its settings on that worker. **Sync now** retries just that machine. For one account, use **Install and sync** or **Sync sign-in** in **Providers**.
 
-**Connect** pairs a machine with this app. **Enable** restores a disabled connection. **Reconnect** retries an unavailable one. Sending sign-ins requires a Full access link from the home to the receiving computer. The receiver needs no link back. If you have to replace a link, check the new address and review its permissions before sharing again.
+To use a single source on one worker, select a home on that worker’s row and choose **Save & sync**. When backups are on, choose the option ending in **only** to keep that worker on a single home, even after a reconnect. Choose **Automatic** to follow the group again. **Allow & sync** enables sending from a saved source. **Apply homes** brings the home list up to date.
 
-To stop receiving sign-ins, select **Off** on that computer and confirm **Turn off**. Accounts already on the computer stay signed in. If the previous home was offline, check **Link permissions** on it when it reconnects. You can also review individual sending permissions there for older setups.
+#### Add a backup home
+
+Choose at least two homes and use the arrows under **Home machines** to put the main home first. Link the backup to the main home so it can check for an outage. Sign in to the same provider account on both. In **Provider sign-ins**, turn on **Send sign-ins to every worker** and **Use the other homes as backups**, then save.
+
+A backup can take over after the worker has heard nothing from the main home for at least 15 minutes and the backup confirms it cannot reach the main home. With several backups, each checks the homes ahead of it. If the account cannot be verified or the worker has yet to identify it, Tess waits. Qoder personal tokens can sync from the main home, but they don’t identify an account for backup use. When the main home returns it resumes sharing. A sign-in you changed locally stays in place.
+
+#### Change or stop sharing
+
+- On a worker, choose **Off** and confirm **Turn off** to stop receiving sign-ins. Existing accounts stay signed in. To exclude just one account, turn off **Receive sign-in** in **Providers** on that worker.
+- In **Edit homes**, turn off backups to return to the main home. Turn off **Send sign-ins to every worker** to stop automatic sharing across the group. Check individual grants under **Link permissions**, including any previous home that was offline.
+- **Connect** pairs a machine with the app. **Enable** restores a disabled connection. **Reconnect** retries an unavailable one. If access has expired, use **Pair again** with a new code from the same machine.
 
 Settings sharing works separately. Changes to thread resuming, settling and snoozing, worktree defaults, source control writing style and compatible text generation choices go to connected machines that allow settings changes. An offline machine can miss an edit. Paths, machine access and provider-specific configuration stay local.
 
-Tess checks for missing provider tools and installs supported ones in the background. An installed tool can still require a separate login. For a [Muse subscription](./providers-muse.md), run `muse login` on the receiving machine and approve the code in your browser. Then refresh the provider on that machine.
+Tess checks for missing provider tools and installs supported ones in the background. Qoder needs npm for automatic installation and Mistral Vibe needs uv. Some tools require a local login even after installation. For a [Muse subscription](./providers-muse.md), run `muse login` on the receiving machine and approve the code in your browser. Then refresh the provider on that machine.
 
-Open **Settings → Providers** to search across computers. Expand a provider to see which account needs attention. In **Usage**, **Retry** checks that account again. **Sync sign-in** requests just that account on the computer named in the row. Saving or replacing a supported provider key on a home computer starts a sync to the machines you selected. For [OpenDesign Go](./opendesign.md), use the API key that came with your subscription.
+In **Settings → Providers**, choose the machine at the top. Open a provider to see its accounts on that machine. Use the switch beside its status to turn it off. For an account you added, open **More actions** (⋮) and choose **Remove from** followed by the machine name. Confirming removes that account's settings on this machine. Other machines and the provider's own sign-in files are unchanged.
 
-Turn off **Share this account** in a provider’s settings to stop future sharing of that account. To also remove unchanged copies sent from this machine, choose **Remove from other machines** while those machines are reachable. Local changes to the sign-in are kept.
+Saving a supported provider key on a home starts a sync to the machines you selected. For [OpenDesign Go](./opendesign.md), use the API key that came with your subscription. Turn off **Share this account** to stop future sharing. To also remove unchanged copies sent by this home, open **More actions → Remove copies from linked machines** on the home while those machines are reachable. Tess keeps sign-ins changed on the receiving machine.
 
 ### Connect a sandbox
 

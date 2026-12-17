@@ -142,6 +142,73 @@ describe("planProviderInstanceSync", () => {
     ]);
   });
 
+  it("with no homes, adds a provider only where its CLI is there or can be installed", () => {
+    const qoder = ProviderDriverKind.make("qoder");
+    const devin = ProviderDriverKind.make("devin");
+    const workshopOpenCode: ProviderInstanceConfig = { driver: opencode };
+    const writes = planProviderInstanceSync([
+      {
+        environmentId: mac,
+        instances: instances({
+          qoder: { driver: qoder, enabled: true },
+          devin: { driver: devin, enabled: true },
+          opencode: { driver: opencode, enabled: true },
+        }),
+        homeEnvironmentIds: [],
+      },
+      {
+        environmentId: vps,
+        instances: instances({ opencode: workshopOpenCode }),
+        homeEnvironmentIds: [],
+        runnableDrivers: new Set([devin]),
+      },
+      // Not known yet: nothing is added until the machine reports what it can run.
+      {
+        environmentId: omarchy,
+        instances: instances({}),
+        homeEnvironmentIds: [],
+        runnableDrivers: null,
+      },
+    ]);
+
+    expect(writes).toEqual([
+      {
+        environmentId: vps,
+        instanceId: instance("devin"),
+        instance: { driver: devin, enabled: true },
+      },
+    ]);
+  });
+
+  it("still adds a provider whose CLI is missing when a home will install it", () => {
+    const devin = ProviderDriverKind.make("devin");
+    expect(
+      planProviderInstanceSync(
+        [
+          {
+            environmentId: mac,
+            instances: instances({ devin: { driver: devin, enabled: true } }),
+            homeEnvironmentIds: [mac],
+          },
+          {
+            environmentId: vps,
+            instances: instances({}),
+            homeEnvironmentIds: [mac],
+            runnableDrivers: null,
+          },
+        ],
+        undefined,
+        { primaryHomeEnvironmentIds: [mac] },
+      ),
+    ).toEqual([
+      {
+        environmentId: vps,
+        instanceId: instance("devin"),
+        instance: { driver: devin, enabled: true },
+      },
+    ]);
+  });
+
   it("switches on a provider that is only off because its driver defaults to off", () => {
     const localOpenCode: ProviderInstanceConfig = {
       driver: opencode,

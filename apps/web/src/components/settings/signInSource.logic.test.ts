@@ -144,3 +144,36 @@ describe("provider sign-in sources", () => {
     expect(sourceKey(worker, null)).not.toBe(key);
   });
 });
+
+describe("home-wide sharing", () => {
+  const offLink = { ...pairing, providerLoginSync: false };
+  const fleetHome = { ...home, homes: [homeId], allWorkers: true };
+  const linkedWorker: SignInMachine = { ...worker, source: { mode: "linked" } };
+
+  it("counts a worker that lists the home as shared, though its link's switch is off", () => {
+    const shared = sourceOption(linkedWorker, { ...host, machine: fleetHome, links: [offLink] });
+    expect(shared.sharing).toBe(true);
+    expect(sourceState(linkedWorker, [shared])).toEqual({ kind: "linked", senders: [shared] });
+  });
+
+  it("never counts a machine outside the fleet, or one with the choice off", () => {
+    const outside = { ...linkedWorker, homes: [] };
+    expect(sourceOption(outside, { ...host, machine: fleetHome, links: [offLink] }).sharing).toBe(
+      false,
+    );
+    expect(
+      sourceOption(linkedWorker, {
+        ...host,
+        machine: { ...fleetHome, allWorkers: false },
+        links: [offLink],
+      }).sharing,
+    ).toBe(false);
+    expect(
+      sourceOption(linkedWorker, {
+        ...host,
+        machine: fleetHome,
+        links: [{ ...offLink, relinkRequired: true }],
+      }).sharing,
+    ).toBe(false);
+  });
+});

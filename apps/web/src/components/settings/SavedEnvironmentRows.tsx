@@ -29,6 +29,7 @@ import { EnvironmentRoutesList } from "./EnvironmentRoutesList";
 import { RenameEnvironmentDialog } from "./RenameEnvironmentDialog";
 import {
   ConnectionDiagnosisPanel,
+  RepairConnectionButton,
   ConnectionDiagnosisSummary,
   useConnectionDiagnosis,
 } from "./ConnectionDiagnosisDetails";
@@ -45,10 +46,9 @@ import {
   resolveServerSelfUpdateCapability,
   supportsDesktopAppUpdate,
 } from "~/versionSkew";
-import { environmentCatalog } from "~/connection/catalog";
+import type { AddEnvironmentPrefill } from "~/state/linkedThreadView";
 import type { EnvironmentPresentation } from "~/state/environments";
 import { APP_VERSION } from "~/branding";
-import { useAtomCommand } from "../../state/use-atom-command";
 import { serverEnvironment } from "~/state/server";
 import {
   OutdatedServerUpdateAction,
@@ -68,6 +68,7 @@ type SavedBackendListRowProps = {
   onSetPinned: (environmentId: EnvironmentId, pinned: boolean) => void;
   onRemove: (environment: EnvironmentPresentation) => void;
   onAddRoute: (environment: EnvironmentPresentation) => void;
+  onPair: (target: AddEnvironmentPrefill) => void;
   /** The map's details open on a machine's routes; the list keeps them folded. */
   initialRoutesOpen?: boolean;
 };
@@ -146,6 +147,7 @@ export function SavedBackendListRow({
   onSetPinned,
   onRemove,
   onAddRoute,
+  onPair,
   initialRoutesOpen = false,
 }: SavedBackendListRowProps) {
   const messages = useMessages();
@@ -187,7 +189,6 @@ export function SavedBackendListRow({
     serverUpdateState.status === "running" && serverUpdateState.stage === "resuming";
   const status = savedBackendStatus(environment, messages);
   const serverVersion = environment.serverConfig?.environment.serverVersion ?? null;
-  const retryNow = useAtomCommand(environmentCatalog.retryNow);
   const { diagnosis: currentDiagnosis, state: connectionState } =
     useConnectionDiagnosis(environment);
   const diagnosis = resumingServerUpdate ? null : currentDiagnosis;
@@ -329,7 +330,13 @@ export function SavedBackendListRow({
             <ConnectionDiagnosisPanel
               hostLabel={environment.label}
               diagnosis={diagnosis}
-              onRetry={() => void retryNow(environmentId)}
+              repair={
+                <RepairConnectionButton
+                  environment={environment}
+                  onPair={onPair}
+                  retryLabel={gt`Retry now`}
+                />
+              }
               onAddRoute={() => onAddRoute(environment)}
             />
           ) : null}

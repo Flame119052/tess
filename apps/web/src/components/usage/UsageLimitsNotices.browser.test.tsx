@@ -84,6 +84,44 @@ const presentations = new Map([
 ]);
 
 describe("UsageLimitsPooled limit notices", () => {
+  it("leads with the available allowances and puts machine repairs in a single disclosure", async () => {
+    const studio = EnvironmentId.make("studio");
+    const withBalance = new Map(presentations);
+    withBalance.set(studio, {
+      entry: { target: { label: "Studio" } },
+      serverConfig: {
+        providers: [
+          provider({
+            displayName: "Codex",
+            usageLimits: {
+              checkedAt,
+              windows: [{ id: "weekly", label: "Weekly", kind: "weekly", usedPercent: 57 }],
+            },
+          }),
+        ],
+      },
+    });
+    const retried: string[] = [];
+    await using screen = await render(
+      <UsageLimitsPooled
+        presentations={withBalance}
+        now={Date.parse(checkedAt)}
+        onRequestSync={() => {}}
+        onRequestRetry={(entry) => {
+          retried.push(entry.environmentId);
+        }}
+      />,
+    );
+    await expect.element(screen.getByText("43% left")).toBeVisible();
+    expect(screen.container.querySelector("[role=alert]")).toBeNull();
+    await expect.element(screen.getByText("1 provider needs attention")).toBeVisible();
+    await screen.getByText("Provider setup · 2 machines").click();
+    await screen.getByRole("button", { name: "Retry" }).click();
+    expect(retried).toEqual(["omarchy"]);
+    await expect.element(screen.getByText("omarchy: Not signed in · 1 more")).toBeVisible();
+    await expect.element(screen.getByRole("button", { name: "Sync sign-in" })).toBeEnabled();
+  });
+
   it("groups problems by provider, leads with one fix, and keeps every machine's fixes a click away", async () => {
     const synced: string[] = [];
     const retried: string[] = [];
@@ -131,7 +169,7 @@ describe("UsageLimitsPooled limit notices", () => {
     await expect.element(syncButtons).toHaveLength(3);
     await syncButtons.last().click();
     expect(synced).toEqual(["omarchy:codex", "en:codex"]);
-    await expect.element(screen.getByText("Linked machines")).toHaveLength(1);
+    await expect.element(screen.getByText("Provider sign-ins")).toHaveLength(1);
 
     await userEvent.click(rows()[1]!);
     await expect.element(screen.getByText(/Muse Code CLI version check timed out/)).toBeVisible();
@@ -154,7 +192,7 @@ describe("UsageLimitsPooled limit notices", () => {
     ).toBe(true);
     expect(
       hrefs.some(
-        (href) => href.includes("/settings/connections") && href.includes("#linked-environments"),
+        (href) => href.includes("/settings/connections") && href.includes("#provider-sign-ins"),
       ),
     ).toBe(true);
 

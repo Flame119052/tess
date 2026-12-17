@@ -1,4 +1,4 @@
-import { EnvironmentId, ProviderDriverKind } from "@t3tools/contracts";
+import { EnvironmentId, ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts";
 import type { ProviderSignInSyncPlan } from "@t3tools/client-runtime/state/peerLinks";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -151,6 +151,27 @@ describe("deliverProviderSignInSync", () => {
     expect(pushes).toEqual([{ home: homeA, target: dest }]);
     expect(refreshes).toEqual([{ environmentId: dest, instanceId: "codex" }]);
     expect(isProviderSignInSyncPending(entry)).toBe(false);
+  });
+
+  it("keeps an installation error on the exact account for pinned and automatic sync", async () => {
+    const delivery = {
+      instanceId: ProviderInstanceId.make("codex"),
+      driver: codex,
+      reason: "install-failed",
+      outcome: "pending",
+    } as const;
+    for (const plan of [
+      { kind: "home-push", candidates: [homeA], pinned: true },
+      { kind: "home-push", candidates: [homeA] },
+    ] as const) {
+      const result = await deliverProviderSignInSync(
+        entry,
+        createDeps(plan, {
+          pushFromHome: async () => ({ kind: "success", outcome: "unavailable", delivery }),
+        }),
+      );
+      expect(result).toEqual(delivery);
+    }
   });
 
   it("does not fall back after a pinned home refuses or lacks a credential", async () => {

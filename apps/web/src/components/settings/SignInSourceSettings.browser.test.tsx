@@ -1,4 +1,9 @@
-import { EnvironmentId } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  ProviderDriverKind,
+  ProviderInstanceId,
+  type ProviderSyncDeliveryItem,
+} from "@t3tools/contracts";
 import { DateTime } from "effect";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
@@ -54,6 +59,99 @@ const fixture = () => {
   return { deliver, row };
 };
 describe("Sign-in sources", () => {
+  it("shows that a home already uses its own sign-ins", async () => {
+    const { row } = fixture();
+    await using screen = await render(
+      row({ ...machine, homes: [worker, home], source: { mode: "linked" } }, granted(10, false)),
+    );
+    expect(screen.container.textContent).not.toContain("Choose a home");
+    await expect.element(screen.getByRole("combobox")).toHaveTextContent("This machine");
+  });
+  it("lets one worker choose a single home and go back to automatic backups", async () => {
+    const laptop = EnvironmentId.make("laptop");
+    const receiving = {
+      ...signedIn,
+      homes: [home, laptop],
+      homeOrder: [home, laptop],
+      source: { ...signedIn.source, backups: [laptop] },
+    };
+    const main = granted();
+    const backup = { ...main, from: { ...main.from, id: laptop, label: "Laptop" } };
+    const options = [main, backup];
+    const { deliver } = fixture();
+    const row = (machine: SignInMachine) => (
+      <ul>
+        <SignInMachineRow
+          machine={machine}
+          options={options}
+          deliver={deliver}
+          chooseHomes={vi.fn()}
+          renderRepair={() => null}
+        />
+      </ul>
+    );
+    await using screen = await render(row(receiving));
+    await userEvent.click(screen.getByRole("combobox"));
+    await userEvent.click(page.getByRole("option", { name: "Laptop only" }));
+    await userEvent.click(screen.getByRole("button", { name: "Save & sync" }));
+    expect(deliver).toHaveBeenCalledWith(
+      receiving,
+      { option: backup, syncOnly: false, backups: [] },
+      options,
+    );
+    const pinned = {
+      ...receiving,
+      source: { ...receiving.source, environmentId: laptop, backups: [] },
+    };
+    await screen.rerender(row(pinned));
+    await userEvent.click(screen.getByRole("combobox"));
+    await userEvent.click(page.getByRole("option", { name: "Automatic · Mac" }));
+    await userEvent.click(screen.getByRole("button", { name: "Save & sync" }));
+    expect(deliver).toHaveBeenCalledWith(
+      pinned,
+      { option: main, syncOnly: false, backups: [laptop] },
+      options,
+    );
+  });
+  it("links only failed accounts to the exact machine and keeps intentional skips separate", async () => {
+    const { row, deliver } = fixture();
+    const providers: ProviderSyncDeliveryItem[] = [
+      {
+        driver: ProviderDriverKind.make("codex"),
+        instanceId: ProviderInstanceId.make("codex"),
+        outcome: "synced",
+      },
+      {
+        driver: ProviderDriverKind.make("claudeAgent"),
+        instanceId: ProviderInstanceId.make("claude_work"),
+        outcome: "pending",
+        reason: "keychain-failed",
+      },
+      {
+        driver: ProviderDriverKind.make("opencode"),
+        instanceId: ProviderInstanceId.make("opencode"),
+        outcome: "declined",
+        reason: "removed-here",
+      },
+    ];
+    const result = { message: "", issue: true, providers };
+    deliver.mockResolvedValueOnce(result);
+    await using screen = await render(row(signedIn), {
+      router: "/settings/connections#provider-sign-ins",
+    });
+    await userEvent.click(screen.getByRole("button", { name: "Sync now" }));
+    const link = screen.getByRole("link", { name: /Claude/ });
+    await expect.element(link).toBeVisible();
+    const url = new URL(link.element().getAttribute("href")!, window.location.origin);
+    expect(url.pathname).toBe("/settings/providers");
+    expect(url.searchParams.get("environmentId")).toBe("worker");
+    expect(url.searchParams.get("instanceId")).toBe("claude_work");
+    expect(screen.getByRole("status").element().textContent).toContain("Codex");
+    expect(screen.getByRole("status").element().textContent).toContain("Keychain");
+    expect(screen.getByRole("status").element().querySelectorAll("a")).toHaveLength(1);
+    await userEvent.click(screen.getByText("Skipped (1)"));
+    await expect.element(screen.getByText(/removed there/)).toBeVisible();
+  });
   it("leaves an intentional Off quiet until the user elects to set up a home", async () => {
     const { row, deliver } = fixture();
     const incomplete = sourceOption(machine, {

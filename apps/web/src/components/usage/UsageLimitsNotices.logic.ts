@@ -38,6 +38,14 @@ export interface LimitNoticeGroup {
 
 const rank = (kind: LimitNoticeKind) => KIND_ORDER.indexOf(kind);
 
+/**
+ * While another selected machine runs the same provider, a sign-out here, or a built-in default
+ * nobody set up failing here, is setup to finish, not a usage problem: it waits in the setup list.
+ */
+const isUrgent = (entry: LimitNoticeEntry) =>
+  isVisibleLimitNoticeKind(entry.kind) &&
+  !(entry.readyElsewhere && (entry.kind === "signedOut" || !entry.configured));
+
 function groupKey(entry: LimitNoticeEntry): string {
   if (entry.driver === undefined) return `subject:${entry.subject}`;
   // Each ACP agent is its own provider, as in provider settings.
@@ -79,7 +87,13 @@ export function groupLimitNotices(entries: readonly LimitNoticeEntry[]): {
         });
     }
     const primary = list.reduce((best, entry) =>
-      rank(entry.kind) < rank(best.kind) ? entry : best,
+      isUrgent(entry) !== isUrgent(best)
+        ? isUrgent(entry)
+          ? entry
+          : best
+        : rank(entry.kind) < rank(best.kind)
+          ? entry
+          : best,
     );
     const problems = list.filter((entry) => entry.kind !== "informational").length;
     groups.push({
@@ -88,7 +102,7 @@ export function groupLimitNotices(entries: readonly LimitNoticeEntry[]): {
       label: groupLabel(list[0]!),
       primary,
       more: Math.max(0, problems - (primary.kind === "informational" ? 0 : 1)),
-      urgent: list.some((entry) => isVisibleLimitNoticeKind(entry.kind)),
+      urgent: list.some(isUrgent),
       syncCovered: list.some((entry) => entry.kind === "signedOut" && entry.syncCovered),
       machines,
     });

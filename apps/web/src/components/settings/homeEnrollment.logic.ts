@@ -329,3 +329,236 @@ export function enrollmentNeedsRetry(
     removedHomes.includes(host.environmentId),
   );
 }
+
+/**
+ * A save planned before a chosen home's links arrive skips that home's machines, so their home
+ * list stays empty until a second save. Saving waits while this is true.
+ */
+export const chosenHomeLinksPending = (
+  plan: Pick<HomeEnrollmentPlan, "loadingHosts" | "refreshingHosts">,
+  selectedHomes: ReadonlyArray<EnvironmentId>,
+): boolean =>
+  [...plan.loadingHosts, ...plan.refreshingHosts].some((host) =>
+    selectedHomes.includes(host.environmentId),
+  );
+
+export interface AllWorkersHome {
+  readonly environmentId: EnvironmentId;
+  /** The home's server honors the home-wide choice. */
+  readonly supported: boolean;
+  readonly enabled: boolean;
+}
+
+/**
+ * The home-wide "every worker" choice across the chosen homes: offered only when every chosen
+ * home supports it, on when all of them have it on, and written only where it differs.
+ */
+export function planAllWorkers(
+  chosenHomes: ReadonlyArray<EnvironmentId>,
+  homes: ReadonlyArray<AllWorkersHome>,
+  draft: boolean | null,
+) {
+  const found = chosenHomes.flatMap((id) => homes.filter((home) => home.environmentId === id));
+  const supported =
+    found.length > 0 &&
+    found.length === chosenHomes.length &&
+    found.every((home) => home.supported);
+  const value = draft ?? (found.length > 0 && found.every((home) => home.enabled));
+  return {
+    supported,
+    value,
+    writes: supported
+      ? found.filter((home) => home.enabled !== value).map((home) => home.environmentId)
+      : [],
+  };
+}
+
+export interface RosterMachine {
+  readonly environmentId: EnvironmentId;
+  readonly connected: boolean;
+  readonly writable: boolean;
+  /** `null` while its settings are unknown. */
+  readonly homeIds: ReadonlyArray<EnvironmentId> | null;
+}
+
+/**
+ * Workers that should take the fleet's home list now, only while the home sends to every worker:
+ * the home links to them at full access, and their list is empty or an older list naming this
+ * home. A machine whose list leaves this home out keeps it.
+ */
+export function planWorkerRosters(input: {
+  readonly primaryId: EnvironmentId | null;
+  readonly roster: ReadonlyArray<EnvironmentId>;
+  readonly allWorkers: boolean;
+  readonly links: ReadonlyArray<
+    Pick<PeerLinkSummary, "environmentId" | "access" | "status" | "relinkRequired">
+  > | null;
+  readonly machines: ReadonlyArray<RosterMachine>;
+}): ReadonlyArray<EnvironmentId> {
+  const { primaryId, roster, links } = input;
+  if (!input.allWorkers || primaryId === null || links === null || !roster.includes(primaryId))
+    return [];
+  return links.flatMap((link) => {
+    if (
+      link.access !== "full-access" ||
+      link.status === "expired" ||
+      link.relinkRequired ||
+      roster.includes(link.environmentId)
+    )
+      return [];
+    const machine = input.machines.find((item) => item.environmentId === link.environmentId);
+    const homeIds = machine?.homeIds;
+    const stale =
+      homeIds != null &&
+      (homeIds.length === 0 || (homeIds.includes(primaryId) && !sameHomeIds(homeIds, roster)));
+    return machine?.connected && machine.writable && stale ? [machine.environmentId] : [];
+  });
+}
+
+export const sameSignInSource = (
+  left: ProviderSignInSource | undefined,
+  right: ProviderSignInSource,
+) =>
+  left?.mode === right.mode &&
+  (left.mode !== "home" ||
+    (right.mode === "home" &&
+      left.environmentId === right.environmentId &&
+      (left.backups === undefined) === (right.backups === undefined) &&
+      sameHomeIds(left.backups ?? [], right.backups ?? [])));
+
+/**
+ * The sign-in source a worker in this fleet should have: the first home with the rest as backups
+ * while backups are on, or that home alone once they are off. Off, or a home outside the fleet,
+ * is the worker's own choice and stays.
+ */
+export function fleetSignInSource(
+  roster: ReadonlyArray<EnvironmentId>,
+  current: ProviderSignInSource | undefined,
+  backups: boolean,
+): ProviderSignInSource | null {
+  const [main, ...rest] = roster;
+  if (
+    main === undefined ||
+    current?.mode === "off" ||
+    (current?.mode === "home" && current.backups?.length === 0)
+  )
+    return null;
+  // Backups are only ever set by this fleet choice, so such a source follows the fleet even after
+  // its main home left the list; a plain home outside the list was the worker's own pick.
+  const fleetMade = current?.mode === "home" && (current.backups?.length ?? 0) > 0;
+  if (current?.mode === "home" && !fleetMade && !roster.includes(current.environmentId))
+    return null;
+  const next: ProviderSignInSource | null =
+    backups && rest.length > 0
+      ? { mode: "home", environmentId: main, backups: rest }
+      : current?.mode === "home" && fleetMade
+        ? {
+            mode: "home",
+            environmentId: roster.includes(current.environmentId) ? current.environmentId : main,
+          }
+        : null;
+  return next === null || sameSignInSource(current, next) ? null : next;
+}
+
+export interface SourceMachine extends RosterMachine {
+  /** `undefined` for the default; `null` while its settings are unknown. */
+  readonly signInSource: ProviderSignInSource | undefined | null;
+  /** Its server keeps a home source's backups; an older one would drop them. */
+  readonly supportsBackups: boolean;
+}
+
+const usableLink = (link: {
+  readonly access: PeerLinkSummary["access"];
+  readonly status: PeerLinkSummary["status"];
+  readonly relinkRequired?: boolean | undefined;
+}) => link.access === "full-access" && link.status !== "expired" && !link.relinkRequired;
+
+/**
+ * Workers linked from this home whose sign-in source should follow the fleet's main home and
+ * backups. Turning backups on needs the home-wide choice and a usable link from the main home
+ * to the worker, or the worker would wait on a home that never sends to it; turning them off
+ * never does.
+ */
+export function planWorkerSources(input: {
+  readonly primaryId: EnvironmentId | null;
+  readonly roster: ReadonlyArray<EnvironmentId>;
+  readonly allWorkers: boolean;
+  readonly backups: boolean;
+  readonly links: Parameters<typeof planWorkerRosters>[0]["links"];
+  /** The main home's links, the first in `roster`; `null` while unknown. */
+  readonly mainLinks: Parameters<typeof planWorkerRosters>[0]["links"];
+  readonly machines: ReadonlyArray<SourceMachine>;
+}): ReadonlyArray<{
+  readonly environmentId: EnvironmentId;
+  readonly source: ProviderSignInSource;
+}> {
+  const { primaryId, roster, links } = input;
+  if (primaryId === null || links === null || !roster.includes(primaryId)) return [];
+  const rosterTargets = planWorkerRosters(input);
+  return links.flatMap((link) => {
+    if (
+      link.access !== "full-access" ||
+      link.status === "expired" ||
+      link.relinkRequired ||
+      roster.includes(link.environmentId)
+    )
+      return [];
+    const machine = input.machines.find((item) => item.environmentId === link.environmentId);
+    if (
+      !machine?.connected ||
+      !machine.writable ||
+      !machine.supportsBackups ||
+      machine.signInSource === null ||
+      !(
+        rosterTargets.includes(machine.environmentId) ||
+        (machine.homeIds !== null && sameHomeIds(machine.homeIds, roster))
+      )
+    )
+      return [];
+    const source = fleetSignInSource(
+      roster,
+      machine.signInSource,
+      input.backups && input.allWorkers,
+    );
+    if (source === null) return [];
+    const reachedByMain =
+      input.mainLinks?.some(
+        (candidate) => candidate.environmentId === machine.environmentId && usableLink(candidate),
+      ) === true;
+    if (source.mode === "home" && (source.backups?.length ?? 0) > 0 && !reachedByMain) return [];
+    return [{ environmentId: machine.environmentId, source }];
+  });
+}
+
+/**
+ * One write per worker and planned change. A change that leaves the plan is forgotten, so it runs
+ * again if it comes back; a worker with a write in flight takes no second one, and `finish` says
+ * whether a skipped change needs another pass.
+ */
+export function makeWorkerAttempts() {
+  const attempted = new Set<string>();
+  const busy = new Set<string>();
+  let missed = false;
+  return {
+    prune: (current: ReadonlySet<string>) => {
+      for (const key of attempted) if (!current.has(key)) attempted.delete(key);
+    },
+    begin: (environmentId: string, key: string) => {
+      if (attempted.has(key)) return false;
+      if (busy.has(environmentId)) {
+        missed = true;
+        return false;
+      }
+      attempted.add(key);
+      busy.add(environmentId);
+      return true;
+    },
+    finish: (environmentId: string, key: string, retry: boolean) => {
+      busy.delete(environmentId);
+      if (retry) attempted.delete(key);
+      const again = missed;
+      missed = false;
+      return again;
+    },
+  };
+}

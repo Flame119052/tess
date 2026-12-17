@@ -1,4 +1,8 @@
-import { AuthProvidersManageScope, type EnvironmentId } from "@t3tools/contracts";
+import {
+  AuthProvidersManageScope,
+  type EnvironmentId,
+  type ProviderSyncDeliveryItem,
+} from "@t3tools/contracts";
 import { planProviderSignInSync } from "@t3tools/client-runtime/state/peerLinks";
 import { useGT } from "gt-react";
 import { useNavigate } from "@tanstack/react-router";
@@ -11,6 +15,11 @@ import { serverEnvironment } from "../../state/server";
 import { readEnvironmentScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { toastManager } from "../ui/toast";
+import {
+  deliveryExplanation,
+  deliveryNeedsAction,
+  deliveryProviderName,
+} from "../settings/providerDelivery";
 import {
   deliverProviderSignInSync,
   providerSignInSharingSettingsRoute,
@@ -55,11 +64,19 @@ export function useProviderSignInSync() {
   });
   return async (entry: ProviderSignInSyncTarget) => {
     const environmentId = entry.environmentId as EnvironmentId;
-    const reportSyncOutcome = (outcome: ProviderSignInSyncOutcome) => {
-      const feedback = providerSignInSyncFeedback(outcome);
+    const reportSyncOutcome = (outcome: ProviderSignInSyncOutcome | ProviderSyncDeliveryItem) => {
       const destination = appAtomRegistry
         .get(environmentPresentations.presentationsWithProvidersAtom)
         .get(environmentId)?.entry.target.label;
+      if (typeof outcome === "object") {
+        toastManager.add({
+          type: deliveryNeedsAction(outcome) ? "error" : "info",
+          title: [deliveryProviderName(outcome), destination].filter(Boolean).join(" · "),
+          description: deliveryExplanation(gt, outcome),
+        });
+        return;
+      }
+      const feedback = providerSignInSyncFeedback(outcome);
       toastManager.add({
         type: feedback.type,
         title: feedback.title,

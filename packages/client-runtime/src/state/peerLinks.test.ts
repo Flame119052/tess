@@ -274,6 +274,33 @@ describe("planProviderSignInSync", () => {
     ).toEqual({ kind: "home-push", candidates: [] });
   });
 
+  it("asks a backup home, in order, only when this client cannot reach the main home", () => {
+    const source = {
+      mode: "home" as const,
+      environmentId: id("studio"),
+      backups: [id("laptop"), id("spare")],
+    };
+    const target = machine("target", ["studio", "laptop", "spare"], {
+      providerSignInSource: source,
+    });
+    expect(plan(target, machine("studio"), machine("laptop"), machine("spare"))).toEqual({
+      kind: "home-push",
+      candidates: [id("studio")],
+      pinned: true,
+    });
+    expect(
+      plan(target, machine("studio", ["studio"], { available: false }), machine("laptop")),
+    ).toEqual({ kind: "home-push", candidates: [id("laptop")], pinned: true });
+    expect(
+      plan(target, machine("laptop", ["laptop"], { canManageProviders: false }), machine("spare")),
+    ).toEqual({ kind: "home-push", candidates: [id("spare")], pinned: true });
+    expect(plan(target, machine("studio", ["studio"], { available: false }))).toEqual({
+      kind: "source-unavailable",
+      environmentId: id("studio"),
+      reason: "offline",
+    });
+  });
+
   it("keeps explicit linked mode on the legacy rules", () => {
     expect(
       plan(
