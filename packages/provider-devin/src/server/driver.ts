@@ -1,9 +1,11 @@
 import { ProviderDriverKind, type ServerProvider, TextGenerationError } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as Path from "effect/Path";
+import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as PubSub from "effect/PubSub";
 import * as Stream from "effect/Stream";
@@ -186,6 +188,10 @@ export const DevinDriver: ProviderDriver<DevinSettings, DevinDriverEnv> = {
     });
     const catalogChanges = yield* Effect.acquireRelease(PubSub.sliding<void>(1), PubSub.shutdown);
     const publishCatalogChange = PubSub.publish(catalogChanges, undefined).pipe(Effect.asVoid);
+    const lastProbeRef = yield* Ref.make<{ readonly key: string; readonly atMs: number } | null>(
+      null,
+    );
+    const DEVIN_PROBE_TTL_MS = 5 * 60_000;
     const applyModelCatalog = Effect.fnUntraced(function* (provider: ServerProvider) {
       return provider.enabled
         ? withDevinModelCatalog(provider, yield* modelCatalog.get, effectiveConfig.customModels)
@@ -220,56 +226,71 @@ export const DevinDriver: ProviderDriver<DevinSettings, DevinDriverEnv> = {
       checkProvider,
       checkUsageLimits,
       invalidateUsageCache: usageLimits.invalidate,
-      enrichSnapshot: Effect.fn("DevinDriver.enrichSnapshot")(function* ({
+      enrichSnapshot: Effect.fn("DevinProviderDriver.enrichSnapshot")(function* ({
         snapshot,
         getSnapshot,
         publishSnapshot,
+        signalEnriched,
       }) {
         const publishCurrent = Effect.gen(function* () {
           yield* publishSnapshot(yield* applyModelCatalog(yield* getSnapshot));
         });
-        const publishLiveUpdates = Stream.fromPubSub(catalogChanges).pipe(
-          Stream.mapEffect(() => publishCurrent),
-          Stream.runDrain,
-        );
         const probeInput = {
           settings: effectiveConfig,
           cwd: host.paths.cwd,
           environment: processEnv,
         };
-        const nativeProbe = probeDevinNativeCatalog(probeInput).pipe(
-          Effect.tap((catalog) =>
-            catalog === undefined
-              ? Effect.void
-              : modelCatalog.refreshNative(catalog).pipe(Effect.andThen(publishCurrent)),
-          ),
-          Effect.ignoreCause({ log: true }),
-        );
-        const probe =
-          snapshot.installed && snapshot.auth.status !== "unauthenticated"
-            ? nativeProbe.pipe(
-                Effect.andThen(
-                  Effect.suspend(() => {
-                    const session = modelCatalog.beginSession();
-                    return probeDevinLiveConfiguration(probeInput).pipe(
-                      Effect.tap((configurations) =>
-                        learnDevinProbeConfigurations(modelCatalog, configurations, session),
-                      ),
-                    );
-                  }),
+        const probeKey = `${snapshot.version ?? ""}\0${snapshot.auth.status}\0${snapshot.auth.label ?? ""}`;
+        const nowMs = yield* Clock.currentTimeMillis;
+        const previousProbe = yield* Ref.get(lastProbeRef);
+        const shouldProbe =
+          snapshot.installed &&
+          snapshot.auth.status !== "unauthenticated" &&
+          (previousProbe === null ||
+            previousProbe.key !== probeKey ||
+            nowMs - previousProbe.atMs >= DEVIN_PROBE_TTL_MS);
+        if (shouldProbe) {
+          const nativeProbe = probeDevinNativeCatalog(probeInput).pipe(
+            Effect.tap((catalog) =>
+              catalog === undefined
+                ? Effect.void
+                : modelCatalog.refreshNative(catalog).pipe(Effect.andThen(publishCurrent)),
+            ),
+            Effect.ignoreCause({ log: true }),
+          );
+          yield* Effect.withSpan("DevinDriver.probeCatalog")(
+            nativeProbe.pipe(
+              Effect.andThen(
+                Effect.suspend(() => {
+                  const session = modelCatalog.beginSession();
+                  return probeDevinLiveConfiguration(probeInput).pipe(
+                    Effect.tap((configurations) =>
+                      learnDevinProbeConfigurations(modelCatalog, configurations, session),
+                    ),
+                  );
+                }),
+              ),
+              Effect.andThen(
+                Clock.currentTimeMillis.pipe(
+                  Effect.flatMap((completedMs) =>
+                    Ref.set(lastProbeRef, { key: probeKey, atMs: completedMs }),
+                  ),
                 ),
-                Effect.andThen(publishCurrent),
-                Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
-                Effect.provideService(SecureRandom.SecureRandom, random),
-                Effect.provideService(FileSystem.FileSystem, fileSystem),
-                Effect.provideService(Path.Path, path),
-                Effect.ignoreCause({ log: true }),
-              )
-            : Effect.void;
-        yield* Effect.all([probe, publishLiveUpdates], {
-          concurrency: "unbounded",
-          discard: true,
-        });
+              ),
+              Effect.andThen(publishCurrent),
+              Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+              Effect.provideService(SecureRandom.SecureRandom, random),
+              Effect.provideService(FileSystem.FileSystem, fileSystem),
+              Effect.provideService(Path.Path, path),
+              Effect.ignoreCause({ log: true }),
+            ),
+          );
+        }
+        yield* signalEnriched;
+        yield* Stream.fromPubSub(catalogChanges).pipe(
+          Stream.mapEffect(() => publishCurrent),
+          Stream.runDrain,
+        );
       }),
     }).pipe(
       Effect.mapError(

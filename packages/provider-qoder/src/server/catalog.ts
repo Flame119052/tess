@@ -85,6 +85,12 @@ export function qoderModelsFromSession(
   });
 }
 
+const normalizeModelMatchKey = (value: string) =>
+  value
+    .trim()
+    .toLowerCase()
+    .replaceAll(/[^a-z0-9]+/g, "");
+
 /** Keeps `base` order; a later source fills in rates and effort levels the earlier lacked. */
 function mergeModels(
   base: ReadonlyArray<ServerProviderModel>,
@@ -92,12 +98,32 @@ function mergeModels(
 ): ReadonlyArray<ServerProviderModel> {
   if (overlay.length === 0) return base;
   const bySlug = new Map(overlay.map((model) => [model.slug.toLowerCase(), model]));
+  const byName = new Map<string, string>();
+  for (const model of overlay) {
+    const slugKey = model.slug.toLowerCase();
+    const nameKey = normalizeModelMatchKey(model.name);
+    if (nameKey && !byName.has(nameKey)) {
+      byName.set(nameKey, slugKey);
+    }
+  }
   const overlayDefault = overlay.find((model) => model.isDefault === true)?.slug;
   const merged = base.map((model) => {
-    const key = model.slug.toLowerCase();
-    const next = bySlug.get(key);
-    if (next === undefined || model.isCustom) return model;
-    bySlug.delete(key);
+    if (model.isCustom) return model;
+    const slugKey = model.slug.toLowerCase();
+    let matchedKey = bySlug.has(slugKey) ? slugKey : undefined;
+    if (matchedKey === undefined) {
+      // `qodercli --list-models` prints display names (e.g. "GLM-5.4") while the SDK returns
+      // internal model IDs (e.g. "gmodel_latest"). Match by normalized name to avoid duplicates.
+      const nameKey =
+        byName.get(normalizeModelMatchKey(model.slug)) ??
+        byName.get(normalizeModelMatchKey(model.name));
+      if (nameKey !== undefined && bySlug.has(nameKey)) {
+        matchedKey = nameKey;
+      }
+    }
+    const next = matchedKey === undefined ? undefined : bySlug.get(matchedKey);
+    if (next === undefined || matchedKey === undefined) return model;
+    bySlug.delete(matchedKey);
     const hasOptions = (next.capabilities?.optionDescriptors?.length ?? 0) > 0;
     return {
       ...model,

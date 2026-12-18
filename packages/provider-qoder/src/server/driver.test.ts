@@ -40,6 +40,17 @@ describe("QoderDriver", () => {
       status: "authenticated",
       label: "Qoder Pro",
     });
+    const userTypeOnly = JSON.stringify({
+      logged_in: true,
+      version: "1.2.0",
+      user_type: "personal_professional",
+      email: "private@example.com",
+      username: "private-name",
+    });
+    assert.deepEqual(qoderAuthFromStatus({ code: 0, stdout: userTypeOnly }, {}), {
+      status: "authenticated",
+      label: "Qoder Pro",
+    });
     assert.deepEqual(
       qoderAuthFromStatus({ code: 0, stdout: signedIn }, { QODER_PERSONAL_ACCESS_TOKEN: "x" }),
       { status: "unauthenticated" },

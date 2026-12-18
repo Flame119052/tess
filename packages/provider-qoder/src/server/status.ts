@@ -104,9 +104,20 @@ const QoderStatus = Schema.fromJsonString(
     logged_in: Schema.Boolean,
     auth_error_reason: Schema.optional(Schema.String),
     plan: Schema.optional(Schema.String),
+    user_type: Schema.optional(Schema.String),
   }),
 );
 const decodeQoderStatus = Schema.decodeUnknownOption(QoderStatus);
+
+const QODER_USER_TYPE_LABELS: Readonly<Record<string, string>> = {
+  personal_free: "Free",
+  personal_plus: "Plus",
+  personal_pro: "Pro",
+  personal_professional: "Pro",
+  personal_ultimate: "Ultimate",
+  team: "Team",
+  enterprise: "Enterprise",
+};
 
 /**
  * Reads `qodercli status -o json` (Qoder 1.1.114 prints `{"logged_in": false, …}` signed
@@ -127,7 +138,9 @@ export function qoderAuthFromStatus(
   const status = Option.getOrUndefined(decodeQoderStatus(output.stdout.trim()));
   if (status === undefined) return { status: "unknown" };
   if (!status.logged_in) return { status: "unauthenticated" };
-  const plan = status.plan?.trim();
+  const rawPlan = status.plan?.trim();
+  const userType = status.user_type?.trim().toLowerCase();
+  const plan = rawPlan || (userType ? QODER_USER_TYPE_LABELS[userType] : undefined);
   return { status: "authenticated", label: plan ? `Qoder ${plan}` : "Qoder account" };
 }
 

@@ -183,4 +183,67 @@ describe("Qoder models", () => {
       assert.equal(applied.models[1]?.creditRate?.priceFactor, 0.5);
     }),
   );
+
+  it.effect("deduplicates --list-models display names against SDK internal slugs", () =>
+    Effect.gen(function* () {
+      const catalog = yield* makeQoderModelCatalog({ customModels: ["my-custom"] });
+      const reported = qoderModelsFromModelInfo(
+        [
+          { value: "auto", displayName: "Auto", isDefault: true, priceFactor: 0.3 },
+          {
+            value: "ultimate",
+            displayName: "Ultimate",
+            isFree: true,
+            priceFactor: 0,
+            originalPriceFactor: 2,
+          },
+          { value: "gmodel_latest", displayName: "GLM-5.4", priceFactor: 0.8, isNew: true },
+          { value: "dmodel", displayName: "DeepSeek-V4-Pro", priceFactor: 0.5 },
+          { value: "mmodel_latest", displayName: "MiniMax-M4", priceFactor: 0.2, isNew: true },
+          {
+            value: "qmodel_38max",
+            displayName: "Qwen3.8-Max",
+            priceFactor: 0.5,
+            promotion: {
+              active: false,
+              discount_factor: 0.4,
+              before_promotion_price_factor: 0.5,
+              timezone: "Asia/Singapore",
+              window_start: "22:00",
+              window_end: "08:00",
+            },
+          },
+        ],
+        checkedAt,
+      );
+      yield* catalog.setReported(reported);
+      const applied = yield* catalog.apply({
+        enabled: true,
+        models: qoderModelsFromIds([
+          "Auto",
+          "Ultimate",
+          "GLM-5.4",
+          "DeepSeek-V4-Pro",
+          "MiniMax-M4",
+          "Qwen3.8-Max",
+        ]),
+      } as unknown as ServerProvider);
+      assert.deepEqual(
+        applied.models.map((model) => ({
+          slug: model.slug,
+          name: model.name,
+          priceFactor: model.creditRate?.priceFactor,
+        })),
+        [
+          { slug: "auto", name: "Auto", priceFactor: 0.3 },
+          { slug: "ultimate", name: "Ultimate", priceFactor: 0 },
+          { slug: "gmodel_latest", name: "GLM-5.4", priceFactor: 0.8 },
+          { slug: "dmodel", name: "DeepSeek-V4-Pro", priceFactor: 0.5 },
+          { slug: "mmodel_latest", name: "MiniMax-M4", priceFactor: 0.2 },
+          { slug: "qmodel_38max", name: "Qwen3.8-Max", priceFactor: 0.5 },
+          { slug: "my-custom", name: "my-custom", priceFactor: undefined },
+        ],
+      );
+    }),
+  );
 });

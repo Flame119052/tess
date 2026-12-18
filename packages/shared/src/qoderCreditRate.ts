@@ -15,11 +15,30 @@ interface Hours {
 
 // https://docs.qoder.com/events/offpeakrate lists ongoing discounts for these two exact models.
 // This is a reference for the picker only. Account and session usage come from the provider.
-const publishedRates = new Map([
-  ["qwen3.8-flash", [0.1, 0.04] as const],
-  ["qwen3.8-max", [0.5, 0.2] as const],
+const publishedRates = new Map<string, readonly [number, number]>([
+  ["qwen38flash", [0.1, 0.04]],
+  ["qwen38max", [0.5, 0.2]],
+]);
+const publishedAliases = new Map([
+  ["qfmodel", "qwen38flash"],
+  ["qmodel38flash", "qwen38flash"],
+  ["qmodel38max", "qwen38max"],
 ]);
 const clock = /^([01]\d|2[0-3]):([0-5]\d)$/;
+
+const modelKey = (value: string) => value.toLowerCase().replace(/[^a-z0-9]/g, "");
+
+function publishedRate(model: Candidate): readonly [number, number] | undefined {
+  for (const value of [model.name, model.slug]) {
+    const key = modelKey(value);
+    const rate = publishedRates.get(publishedAliases.get(key) ?? key);
+    if (rate) return rate;
+  }
+  return undefined;
+}
+
+const cleanRate = (value: number) =>
+  Number.isFinite(value) ? Number(value.toPrecision(12)) : value;
 
 function timeWindow(rate: ProviderCreditRate | undefined, now: number): Hours | null {
   const { windowStart: start, windowEnd: end, timezone: zone } = rate?.promotion ?? {};
@@ -52,8 +71,7 @@ export interface QoderRate {
 
 export function qoderCreditRate(model: Candidate, now: number): QoderRate | null {
   const rate = model.creditRate;
-  const published =
-    publishedRates.get(model.name.toLowerCase()) ?? publishedRates.get(model.slug.toLowerCase());
+  const published = publishedRate(model);
   const windowFor = (time: number) =>
     timeWindow(rate, time) ??
     (published && !rate?.promotion
@@ -64,7 +82,8 @@ export function qoderCreditRate(model: Candidate, now: number): QoderRate | null
   const then = windowFor(checked);
   const conflict = rate?.promotion && then && rate.promotion.active !== then.offPeak;
   const hours = conflict ? null : windowFor(now);
-  const price = rate?.isFree === true ? 0 : rate?.priceFactor;
+  const base = rate?.isFree === true ? 0 : rate?.priceFactor;
+  const price = base === undefined ? undefined : cleanRate(base);
   if (rate && price !== undefined) {
     const age = now - checked;
     const fresh = age >= -120_000 && age < 15 * 60_000 && then?.offPeak === windowFor(now)?.offPeak;
