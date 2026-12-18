@@ -165,7 +165,7 @@ export const QoderDriver: ProviderDriver<QoderSettings, QoderDriverEnv, Path.Pat
 
     const setLogin = Effect.fnUntraced(function* (login: string | undefined) {
       const changed = yield* account.setLogin(login);
-      if (changed) yield* catalog.reset;
+      if (changed || login === undefined) yield* catalog.reset;
       return changed;
     });
     const limitsForStatus = Effect.fnUntraced(function* (login: string) {
@@ -182,6 +182,7 @@ export const QoderDriver: ProviderDriver<QoderSettings, QoderDriverEnv, Path.Pat
       command,
       processEnv,
       limitsForStatus,
+      catalog.setListed,
     ).pipe(
       Effect.map(stampIdentity),
       Effect.flatMap(

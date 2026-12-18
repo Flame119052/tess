@@ -259,17 +259,26 @@ describe("Qoder usage", () => {
   );
 
   it.effect(
-    "reads the live catalog without a prompt and closes the SDK even when quota is unavailable",
+    "reads the live catalog without a prompt, falls back to cache when live is empty, and closes the SDK even when quota is unavailable",
     () =>
       Effect.gen(function* () {
         let stopped = 0;
-        let live = false;
+        const strategies: Array<string | undefined> = [];
         const report = yield* readQoderControlReport(
           { command: "/fake/qodercli", environment: {} },
           async () => ({
             async getModels(options) {
-              live = options?.fetchStrategy === "live";
-              return [];
+              strategies.push(options?.fetchStrategy);
+              return options?.fetchStrategy === "cache"
+                ? [
+                    {
+                      value: "mmodel_latest",
+                      displayName: "MiniMax-M4",
+                      description: "",
+                      priceFactor: 0.2,
+                    },
+                  ]
+                : [];
             },
             async getUsageInfo() {
               throw new Error("quota temporarily unavailable");
@@ -279,9 +288,10 @@ describe("Qoder usage", () => {
             },
           }),
         );
-        assert.isTrue(live);
+        assert.deepEqual(strategies, ["live", "cache"]);
         assert.strictEqual(stopped, 1);
-        assert.deepEqual(report, { models: [], usageInfo: { usage: null } });
+        assert.strictEqual(report.models.length, 1);
+        assert.deepEqual(report.usageInfo, { usage: null });
       }),
   );
 

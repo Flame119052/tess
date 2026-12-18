@@ -60,7 +60,14 @@ export const readQoderControlReport = Effect.fn("QoderAccount.readControlReport"
           // The SDK's default catalog can be empty until another session populates it.
           const [usage, models] = await Promise.all([
             includeUsage ? daemon.getUsageInfo().catch(() => null) : Promise.resolve(null),
-            daemon.getModels({ fetchStrategy: "live" }).catch(() => []),
+            daemon
+              .getModels({ fetchStrategy: "live" })
+              .catch(() => [])
+              .then(async (liveModels) =>
+                liveModels.length > 0
+                  ? liveModels
+                  : daemon.getModels({ fetchStrategy: "cache" }).catch(() => []),
+              ),
           ]);
           // Without a user id, an identical personal token identifies copies across machines.
           // Organization and dedicated allowances can differ under the same login.
@@ -171,7 +178,8 @@ export const makeQoderAccountReader = Effect.fn("QoderAccount.makeReader")(funct
     Effect.gen(function* () {
       const now = yield* DateTime.now;
       const nowMs = DateTime.toEpochMillis(now);
-      if (lastModelsRead !== undefined && nowMs - lastModelsRead.atMs < QODER_ACCOUNT_TTL_MS) {
+      const modelsTtlMs = lastModelsRead?.models.length ? QODER_ACCOUNT_TTL_MS : 15_000;
+      if (lastModelsRead !== undefined && nowMs - lastModelsRead.atMs < modelsTtlMs) {
         return lastModelsRead.models;
       }
       const source = input.readModelsReport ?? input.readReport;

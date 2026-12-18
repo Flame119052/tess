@@ -122,7 +122,7 @@ function useDelivery(homeIds: readonly EnvironmentId[]) {
       oldHomePending = pending || releases.includes(false);
       if (oldHomePending && !option)
         return failure(
-          gt`Receiving is off. Check the previous home’s sending permission when it reconnects.`,
+          gt`Receiving is off. Check the previous machine’s sending permission when it reconnects.`,
         );
       if (!option)
         return {
@@ -145,7 +145,7 @@ function useDelivery(homeIds: readonly EnvironmentId[]) {
       return failure(
         syncOnly
           ? gt`Sync wasn’t confirmed. Check the connection and try again.`
-          : gt`Source saved. The home hasn’t confirmed sharing. Check its connection and retry.`,
+          : gt`Source saved. Your machine hasn’t confirmed sharing. Check its connection and retry.`,
       );
     const receipt = result.value;
     if (receipt.providersSynced === undefined && !("link" in receipt))
@@ -162,7 +162,7 @@ function useDelivery(homeIds: readonly EnvironmentId[]) {
         incomplete
           ? gt`Some providers did not send details. Check them on the receiving machine.`
           : "",
-        oldHomePending ? gt`Check the previous home’s permission when it reconnects.` : "",
+        oldHomePending ? gt`Check the previous machine’s permission when it reconnects.` : "",
       ]
         .filter(Boolean)
         .join(" "),
@@ -182,21 +182,21 @@ function explain(issue: SourceOption["issue"], gt: ReturnType<typeof useGT>) {
     case "self":
       return gt`This machine`;
     case "offline":
-      return gt`Connect the home machine`;
+      return gt`Connect your machine`;
     case "permission":
       return gt`Permission to manage providers required`;
     case "update":
       return gt`Update Tess on both machines`;
     case "homes":
-      return gt`Save the home list on both machines`;
+      return gt`Save your machine list on both machines`;
     case "link":
       return gt`Link the machines again`;
     case "access":
       return gt`Link with full access`;
     case "reading":
-      return gt`Check the home connection`;
+      return gt`Check the connection to your machine`;
     case "unreachable":
-      return gt`Home can’t reach this machine`;
+      return gt`Your machine can’t reach this one`;
     case null:
       return "";
   }
@@ -241,13 +241,13 @@ export function SignInMachineRow({
     state.kind === "linked" && state.senders.length
       ? state.senders.map((item) => item.from.label).join(", ")
       : state.kind === "missing"
-        ? gt`Missing home`
+        ? gt`Missing machine`
         : state.kind === "unknown"
           ? gt`Unavailable`
           : state.kind === "linked"
             ? machine.homes?.includes(machine.id)
               ? gt`This machine`
-              : gt`Choose a home`
+              : gt`Choose a machine`
             : gt`Off`;
   const label =
     homeOrder && selected && !automatic
@@ -271,19 +271,19 @@ export function SignInMachineRow({
   const issue = !machine.connected
     ? gt`Offline`
     : !machine.current
-      ? gt`Update Tess to choose a home`
+      ? gt`Update Tess to choose a machine`
       : !machine.writable
         ? gt`Permission to manage providers required`
         : !machine.source
           ? gt`Waiting for settings`
           : state.kind === "missing"
-            ? gt`Choose a new home`
+            ? gt`Choose a new machine`
             : state.kind === "blocked"
               ? explain(state.option.issue, gt)
               : previous?.issue
                 ? explain(previous.issue, gt)
                 : state.kind === "grant"
-                  ? gt`Allow this home to send sign-ins`
+                  ? gt`Allow this machine to share sign-ins`
                   : null;
   const update = async (syncOnly: boolean) => {
     if (inFlight.current || !enabled || stale) return;
@@ -324,7 +324,7 @@ export function SignInMachineRow({
     !machine.connected || (enabled && (state.kind === "blocked" || previous?.issue || noRoute));
   const repairButton = () =>
     repairable?.issue === "homes" ? (
-      <Button variant="outline" size="sm" onClick={chooseHomes}>{gt`Apply homes`}</Button>
+      <Button variant="outline" size="sm" onClick={chooseHomes}>{gt`Apply machines`}</Button>
     ) : (
       renderRepair(machine, repairable)
     );
@@ -333,7 +333,7 @@ export function SignInMachineRow({
       ? repairable.issue === "link" && !repairable.link
         ? gt`Link ${{ home: repairable.from.label }} to ${{ machine: machine.label }} with full access`
         : repairable.issue === "homes"
-          ? gt`Apply the home list to ${{ machine: machine.label }} to start sharing.`
+          ? gt`Apply your machine list to ${{ machine: machine.label }} to start sharing.`
           : explain(repairable.issue, gt)
       : null;
   return (
@@ -356,10 +356,10 @@ export function SignInMachineRow({
                       : gt`Automatic`
                     : state.kind === "linked"
                       ? state.senders.length
-                        ? gt`Existing sharing · choose one home`
+                        ? gt`Existing sharing · choose one machine`
                         : machine.homes?.includes(machine.id)
-                          ? gt`Home · uses its own sign-ins`
-                          : gt`No home is sharing sign-ins`
+                          ? gt`Your machine · uses its own sign-ins`
+                          : gt`None of your machines is sharing sign-ins`
                       : gt`Automatic sign-ins off`))}
           </p>
         </div>
@@ -425,9 +425,9 @@ export function SignInMachineRow({
               : pending?.issue
                 ? gt`Resolve this connection before sharing. No sign-ins have changed.`
                 : pending && draft.automatic
-                  ? gt`Get sign-ins from ${{ main: pending.from.label }} and use the backup homes for the same accounts.`
+                  ? gt`Get sign-ins from ${{ main: pending.from.label }} and use your backup machines for the same accounts.`
                   : pending
-                    ? gt`Copy eligible sign-ins from ${{ home: pending.from.label }} to ${{ destination: machine.label }} now and keep them in sync. This machine will only accept sign-ins from that home.`
+                    ? gt`Copy eligible sign-ins from ${{ home: pending.from.label }} to ${{ destination: machine.label }} now and keep them in sync. This machine will only accept sign-ins from that machine.`
                     : gt`Stop copying sign-ins to ${{ machine: machine.label }}. This won’t sign you out.`}
           </p>
           <Button
@@ -561,24 +561,24 @@ export function SignInSourceSettings({
         title={gt`Provider sign-ins`}
         headerAction={
           <Button size="sm" variant="outline" onClick={chooseHomes}>
-            {names.length ? gt`Edit homes` : gt`Choose home`}
+            {names.length ? gt`Edit machines` : gt`Choose machine`}
           </Button>
         }
       >
         <div className="space-y-1 px-3 py-3 sm:px-4">
           <p className="text-sm font-medium break-words">
             {withBackups
-              ? gt`Main home · ${{ main: names[0] }} · Backups · ${{ backups: names.slice(1).join(", ") }}`
+              ? gt`Main machine · ${{ main: names[0] }} · Backups · ${{ backups: names.slice(1).join(", ") }}`
               : names.length
-                ? gt`Home · ${{ names: names.join(", ") }}`
+                ? gt`Your machines · ${{ names: names.join(", ") }}`
                 : gt`Where are you signed in?`}
           </p>
           <p className="text-xs leading-5 text-muted-foreground">
             {withBackups
-              ? gt`Workers take sign-ins from the main home. While it is unreachable, the next home stands in for the same account. Machines set to Off keep their own.`
+              ? gt`Remote servers get sign-ins from your main machine. While it is unreachable, the next one stands in for the same account. Machines set to Off keep their own.`
               : names.length
-                ? gt`Choose a home for each machine. Tess keeps shared accounts signed in automatically.`
-                : gt`Choose your signed-in computer as a home, then select which machines should receive its accounts.`}
+                ? gt`Choose a machine to share sign-ins from. Tess keeps shared accounts signed in automatically.`
+                : gt`Choose the computer you’re signed in on, then pick which remote servers get its accounts.`}
           </p>
         </div>
         {machines.length > 1 ||

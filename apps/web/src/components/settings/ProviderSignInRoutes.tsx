@@ -75,7 +75,7 @@ export function sharingReceipt(
     return parts.filter((part) => part.length > 0).join(" ");
   }
   if (result.noShareableAccounts)
-    return gt`No accounts to share. On the home machine, enable the provider, sign in and turn on Share this account.`;
+    return gt`No accounts to share. On your machine, enable the provider, sign in and turn on Share this account.`;
   if ((result.providersPending ?? 0) > 0)
     return result.providersSynced
       ? gt`Some sign-ins reached ${{ target }}. Check Providers there and retry the rest.`
@@ -86,7 +86,7 @@ export function sharingReceipt(
       : gt`${{ target }} declined the sign-ins. Check Providers on that machine.`;
   }
   if (result.providersSynced === 0)
-    return gt`Sharing is on for ${{ target }}. No sign-ins confirmed. Check Providers on the home machine.`;
+    return gt`Sharing is on for ${{ target }}. No sign-ins confirmed. Check Providers on your machine.`;
   return result.providersSynced
     ? gt`Sign-ins synced on ${{ target }}`
     : gt`Sharing is on for ${{ target }}. No sign-ins confirmed yet.`;
@@ -107,12 +107,12 @@ function routeStatus(route: SignInRoute, gt: ReturnType<typeof useGT>, coverage:
     case "no-permission":
       return gt`Limited permissions`;
     case "source-restricted":
-      return gt`This machine doesn’t accept this home. Change its source in Provider sign-ins.`;
+      return gt`This machine doesn’t accept sign-ins from here. Change its source in Provider sign-ins.`;
     case "destination-unavailable":
-      return gt`Connect this machine and check its home list`;
+      return gt`Connect this machine and check its list of your machines`;
     case "source-unavailable":
     case "unknown-host":
-      return gt`Check the sending machine’s home list`;
+      return gt`Check the sending machine’s list of your machines`;
     case "link-changed":
     case "link-unavailable":
       return gt`Check this connection`;
@@ -122,20 +122,20 @@ function routeStatus(route: SignInRoute, gt: ReturnType<typeof useGT>, coverage:
       switch (coverage) {
         case "worker":
           return route.enabled
-            ? gt`Sharing on · every worker and this link`
-            : gt`Sharing on · every worker`;
+            ? gt`Sharing on · every remote server and this link`
+            : gt`Sharing on · every remote server`;
         case "joining":
           return route.enabled
-            ? gt`Sharing on · this link, and every worker once it has the home list`
-            : gt`Sharing on · every worker, once it has the home list`;
+            ? gt`Sharing on · this link, and every remote server once it has your machine list`
+            : gt`Sharing on · every remote server, once it has your machine list`;
         case "home":
           return route.enabled
             ? gt`Sharing on · this link only`
-            : gt`Sharing off · homes keep their own sign-ins`;
+            : gt`Sharing off · your machines keep their own sign-ins`;
         case "outside":
           return route.enabled
             ? gt`Sharing on · this link only`
-            : gt`Sharing off · not one of this home’s workers`;
+            : gt`Sharing off · not one of this machine’s remote servers`;
         case null:
           return route.enabled ? gt`Sharing on` : gt`Sharing off`;
       }
@@ -173,10 +173,10 @@ export function ProviderSignInRoutes({
     return (
       <div className="flex flex-col items-start gap-3 py-3">
         <p className="text-sm">
-          <T>Choose a home machine to send sign-ins from.</T>
+          <T>Choose a machine to share sign-ins from.</T>
         </p>
         <Button size="sm" variant="outline" disabled={disabled} onClick={chooseHomes}>
-          <T>Choose home machines…</T>
+          <T>Choose your machines…</T>
         </Button>
       </div>
     );
@@ -233,7 +233,7 @@ export function ProviderSignInRoutes({
         >{gt`Couldn’t read links from ${{ label: source.hostLabel }}. Check its connection, then refresh.`}</p>
       ) : rows.length === 0 ? (
         <p className="text-sm text-muted-foreground">
-          <T>Link a machine from this home to share sign-ins with it.</T>
+          <T>Link a machine from here to share sign-ins with it.</T>
         </p>
       ) : (
         <ul className="divide-y divide-border/60 border-y border-border/60">

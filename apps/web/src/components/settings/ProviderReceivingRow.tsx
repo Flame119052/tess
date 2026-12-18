@@ -75,12 +75,12 @@ export function ProviderReceivingRow({
           : !enabled
             ? gt`Turn on this provider to receive its sign-in.`
             : install
-              ? gt`Tess can install this provider here and use the sign-in shared by your home.`
+              ? gt`Tess can install this provider here and use the sign-in shared by your machine.`
               : home
                 ? gt`Keep this account in sync with ${{ machine: home }}.`
                 : source.mode === "home"
-                  ? gt`Uses the home chosen in Provider sign-ins.`
-                  : gt`Only approved home machines can update this sign-in.`
+                  ? gt`Uses the machine chosen in Provider sign-ins.`
+                  : gt`Only your approved machines can update this sign-in.`
       }
       control={
         <div className="flex items-center gap-3">

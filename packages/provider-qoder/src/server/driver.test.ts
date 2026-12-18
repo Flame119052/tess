@@ -16,7 +16,7 @@ import {
   QODER_SUPPORTED_RUNTIME_MODES,
 } from "./acpSupport.ts";
 import { resolveQoderExecutable } from "./executable.ts";
-import { qoderAuthFromStatus } from "./status.ts";
+import { qoderAuthFromStatus, qoderLoginKeyFromStatus } from "./status.ts";
 
 const cwd = "/work/project";
 const editRequest: EffectAcpSchema.RequestPermissionRequest = {
@@ -82,6 +82,37 @@ describe("QoderDriver", () => {
     assert.deepEqual(qoderAuthFromStatus({ code: 1, stdout: signedIn }, {}), {
       status: "unknown",
     });
+  });
+
+  it("derives a stable login key across volatile status fields and changes on account switch", () => {
+    const first = JSON.stringify({
+      logged_in: true,
+      version: "1.1.114",
+      avatar_url: "https://example.invalid/a?sig=1",
+      email: "user-a@example.com",
+      username: "user-a",
+      user_type: "personal_professional",
+      auth_source: "oauth",
+    });
+    const bumpedVersion = JSON.stringify({
+      logged_in: true,
+      version: "1.2.0",
+      avatar_url: "https://example.invalid/a?sig=2",
+      email: "user-a@example.com",
+      username: "user-a",
+      user_type: "personal_professional",
+      auth_source: "oauth",
+    });
+    const switchedAccount = JSON.stringify({
+      logged_in: true,
+      version: "1.2.0",
+      email: "user-b@example.com",
+      username: "user-b",
+      user_type: "personal_professional",
+      auth_source: "oauth",
+    });
+    assert.strictEqual(qoderLoginKeyFromStatus(first), qoderLoginKeyFromStatus(bumpedVersion));
+    assert.notStrictEqual(qoderLoginKeyFromStatus(first), qoderLoginKeyFromStatus(switchedAccount));
   });
 
   it("maps every T3 runtime mode onto a native Qoder mode and back", () => {
