@@ -7,6 +7,9 @@ import {
   type LoadGuardState,
   idleCompactionOf,
   isProviderAvailable,
+  PROVIDER_WORKSPACE_SNAPSHOT_TTL_MS,
+  isProviderWorkspaceSnapshotCurrent,
+  isProviderWorkspaceSnapshotPending,
   MessageId,
   type ModelSelection,
   NodeId,
@@ -390,6 +393,21 @@ function visibleModels(provider: ServerProvider, preferences: ModelPreferences) 
     .toSorted((a, b) => rankOf(a) - rankOf(b));
 }
 
+/** Ids, labels and aliases spell the same words with spaces, hyphens or underscores. */
+const searchText = (value: string) =>
+  value
+    .normalize("NFD")
+    .toLowerCase()
+    .replace(/[\s\-_]+/g, " ")
+    .trim();
+
+/** The one advertised model whose label the caller wrote, when no other model shares it. */
+function modelNamedByLabel(models: ReadonlyArray<ServerProviderModel>, requested: string) {
+  const wanted = searchText(requested);
+  const named = models.filter((model) => searchText(model.name) === wanted);
+  return named.length === 1 ? named[0] : undefined;
+}
+
 /**
  * Lists visible models, keeping pinned models and limiting large catalogs by default.
  * Whole provider words select the provider; partial words filter models when any match.
@@ -404,28 +422,30 @@ function listCapabilityModels(input: {
 }) {
   const visible = visibleModels(input.provider, input.preferences);
   const { instanceId, driver, displayName } = input.provider;
-  const providerText = `${instanceId} ${driver} ${displayName ?? ""}`
-    .normalize("NFD")
-    .toLowerCase();
+  const providerText = searchText(`${instanceId} ${driver} ${displayName ?? ""}`);
   // Whole ids like "codex-work" and their parts both name the provider.
   const providerWords = new Set([
     ...providerText.split(/\s+/),
     ...providerText.split(/[^\p{L}\p{N}\p{M}]+/u),
   ]);
   const modelText = (model: ServerProviderModel) =>
-    `${model.slug} ${model.name} ${model.subProvider ?? ""}`.normalize("NFD").toLowerCase();
+    searchText(
+      `${model.slug} ${model.name} ${model.subProvider ?? ""} ${(model.aliases ?? []).join(" ")}`,
+    );
+  const searchTerms = input.searchTerms.map(searchText).filter(Boolean);
   // Part of a provider word ("agent" in "claudeAgent") names the provider unless a model matches it.
-  const modelTerms = input.searchTerms.filter(
+  const modelTerms = searchTerms.filter(
     (term) =>
       !providerWords.has(term) &&
       (!providerText.includes(term) || visible.some((model) => modelText(model).includes(term))),
   );
-  const query = input.searchTerms.join(" ");
+  const query = searchText(input.searchTerms.join(" "));
   const exact =
     input.searchedModel !== undefined
       ? visible.find((model) => model === input.searchedModel)
       : query
-        ? visible.find((model) => model.slug.normalize("NFD").toLowerCase() === query)
+        ? (visible.find((model) => searchText(model.slug) === query) ??
+          modelNamedByLabel(visible, query))
         : undefined;
   if (modelTerms.length > 0 || exact !== undefined) {
     const matches = visible.filter((model) => {
@@ -516,6 +536,11 @@ export const withWorkspaceModels = (
         return models === undefined ? provider : { ...provider, models };
       });
 
+const listedProviderOf = (provider: ServerProvider): ServerProvider =>
+  provider.driver === "devin"
+    ? { ...provider, models: provider.models.filter((model) => !model.isCustom) }
+    : provider;
+
 const withV = (version: string) => (version.startsWith("v") ? version : `v${version}`);
 
 /**
@@ -560,11 +585,16 @@ export const requireAdvertisedModel = (provider: ServerProvider, model: string) 
     (candidate) => candidate.slug === model,
   );
   const detectedVersion = provider.installedVersion ?? provider.version;
+  const named = modelNamedByLabel(provider.models, model);
   return Effect.fail(
     failure(
       "model_unavailable",
       updateRequired === undefined
-        ? `Model ${model} is not advertised by provider ${provider.instanceId}. ${advertisedModelsHint(provider.models, model)}`
+        ? `Model ${model} is not advertised by provider ${provider.instanceId}. ${
+            named === undefined
+              ? advertisedModelsHint(provider.models, model)
+              : `${model} is the label of model ${named.slug}; pass "${named.slug}" as the model id.`
+          }`
         : `Model ${model} needs provider ${provider.instanceId} at ${withV(updateRequired.minVersion)} or newer, but the detected CLI is ${detectedVersion === null ? "an unknown version" : withV(detectedVersion)}. Ask the user to update it or point the provider's binary path at a newer install.`,
     ),
   );
@@ -1935,6 +1965,9 @@ const make = Effect.gen(function* () {
   });
 
   const loadProviders = providerRegistry.getProviders;
+  // A typo can miss on every account. Bound forced discovery even for a provider that
+  // keeps publishing only its placeholder model.
+  const nextCatalogProbe = new Map<ProviderInstanceId, number>();
 
   /** The folder the composer's model picker scans for this thread. */
   const parentWorkspaceCwd = Effect.fn("OrchestratorMcpService.parentWorkspaceCwd")(function* (
@@ -3608,40 +3641,117 @@ const make = Effect.gen(function* () {
           parent.thread.projectId,
           provider.instanceId,
         );
-      const cachedProviders = yield* loadProviders;
-      // Periodic health checks need a client lease, so a headless or peer-driven host re-probes here.
-      const unhealthy = cachedProviders.filter(
-        (provider) =>
-          provider.enabled &&
-          provider.installed &&
-          (provider.status === "error" || provider.auth.status === "unauthenticated") &&
-          enabledForCaller(provider) &&
-          orchestrationCapableInstanceIds.has(provider.instanceId),
-      );
-      yield* Effect.forEach(
-        unhealthy,
-        (provider) => providerRegistry.refreshInstance(provider.instanceId),
-        { concurrency: "unbounded", discard: true },
-      );
-      const machineProviders = unhealthy.length > 0 ? yield* loadProviders : cachedProviders;
-      const unscanned =
-        cwd === undefined
-          ? []
-          : machineProviders.filter(
-              (provider) =>
-                provider.enabled &&
-                !provider.workspaceSnapshots?.some((snapshot) => snapshot.cwd === cwd),
+      const now = yield* Clock.currentTimeMillis;
+      const probed = new Set<ProviderInstanceId>();
+      const scanned = new Set<ProviderInstanceId>();
+      const couldAnswer = (provider: ServerProvider) =>
+        provider.enabled &&
+        provider.installed &&
+        enabledForCaller(provider) &&
+        orchestrationCapableInstanceIds.has(provider.instanceId);
+      const canListModels = (provider: ServerProvider) =>
+        couldAnswer(provider) &&
+        providerConstraints(provider, true).length === 0 &&
+        providerBlocks.find(provider.instanceId, "", now)?.kind !== "signIn";
+      const needsCatalog = (provider: ServerProvider) => {
+        if (
+          !canListModels(provider) ||
+          (nextCatalogProbe.get(provider.instanceId) ?? -Infinity) > now
+        ) {
+          return false;
+        }
+        return (
+          provider.models.length === 0 ||
+          (provider.models.length === 1 && /^(auto|default)$/i.test(provider.models[0]!.slug)) ||
+          provider.checkedAt === null ||
+          !isProviderWorkspaceSnapshotCurrent({ checkedAt: provider.checkedAt }, now)
+        );
+      };
+      const probe = Effect.fn("OrchestratorMcpService.capabilities.probe")(function* (
+        providers: ReadonlyArray<ServerProvider>,
+        due: (provider: ServerProvider) => boolean,
+      ) {
+        const stale = providers.filter(
+          (provider) => due(provider) && !probed.has(provider.instanceId),
+        );
+        if (stale.length === 0) return providers;
+        for (const [id, until] of nextCatalogProbe) {
+          if (until <= now) nextCatalogProbe.delete(id);
+        }
+        for (const provider of stale) {
+          probed.add(provider.instanceId);
+          nextCatalogProbe.set(provider.instanceId, now + PROVIDER_WORKSPACE_SNAPSHOT_TTL_MS);
+        }
+        yield* Effect.forEach(
+          stale,
+          (provider) => providerRegistry.refreshInstance(provider.instanceId),
+          { concurrency: "unbounded", discard: true },
+        );
+        return yield* loadProviders;
+      });
+      /** A folder catalog that is missing, still loading or past its TTL cannot answer a search. */
+      const scanStaleFolders = Effect.fn("OrchestratorMcpService.capabilities.scanStaleFolders")(
+        function* (providers: ReadonlyArray<ServerProvider>) {
+          if (cwd === undefined) return providers;
+          const stale = providers.filter((provider) => {
+            if (!canListModels(provider) || scanned.has(provider.instanceId)) return false;
+            const snapshot = provider.workspaceSnapshots?.find(
+              (candidate) => candidate.cwd === cwd,
             );
-      if (cwd !== undefined && unscanned.length > 0) {
-        yield* Effect.forEach(unscanned, (provider) => scanWorkspace(provider.instanceId, cwd), {
-          concurrency: "unbounded",
-          discard: true,
-        });
-      }
-      const providers = withWorkspaceModels(
-        unscanned.length > 0 ? yield* loadProviders : machineProviders,
+            return (
+              snapshot === undefined ||
+              (input.search !== undefined &&
+                (isProviderWorkspaceSnapshotPending(snapshot) ||
+                  !isProviderWorkspaceSnapshotCurrent(snapshot, now)))
+            );
+          });
+          if (stale.length === 0) return providers;
+          for (const provider of stale) scanned.add(provider.instanceId);
+          yield* Effect.forEach(stale, (provider) => scanWorkspace(provider.instanceId, cwd), {
+            concurrency: "unbounded",
+            discard: true,
+          });
+          return yield* loadProviders;
+        },
+      );
+      const searchTerms =
+        input.search?.normalize("NFD").toLowerCase().split(/\s+/).filter(Boolean) ?? [];
+      const missingSearch = (provider: ServerProvider) => {
+        if (!needsCatalog(provider)) return false;
+        const listedProvider = listedProviderOf(provider);
+        const searchedModel =
+          input.search === undefined ? undefined : advertisedModel(listedProvider, input.search);
+        // Hidden choices are already known locally and should not cause a live lookup.
+        return (
+          listCapabilityModels({
+            provider: listedProvider,
+            searchedModel,
+            preferences: undefined,
+            searchTerms,
+            hasQuota: () => true,
+            isPinned: () => false,
+          }).listed.length === 0
+        );
+      };
+      // Periodic health checks need a client lease, so a headless or peer-driven host re-probes here.
+      let providers = withWorkspaceModels(
+        yield* scanStaleFolders(
+          yield* probe(
+            yield* loadProviders,
+            (provider) =>
+              couldAnswer(provider) &&
+              (provider.status === "error" || provider.auth.status === "unauthenticated"),
+          ),
+        ),
         cwd,
       );
+      // One account's match cannot establish what another account can run.
+      if (searchTerms.length > 0) {
+        const refreshed = yield* probe(providers, missingSearch);
+        if (refreshed !== providers) {
+          providers = withWorkspaceModels(yield* scanStaleFolders(refreshed), cwd);
+        }
+      }
       const inherited = parent?.thread.modelSelection;
       const inheritedProvider = providers.find(
         (provider) => provider.instanceId === inherited?.instanceId,
@@ -3650,9 +3760,6 @@ const make = Effect.gen(function* () {
         inherited && inheritedProvider
           ? advertisedModel(inheritedProvider, inherited.model)
           : undefined;
-      const searchTerms =
-        input.search?.normalize("NFD").toLowerCase().split(/\s+/).filter(Boolean) ?? [];
-      const now = yield* Clock.currentTimeMillis;
       const outOfQuota = (provider: ServerProvider, model: string) => {
         const learned = providerBlocks.find(provider.instanceId, model, now);
         if (learned?.kind === "quota") {
@@ -3674,10 +3781,7 @@ const make = Effect.gen(function* () {
         runtimeMode: limits.runtimeMode,
         interactionMode: limits.interactionMode,
         providers: providers.map((provider) => {
-          const listedProvider =
-            provider.driver === "devin"
-              ? { ...provider, models: provider.models.filter((model) => !model.isCustom) }
-              : provider;
+          const listedProvider = listedProviderOf(provider);
           // Snapshots list instances any project enables; delegate_task checks the caller's project.
           const signIn = providerBlocks.find(provider.instanceId, "", now);
           const constraints = [

@@ -2583,6 +2583,44 @@ describe("OrchestratorMcpService provider resolution", () => {
       }),
     );
 
+    it.effect("finds a model whose separators are spelled differently", () =>
+      Effect.gen(function* () {
+        const provider = {
+          ...catalog[1]!,
+          models: [
+            model("mmodel_latest", { name: "MiniMax M4", aliases: ["minimax-m4-latest"] }),
+            model("qoder/auto", { name: "Auto" }),
+          ],
+        };
+        for (const search of ["MiniMax-M4", "minimax_m4", "MINIMAX M4", "m4-latest"]) {
+          assert.deepEqual(listing(yield* capabilitiesWith(search, [provider]))[0], {
+            id: opencodeInstanceId,
+            models: ["mmodel_latest"],
+            omitted: 0,
+          });
+        }
+      }),
+    );
+
+    it.effect("lists the model an exact label names without calling the label an alias", () =>
+      Effect.gen(function* () {
+        const provider = {
+          ...catalog[1]!,
+          models: [
+            ...Array.from({ length: 20 }, (_, index) =>
+              model(`org/filler-${index}`, { name: `MiniMax M4 preview ${index}` }),
+            ),
+            model("mmodel_latest", { name: "MiniMax M4" }),
+          ],
+        };
+        const listed = (yield* capabilitiesWith("MiniMax M4", [provider])).providers[0];
+        assert.equal(listed?.models[0]?.id, "mmodel_latest");
+        assert.equal(listed?.models[0]?.label, "MiniMax M4");
+        assert.equal(listed?.models[0]?.matchedAlias, undefined);
+        assert.equal(listed?.models.length, 8);
+      }),
+    );
+
     it.effect("describes models by id, distinct label, and option values", () =>
       Effect.gen(function* () {
         const codex = (yield* capabilitiesWith()).providers[0];
@@ -2603,6 +2641,219 @@ describe("OrchestratorMcpService provider resolution", () => {
       }),
     );
   });
+
+  it.effect("re-probes accounts that could answer before a search reports nothing", () =>
+    Effect.gen(function* () {
+      const qoderInstanceId = ProviderInstanceId.make("qoder");
+      const secondInstanceId = ProviderInstanceId.make("qoder-second");
+      const disabledInstanceId = ProviderInstanceId.make("qoder-disabled");
+      const qoderDriver = ProviderDriverKind.make("qoder");
+      const complete = (instanceId: ProviderInstanceId): ServerProvider => ({
+        ...providerSnapshot({ instanceId, driver: qoderDriver, model: "auto" }),
+        models: [
+          { slug: "auto", name: "Auto", isCustom: false, capabilities: null },
+          { slug: "mmodel_latest", name: "MiniMax M4", isCustom: false, capabilities: null },
+        ],
+      });
+      let providers: ReadonlyArray<ServerProvider> = [
+        providerSnapshot({ instanceId: qoderInstanceId, driver: qoderDriver, model: "auto" }),
+        providerSnapshot({ instanceId: secondInstanceId, driver: qoderDriver, model: "auto" }),
+        { ...complete(disabledInstanceId), enabled: false },
+      ];
+      const probed: Array<ProviderInstanceId> = [];
+      const dependencies = Layer.mergeAll(
+        NodeServices.layer,
+        NodeCrypto.layer,
+        Layer.mock(ThreadManagementService.ThreadManagementService)({
+          getThreadRecords: () => Effect.succeed(parentProjection([])),
+        }),
+        ServerSettings.layerTest({
+          providerInstances: {
+            [qoderInstanceId]: { driver: qoderDriver, enabled: true },
+            [secondInstanceId]: { driver: qoderDriver, enabled: true },
+            [disabledInstanceId]: { driver: qoderDriver, enabled: false },
+          },
+        }),
+        Layer.mock(ProviderRegistry.ProviderRegistry)({
+          getProviders: Effect.sync(() => providers),
+          refreshInstance: (instanceId) =>
+            Effect.sync(() => {
+              probed.push(instanceId);
+              providers = providers.map((provider) =>
+                provider.instanceId === instanceId ? complete(instanceId) : provider,
+              );
+              return providers;
+            }),
+          refreshWorkspaceSnapshot: () => Effect.sync(() => providers),
+        }),
+        adapterRegistryLayer([qoderInstanceId, secondInstanceId, disabledInstanceId]),
+        Layer.mock(ProjectService.ProjectService)({
+          getById: () => Effect.succeedNone,
+          workspaceScanDirectory: (cwd: string) => Effect.succeed(cwd),
+        }),
+        Layer.mock(SecretRequests.SecretRequests)({}),
+        Layer.mock(RemoteDelegation.RemoteDelegation)({
+          linkedMachines: () => Effect.succeed([]),
+        }),
+        Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
+      );
+      yield* Effect.gen(function* () {
+        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        const capabilities = yield* service.capabilities(scope, { search: "MiniMax M4" });
+        for (const instanceId of [qoderInstanceId, secondInstanceId]) {
+          const entry = capabilities.providers.find(
+            (provider) => provider.providerInstanceId === instanceId,
+          );
+          assert.deepEqual(
+            entry?.models.map((model) => model.id),
+            ["mmodel_latest"],
+          );
+        }
+        providers = [
+          complete(qoderInstanceId),
+          providerSnapshot({ instanceId: secondInstanceId, driver: qoderDriver, model: "auto" }),
+        ];
+        yield* service.capabilities(scope, { search: "does-not-exist" });
+        yield* service.capabilities(scope, { search: "another-miss" });
+        assert.deepEqual([...probed].toSorted(), [qoderInstanceId, secondInstanceId].toSorted());
+        probed.length = 0;
+        yield* TestClock.adjust("6 minutes");
+        yield* service.capabilities(scope, { search: "MiniMax M4" });
+        assert.deepEqual(probed, [secondInstanceId]);
+      }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(dependencies))));
+    }),
+  );
+
+  it.effect("rescans a pending workspace catalog before answering a search", () =>
+    Effect.gen(function* () {
+      const instanceId = ProviderInstanceId.make("qoder");
+      const driver = ProviderDriverKind.make("qoder");
+      const cwd = "/work/pending-catalog";
+      const auto = { slug: "auto", name: "Auto", isCustom: false, capabilities: null } as const;
+      let staysPending = false;
+      const pending: ServerProvider = {
+        ...providerSnapshot({ instanceId, driver, model: "auto" }),
+        workspaceSnapshots: [
+          {
+            cwd,
+            checkedAt: "2026-12-18T00:00:00.000Z",
+            slashCommands: [],
+            skills: [],
+            modelsPending: true,
+            models: [auto],
+          },
+        ],
+      };
+      const rescanned: ServerProvider = {
+        ...pending,
+        workspaceSnapshots: [
+          {
+            cwd,
+            checkedAt: "2026-12-18T00:00:00.000Z",
+            slashCommands: [],
+            skills: [],
+            models: [
+              auto,
+              { slug: "mmodel_latest", name: "MiniMax M4", isCustom: false, capabilities: null },
+            ],
+          },
+        ],
+      };
+      let providers: ReadonlyArray<ServerProvider> = [pending];
+      const scanned: Array<string> = [];
+      const dependencies = Layer.mergeAll(
+        NodeServices.layer,
+        NodeCrypto.layer,
+        Layer.mock(ThreadManagementService.ThreadManagementService)({
+          getThreadRecords: () =>
+            Effect.succeed({
+              ...parentProjection([]),
+              thread: { ...parentProjection([]).thread, worktreePath: cwd },
+            } as OrchestrationV2ThreadProjection),
+        }),
+        ServerSettings.layerTest({
+          providerInstances: { [instanceId]: { driver, enabled: true } },
+        }),
+        Layer.mock(ProviderRegistry.ProviderRegistry)({
+          getProviders: Effect.sync(() => providers),
+          refreshInstance: () => Effect.sync(() => providers),
+          refreshWorkspaceSnapshot: ({ instanceId: scannedInstanceId, cwd: scannedCwd }) =>
+            Effect.sync(() => {
+              scanned.push(`${scannedInstanceId} ${scannedCwd}`);
+              providers = [staysPending ? pending : rescanned];
+              return providers;
+            }),
+        }),
+        adapterRegistryLayer([instanceId]),
+        Layer.mock(ProjectService.ProjectService)({
+          getById: () => Effect.succeedNone,
+          workspaceScanDirectory: (scanCwd: string) => Effect.succeed(scanCwd),
+        }),
+        Layer.mock(SecretRequests.SecretRequests)({}),
+        Layer.mock(RemoteDelegation.RemoteDelegation)({
+          linkedMachines: () => Effect.succeed([]),
+        }),
+        Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
+      );
+      yield* Effect.gen(function* () {
+        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        const capabilities = yield* service.capabilities(scope, { search: "MiniMax M4" });
+        assert.deepEqual(
+          capabilities.providers[0]?.models.map((model) => model.id),
+          ["mmodel_latest"],
+        );
+        assert.deepEqual(scanned, [`${instanceId} ${cwd}`]);
+        providers = [pending];
+        staysPending = true;
+        scanned.length = 0;
+        yield* service.capabilities(scope, { search: "missing-model" });
+        assert.deepEqual(scanned, [`${instanceId} ${cwd}`]);
+      }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(dependencies))));
+    }),
+  );
+
+  it.effect("names the id an unambiguous label stands for", () =>
+    Effect.gen(function* () {
+      const models = [
+        ...Array.from({ length: 10 }, (_, index) => ({
+          slug: `org/filler-${index}`,
+          name: `Filler ${index}`,
+          isCustom: false,
+          capabilities: null,
+        })),
+        { slug: "mmodel_latest", name: "MiniMax M4", isCustom: false, capabilities: null },
+      ];
+      const provider: ServerProvider = {
+        ...providerSnapshot({
+          instanceId: codexInstanceId,
+          driver: ProviderDriverKind.make("codex"),
+        }),
+        models,
+      };
+      const named = yield* OrchestratorMcpService.requireAdvertisedModel(
+        provider,
+        "MiniMax-M4",
+      ).pipe(Effect.flip);
+      assert.equal(named.code, "model_unavailable");
+      assert.include(named.message, "mmodel_latest");
+
+      const ambiguous: ServerProvider = {
+        ...provider,
+        models: [
+          ...models,
+          { slug: "mmodel_other", name: "MiniMax M4", isCustom: false, capabilities: null },
+        ],
+      };
+      const unnamed = yield* OrchestratorMcpService.requireAdvertisedModel(
+        ambiguous,
+        "MiniMax-M4",
+      ).pipe(Effect.flip);
+      assert.notInclude(unnamed.message, "mmodel_latest");
+      assert.notInclude(unnamed.message, "mmodel_other");
+
+      yield* OrchestratorMcpService.requireAdvertisedModel(provider, "mmodel_latest");
+    }),
+  );
 
   it.effect.each([
     "already advertised",
