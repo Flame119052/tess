@@ -42,9 +42,14 @@ import {
   withDevinModelCatalog,
   type DevinLiveConfiguration,
   type DevinModelCatalogState,
+  type DevinNativeCatalog,
 } from "./devinModelDiscovery.ts";
 import { probeDevinLiveConfiguration, probeDevinNativeCatalog } from "./devinProbe.ts";
-import { buildInitialDevinProviderSnapshot, checkDevinProviderStatus } from "./status.ts";
+import {
+  buildInitialDevinProviderSnapshot,
+  checkDevinProviderStatusWithCredentials,
+  detectDevinCredentialIdentity,
+} from "./status.ts";
 
 const DRIVER_KIND = ProviderDriverKind.make("devin");
 const decodeDevinSettings = Schema.decodeSync(DevinSettings);
@@ -67,6 +72,144 @@ export function devinRoutingSnapshot(
   );
   return { ...snapshot, models: snapshot.models.filter((model) => advertised.has(model.slug)) };
 }
+
+export interface DevinCatalogProbeController {
+  /** Rebinds the catalog to the current private credential identity. */
+  readonly bindCredential: (identity: string | null) => Effect.Effect<void>;
+  /** Drops the catalog and probe cache when the user signs out. */
+  readonly clearForSignedOut: Effect.Effect<void>;
+  /** Forces the next enrichment pass to probe even inside the TTL. */
+  readonly requestExplicitRefresh: Effect.Effect<void>;
+  readonly probeIfNeeded: <R, E1, E2, E3>(input: {
+    readonly snapshot: Pick<ServerProvider, "installed" | "auth">;
+    readonly probeKey: string;
+    readonly probeNative: Effect.Effect<DevinNativeCatalog | undefined, E1, R>;
+    readonly probeLive: Effect.Effect<ReadonlyArray<DevinLiveConfiguration>, E2, R>;
+    readonly publishCurrent: Effect.Effect<void, E3, R>;
+  }) => Effect.Effect<boolean, never, R>;
+}
+
+export const makeDevinCatalogProbeController = Effect.fn("DevinDriver.makeCatalogProbeController")(
+  function* (input: {
+    readonly modelCatalog: {
+      readonly refreshNative: (
+        catalog: DevinNativeCatalog,
+        credentialIdentity?: string | null,
+      ) => Effect.Effect<void>;
+      readonly learn: (
+        configuration: DevinLiveConfiguration,
+        session?: string,
+        credentialIdentity?: string | null,
+      ) => Effect.Effect<void>;
+      readonly beginSession: () => string;
+      readonly ensureCredential: (identity: string | null) => Effect.Effect<boolean>;
+      readonly clear: () => Effect.Effect<void>;
+    };
+    readonly ttlMs: number;
+    readonly initialCredentialIdentity: string | null;
+  }) {
+    const lastProbeRef = yield* Ref.make<{
+      readonly key: string;
+      readonly atMs: number;
+      readonly generation: number;
+    } | null>(null);
+    const explicitRefreshRef = yield* Ref.make(0);
+    const credentialIdentityRef = yield* Ref.make<string | null>(input.initialCredentialIdentity);
+    const accountEpochRef = yield* Ref.make(0);
+
+    const bindCredential = Effect.fn("DevinDriver.bindCredential")(function* (
+      identity: string | null,
+    ) {
+      const changed = yield* input.modelCatalog.ensureCredential(identity);
+      yield* Ref.set(credentialIdentityRef, identity);
+      if (changed) {
+        yield* Ref.update(accountEpochRef, (epoch) => epoch + 1);
+        yield* Ref.set(lastProbeRef, null);
+      }
+    });
+    const clearForSignedOut = Effect.gen(function* () {
+      const previousIdentity = yield* Ref.get(credentialIdentityRef);
+      const previousProbe = yield* Ref.get(lastProbeRef);
+      const changed = yield* input.modelCatalog.ensureCredential(null);
+      yield* input.modelCatalog.clear();
+      yield* Ref.set(credentialIdentityRef, null);
+      if (changed || previousIdentity !== null || previousProbe !== null) {
+        yield* Ref.update(accountEpochRef, (epoch) => epoch + 1);
+        yield* Ref.set(lastProbeRef, null);
+      }
+    });
+    const requestExplicitRefresh = Ref.update(explicitRefreshRef, (value) => value + 1).pipe(
+      Effect.asVoid,
+    );
+    const probeIfNeeded = Effect.fn("DevinDriver.probeIfNeeded")(function* <R, E1, E2, E3>(params: {
+      readonly snapshot: Pick<ServerProvider, "installed" | "auth">;
+      readonly probeKey: string;
+      readonly probeNative: Effect.Effect<DevinNativeCatalog | undefined, E1, R>;
+      readonly probeLive: Effect.Effect<ReadonlyArray<DevinLiveConfiguration>, E2, R>;
+      readonly publishCurrent: Effect.Effect<void, E3, R>;
+    }): Effect.fn.Return<boolean, never, R> {
+      const identity = yield* Ref.get(credentialIdentityRef);
+      const probeKey = `${params.probeKey}\0${identity ?? ""}`;
+      const generation = yield* Ref.get(explicitRefreshRef);
+      const epoch = yield* Ref.get(accountEpochRef);
+      const stillCurrent = Ref.get(accountEpochRef).pipe(
+        Effect.map((current) => current === epoch),
+      );
+      const nowMs = yield* Clock.currentTimeMillis;
+      const previous = yield* Ref.get(lastProbeRef);
+      const shouldProbe =
+        params.snapshot.installed &&
+        params.snapshot.auth.status !== "unauthenticated" &&
+        (previous === null ||
+          previous.key !== probeKey ||
+          previous.generation !== generation ||
+          nowMs - previous.atMs >= input.ttlMs);
+      if (!shouldProbe) return false;
+      yield* Effect.withSpan("DevinDriver.probeCatalog")(
+        Effect.gen(function* () {
+          yield* params.probeNative.pipe(
+            Effect.flatMap((catalog) =>
+              catalog === undefined
+                ? Effect.void
+                : Effect.gen(function* () {
+                    if (!(yield* stillCurrent)) return;
+                    yield* input.modelCatalog.refreshNative(catalog, identity);
+                    yield* params.publishCurrent;
+                  }),
+            ),
+            Effect.ignoreCause({ log: true }),
+          );
+          const liveApplied = yield* Ref.make(false);
+          yield* Effect.gen(function* () {
+            if (!(yield* stillCurrent)) return;
+            const session = input.modelCatalog.beginSession();
+            const configurations = yield* params.probeLive;
+            if (!(yield* stillCurrent)) return;
+            yield* Effect.forEach(
+              configurations,
+              (configuration) => input.modelCatalog.learn(configuration, session, identity),
+              { discard: true },
+            );
+            yield* Ref.set(liveApplied, true);
+          }).pipe(Effect.ignoreCause({ log: true }));
+          if (!(yield* Ref.get(liveApplied))) return;
+          if (!(yield* stillCurrent)) return;
+          const completedMs = yield* Clock.currentTimeMillis;
+          yield* Ref.set(lastProbeRef, { key: probeKey, atMs: completedMs, generation });
+          yield* params.publishCurrent.pipe(Effect.ignoreCause({ log: true }));
+        }),
+      );
+      return true;
+    });
+
+    return {
+      bindCredential,
+      clearForSignedOut,
+      requestExplicitRefresh,
+      probeIfNeeded,
+    } satisfies DevinCatalogProbeController;
+  },
+);
 
 export const learnDevinProbeConfigurations = Effect.fn("DevinDriver.learnProbeConfigurations")(
   function* (
@@ -181,23 +324,37 @@ export const DevinDriver: ProviderDriver<DevinSettings, DevinDriverEnv> = {
       { accountsDirectory },
     ).pipe(Effect.provide(FetchHttpClient.layer));
     const checkUsageLimits = effectiveConfig.enabled ? usageLimits.read : Effect.undefined;
+    const initialCredentialIdentity = yield* detectDevinCredentialIdentity(
+      effectiveConfig,
+      processEnv,
+      executable.command,
+    );
     const modelCatalog = yield* makeDevinModelCatalogStore({
       cacheDir: host.paths.providerStatusCacheDir,
       instanceId,
       settings: effectiveConfig,
+      credentialIdentity: initialCredentialIdentity,
     });
     const catalogChanges = yield* Effect.acquireRelease(PubSub.sliding<void>(1), PubSub.shutdown);
     const publishCatalogChange = PubSub.publish(catalogChanges, undefined).pipe(Effect.asVoid);
-    const lastProbeRef = yield* Ref.make<{ readonly key: string; readonly atMs: number } | null>(
-      null,
-    );
     const DEVIN_PROBE_TTL_MS = 5 * 60_000;
+    const probeController = yield* makeDevinCatalogProbeController({
+      modelCatalog,
+      ttlMs: DEVIN_PROBE_TTL_MS,
+      initialCredentialIdentity,
+    });
     const applyModelCatalog = Effect.fnUntraced(function* (provider: ServerProvider) {
       return provider.enabled
         ? withDevinModelCatalog(provider, yield* modelCatalog.get, effectiveConfig.customModels)
         : provider;
     });
-    const checkProvider = checkDevinProviderStatus(effectiveConfig, processEnv).pipe(
+    const checkProvider = checkDevinProviderStatusWithCredentials(effectiveConfig, processEnv).pipe(
+      Effect.tap(({ snapshot, credentialIdentity }) =>
+        credentialIdentity === undefined || snapshot.auth.status === "unauthenticated"
+          ? probeController.clearForSignedOut
+          : probeController.bindCredential(credentialIdentity),
+      ),
+      Effect.map(({ snapshot }) => snapshot),
       // Usage is read only once the CLI runs and a sign-in may exist.
       Effect.filterOrElse(
         (provider) =>
@@ -241,51 +398,20 @@ export const DevinDriver: ProviderDriver<DevinSettings, DevinDriverEnv> = {
           environment: processEnv,
         };
         const probeKey = `${snapshot.version ?? ""}\0${snapshot.auth.status}\0${snapshot.auth.label ?? ""}`;
-        const nowMs = yield* Clock.currentTimeMillis;
-        const previousProbe = yield* Ref.get(lastProbeRef);
-        const shouldProbe =
-          snapshot.installed &&
-          snapshot.auth.status !== "unauthenticated" &&
-          (previousProbe === null ||
-            previousProbe.key !== probeKey ||
-            nowMs - previousProbe.atMs >= DEVIN_PROBE_TTL_MS);
-        if (shouldProbe) {
-          const nativeProbe = probeDevinNativeCatalog(probeInput).pipe(
-            Effect.tap((catalog) =>
-              catalog === undefined
-                ? Effect.void
-                : modelCatalog.refreshNative(catalog).pipe(Effect.andThen(publishCurrent)),
-            ),
-            Effect.ignoreCause({ log: true }),
+        yield* probeController
+          .probeIfNeeded({
+            snapshot,
+            probeKey,
+            probeNative: probeDevinNativeCatalog(probeInput),
+            probeLive: probeDevinLiveConfiguration(probeInput),
+            publishCurrent,
+          })
+          .pipe(
+            Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+            Effect.provideService(SecureRandom.SecureRandom, random),
+            Effect.provideService(FileSystem.FileSystem, fileSystem),
+            Effect.provideService(Path.Path, path),
           );
-          yield* Effect.withSpan("DevinDriver.probeCatalog")(
-            nativeProbe.pipe(
-              Effect.andThen(
-                Effect.suspend(() => {
-                  const session = modelCatalog.beginSession();
-                  return probeDevinLiveConfiguration(probeInput).pipe(
-                    Effect.tap((configurations) =>
-                      learnDevinProbeConfigurations(modelCatalog, configurations, session),
-                    ),
-                  );
-                }),
-              ),
-              Effect.andThen(
-                Clock.currentTimeMillis.pipe(
-                  Effect.flatMap((completedMs) =>
-                    Ref.set(lastProbeRef, { key: probeKey, atMs: completedMs }),
-                  ),
-                ),
-              ),
-              Effect.andThen(publishCurrent),
-              Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
-              Effect.provideService(SecureRandom.SecureRandom, random),
-              Effect.provideService(FileSystem.FileSystem, fileSystem),
-              Effect.provideService(Path.Path, path),
-              Effect.ignoreCause({ log: true }),
-            ),
-          );
-        }
         yield* signalEnriched;
         yield* Stream.fromPubSub(catalogChanges).pipe(
           Stream.mapEffect(() => publishCurrent),
@@ -337,7 +463,10 @@ export const DevinDriver: ProviderDriver<DevinSettings, DevinDriverEnv> = {
       displayName,
       accentColor,
       enabled,
-      snapshot,
+      snapshot: {
+        ...snapshot,
+        refresh: probeController.requestExplicitRefresh.pipe(Effect.andThen(snapshot.refresh)),
+      },
       snapshotForRouting: Effect.fn("DevinDriver.snapshotForRouting")(function* (cwd) {
         const account = yield* checkProvider;
         if (!account.installed || account.auth.status === "unauthenticated") return account;

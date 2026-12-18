@@ -200,7 +200,7 @@ const NativeModels = Schema.fromJsonString(
 );
 
 export const decodeDevinNativeCatalog = Schema.decodeUnknownEffect(NativeModels);
-type DevinNativeCatalog = typeof NativeModels.Type;
+export type DevinNativeCatalog = typeof NativeModels.Type;
 
 function mergeOptions(
   ...groups: ReadonlyArray<ReadonlyArray<ProviderOptionDescriptor> | undefined>
@@ -275,6 +275,8 @@ export const makeDevinModelCatalogStore = Effect.fn("makeDevinModelCatalogStore"
     readonly cacheDir: string;
     readonly instanceId: ProviderInstanceId;
     readonly settings: Pick<DevinSettings, "binaryPath">;
+    /** Private account fingerprint; binds the persisted catalog to the account that produced it. */
+    readonly credentialIdentity?: string | null;
   }) {
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
@@ -282,7 +284,15 @@ export const makeDevinModelCatalogStore = Effect.fn("makeDevinModelCatalogStore"
       input.cacheDir,
       `devin-model-catalog-${digest(input.instanceId).slice(0, 32)}.json`,
     );
-    const binding = digest(`devin-model-catalog:${input.settings.binaryPath}`).slice(0, 32);
+    const bindCredential = input.credentialIdentity !== undefined;
+    const bindingFor = (credentialIdentity: string | null | undefined) =>
+      digest(
+        `devin-model-catalog:${input.settings.binaryPath}${
+          bindCredential ? `\0${credentialIdentity ?? ""}` : ""
+        }`,
+      ).slice(0, 32);
+    let binding = bindingFor(input.credentialIdentity);
+    let currentCredentialIdentity = input.credentialIdentity;
     const stored = yield* fs.readFileString(filePath).pipe(
       Effect.flatMap(decodeStoredFile),
       Effect.orElseSucceed(() => undefined),
@@ -291,6 +301,7 @@ export const makeDevinModelCatalogStore = Effect.fn("makeDevinModelCatalogStore"
       stored?.binding === binding ? stored.state : emptyDevinModelCatalogState,
     );
     const lock = yield* Semaphore.make(1);
+    const sessionCredentials = new Map<string, string | null>();
     let nextCatalogSession = 0;
     let catalogSession = 0;
     const persist = (current: DevinModelCatalogState) =>
@@ -303,21 +314,63 @@ export const makeDevinModelCatalogStore = Effect.fn("makeDevinModelCatalogStore"
         Effect.tapError(() => Effect.logWarning("Could not save Devin's model catalog.")),
         Effect.ignore,
       );
-    const update = (next: (current: DevinModelCatalogState) => DevinModelCatalogState) =>
-      Ref.modify(state, (current) => {
-        const updated = next(current);
-        return Equal.equals(updated, current) ? [undefined, current] : [updated, updated];
-      }).pipe(
-        Effect.flatMap((updated) => (updated === undefined ? Effect.void : persist(updated))),
-        Effect.uninterruptible,
-        lock.withPermits(1),
+    const update = (
+      next: (current: DevinModelCatalogState) => DevinModelCatalogState,
+      credentialIdentity: string | null | undefined,
+    ) =>
+      lock.withPermits(1)(
+        Effect.gen(function* () {
+          // A probe or live session from the previous account must not write into the new
+          // account's catalog.
+          if (bindCredential && credentialIdentity !== currentCredentialIdentity) return;
+          const updated = yield* Ref.modify(state, (current) => {
+            const nextState = next(current);
+            return Equal.equals(nextState, current)
+              ? ([undefined, current] as const)
+              : ([nextState, nextState] as const);
+          });
+          if (updated !== undefined) yield* persist(updated);
+        }).pipe(Effect.uninterruptible),
       );
 
     return {
       get: Ref.get(state),
       filePath,
-      beginSession: () => String(++nextCatalogSession),
-      refreshNative: (catalog: DevinNativeCatalog) =>
+      /**
+       * Rebinds the catalog to a new private account fingerprint, dropping the previous
+       * account's catalog. Returns true when the binding changed.
+       */
+      ensureCredential: (credentialIdentity: string | null | undefined) =>
+        bindCredential
+          ? lock.withPermits(1)(
+              Effect.gen(function* () {
+                currentCredentialIdentity = credentialIdentity;
+                const nextBinding = bindingFor(credentialIdentity);
+                if (nextBinding === binding) return false;
+                binding = nextBinding;
+                sessionCredentials.clear();
+                yield* Ref.set(state, emptyDevinModelCatalogState);
+                yield* persist(emptyDevinModelCatalogState);
+                return true;
+              }),
+            )
+          : Effect.succeed(false),
+      clear: () =>
+        lock.withPermits(1)(
+          Effect.gen(function* () {
+            sessionCredentials.clear();
+            const current = yield* Ref.get(state);
+            if (Equal.equals(current, emptyDevinModelCatalogState)) return;
+            yield* Ref.set(state, emptyDevinModelCatalogState);
+            yield* persist(emptyDevinModelCatalogState);
+          }),
+        ),
+      beginSession: () => {
+        const session = String(++nextCatalogSession);
+        if (bindCredential) sessionCredentials.set(session, currentCredentialIdentity ?? null);
+        return session;
+      },
+      refreshNative: (catalog: DevinNativeCatalog, credentialIdentity?: string | null) =>
         update((current) => {
           const models = normalizeModels(
             catalog.families.flatMap((family) =>
@@ -338,9 +391,20 @@ export const makeDevinModelCatalogStore = Effect.fn("makeDevinModelCatalogStore"
               ...current.models.filter((model) => selectable.has(model.id) && !known.has(model.id)),
             ],
           };
-        }),
-      learn: (configuration: DevinLiveConfiguration, session?: string) =>
-        update((current) => {
+        }, credentialIdentity),
+      learn: (
+        configuration: DevinLiveConfiguration,
+        session?: string,
+        credentialIdentity?: string | null,
+      ) => {
+        // Without an explicit probe identity, trust only the account that opened this session.
+        const effectiveIdentity =
+          credentialIdentity !== undefined
+            ? credentialIdentity
+            : session === undefined
+              ? undefined
+              : sessionCredentials.get(session);
+        return update((current) => {
           if (configuration.models.length === 0 && configuration.configOptions.length === 0) {
             return current;
           }
@@ -401,7 +465,8 @@ export const makeDevinModelCatalogStore = Effect.fn("makeDevinModelCatalogStore"
                 : current.sharedOptions,
             modelOptions,
           };
-        }),
+        }, effectiveIdentity);
+      },
     };
   },
 );

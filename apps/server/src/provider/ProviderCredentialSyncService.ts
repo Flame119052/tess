@@ -302,10 +302,7 @@ const usesDefaultAmbientCredentialStore = (candidate: ProviderInstanceConfig): b
     !configValuePresent(candidate, "apiEndpoint") &&
     !configValuePresent(candidate, "accountsDirectory") &&
     (candidateAuthMethod === undefined || candidateAuthMethod === "oauth-personal") &&
-    !unsafeAcpRegistryInstance(candidate) &&
-    (candidate.environment ?? []).length === 0 &&
-    !configValuePresent(candidate, "binaryPath") &&
-    !configValuePresent(candidate, "launchArgs")
+    !unsafeAcpRegistryInstance(candidate)
   );
 };
 

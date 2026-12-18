@@ -4391,6 +4391,57 @@ describe("ProviderCredentialSyncService instance identity", () => {
   );
 
   it.effect(
+    "treats enabled siblings with only non-credential launch settings as sharing the ambient Codex credential",
+    () =>
+      Effect.gen(function* () {
+        const cases: ReadonlyArray<readonly [string, ProviderInstanceConfig]> = [
+          [
+            "OPENAI_BASE_URL",
+            {
+              driver: codexDriver,
+              enabled: true,
+              environment: [
+                { name: "OPENAI_BASE_URL", value: "http://127.0.0.1:8317/v1", sensitive: false },
+              ],
+            },
+          ],
+          [
+            "binaryPath",
+            {
+              driver: codexDriver,
+              enabled: true,
+              config: { binaryPath: "/opt/codex-wrapper" },
+            },
+          ],
+          [
+            "launchArgs",
+            {
+              driver: codexDriver,
+              enabled: true,
+              config: { launchArgs: "--profile work" },
+            },
+          ],
+        ];
+        for (const [label, sibling] of cases) {
+          const homeDir = tempDir();
+          try {
+            writeCodexCredential(homeDir);
+            const payload = yield* pullPayloadForSettings({
+              homeDir,
+              settings: codexSettings({
+                [codexInstanceId]: { driver: codexDriver, enabled: true },
+                [ProviderInstanceId.make("codex_work")]: sibling,
+              }),
+            });
+            expect(payload, label).toBeUndefined();
+          } finally {
+            cleanup(homeDir);
+          }
+        }
+      }).pipe(Effect.scoped),
+  );
+
+  it.effect(
     "sends the ambient Codex credential when extra instances are isolated, managed, or disabled",
     () =>
       Effect.gen(function* () {
