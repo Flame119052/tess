@@ -2,23 +2,27 @@
 const SIGN_IN_ORIGIN = "https://auth.openai.com";
 
 /**
- * The sign-in page a hub hands back, with the one state the sign-in is bound to. The origin check
- * covers the scheme, the host and the port; credentials are refused on their own, since an origin
- * hides them. A state the hub reports and a state the page carries must agree, and there must be
- * one, so a callback cannot be replayed against another sign-in.
+ * The sign-in page a hub hands back, with the one state the sign-in is bound to. HTTPS on that exact
+ * origin, no credentials (an origin hides them), exactly one nonblank `state` of the page's own,
+ * and a reported state must equal it byte for byte: nothing is trimmed or merged, so a callback
+ * cannot be replayed against another sign-in.
  */
 export function codexHubSignIn(
   value: string,
   reportedState: string | undefined,
 ): { readonly url: string; readonly state: string } | undefined {
   const url = URL.parse(value);
-  if (url === null || url.origin !== SIGN_IN_ORIGIN || url.username !== "" || url.password !== "")
+  if (
+    url === null ||
+    url.protocol !== "https:" ||
+    url.origin !== SIGN_IN_ORIGIN ||
+    url.username !== "" ||
+    url.password !== ""
+  )
     return undefined;
-  const states = new Set(
-    [reportedState, ...url.searchParams.getAll("state")]
-      .map((state) => state?.trim())
-      .filter((state): state is string => Boolean(state)),
-  );
+  const states = url.searchParams.getAll("state");
   const [state] = states;
-  return state !== undefined && states.size === 1 ? { url: url.toString(), state } : undefined;
+  if (states.length !== 1 || state === undefined || state.trim() === "") return undefined;
+  if (reportedState !== undefined && reportedState !== state) return undefined;
+  return { url: url.toString(), state };
 }

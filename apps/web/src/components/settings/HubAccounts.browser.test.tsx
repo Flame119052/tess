@@ -137,7 +137,13 @@ describe("HubAccountsView", () => {
     "https://hub.test/oauth/authorize?state=codex-1",
     "https://owner:secret@auth.openai.com/oauth/authorize?state=codex-1",
     "https://auth.openai.com:8443/oauth/authorize?state=codex-1",
+    "http://auth.openai.com/oauth/authorize?state=codex-1",
     "https://auth.openai.com/oauth/authorize?state=other",
+    "https://auth.openai.com/oauth/authorize?state=codex-1%20",
+    "https://auth.openai.com/oauth/authorize?state=codex-1&state=codex-1",
+    "https://auth.openai.com/oauth/authorize?state=codex-1&state=other",
+    "https://auth.openai.com/oauth/authorize?state=%20",
+    "https://auth.openai.com/oauth/authorize",
   ])("refuses to open a sign-in page that is not OpenAI's own: %s", async (url) => {
     const actions = fakeActions();
     actions.start.mockResolvedValue({ ok: true, value: { url, state: "codex-1" } });
@@ -145,7 +151,10 @@ describe("HubAccountsView", () => {
     await screen.getByRole("button", { name: "Add Codex account" }).click();
     await expect.element(screen.getByRole("alert")).toBeVisible();
     expect(screen.getByRole("button", { name: "Open sign-in page" }).query()).toBeNull();
+    expect(screen.getByRole("button", { name: "Copy link" }).query()).toBeNull();
+    expect(screen.getByRole("textbox").query()).toBeNull();
     expect(actions.openExternal).not.toHaveBeenCalled();
+    expect(actions.check).not.toHaveBeenCalled();
   });
 
   it("offers no account changes without permission to manage providers", async () => {

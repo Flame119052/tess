@@ -687,30 +687,28 @@ describe("CLIProxyAPI hub accounts", () => {
     }),
   );
 
-  it.effect("opens only OpenAI's own sign-in page, bound to one state", () =>
+  it.effect("opens only OpenAI's own sign-in page, bound to its one state", () =>
     Effect.gen(function* () {
       const refused = [
         // Another origin, and the right host smuggled into the credentials.
-        "https://hub.test/oauth/authorize?state=codex-1",
-        "https://auth.openai.com.hub.test/oauth/authorize?state=codex-1",
-        "https://owner:secret@auth.openai.com/oauth/authorize?state=codex-1",
+        { url: "https://hub.test/oauth/authorize?state=codex-1" },
+        { url: "https://auth.openai.com.hub.test/oauth/authorize?state=codex-1" },
+        { url: "https://owner:secret@auth.openai.com/oauth/authorize?state=codex-1" },
         // An unexpected port, and a page that is not HTTPS.
-        "https://auth.openai.com:8443/oauth/authorize?state=codex-1",
-        "http://auth.openai.com/oauth/authorize?state=codex-1",
-        // No state to bind the callback to.
-        "https://auth.openai.com/oauth/authorize",
-      ];
-      for (const url of refused) {
-        const api = yield* hub(() => Response.json({ status: "ok", url })).api;
-        expect((yield* Effect.flip(api.startSignIn(config))).detail).toBe(
-          "The hub did not start a sign-in.",
-        );
-      }
-      // A state the hub reports and a state the page carries have to be the same one.
-      for (const answer of [
-        { url: "https://auth.openai.com/oauth/authorize?state=other", state: "codex-1" },
+        { url: "https://auth.openai.com:8443/oauth/authorize?state=codex-1" },
+        { url: "http://auth.openai.com/oauth/authorize?state=codex-1" },
+        // A page with no state of its own, though the hub reported one.
+        { url: "https://auth.openai.com/oauth/authorize", state: "codex-1" },
+        // Two state parameters, equal or not, and one that is only blank.
+        { url: "https://auth.openai.com/oauth/authorize?state=codex-1&state=codex-1" },
         { url: "https://auth.openai.com/oauth/authorize?state=codex-1&state=other" },
-      ]) {
+        { url: "https://auth.openai.com/oauth/authorize?state=%20", state: " " },
+        // A reported state that is not the page's own value, however near.
+        { url: "https://auth.openai.com/oauth/authorize?state=other", state: "codex-1" },
+        { url: "https://auth.openai.com/oauth/authorize?state=codex-1", state: "codex-1 " },
+        { url: "https://auth.openai.com/oauth/authorize?state=codex-1", state: "Codex-1" },
+      ];
+      for (const answer of refused) {
         const api = yield* hub(() => Response.json({ status: "ok", ...answer })).api;
         expect((yield* Effect.flip(api.startSignIn(config))).detail).toBe(
           "The hub did not start a sign-in.",
