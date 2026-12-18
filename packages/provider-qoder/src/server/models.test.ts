@@ -395,6 +395,42 @@ describe("Qoder models", () => {
       }),
   );
 
+  it.effect("does not merge different wire ids or route an ambiguous saved name", () =>
+    Effect.gen(function* () {
+      const catalog = yield* makeQoderModelCatalog({ customModels: [] });
+      const entries = [
+        { value: "wire_one", displayName: "Example Pro" },
+        { value: "wire_two", displayName: "Example-Pro" },
+      ];
+      const models = qoderModelsFromModelInfo(entries, "2026-12-18T00:00:00.000Z");
+      const snapshot = yield* catalog.apply({
+        enabled: true,
+        auth: { status: "authenticated" },
+        models: [...qoderModelsFromIds(["Example-Pro"]), ...models],
+      } as unknown as ServerProvider);
+      assert.deepEqual(
+        snapshot.models.map((model) => model.slug),
+        ["wire_one", "wire_two"],
+      );
+      assert.isFalse(snapshot.models.some((model) => model.aliases?.includes("Example-Pro")));
+      const selection = {
+        configOptions: [],
+        modelState: {
+          currentModelId: "wire_one",
+          availableModels: entries.map((entry) => ({
+            modelId: entry.value,
+            name: entry.displayName,
+          })),
+        },
+      };
+      assert.isUndefined(resolveQoderWireModelId({ ...selection, requested: "Example-Pro" }));
+      assert.strictEqual(
+        resolveQoderWireModelId({ ...selection, requested: "wire_two" }),
+        "wire_two",
+      );
+    }),
+  );
+
   it.effect(
     "collapses a stale 38-entry cache (19 display names + 19 canonical ids) into 19 single canonical choices",
     () =>
@@ -454,6 +490,12 @@ describe("Qoder models", () => {
         assert.strictEqual(minimaxChoices.length, 1);
         assert.strictEqual(minimaxChoices[0]?.slug, "mmodel_latest");
         assert.strictEqual(minimaxChoices[0]?.name, "MiniMax-M4");
+        assert.include(minimaxChoices[0]?.aliases ?? [], "MiniMax-M4");
+        const currentOnly = yield* catalog.apply({ ...applied, models: canonicalEntries });
+        assert.include(
+          currentOnly.models.find((model) => model.slug === "mmodel_latest")?.aliases ?? [],
+          "MiniMax-M4",
+        );
 
         // Reversed cache order (canonical first, stale display second) also yields 19 canonical keys.
         const reversed = yield* catalog.apply({

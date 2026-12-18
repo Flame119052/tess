@@ -130,45 +130,56 @@ function dedupeModels(
 ): ReadonlyArray<ServerProviderModel> {
   const result: Array<ServerProviderModel> = [];
   const indexBySlug = new Map<string, number>();
-  const indexByKey = new Map<string, number>();
-
-  const register = (model: ServerProviderModel, index: number) => {
-    indexBySlug.set(model.slug.toLowerCase(), index);
-    const slugKey = normalizeQoderModelMatchKey(
-      stripQoderDefaultSuffix(model.slug).name || model.slug,
-    );
-    if (slugKey) indexByKey.set(slugKey, index);
-    const nameKey = modelMatchNameKey(model);
-    if (nameKey) indexByKey.set(nameKey, index);
-  };
-
+  const wireByName = new Map<string, string | null>();
+  for (const model of models) {
+    if (model.isCustom || model.slug === model.name) continue;
+    const key = modelMatchNameKey(model);
+    if (!key) continue;
+    const slug = model.slug.toLowerCase();
+    const previous = wireByName.get(key);
+    wireByName.set(key, previous === undefined || previous === slug ? slug : null);
+  }
+  const aliases = new Map<string, Set<string>>();
   for (const model of models) {
     if (model.isCustom) {
       result.push(model);
       continue;
     }
-    const slugKey = normalizeQoderModelMatchKey(
-      stripQoderDefaultSuffix(model.slug).name || model.slug,
-    );
-    const nameKey = modelMatchNameKey(model);
-    const existingIndex =
-      indexBySlug.get(model.slug.toLowerCase()) ??
-      (nameKey ? indexByKey.get(nameKey) : undefined) ??
-      (slugKey ? indexByKey.get(slugKey) : undefined);
-
-    if (existingIndex === undefined) {
-      const nextIndex = result.length;
-      result.push(model);
-      register(model, nextIndex);
-      continue;
+    const slug = model.slug.toLowerCase();
+    const wire = wireByName.get(modelMatchNameKey(model));
+    const displayOnly = model.slug === model.name;
+    // CLI names are selectable only when the live model list resolves them to exactly one id.
+    if (displayOnly && wire === null) continue;
+    const identity = displayOnly ? (wire ?? slug) : slug;
+    if (wire === identity) {
+      const names = aliases.get(identity) ?? new Set<string>();
+      names.add(stripQoderDefaultSuffix(model.name).name || model.name);
+      for (const alias of model.aliases ?? []) {
+        if (normalizeQoderModelMatchKey(alias) === modelMatchNameKey(model)) names.add(alias);
+      }
+      aliases.set(identity, names);
     }
+    const index = indexBySlug.get(identity);
+    if (index === undefined) {
+      indexBySlug.set(identity, result.length);
+      result.push(model);
+    } else {
+      result[index] = mergeModelPair(result[index]!, model);
+    }
+  }
 
-    const existing = result[existingIndex]!;
-    const merged = mergeModelPair(existing, model);
-    result[existingIndex] = merged;
-    register(existing, existingIndex);
-    register(model, existingIndex);
-    register(merged, existingIndex);
+  for (const [slug, index] of indexBySlug) {
+    const model = result[index]!;
+    const names = [...(aliases.get(slug) ?? [])].filter(
+      (alias) =>
+        alias !== model.slug &&
+        (!indexBySlug.has(alias.toLowerCase()) || alias.toLowerCase() === slug),
+    );
+    if (names.length > 0) result[index] = { ...model, aliases: names };
+    else if (model.aliases !== undefined) {
+      const { aliases: _aliases, ...rest } = model;
+      result[index] = rest;
+    }
   }
 
   if (preferredDefaultSlug === undefined) return result;

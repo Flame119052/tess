@@ -3775,7 +3775,7 @@ const make = Effect.gen(function* () {
       return {
         parentThreadId: parent?.thread.id ?? null,
         inheritedProviderInstanceId: inherited?.instanceId ?? null,
-        inheritedModel: inherited?.model ?? null,
+        inheritedModel: inheritedModel?.slug ?? inherited?.model ?? null,
         inheritedOptions:
           knownOptions(inherited?.options, inheritedModel?.capabilities?.optionDescriptors) ?? [],
         runtimeMode: limits.runtimeMode,

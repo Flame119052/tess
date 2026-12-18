@@ -2442,6 +2442,22 @@ describe("OrchestratorMcpService provider resolution", () => {
         }),
     );
 
+    it.effect("reports the canonical id when the parent saved an old model alias", () =>
+      Effect.gen(function* () {
+        const result = yield* capabilitiesWith(undefined, [
+          {
+            ...catalog[0]!,
+            models: [
+              ...Array.from({ length: 12 }, (_, index) => model(`wire_${index}`)),
+              model("new-id", { aliases: ["gpt-3"], isLegacy: true }),
+            ],
+          },
+        ]);
+        assert.strictEqual(result.inheritedModel, "new-id");
+        assert.include(result.providers[0]?.models.map((entry) => entry.id) ?? [], "new-id");
+      }),
+    );
+
     it.effect("keeps a usable default visible when the initial preview is exhausted", () =>
       Effect.gen(function* () {
         const slugs = Array.from({ length: 10 }, (_, i) => `org/busy-${i}`);

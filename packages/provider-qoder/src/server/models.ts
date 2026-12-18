@@ -313,12 +313,14 @@ export function resolveQoderWireModelId(input: {
     stripQoderDefaultSuffix(requested).name || requested,
   );
   if (normalizedRequested.length > 0) {
+    let matchedId: string | undefined;
     for (const choice of choices) {
       const displayName = stripQoderDefaultSuffix(choice.name).name || choice.name;
-      if (normalizeQoderModelMatchKey(displayName) === normalizedRequested) {
-        return choice.id;
-      }
+      if (normalizeQoderModelMatchKey(displayName) !== normalizedRequested) continue;
+      if (matchedId !== undefined && matchedId !== choice.id) return undefined;
+      matchedId = choice.id;
     }
+    if (matchedId !== undefined) return matchedId;
   }
   if (input.customModels?.includes(requested) === true) {
     return requested;
