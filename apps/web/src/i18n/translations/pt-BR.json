@@ -3352,6 +3352,7 @@
   "8d197b81c6f5e184": ["Conectando ao ", ["provider"]],
   "050c92d7ab3abe95": ["Iniciando ", ["provider"]],
   "f000b56920d8deae": "Iniciando",
+  "977cfc4547402d7d": "Queued: this machine is busy",
   "552052a11ae4c14c": "Ocioso",
   "522d9cf03359e241": "Aguardando",
   "a9085ba0260e7e7b": "Concluído",
@@ -10042,7 +10043,6 @@
   "58b0fc94f12291c9": "Disk space is running low. It starts when space frees up.",
   "73c37ee5171d2989": ["Disk: ", ["reading"], " free. It starts when space frees up."],
   "7780d276b7778d92": "Esta máquina executa tantos ajudantes quanto você permitir. Outro começa quando um termina.",
-  "977cfc4547402d7d": "Queued: this machine is busy",
   "07738a0c196148f6": ["Start now anyway. ", ["cause"]],
   "2eeb2777b4b59949": "Start now anyway",
   "40feda290b02e463": ["Linguagem: ", ["language"]],
@@ -17282,6 +17282,38 @@
   "dda62607690bac8e": "O código e o terminal precisam de uma fonte de largura fixa, então a fonte atual foi mantida.",
   "3a6db4ed8fb7bb53": "Pesquisar fontes…",
   "ea08337bcadd35b4": "Nenhuma fonte encontrada.",
+  "fe35c815a2015563": ["Contas em ", ["hub"]],
+  "558b52bdfdb5edf0": [["account"], " restante"],
+  "451e4d2f3675ee93": ["Não foi possível remover ", ["account"]],
+  "bf7030e6bb858c2d": ["Remover ", ["account"], " do hub"],
+  "5071bf8f1ab00967": ["Conta adicionada a ", ["hub"]],
+  "9ef41117423d7645": "O login não foi concluído. Comece de novo.",
+  "97dfd2a3ffda837b": "Não foi possível concluir o login",
+  "ee9781843f7526f5": ["Adicionar uma conta do Codex a ", ["hub"]],
+  "7545d3b2e504c7ff": "Ainda não há contas neste hub.",
+  "2e31aa6bccab6072": "O hub escolhe qual das suas contas atende cada solicitação.",
+  "8d833728048acd45": "Adicionar conta do Codex",
+  "730d43233a95051a": "Sem leitura",
+  "3ef5c308620f2dd2": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "% restante"
+  ],
+  "111a44209dc6e701": "Remover",
+  "7397b4260faf992c": [
+    "Remover ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " do hub?"
+  ],
+  "cae503bd1bb12022": "O hub apaga este login e deixa de usar a conta em todos os apps que usam o hub. Faça login de novo para adicioná-la outra vez.",
+  "235f25266f14adb6": "Removendo…",
+  "9af641c4dd2b04e3": "Faça login com a conta do ChatGPT que você quer adicionar. O hub guarda o login, e esta janela fecha quando o hub o receber.",
+  "5ad9de9a891cc901": "Se o navegador parar em uma página que não carrega, cole o endereço dela aqui",
   "3ec3a197a45d7ce1": "Test identity verification",
   "94dc7d39710502d9": "Confirm that face or Touch ID verification is working on this machine.",
   "bc8eaf8522e7a974": ["Verification succeeded using ", ["method"], "."],
@@ -18142,7 +18174,6 @@
   "ef0e6fc93fbefb08": ["Adicionar ", ["name"], " ao projeto"],
   "6d08f0285e2bbf34": "Adicionar pasta",
   "b7820a37d8ff1918": "Os repositórios dentro desta pasta fazem parte do projeto assim que estão lá. Adicione uma pasta para trazer um de outro lugar.",
-  "111a44209dc6e701": "Remover",
   "daafb41c2b3c066f": "No arquivo de workspace",
   "2c5c798252f91fdc": "Adicionar",
   "7e4d1ce9725c2327": "Rastreie um repositório ou uma pasta em qualquer lugar da máquina deste projeto.",

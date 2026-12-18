@@ -2887,6 +2887,7 @@
   "8d197b81c6f5e184": ["正在连接 ", ["provider"]],
   "050c92d7ab3abe95": ["正在启动 ", ["provider"]],
   "f000b56920d8deae": "正在启动",
+  "977cfc4547402d7d": "Queued: this machine is busy",
   "552052a11ae4c14c": "闲置",
   "522d9cf03359e241": "等待中",
   "a9085ba0260e7e7b": "已完成",
@@ -9239,7 +9240,6 @@
   "58b0fc94f12291c9": "Disk space is running low. It starts when space frees up.",
   "73c37ee5171d2989": ["Disk: ", ["reading"], " free. It starts when space frees up."],
   "7780d276b7778d92": "这台机器会运行你允许数量的助手。一个完成后会启动下一个。",
-  "977cfc4547402d7d": "Queued: this machine is busy",
   "07738a0c196148f6": ["Start now anyway. ", ["cause"]],
   "2eeb2777b4b59949": "Start now anyway",
   "40feda290b02e463": ["语言：", ["language"]],
@@ -16044,6 +16044,39 @@
   "dda62607690bac8e": "代码和终端需要等宽字体，已保留当前字体。",
   "3a6db4ed8fb7bb53": "搜索字体…",
   "ea08337bcadd35b4": "未找到字体。",
+  "fe35c815a2015563": [["hub"], " 上的账号"],
+  "558b52bdfdb5edf0": [["account"], " 剩余"],
+  "451e4d2f3675ee93": ["无法移除 ", ["account"]],
+  "bf7030e6bb858c2d": ["从中心移除 ", ["account"]],
+  "5071bf8f1ab00967": ["已将账号添加到 ", ["hub"]],
+  "9ef41117423d7645": "登录未完成。请重新开始。",
+  "97dfd2a3ffda837b": "无法完成登录",
+  "ee9781843f7526f5": ["向 ", ["hub"], " 添加 Codex 账号"],
+  "7545d3b2e504c7ff": "此中心还没有账号。",
+  "2e31aa6bccab6072": "由中心为每个请求选择使用哪个账号。",
+  "8d833728048acd45": "添加 Codex 账号",
+  "730d43233a95051a": "暂无读数",
+  "3ef5c308620f2dd2": [
+    "剩余 ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "%"
+  ],
+  "111a44209dc6e701": "移除",
+  "7397b4260faf992c": [
+    "要从中心移除 ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " 吗？"
+  ],
+  "cae503bd1bb12022": "中心会删除此登录，并在所有使用该中心的应用中停止使用此账号。重新登录即可再次添加。",
+  "235f25266f14adb6": "正在移除…",
+  "9af641c4dd2b04e3": "请使用要添加的 ChatGPT 账号登录。登录信息由中心保存，中心收到后此对话框会关闭。",
+  "5ad9de9a891cc901": "如果浏览器停在无法加载的页面，请将该页面的地址粘贴到这里",
   "3ec3a197a45d7ce1": "Test identity verification",
   "94dc7d39710502d9": "Confirm that face or Touch ID verification is working on this machine.",
   "bc8eaf8522e7a974": ["Verification succeeded using ", ["method"], "."],
@@ -16883,7 +16916,6 @@
   "ef0e6fc93fbefb08": ["将 ", ["name"], " 添加到项目"],
   "6d08f0285e2bbf34": "添加文件夹",
   "b7820a37d8ff1918": "此文件夹内的仓库一旦存在即属于该项目。添加文件夹可引入其他位置的仓库。",
-  "111a44209dc6e701": "移除",
   "daafb41c2b3c066f": "在工作区文件中",
   "2c5c798252f91fdc": "添加",
   "7e4d1ce9725c2327": "跟踪此项目所在机器上任意位置的仓库或文件夹。",
