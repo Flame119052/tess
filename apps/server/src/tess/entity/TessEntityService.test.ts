@@ -126,6 +126,8 @@ interface MemoryProvider {
   readonly layer: Layer.Layer<TessEntityServiceModule.TessEntityStateProvider>;
   readonly state: Ref.Ref<TessEntityPortableState>;
   readonly mode: Ref.Ref<"active" | "standby" | "quiesced">;
+  readonly beforeQuiesce: Ref.Ref<Effect.Effect<void>>;
+  readonly beforeActivate: Ref.Ref<Effect.Effect<void>>;
   readonly quiesceGate: Deferred.Deferred<void> | null;
   readonly connectorSecrets: Ref.Ref<ReadonlyArray<TessEntityConnectorSecret>>;
   readonly captureHook: Ref.Ref<
@@ -151,6 +153,8 @@ const makeMemoryProvider = (options?: {
     const state = yield* Ref.make(emptyTessEntityPortableState);
     const failCapture = yield* Ref.make(false);
     const mode = yield* Ref.make<"active" | "standby" | "quiesced">("standby");
+    const beforeActivate = yield* Ref.make(Effect.void);
+    const beforeQuiesce = yield* Ref.make(Effect.void);
     const quiesceGate = options?.holdQuiesce === true ? yield* Deferred.make<void>() : null;
     const connectorSecrets = yield* Ref.make<ReadonlyArray<TessEntityConnectorSecret>>([]);
     const failConflictWrites = yield* Ref.make<"none" | "before" | "after">("none");
@@ -212,11 +216,15 @@ const makeMemoryProvider = (options?: {
               ...(kernelDatabase === undefined ? {} : { kernelDatabase }),
             };
           }),
-        quiesce:
-          quiesceGate === null
-            ? Ref.set(mode, "quiesced")
-            : Deferred.await(quiesceGate).pipe(Effect.andThen(Ref.set(mode, "quiesced"))),
-        activate: Ref.set(mode, "active"),
+        quiesce: Effect.gen(function* () {
+          yield* yield* Ref.get(beforeQuiesce);
+          if (quiesceGate !== null) yield* Deferred.await(quiesceGate);
+          yield* Ref.set(mode, "quiesced");
+        }),
+        activate: Effect.gen(function* () {
+          yield* yield* Ref.get(beforeActivate);
+          yield* Ref.set(mode, "active");
+        }),
         deactivate: Ref.set(mode, "standby"),
         exportConnectorSecrets: Ref.get(connectorSecrets),
         recordOfflineMergeConflict: (input) =>
@@ -268,6 +276,8 @@ const makeMemoryProvider = (options?: {
       layer,
       state,
       mode,
+      beforeActivate,
+      beforeQuiesce,
       quiesceGate,
       connectorSecrets,
       failCapture,
@@ -1992,6 +2002,99 @@ describe("TessEntityService", () => {
           localRole: "active",
           lease: renewed,
         });
+      }),
+    ),
+  );
+
+  it.effect("stops accepting renewals as soon as shutdown of the old lease begins", () =>
+    withCluster((cluster) =>
+      Effect.gen(function* () {
+        const imac = cluster.byId("imac");
+        yield* activateImac(cluster);
+        const original = (yield* imac.service.getStatus).lease;
+        const started = yield* Deferred.make<void>();
+        const release = yield* Deferred.make<void>();
+        yield* Ref.set(
+          imac.provider.beforeQuiesce,
+          Deferred.succeed(started, undefined).pipe(Effect.andThen(Deferred.await(release))),
+        );
+        yield* TestClock.adjust("850 millis");
+        cluster.network.blocked.add("vps");
+        cluster.network.blocked.add("dell");
+        const first = yield* imac.service.heartbeatNow.pipe(Effect.forkChild);
+        yield* Deferred.await(started);
+        cluster.network.blocked.clear();
+        const second = yield* imac.service.heartbeatNow.pipe(Effect.forkChild);
+        yield* TestClock.adjust("1 millis");
+        const during = yield* imac.service.getStatus;
+        yield* Deferred.succeed(release, undefined);
+        yield* Fiber.join(first);
+        yield* Fiber.join(second);
+        expect(during.activeHostId).toBeNull();
+        expect((yield* imac.service.getStatus).lease).toEqual(original);
+        expect(yield* Ref.get(imac.provider.mode)).toBe("standby");
+      }),
+    ),
+  );
+
+  it.effect("does not finish a handoff if activation crosses the local lease deadline", () =>
+    withCluster((cluster) =>
+      Effect.gen(function* () {
+        const imac = cluster.byId("imac");
+        const vps = cluster.byId("vps");
+        yield* activateImac(cluster);
+        const current = (yield* imac.service.getStatus).lease;
+        if (!current) throw new Error("missing lease");
+        const lease = { ...current, hostId: "vps", generation: current.generation + 1 };
+        expect((yield* vps.service.peerWriteLease(lease)).accepted).toBe(true);
+        const started = yield* Deferred.make<void>();
+        const release = yield* Deferred.make<void>();
+        yield* Ref.set(
+          vps.provider.beforeActivate,
+          Deferred.succeed(started, undefined).pipe(Effect.andThen(Deferred.await(release))),
+        );
+        yield* TestClock.adjust("850 millis");
+        const activating = yield* vps.service
+          .peerActivate(
+            {
+              lease,
+              expectedStateVersion: lease.stateVersion,
+              migrationId: "slow-activation",
+            },
+            "imac",
+          )
+          .pipe(Effect.result, Effect.forkChild);
+        yield* Deferred.await(started);
+        yield* TestClock.adjust("50 millis");
+        yield* vps.service.heartbeatNow;
+        yield* Deferred.succeed(release, undefined);
+        const response = yield* Fiber.join(activating);
+        expect(response._tag).toBe("Failure");
+        expect(yield* Ref.get(vps.provider.mode)).toBe("standby");
+        expect((yield* vps.service.getStatus).activeHostId).toBeNull();
+      }),
+    ),
+  );
+
+  it.effect("stops an expired holder when the clock crosses the cutoff during the heartbeat", () =>
+    withCluster((cluster) =>
+      Effect.gen(function* () {
+        const imac = cluster.byId("imac");
+        yield* activateImac(cluster);
+        const base = yield* Clock.Clock;
+        yield* TestClock.adjust("899 millis");
+        let first = true;
+        const ticking = {
+          ...base,
+          currentTimeMillisUnsafe: () => base.currentTimeMillisUnsafe() + (first ? 0 : 1),
+          currentTimeMillis: Effect.map(base.currentTimeMillis, (ms) => {
+            if (!first) return ms + 1;
+            first = false;
+            return ms;
+          }),
+        };
+        yield* Effect.provideService(imac.service.heartbeatNow, Clock.Clock, ticking);
+        expect(yield* Ref.get(imac.provider.mode)).toBe("standby");
       }),
     ),
   );

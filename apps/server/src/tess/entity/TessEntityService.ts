@@ -539,6 +539,7 @@ export const make = Effect.fn("TessEntityService.make")(function* (
   yield* provider.deactivate;
   const pubsub = yield* PubSub.unbounded<TessEntityEvent>();
   const moveLock = yield* Semaphore.make(1);
+  const activationLock = yield* Semaphore.make(1);
   const reconciliationLock = yield* Semaphore.make(1);
   const replicationFingerprintRef = yield* Ref.make<string | null>(
     latestStoredChange === undefined ? null : replicationFingerprint(latestStoredChange.state),
@@ -1264,17 +1265,7 @@ export const make = Effect.fn("TessEntityService.make")(function* (
       (results.filter((vote) => vote.accepted).length >= minimumRemoteVotes ||
         (allowSolo && results.every((vote) => vote.accepted || vote.reason === "unreachable")))
     ) {
-      if (renewing && deadline !== undefined) {
-        const current = yield* read;
-        if (
-          current.lease?.generation !== renewing.generation ||
-          current.lease.expiresAt !== renewing.expiresAt ||
-          (yield* Ref.get(fencedLocalGenerationsRef)).has(renewing.generation) ||
-          (yield* Clock.currentTimeMillis) >= deadline
-        )
-          return results;
-      }
-      const response = yield* writeLeaseLocally(lease);
+      const response = yield* writeLeaseLocally(lease, undefined, false, renewing);
       return [
         ...results,
         { hostId: config.localHost.hostId, accepted: response.accepted, reason: response.reason },
@@ -1368,10 +1359,22 @@ export const make = Effect.fn("TessEntityService.make")(function* (
     lease: TessEntityLease,
     sender?: string,
     peerVote = false,
+    renewing?: TessEntityLease,
   ) {
-    const nowMs = yield* Clock.currentTimeMillis;
+    const clock = yield* Clock.Clock;
     let rejection: string | null = null;
     const next = store.update(fallback, (state) => {
+      const nowMs = clock.currentTimeMillisUnsafe();
+      if (
+        renewing &&
+        (state.lease?.generation !== renewing.generation ||
+          state.lease.expiresAt !== renewing.expiresAt ||
+          !localLeaseLive(state, nowMs) ||
+          Ref.getUnsafe(fencedLocalGenerationsRef).has(renewing.generation))
+      ) {
+        rejection = "the previous local lease is no longer current";
+        return state;
+      }
       if (
         sender !== undefined &&
         (!state.membership.voters.includes(sender) ||
@@ -1848,9 +1851,20 @@ export const make = Effect.fn("TessEntityService.make")(function* (
 
   const fenceLocalRuntime = Effect.fn("TessEntityService.fenceLocalRuntime")(function* (
     generation: number,
+    expected?: TessEntityLease,
   ) {
-    const fenced = yield* Ref.get(fencedLocalGenerationsRef);
-    if (fenced.has(generation)) return;
+    // Claim the exact expiration before yielding to quiesce. A concurrent renewal must
+    // either have committed already or observe the fence in its local vote.
+    const claimed = yield* Ref.modify(fencedLocalGenerationsRef, (fenced) => {
+      if (fenced.has(generation)) return [false, fenced] as const;
+      if (expected) {
+        const current = store.read(fallback).lease;
+        if (current?.generation !== generation || current.expiresAt !== expected.expiresAt)
+          return [false, fenced] as const;
+      }
+      return [true, new Set(fenced).add(generation)] as const;
+    });
+    if (!claimed) return;
     yield* provider.quiesce.pipe(
       Effect.catch((error) =>
         Effect.logWarning("Tess entity could not quiesce local work while fencing.", {
@@ -1867,8 +1881,33 @@ export const make = Effect.fn("TessEntityService.make")(function* (
         }),
       ),
     );
-    yield* Ref.update(fencedLocalGenerationsRef, (current) => new Set(current).add(generation));
   });
+
+  const activateLocal = (generation: number) =>
+    activationLock.withPermits(1)(
+      Effect.gen(function* () {
+        const clock = yield* Clock.Clock;
+        const current = () => {
+          const state = store.read(fallback);
+          return (
+            state.lease?.hostId === config.localHost.hostId &&
+            state.lease.generation === generation &&
+            state.highestGeneration === generation &&
+            !Ref.getUnsafe(fencedLocalGenerationsRef).has(generation) &&
+            millis(state.lease.expiresAt) - leaseSkewMarginMs > clock.currentTimeMillisUnsafe()
+          );
+        };
+        if (!current())
+          return yield* entityError("stale_generation", "The activation lease is not current.");
+        yield* provider.activate;
+        // A concurrent fence may already have deactivated the provider while activate was running.
+        if (!current()) {
+          yield* provider.deactivate;
+          return yield* entityError("stale_generation", "The lease changed during activation.");
+        }
+        yield* Ref.set(activationRepairNeededRef, false);
+      }),
+    );
 
   const eligibleVoters = (state: TessEntityStoredState): ReadonlyArray<TessEntityHost> => {
     const self = localHost(state);
@@ -1904,6 +1943,13 @@ export const make = Effect.fn("TessEntityService.make")(function* (
   const renewLocalLeaseIfNeeded = Effect.gen(function* () {
     const initial = yield* read;
     const nowMs = yield* Clock.currentTimeMillis;
+    if (
+      initial.lease?.hostId === config.localHost.hostId &&
+      millis(initial.lease.expiresAt) - leaseSkewMarginMs <= nowMs
+    ) {
+      yield* fenceLocalRuntime(initial.lease.generation, initial.lease);
+      return yield* read;
+    }
     if (
       !localLeaseLive(initial, nowMs) ||
       initial.lease === null ||
@@ -1943,14 +1989,7 @@ export const make = Effect.fn("TessEntityService.make")(function* (
     );
     if (!acceptedLocally || !hasLeaseVotes(results, quorum, allowSolo)) {
       if (acceptedLocally) yield* rollbackUnquorumedLease(renewed, initial.lease);
-      const current = yield* read;
-      if (
-        current.lease?.generation !== initial.lease.generation ||
-        current.lease.expiresAt !== initial.lease.expiresAt
-      )
-        return current;
-      yield* fenceLocalRuntime(renewed.generation);
-      return yield* read;
+      yield* fenceLocalRuntime(renewed.generation, initial.lease);
     }
     return yield* read;
   });
@@ -2155,14 +2194,6 @@ export const make = Effect.fn("TessEntityService.make")(function* (
   }).pipe(Effect.withSpan("TessEntityService.automaticMoveIfNeeded"));
 
   const prepareLocalLease = Effect.gen(function* () {
-    const [beforeHeartbeat, heartbeatNowMs] = yield* Effect.all([read, Clock.currentTimeMillis]);
-    if (
-      beforeHeartbeat.lease !== null &&
-      beforeHeartbeat.lease.hostId === config.localHost.hostId &&
-      millis(beforeHeartbeat.lease.expiresAt) - leaseSkewMarginMs <= heartbeatNowMs
-    ) {
-      yield* fenceLocalRuntime(beforeHeartbeat.lease.generation);
-    }
     yield* renewLocalLeaseIfNeeded;
     const current = yield* read;
     const version = stateVersion(current);
@@ -2533,8 +2564,7 @@ export const make = Effect.fn("TessEntityService.make")(function* (
             return yield* publishStatus;
           }
           if (yield* Ref.get(activationRepairNeededRef)) {
-            yield* provider.activate;
-            yield* Ref.set(activationRepairNeededRef, false);
+            yield* activateLocal(afterReconcile.lease.generation);
           }
           return yield* publishStatus;
         }
@@ -2667,9 +2697,7 @@ export const make = Effect.fn("TessEntityService.make")(function* (
             targetVersion: stateVersion(refreshed),
           });
           yield* reconcileLease;
-          yield* provider.activate;
-          yield* Ref.set(activationRepairNeededRef, false);
-          yield* update((state) => ({ ...state, lease }));
+          yield* activateLocal(lease.generation);
           migration = yield* updateMigration(migration, "following");
           migration = yield* updateMigration(migration, "completed");
           return yield* publishStatus;
@@ -2922,8 +2950,7 @@ export const make = Effect.fn("TessEntityService.make")(function* (
       ) {
         return yield* entityError("invalid_state", "The migration does not match the activation.");
       }
-      yield* provider.activate;
-      yield* Ref.set(activationRepairNeededRef, false);
+      yield* activateLocal(request.lease.generation);
       const completedAt = yield* nowIso;
       const completed =
         migration === undefined
