@@ -93,7 +93,7 @@ const detectDevinAuth = Effect.fn("DevinProvider.detectDevinAuth")(function* (
   environment: NodeJS.ProcessEnv,
   command: string,
 ): Effect.fn.Return<
-  { readonly auth: ServerProviderAuth; readonly credentialIdentity: string | null },
+  { readonly auth: ServerProviderAuth; readonly credentialIdentity: string | null | undefined },
   never,
   FileSystem.FileSystem | Path.Path
 > {
@@ -133,10 +133,9 @@ const detectDevinAuth = Effect.fn("DevinProvider.detectDevinAuth")(function* (
       credentialIdentity: credentialFingerprint("saved", [Redacted.value(saved.key)]),
     };
   }
-  return {
-    auth: saved._tag === "unreadable" ? { status: "unknown" } : { status: "unauthenticated" },
-    credentialIdentity: null,
-  };
+  return saved._tag === "unreadable"
+    ? { auth: { status: "unknown" }, credentialIdentity: undefined }
+    : { auth: { status: "unauthenticated" }, credentialIdentity: null };
 });
 
 /** Private change token for the locally selected Devin credential; never log or publish it. */
@@ -145,7 +144,7 @@ export const detectDevinCredentialIdentity = Effect.fn("DevinProvider.detectCred
     settings: Pick<DevinSettings, "accountsDirectory">,
     environment: NodeJS.ProcessEnv,
     command: string,
-  ): Effect.fn.Return<string | null, never, FileSystem.FileSystem | Path.Path> {
+  ): Effect.fn.Return<string | null | undefined, never, FileSystem.FileSystem | Path.Path> {
     return (yield* detectDevinAuth(settings, environment, command)).credentialIdentity;
   },
 );
@@ -158,6 +157,7 @@ export const checkDevinProviderStatusWithCredentials = Effect.fn(
 ): Effect.fn.Return<
   {
     readonly snapshot: ServerProviderDraft;
+    /** String for a signed-in account, null for confirmed sign-out, undefined when unknown. */
     readonly credentialIdentity: string | null | undefined;
   },
   never,
