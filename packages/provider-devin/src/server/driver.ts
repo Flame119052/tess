@@ -40,6 +40,7 @@ import { devinUsageReader } from "./devinUsageScan.ts";
 import {
   makeDevinModelCatalogStore,
   withDevinModelCatalog,
+  withDevinModelCatalogForSnapshot,
   type DevinLiveConfiguration,
   type DevinModelCatalogState,
   type DevinNativeCatalog,
@@ -74,6 +75,11 @@ export function devinRoutingSnapshot(
 }
 
 export interface DevinCatalogProbeController {
+  /** Applies a conclusive credential observation; inconclusive status leaves the catalog bound. */
+  readonly observeCredential: (input: {
+    readonly authStatus: ServerProvider["auth"]["status"];
+    readonly credentialIdentity: string | null | undefined;
+  }) => Effect.Effect<void>;
   /** Rebinds the catalog to the current private credential identity. */
   readonly bindCredential: (identity: string | null) => Effect.Effect<void>;
   /** Drops the catalog and probe cache when the user signs out. */
@@ -138,6 +144,17 @@ export const makeDevinCatalogProbeController = Effect.fn("DevinDriver.makeCatalo
         yield* Ref.set(lastProbeRef, null);
       }
     });
+    const observeCredential = Effect.fn("DevinDriver.observeCredential")(function* (input: {
+      readonly authStatus: ServerProvider["auth"]["status"];
+      readonly credentialIdentity: string | null | undefined;
+    }) {
+      if (input.authStatus === "unauthenticated") return yield* clearForSignedOut;
+      if (input.authStatus === "authenticated" && typeof input.credentialIdentity === "string") {
+        return yield* bindCredential(input.credentialIdentity);
+      }
+      // Failed or skipped version/auth reads cannot prove the account changed; keep the bound
+      // catalog for a later conclusive check rather than replacing it with an empty one.
+    });
     const requestExplicitRefresh = Ref.update(explicitRefreshRef, (value) => value + 1).pipe(
       Effect.asVoid,
     );
@@ -159,7 +176,7 @@ export const makeDevinCatalogProbeController = Effect.fn("DevinDriver.makeCatalo
       const previous = yield* Ref.get(lastProbeRef);
       const shouldProbe =
         params.snapshot.installed &&
-        params.snapshot.auth.status !== "unauthenticated" &&
+        params.snapshot.auth.status === "authenticated" &&
         (previous === null ||
           previous.key !== probeKey ||
           previous.generation !== generation ||
@@ -203,6 +220,7 @@ export const makeDevinCatalogProbeController = Effect.fn("DevinDriver.makeCatalo
     });
 
     return {
+      observeCredential,
       bindCredential,
       clearForSignedOut,
       requestExplicitRefresh,
@@ -211,22 +229,6 @@ export const makeDevinCatalogProbeController = Effect.fn("DevinDriver.makeCatalo
   },
 );
 
-export const learnDevinProbeConfigurations = Effect.fn("DevinDriver.learnProbeConfigurations")(
-  function* (
-    store: {
-      readonly learn: (
-        configuration: DevinLiveConfiguration,
-        session: string,
-      ) => Effect.Effect<void>;
-    },
-    configurations: ReadonlyArray<DevinLiveConfiguration>,
-    session: string,
-  ) {
-    yield* Effect.forEach(configurations, (configuration) => store.learn(configuration, session), {
-      discard: true,
-    });
-  },
-);
 // Devin updates itself (`devin update`), so T3 offers no one-click update.
 const MAINTENANCE = makeManualOnlyProviderMaintenanceCapabilities({
   provider: DRIVER_KIND,
@@ -329,11 +331,12 @@ export const DevinDriver: ProviderDriver<DevinSettings, DevinDriverEnv> = {
       processEnv,
       executable.command,
     );
+    const initialBoundIdentity = initialCredentialIdentity ?? null;
     const modelCatalog = yield* makeDevinModelCatalogStore({
       cacheDir: host.paths.providerStatusCacheDir,
       instanceId,
       settings: effectiveConfig,
-      credentialIdentity: initialCredentialIdentity,
+      credentialIdentity: initialBoundIdentity,
     });
     const catalogChanges = yield* Effect.acquireRelease(PubSub.sliding<void>(1), PubSub.shutdown);
     const publishCatalogChange = PubSub.publish(catalogChanges, undefined).pipe(Effect.asVoid);
@@ -341,18 +344,21 @@ export const DevinDriver: ProviderDriver<DevinSettings, DevinDriverEnv> = {
     const probeController = yield* makeDevinCatalogProbeController({
       modelCatalog,
       ttlMs: DEVIN_PROBE_TTL_MS,
-      initialCredentialIdentity,
+      initialCredentialIdentity: initialBoundIdentity,
     });
     const applyModelCatalog = Effect.fnUntraced(function* (provider: ServerProvider) {
-      return provider.enabled
-        ? withDevinModelCatalog(provider, yield* modelCatalog.get, effectiveConfig.customModels)
-        : provider;
+      return withDevinModelCatalogForSnapshot(
+        provider,
+        yield* modelCatalog.get,
+        effectiveConfig.customModels,
+      );
     });
     const checkProvider = checkDevinProviderStatusWithCredentials(effectiveConfig, processEnv).pipe(
       Effect.tap(({ snapshot, credentialIdentity }) =>
-        credentialIdentity === undefined || snapshot.auth.status === "unauthenticated"
-          ? probeController.clearForSignedOut
-          : probeController.bindCredential(credentialIdentity),
+        probeController.observeCredential({
+          authStatus: snapshot.auth.status,
+          credentialIdentity,
+        }),
       ),
       Effect.map(({ snapshot }) => snapshot),
       // Usage is read only once the CLI runs and a sign-in may exist.
@@ -469,7 +475,7 @@ export const DevinDriver: ProviderDriver<DevinSettings, DevinDriverEnv> = {
       },
       snapshotForRouting: Effect.fn("DevinDriver.snapshotForRouting")(function* (cwd) {
         const account = yield* checkProvider;
-        if (!account.installed || account.auth.status === "unauthenticated") return account;
+        if (!account.installed || account.auth.status !== "authenticated") return account;
         const reports = yield* probeDevinLiveConfiguration({
           settings: effectiveConfig,
           cwd: cwd ?? host.paths.cwd,
