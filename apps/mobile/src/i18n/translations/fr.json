@@ -5753,6 +5753,7 @@
   "b44af9ec1c794684": "Impossible de lire les limites.",
   "7f885e0e9626b3d2": "Aucune limite signalée.",
   "12cfe90504e54c45": "Connectez-vous à cet agent pour voir les limites d’utilisation.",
+  "742e8735fa0fb4ed": "Installez la CLI pour voir les limites d’utilisation.",
   "f67e3456378d8df2": "Agent is unavailable on this environment.",
   "441f9d61a434f31a": "Limits appear after this agent reports usage during a turn.",
   "a09e365251e9cc30": "Impossible de vérifier la connexion de cet agent.",

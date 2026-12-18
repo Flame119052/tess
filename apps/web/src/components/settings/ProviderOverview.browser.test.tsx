@@ -507,3 +507,36 @@ describe("ProviderOverviewList", () => {
     expect(onSelect).toHaveBeenCalledWith(mac, ProviderInstanceId.make("devin"));
   });
 });
+
+describe("ProviderOverviewList links", () => {
+  it("jumps from a provider to its usage limits and to provider sign-ins", async () => {
+    const withUsage = buildProviderOverview({
+      machines: [
+        {
+          environmentId: mac,
+          label: "Mac",
+          connected: true,
+          providers: [provider({}), provider({ instanceId: ProviderInstanceId.make("work") })],
+          instances: {},
+        },
+      ],
+      usage: new Map([
+        [ProviderDriverKind.make("codex"), [{ label: "Weekly", remainingPercent: 64 }]],
+      ]),
+    });
+    await using screen = await render(<Harness overview={withUsage} />);
+    const usage = screen.getByRole("link", { name: /64% left/ });
+    await expect.element(usage).toBeVisible();
+    expect(usage.element().getAttribute("href")).toBe("/usage#usage-codex");
+    // The link sits beside the row trigger, never inside it.
+    expect(usage.element().closest("button")).toBeNull();
+
+    // The selected account's provider opens on its own.
+    await expect.element(screen.getByRole("link", { name: "Provider sign-ins" })).toBeVisible();
+    const hrefs = [...screen.container.querySelectorAll("a")].map((link) =>
+      link.getAttribute("href"),
+    );
+    expect(hrefs).toContain("/settings/connections#provider-sign-ins");
+    expect(hrefs.filter((href) => href === "/usage#usage-codex")).toHaveLength(2);
+  });
+});

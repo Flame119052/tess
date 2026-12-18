@@ -143,6 +143,20 @@ function bucketWindow(
   };
 }
 
+const QODER_USER_TYPE_PLANS: Readonly<Record<string, string>> = {
+  personal_free: "Free",
+  personal_plus: "Plus",
+  personal_pro: "Pro",
+  personal_professional: "Pro",
+  personal_ultimate: "Ultimate",
+};
+
+const formatQoderPlan = (userType: string | undefined): string | undefined => {
+  const trimmed = userType?.trim();
+  if (!trimmed) return undefined;
+  return QODER_USER_TYPE_PLANS[trimmed.toLowerCase()] ?? trimmed;
+};
+
 /**
  * Maps Qoder's account quota onto usage windows. No reset time is set: Qoder reports a
  * plan expiry, not when Credits refill.
@@ -157,7 +171,7 @@ export function qoderUsageLimits(
     bucketWindow("qoder-add-on-credits", "other", "Add-on credits", info.addOnQuota),
     bucketWindow("qoder-org-credits", "other", "Organization credits", info.orgResourcePackage),
   ].filter((window) => window !== undefined);
-  const plan = info.userType?.trim();
+  const plan = formatQoderPlan(info.userType);
   const fingerprint = info.userId?.trim()
     ? bytesToHex(sha256("qoder-account:" + info.userId.trim())).slice(0, 32)
     : windows.length > 0

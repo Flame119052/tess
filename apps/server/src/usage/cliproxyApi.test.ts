@@ -55,6 +55,9 @@ function fixture(
       email?: string;
       disabled?: boolean;
       project_id?: string;
+      account_id?: string;
+      chatgpt_account_id?: string;
+      plan_type?: string;
       id_token?: { chatgpt_account_id: string; plan_type?: string; chatgpt_plan_type?: string };
     }>;
     upstream?: (request: RequestBody) => { status: number; body: unknown };
@@ -373,5 +376,235 @@ describe("CLIProxyAPI built-in management API", () => {
       });
       expect(test.requests.every((request) => request.path.endsWith("/auth-files"))).toBe(true);
     }),
+  );
+
+  it.effect(
+    "reads two distinct Codex Hub accounts including top-level account_id and plan_type",
+    () =>
+      Effect.gen(function* () {
+        const test = fixture({
+          accounts: [
+            {
+              id: "pro100.json",
+              auth_index: "idx-pro",
+              provider: "codex",
+              email: "owner@example.com",
+              id_token: { chatgpt_account_id: "ws-pro100", plan_type: "prolite" },
+            },
+            {
+              id: "plus.json",
+              auth_index: "idx-plus",
+              provider: "codex",
+              email: "owner@example.com",
+              account_id: "ws-plus",
+              plan_type: "plus",
+            } as (typeof accounts)[number] & { account_id: string; plan_type: string },
+          ],
+          upstream: (request) => {
+            if (request.url?.endsWith("/rate-limit-reset-credits")) {
+              return { status: 200, body: { credits: [] } };
+            }
+            const isPro = request.auth_index === "idx-pro";
+            expect(request.header?.["Chatgpt-Account-Id"]).toBe(isPro ? "ws-pro100" : "ws-plus");
+            return {
+              status: 200,
+              body: {
+                plan_type: isPro ? "prolite" : "plus",
+                rate_limit: {
+                  primary_window: {
+                    used_percent: isPro ? 12 : 48,
+                    reset_at: 4070908800,
+                    limit_window_seconds: 18000,
+                  },
+                  secondary_window: {
+                    used_percent: isPro ? 20 : 65,
+                    reset_at: 4071513600,
+                    limit_window_seconds: 604800,
+                  },
+                },
+              },
+            };
+          },
+        });
+        const api = yield* test.api;
+        const result = yield* api.readAccounts(config);
+        expect(result.accounts).toHaveLength(2);
+        expect(
+          result.accounts.map((account) => ({
+            id: account.id,
+            email: account.email,
+            workspaceId: account.workspaceId,
+            plan: account.plan,
+            primaryUsed: account.usageLimits.windows[0]?.usedPercent,
+            secondaryUsed: account.usageLimits.windows[1]?.usedPercent,
+          })),
+        ).toEqual([
+          {
+            id: "pro100.json",
+            email: "owner@example.com",
+            workspaceId: "ws-pro100",
+            plan: "ChatGPT Pro 100 Subscription",
+            primaryUsed: 12,
+            secondaryUsed: 20,
+          },
+          {
+            id: "plus.json",
+            email: "owner@example.com",
+            workspaceId: "ws-plus",
+            plan: "ChatGPT Plus Subscription",
+            primaryUsed: 48,
+            secondaryUsed: 65,
+          },
+        ]);
+      }),
+  );
+
+  it.effect(
+    "parses two Codex Hub accounts and a Claude account from one hub without merging them",
+    () =>
+      Effect.gen(function* () {
+        const test = fixture({
+          accounts: [
+            {
+              id: "codex-pro100.json",
+              auth_index: "idx-pro100",
+              provider: "codex",
+              email: "owner@example.com",
+              account_id: "acct-pro100",
+              plan_type: "prolite",
+            },
+            {
+              id: "codex-plus.json",
+              auth_index: "idx-plus",
+              provider: "codex",
+              email: "owner@example.com",
+              account_id: "acct-plus",
+              plan_type: "plus",
+            },
+            {
+              id: "claude.json",
+              auth_index: "idx-claude",
+              provider: "claude",
+              email: "owner@example.com",
+            },
+          ],
+          upstream: (request) => {
+            if (request.url?.endsWith("/rate-limit-reset-credits")) {
+              return { status: 200, body: { credits: [] } };
+            }
+            if (request.url === "https://api.anthropic.com/api/oauth/usage") {
+              expect(request.header?.["User-Agent"]).toMatch(/^claude-code\//);
+              return {
+                status: 200,
+                body: {
+                  five_hour: { utilization: 33, resets_at: "2026-12-18T12:00:00Z" },
+                  seven_day: { utilization: 71, resets_at: "2026-12-24T00:00:00Z" },
+                },
+              };
+            }
+            const isPro = request.auth_index === "idx-pro100";
+            expect(request.header?.["Chatgpt-Account-Id"]).toBe(
+              isPro ? "acct-pro100" : "acct-plus",
+            );
+            return {
+              status: 200,
+              body: {
+                plan_type: isPro ? "prolite" : "plus",
+                rate_limit: {
+                  primary_window: {
+                    used_percent: isPro ? 12 : 48,
+                    reset_at: 4070908800,
+                    limit_window_seconds: 18000,
+                  },
+                  secondary_window: {
+                    used_percent: isPro ? 20 : 65,
+                    reset_at: 4071513600,
+                    limit_window_seconds: 604800,
+                  },
+                },
+              },
+            };
+          },
+        });
+        const api = yield* test.api;
+        const first = yield* api.readAccounts(config);
+        const second = yield* api.readAccounts(config);
+
+        expect(first.unreadProviders).toEqual([]);
+        expect(first.accounts).toHaveLength(3);
+        const byId = new Map(first.accounts.map((account) => [account.id, account]));
+        const pro = byId.get("codex-pro100.json");
+        const plus = byId.get("codex-plus.json");
+        const claude = byId.get("claude.json");
+
+        expect(pro).toMatchObject({
+          driver: "codex",
+          email: "owner@example.com",
+          workspaceId: "acct-pro100",
+          plan: "ChatGPT Pro 100 Subscription",
+        });
+        expect(
+          pro?.usageLimits.windows.map(({ id, kind, usedPercent }) => ({
+            id,
+            kind,
+            usedPercent,
+          })),
+        ).toEqual([
+          { id: "primary", kind: "session", usedPercent: 12 },
+          { id: "secondary", kind: "weekly", usedPercent: 20 },
+        ]);
+
+        expect(plus).toMatchObject({
+          driver: "codex",
+          email: "owner@example.com",
+          workspaceId: "acct-plus",
+          plan: "ChatGPT Plus Subscription",
+        });
+        expect(
+          plus?.usageLimits.windows.map(({ id, kind, usedPercent }) => ({
+            id,
+            kind,
+            usedPercent,
+          })),
+        ).toEqual([
+          { id: "primary", kind: "session", usedPercent: 48 },
+          { id: "secondary", kind: "weekly", usedPercent: 65 },
+        ]);
+
+        expect(claude).toMatchObject({
+          driver: "claudeAgent",
+          email: "owner@example.com",
+          plan: "Claude Subscription",
+        });
+        expect(
+          claude?.usageLimits.windows.map(({ id, kind, usedPercent }) => ({
+            id,
+            kind,
+            usedPercent,
+          })),
+        ).toEqual([
+          { id: "five_hour", kind: "session", usedPercent: 33 },
+          { id: "seven_day", kind: "weekly", usedPercent: 71 },
+        ]);
+
+        expect(pro?.id).not.toBe(plus?.id);
+        expect(pro?.workspaceId).toBe("acct-pro100");
+        expect(plus?.workspaceId).toBe("acct-plus");
+        expect(pro?.workspaceId).not.toBe(plus?.workspaceId);
+
+        const identitiesById = (result: typeof first) =>
+          Object.fromEntries(
+            result.accounts.map((account) => [
+              account.id,
+              {
+                driver: account.driver,
+                email: account.email,
+                workspaceId: account.workspaceId,
+                plan: account.plan,
+              },
+            ]),
+          );
+        expect(identitiesById(second)).toEqual(identitiesById(first));
+      }),
   );
 });

@@ -74,7 +74,8 @@ describe("UsageLimitsPooled", () => {
       <UsageLimitsPooled presentations={presentations} now={Date.parse(checkedAt)} />,
     );
     expect(screen.container.textContent).toContain("70% left");
-    await expect.element(screen.getByRole("img", { name: "Account AE" })).toBeVisible();
+    expect(screen.container.textContent).toContain("Plus");
+    expect(screen.container.textContent).not.toContain("AE");
     expect(screen.container.textContent?.match(/Codex/g)).toHaveLength(1);
     expect(screen.container.textContent).not.toContain("ada@example.org");
     await screen.getByRole("button", { name: "Show all limits (2)" }).click();
@@ -102,10 +103,10 @@ describe("UsageLimitsPooled", () => {
       { router: "/usage" },
     );
     expect(screen.container.textContent).toContain("Pro");
-    expect(screen.container.textContent).toContain("Studio");
+    expect(screen.container.textContent).not.toContain("Studio");
     expect(screen.container.textContent?.match(/Qoder/g)).toHaveLength(1);
   });
-  it("distinguishes two unnamed accounts on the same plan without repeating each machine", async () => {
+  it("distinguishes two unnamed accounts on the same plan without showing machine names on rows", async () => {
     const presentations = new Map(
       ["Desk", "Studio"].map((label) => {
         const account: ServerProvider = {
@@ -129,8 +130,9 @@ describe("UsageLimitsPooled", () => {
       { router: "/usage" },
     );
     expect(screen.container.textContent?.match(/Plan credits/g)).toHaveLength(2);
+    expect(screen.container.textContent).toContain("Pro · 2");
     for (const machine of ["Desk", "Studio"]) {
-      expect(screen.container.innerText.split(machine)).toHaveLength(2);
+      expect(screen.container.innerText.split(machine)).toHaveLength(1);
     }
   });
   it("gives a direct account setup path when no limits are reported", async () => {

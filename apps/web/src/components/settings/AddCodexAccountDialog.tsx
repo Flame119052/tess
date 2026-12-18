@@ -69,6 +69,7 @@ export function AddCodexAccountDialog({
               driver: CODEX_DRIVER_KIND,
               displayName,
               enabled: true,
+              usageAccess: "allowed",
               config: { enabled: true, setupMode: "managed" },
             },
           },
@@ -127,7 +128,11 @@ export function AddCodexAccountDialog({
                   />
                 }
               />
-              <MultipleAccountsNote environmentId={environmentId} driver={CODEX_DRIVER_KIND} />
+              <MultipleAccountsNote
+                environmentId={environmentId}
+                driver={CODEX_DRIVER_KIND}
+                onAddHub={null}
+              />
             </form>
           )}
         </WizardPanel>

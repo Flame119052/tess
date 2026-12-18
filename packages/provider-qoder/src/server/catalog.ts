@@ -7,6 +7,7 @@ import * as Ref from "effect/Ref";
 
 import type { QoderSettings } from "../settings.ts";
 import {
+  normalizeQoderModelMatchKey,
   parseQoderAcpModelDescription,
   QODER_EFFORT_CONFIG_ID,
   QODER_MODEL_CONFIG_ID,
@@ -85,34 +86,107 @@ export function qoderModelsFromSession(
   });
 }
 
+const modelMatchNameKey = (model: ServerProviderModel) =>
+  normalizeQoderModelMatchKey(stripQoderDefaultSuffix(model.name).name || model.name);
+
+const canonicalModelScore = (model: ServerProviderModel) => {
+  let score = 0;
+  if (model.slug !== model.name) score += 4;
+  if (model.creditRate !== undefined) score += 2;
+  if ((model.capabilities?.optionDescriptors?.length ?? 0) > 0) score += 1;
+  if (model.slug === model.slug.toLowerCase()) score += 1;
+  return score;
+};
+
+function mergeModelPair(
+  existing: ServerProviderModel,
+  candidate: ServerProviderModel,
+): ServerProviderModel {
+  const preferCandidate = canonicalModelScore(candidate) >= canonicalModelScore(existing);
+  const primary = preferCandidate ? candidate : existing;
+  const secondary = preferCandidate ? existing : candidate;
+  const hasPrimaryOptions = (primary.capabilities?.optionDescriptors?.length ?? 0) > 0;
+  const creditRate = primary.creditRate ?? secondary.creditRate;
+  const badge = primary.badge ?? secondary.badge;
+  const isDefault = primary.isDefault === true || secondary.isDefault === true;
+  return {
+    ...secondary,
+    ...primary,
+    ...(creditRate === undefined ? {} : { creditRate }),
+    ...(badge === undefined ? {} : { badge }),
+    ...(isDefault ? { isDefault: true } : {}),
+    capabilities: hasPrimaryOptions ? primary.capabilities : secondary.capabilities,
+  };
+}
+
+/**
+ * Collapses duplicate non-custom entries (such as a cached `--list-models` display name like
+ * `MiniMax-M4` alongside its canonical wire id `mmodel_latest`) into one public choice, keeping
+ * the canonical wire slug and richest metadata.
+ */
+function dedupeModels(
+  models: ReadonlyArray<ServerProviderModel>,
+  preferredDefaultSlug?: string,
+): ReadonlyArray<ServerProviderModel> {
+  const result: Array<ServerProviderModel> = [];
+  const indexBySlug = new Map<string, number>();
+  const indexByKey = new Map<string, number>();
+
+  const register = (model: ServerProviderModel, index: number) => {
+    indexBySlug.set(model.slug.toLowerCase(), index);
+    const slugKey = normalizeQoderModelMatchKey(
+      stripQoderDefaultSuffix(model.slug).name || model.slug,
+    );
+    if (slugKey) indexByKey.set(slugKey, index);
+    const nameKey = modelMatchNameKey(model);
+    if (nameKey) indexByKey.set(nameKey, index);
+  };
+
+  for (const model of models) {
+    if (model.isCustom) {
+      result.push(model);
+      continue;
+    }
+    const slugKey = normalizeQoderModelMatchKey(
+      stripQoderDefaultSuffix(model.slug).name || model.slug,
+    );
+    const nameKey = modelMatchNameKey(model);
+    const existingIndex =
+      indexBySlug.get(model.slug.toLowerCase()) ??
+      (nameKey ? indexByKey.get(nameKey) : undefined) ??
+      (slugKey ? indexByKey.get(slugKey) : undefined);
+
+    if (existingIndex === undefined) {
+      const nextIndex = result.length;
+      result.push(model);
+      register(model, nextIndex);
+      continue;
+    }
+
+    const existing = result[existingIndex]!;
+    const merged = mergeModelPair(existing, model);
+    result[existingIndex] = merged;
+    register(existing, existingIndex);
+    register(model, existingIndex);
+    register(merged, existingIndex);
+  }
+
+  if (preferredDefaultSlug === undefined) return result;
+  return result.map((model) => {
+    if (model.slug === preferredDefaultSlug || model.isDefault !== true) return model;
+    const { isDefault: _isDefault, ...rest } = model;
+    return rest;
+  });
+}
+
 /** Keeps `base` order; a later source fills in rates and effort levels the earlier lacked. */
 function mergeModels(
   base: ReadonlyArray<ServerProviderModel>,
   overlay: ReadonlyArray<ServerProviderModel>,
 ): ReadonlyArray<ServerProviderModel> {
-  if (overlay.length === 0) return base;
-  const bySlug = new Map(overlay.map((model) => [model.slug.toLowerCase(), model]));
+  if (overlay.length === 0) return dedupeModels(base);
   const overlayDefault = overlay.find((model) => model.isDefault === true)?.slug;
-  const merged = base.map((model) => {
-    const key = model.slug.toLowerCase();
-    const next = bySlug.get(key);
-    if (next === undefined || model.isCustom) return model;
-    bySlug.delete(key);
-    const hasOptions = (next.capabilities?.optionDescriptors?.length ?? 0) > 0;
-    return {
-      ...model,
-      ...next,
-      capabilities: hasOptions ? next.capabilities : model.capabilities,
-    };
-  });
-  const all = [...merged, ...bySlug.values()];
-  return overlayDefault === undefined
-    ? all
-    : all.map((model) => {
-        if (model.slug === overlayDefault || model.isDefault !== true) return model;
-        const { isDefault: _isDefault, ...rest } = model;
-        return rest;
-      });
+  return dedupeModels([...base, ...overlay], overlayDefault);
 }
 
 const catalogKey = (models: ReadonlyArray<ServerProviderModel>) =>
@@ -131,6 +205,7 @@ const catalogKey = (models: ReadonlyArray<ServerProviderModel>) =>
 export const makeQoderModelCatalog = Effect.fn("QoderCatalog.make")(function* (
   settings: Pick<QoderSettings, "customModels">,
 ) {
+  const listed = yield* Ref.make<ReadonlyArray<ServerProviderModel>>([]);
   const learned = yield* Ref.make<ReadonlyArray<ServerProviderModel>>([]);
   const reported = yield* Ref.make<ReadonlyArray<ServerProviderModel>>([]);
   return {
@@ -140,14 +215,26 @@ export const makeQoderModelCatalog = Effect.fn("QoderCatalog.make")(function* (
         const next = mergeModels(previous, models);
         return [catalogKey(next) !== catalogKey(previous), next] as const;
       }),
-    reset: Ref.set(reported, []).pipe(Effect.andThen(Ref.set(learned, []))),
+    reset: Ref.set(reported, []).pipe(
+      Effect.andThen(Ref.set(learned, [])),
+      Effect.andThen(Ref.set(listed, [])),
+    ),
+    setListed: (models: ReadonlyArray<ServerProviderModel>) =>
+      models.length === 0 ? Effect.void : Ref.set(listed, models),
     setReported: (models: ReadonlyArray<ServerProviderModel>) =>
       models.length === 0 ? Effect.void : Ref.set(reported, models),
     apply: Effect.fnUntraced(function* (provider: ServerProvider) {
       if (!provider.enabled) return provider;
       const builtIn = provider.models.filter((model) => !model.isCustom);
+      const retained = yield* Ref.get(listed);
+      const base =
+        provider.auth?.status === "unauthenticated"
+          ? builtIn
+          : retained.length > 0
+            ? retained
+            : builtIn;
       const models = mergeModels(
-        mergeModels(builtIn, yield* Ref.get(learned)),
+        mergeModels(base, yield* Ref.get(learned)),
         yield* Ref.get(reported),
       );
       return {

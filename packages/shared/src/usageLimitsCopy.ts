@@ -91,6 +91,9 @@ function missingLimitsNotice(provider: ServerProvider, resolve: M): string {
   if (available && provider.auth.status === "unauthenticated") {
     return provider.message ?? resolve(msg("Sign in to this agent to see usage limits."));
   }
+  if (!provider.installed) {
+    return provider.message ?? resolve(msg("Install the CLI to see usage limits."));
+  }
   if (!available || provider.status !== "ready") {
     return provider.message ?? resolve(msg("Agent is unavailable on this environment."));
   }

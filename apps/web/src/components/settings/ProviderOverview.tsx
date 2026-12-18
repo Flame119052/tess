@@ -11,6 +11,7 @@ import {
   usageLimitDisplayPercent,
 } from "@t3tools/shared/usageLimits";
 import { collectLimitNoticeEntries } from "@t3tools/shared/usageLimitsCopy";
+import { Link } from "@tanstack/react-router";
 import { ChevronRightIcon, PlusIcon, SearchIcon } from "lucide-react";
 import { T, part, plural, useGT, useMessages } from "gt-react";
 import { useRef, useState } from "react";
@@ -30,6 +31,7 @@ import {
   useProviderSignInSync,
   useProviderSignInSyncPending,
 } from "../usage/useProviderSignInSync";
+import { providerSignInSharingSettingsRoute } from "../usage/useProviderSignInSync.logic";
 import {
   buildProviderOverview,
   type ProviderAccountState,
@@ -480,21 +482,26 @@ function ProviderOverviewRow({
           </span>
         )
       }
-      trailing={
-        group.usage ? (
-          <SharedTooltipTrigger
-            render={<span className="shrink-0 text-xs text-muted-foreground tabular-nums" />}
-            label={group.usage.label}
-          >
-            {showUsed
-              ? gt`${{ used: usageLimitDisplayPercent(group.usage.remainingPercent, true) }}% used`
-              : gt`${{ remaining: group.usage.remainingPercent }}% left`}
-            <span className="sr-only"> · {group.usage.label}</span>
-          </SharedTooltipTrigger>
-        ) : null
-      }
     />
   );
+  // A sibling of the row trigger, never inside it: a link cannot sit in a button.
+  const usageLink = group.usage ? (
+    <SharedTooltipTrigger
+      render={
+        <Link
+          to="/usage"
+          hash={`usage-${group.driver}`}
+          className="shrink-0 whitespace-nowrap rounded-md px-1.5 py-1 text-xs text-muted-foreground tabular-nums outline-none hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+        />
+      }
+      label={gt`${{ window: group.usage.label }} · Open usage limits`}
+    >
+      {showUsed
+        ? gt`${{ used: usageLimitDisplayPercent(group.usage.remainingPercent, true) }}% used`
+        : gt`${{ remaining: group.usage.remainingPercent }}% left`}
+      <span className="sr-only"> · {group.usage.label}</span>
+    </SharedTooltipTrigger>
+  ) : null;
   return (
     <div
       className={cn(
@@ -505,6 +512,7 @@ function ProviderOverviewRow({
       {direct ? (
         <>
           {row}
+          {usageLink ? <span className="pe-2">{usageLink}</span> : null}
           {account && canSyncSignIn(account) ? (
             <span className="pe-3">
               <SyncAccount account={account} onSync={onSyncSignIn} />
@@ -513,7 +521,10 @@ function ProviderOverviewRow({
         </>
       ) : (
         <Collapsible open={open} onOpenChange={onOpenChange}>
-          {row}
+          <div className="flex min-w-0 items-center">
+            {row}
+            {usageLink ? <span className="pe-2 sm:pe-3">{usageLink}</span> : null}
+          </div>
           <CollapsiblePanel animate={false}>
             <div className="space-y-2 pb-3 ps-9 pe-3 sm:pe-4">
               {/* Cross-machine advice needs more than one machine in view. */}
@@ -531,6 +542,24 @@ function ProviderOverviewRow({
                   onSetUp={onSetUp}
                 />
               ))}
+              <div className="-ms-2 flex flex-wrap items-center gap-1">
+                {group.usage ? (
+                  <Button
+                    size="xs"
+                    variant="ghost-muted"
+                    render={<Link to="/usage" hash={`usage-${group.driver}`} />}
+                  >
+                    {gt`Usage limits`}
+                  </Button>
+                ) : null}
+                <Button
+                  size="xs"
+                  variant="ghost-muted"
+                  render={<Link {...providerSignInSharingSettingsRoute} />}
+                >
+                  {gt`Provider sign-ins`}
+                </Button>
+              </div>
             </div>
           </CollapsiblePanel>
         </Collapsible>

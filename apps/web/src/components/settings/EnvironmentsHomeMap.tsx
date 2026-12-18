@@ -190,8 +190,12 @@ function agentsText(machine: HomeMachine, gt: GT): string {
 
 function roleText(machine: HomeMachine, gt: GT): string {
   return machine.role === "home"
-    ? gt({ context: "role of a machine on the home map" })`Home machine`
-    : gt({ context: "role of a machine on the home map: it only receives links" })`Worker`;
+    ? gt({
+        context: "role of a machine on the machine map: one you use, which shares sign-ins",
+      })`Your machine`
+    : gt({
+        context: "role of a machine on the machine map: it only receives links and sign-ins",
+      })`Remote server`;
 }
 
 function gapReasonText(gap: HomeGap, labelOf: (id: string) => string, gt: GT): string | null {
@@ -535,8 +539,10 @@ function MoreCard({
   const usable = machines.filter((entry) =>
     entry.in.some((edge) => homeLinkUsable(edge.health)),
   ).length;
-  const title = gt`${plural({ count }, { one: part`${n} more worker`, other: part`${n} more workers` })}`;
-  const detail = gt({ context: "of a group of workers: how many have a link that works" })`${{
+  const title = gt`${plural({ count }, { one: part`${n} more remote server`, other: part`${n} more remote servers` })}`;
+  const detail = gt({
+    context: "of a group of remote servers: how many have a link that works",
+  })`${{
     usable,
   }} reachable by agents`;
   return (
@@ -684,8 +690,8 @@ export function HomeMapCanvas({
         <div className="h-40" />
       ) : layout.mode === "stacked" ? (
         <div className="space-y-4 p-3 sm:p-4">
-          <section aria-label={gt`Home machines`}>
-            <h4 className="mb-2 text-xs font-medium text-muted-foreground">{gt`Home machines`}</h4>
+          <section aria-label={gt`Your machines`}>
+            <h4 className="mb-2 text-xs font-medium text-muted-foreground">{gt`Your machines`}</h4>
             <ul className="grid gap-3 sm:grid-cols-2">
               {model.homes.map((home) => (
                 <li key={home.id} className="min-h-28">
@@ -695,8 +701,8 @@ export function HomeMapCanvas({
             </ul>
           </section>
           {model.workers.length > 0 ? (
-            <section aria-label={gt`Workers`}>
-              <h4 className="mb-2 text-xs font-medium text-muted-foreground">{gt`Workers`}</h4>
+            <section aria-label={gt`Remote servers`}>
+              <h4 className="mb-2 text-xs font-medium text-muted-foreground">{gt`Remote servers`}</h4>
               <ul className="grid gap-3 sm:grid-cols-2">
                 {model.workers.map((worker) => (
                   <li key={worker.id} className="min-h-24">
@@ -737,7 +743,7 @@ export function HomeMapCanvas({
               );
             })}
           </svg>
-          <ul role="list" aria-label={gt`Home machines`} className="contents">
+          <ul role="list" aria-label={gt`Your machines`} className="contents">
             {model.homes.map((home) => {
               const rect = layout.cards.get(home.id);
               return rect === undefined ? null : (
@@ -752,7 +758,7 @@ export function HomeMapCanvas({
             })}
           </ul>
           {layout.shownWorkers.length + layout.hiddenWorkers.length > 0 ? (
-            <ul role="list" aria-label={gt`Workers`} className="contents">
+            <ul role="list" aria-label={gt`Remote servers`} className="contents">
               {layout.shownWorkers.map((id) => {
                 const rect = layout.cards.get(id);
                 const worker = model.byId.get(id);
@@ -806,10 +812,14 @@ function HomeMapStatus({
       <p className="text-foreground">
         {gt`${plural(
           { homes: summary.homes },
-          { one: part`${n} home machine`, other: part`${n} home machines` },
+          { one: part`${n} machine you use`, other: part`${n} machines you use` },
         )}, ${plural(
           { workers: summary.workers },
-          { "=0": "no workers", one: part`${n} worker`, other: part`${n} workers` },
+          {
+            "=0": "no remote servers",
+            one: part`${n} remote server`,
+            other: part`${n} remote servers`,
+          },
         )}`}
         <span className="text-muted-foreground">
           {" · "}
@@ -821,7 +831,7 @@ function HomeMapStatus({
               ? gt`${plural({ count: summary.links }, { one: part`${n} link ready`, other: part`${n} links ready` })}`
               : gt`${{ usable: summary.usable }} of ${{ total: summary.links }} links ready`}
           {summary.meshTotal > 0
-            ? ` · ${gt`${{ linked: summary.meshPairs }} of ${{ total: summary.meshTotal }} home pairs linked both ways`}`
+            ? ` · ${gt`${{ linked: summary.meshPairs }} of ${{ total: summary.meshTotal }} pairs of your machines linked both ways`}`
             : ""}
         </span>
       </p>
@@ -857,8 +867,8 @@ function HomeMapStatus({
           {gt`${plural(
             { count: summary.missingHomes.length },
             {
-              one: part`${n} home machine is not found in this app or in any link it can read.`,
-              other: part`${n} home machines are not found in this app or in any link it can read.`,
+              one: part`${n} machine you use is not found in this app or in any link it can read.`,
+              other: part`${n} machines you use are not found in this app or in any link it can read.`,
             },
           )}`}
         </p>
@@ -868,8 +878,8 @@ function HomeMapStatus({
           {gt`${plural(
             { count: linkable.length },
             {
-              one: part`${n} link between home machines is missing.`,
-              other: part`${n} links between home machines are missing.`,
+              one: part`${n} link between your machines is missing.`,
+              other: part`${n} links between your machines are missing.`,
             },
           )}`}{" "}
           <Button
@@ -1038,7 +1048,7 @@ function DirectionRow({
         <span className="text-muted-foreground">
           {known
             ? from.role === "worker"
-              ? gt`No link. Workers only receive links.`
+              ? gt`No link. Remote servers only receive links.`
               : gt`No link.`
             : gt`Unknown: this app cannot list the links ${{ label: from.label }} holds.`}
         </span>
@@ -1141,18 +1151,18 @@ function MachineInspector({
             variant="ghost"
             onClick={() => onSetHome(machine.environmentId, machine.role !== "home")}
           >
-            {machine.role === "home" ? gt`Make it a worker` : gt`Make it a home machine`}
+            {machine.role === "home" ? gt`Make it a remote server` : gt`Use as your machine`}
           </Button>
         ) : null}
       </div>
       {machine.role === "worker" ? (
         <p className="text-muted-foreground">
-          {gt`Workers only receive links. Only home machines start agent links and send provider sign-ins.`}
+          {gt`Remote servers only receive links and sign-ins. Your machines start agent links and share sign-ins.`}
         </p>
       ) : null}
       {machine.node === null ? (
         <p className="text-warning">
-          {gt`Chosen as a home machine, but this app has no entry for it and no link it can read names it.`}
+          {gt`Chosen as your machine, but this app has no entry for it and no link it can read names it.`}
         </p>
       ) : null}
       {fallbacks !== null ? (
@@ -1467,7 +1477,7 @@ export function EnvironmentsHomeMap(
     });
   return (
     <>
-      <div role="group" aria-label={gt`Home map`} className="text-xs">
+      <div role="group" aria-label={gt`Machine map`} className="text-xs">
         <HomeMapStatus model={model} onFocus={select} />
         <HomeMapCanvas
           model={model}
@@ -1487,7 +1497,7 @@ export function EnvironmentsHomeMap(
           <div
             className="border-t border-border/60 px-3 py-3 text-xs sm:px-4"
             role="group"
-            aria-label={gt`Selected on the home map`}
+            aria-label={gt`Selected on the machine map`}
           >
             {focusMachine !== undefined ? (
               <MachineInspector
@@ -1612,7 +1622,7 @@ function MoreWorkers({
   return (
     <div className="space-y-2">
       <p className="text-muted-foreground">
-        {gt`Every worker, in the order the map places them. Select one for its links and controls.`}
+        {gt`Every remote server, in the order the map places them. Select one for its links and controls.`}
       </p>
       <HiddenWorkers model={model} hidden={workers} onFocus={onFocus} />
     </div>

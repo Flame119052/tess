@@ -662,7 +662,19 @@ function qualifyRepeatedDefaultAccountNames(
   accounts: readonly LimitAccount[],
 ): readonly LimitAccount[] {
   const counts = new Map<ServerProvider["driver"], number>();
-  for (const { driver } of accounts) counts.set(driver, (counts.get(driver) ?? 0) + 1);
+  const unnamedPlans = new Map<string, number>();
+  for (const account of accounts) {
+    counts.set(account.driver, (counts.get(account.driver) ?? 0) + 1);
+    const providerName = PROVIDER_DISPLAY_NAMES[account.driver] ?? String(account.driver);
+    const isUnnamed =
+      !account.email &&
+      (!account.displayName || account.displayName.toLowerCase() === providerName.toLowerCase());
+    const plan = account.plan?.trim();
+    if (isUnnamed && plan) {
+      const planKey = `${account.driver}:${plan.toLowerCase()}`;
+      unnamedPlans.set(planKey, (unnamedPlans.get(planKey) ?? 0) + 1);
+    }
+  }
   return accounts.map((account) => {
     const providerName = PROVIDER_DISPLAY_NAMES[account.driver] ?? String(account.driver);
     if (
@@ -671,6 +683,10 @@ function qualifyRepeatedDefaultAccountNames(
       (account.displayName && account.displayName.toLowerCase() !== providerName.toLowerCase())
     )
       return account;
+    const plan = account.plan?.trim();
+    if (plan && unnamedPlans.get(`${account.driver}:${plan.toLowerCase()}`) === 1) {
+      return { ...account, displayName: `${providerName} · ${plan}` };
+    }
     const place =
       account.environments.length > 0
         ? account.environments.map((environment) => environment.label).join(", ")

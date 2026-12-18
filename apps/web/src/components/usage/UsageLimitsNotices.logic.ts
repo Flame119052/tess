@@ -42,9 +42,19 @@ const rank = (kind: LimitNoticeKind) => KIND_ORDER.indexOf(kind);
  * While another selected machine runs the same provider, a sign-out here, or a built-in default
  * nobody set up failing here, is setup to finish, not a usage problem: it waits in the setup list.
  */
-const isUrgent = (entry: LimitNoticeEntry) =>
+const isUrgentKind = (entry: LimitNoticeEntry) =>
   isVisibleLimitNoticeKind(entry.kind) &&
   !(entry.readyElsewhere && (entry.kind === "signedOut" || !entry.configured));
+
+/**
+ * Rows nobody can act on from Usage: an uninstalled or unset built-in default nobody chose, or a
+ * copy that already works on another machine and has no sign-in to sync. They stay in Settings.
+ */
+const isNoisy = (entry: LimitNoticeEntry) =>
+  (!entry.configured && (entry.kind === "installMissing" || entry.kind === "notSetUp")) ||
+  (entry.readyElsewhere &&
+    !isUrgentKind(entry) &&
+    !(entry.kind === "signedOut" && entry.syncCovered));
 
 function groupKey(entry: LimitNoticeEntry): string {
   if (entry.driver === undefined) return `subject:${entry.subject}`;
@@ -59,14 +69,24 @@ function groupLabel(entry: LimitNoticeEntry): string {
 }
 
 /** One group per provider across machines, urgent groups first, in the order providers appear. */
-export function groupLimitNotices(entries: readonly LimitNoticeEntry[]): {
+export function groupLimitNotices(
+  entries: readonly LimitNoticeEntry[],
+  /** Has a one-click fix on Usage itself, so it is raised even where it would otherwise be quiet. */
+  actionable: (entry: LimitNoticeEntry) => boolean = () => false,
+): {
   readonly urgent: readonly LimitNoticeGroup[];
   readonly quiet: readonly LimitNoticeGroup[];
   /** Machines that appear only in quiet groups' entries, for the collapsed summary. */
   readonly quietMachines: number;
+  /** Machines with any notice still shown. */
+  readonly machines: number;
 } {
+  const isUrgent = (entry: LimitNoticeEntry) => actionable(entry) || isUrgentKind(entry);
   const byKey = new Map<string, LimitNoticeEntry[]>();
+  const shownMachines = new Set<string>();
   for (const entry of entries) {
+    if (!actionable(entry) && isNoisy(entry)) continue;
+    shownMachines.add(entry.environmentId);
     const key = groupKey(entry);
     const list = byKey.get(key) ?? [];
     list.push(entry);
@@ -112,5 +132,5 @@ export function groupLimitNotices(entries: readonly LimitNoticeEntry[]): {
   const quietMachines = new Set(
     quiet.flatMap((group) => group.machines.map((machine) => machine.environmentId)),
   ).size;
-  return { urgent, quiet, quietMachines };
+  return { urgent, quiet, quietMachines, machines: shownMachines.size };
 }

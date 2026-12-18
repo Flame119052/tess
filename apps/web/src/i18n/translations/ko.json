@@ -5339,6 +5339,7 @@
   "b44af9ec1c794684": "한도를 읽을 수 없습니다.",
   "7f885e0e9626b3d2": "보고된 한도가 없습니다.",
   "12cfe90504e54c45": "이 에이전트에 로그인하면 사용량 한도를 확인할 수 있습니다.",
+  "742e8735fa0fb4ed": "사용량 한도를 보려면 CLI를 설치하세요.",
   "f67e3456378d8df2": "Agent is unavailable on this environment.",
   "441f9d61a434f31a": "Limits appear after this agent reports usage during a turn.",
   "a09e365251e9cc30": "이 에이전트의 로그인 상태를 확인할 수 없습니다.",
@@ -15379,17 +15380,17 @@
   "3ab31a0f85df9efb": "Check connection",
   "e07af20313f28479": "이 앱",
   "26562aa6a47c090c": "환경 표시 방식",
-  "2cc35a70a26c0dee": "홈",
+  "19f55f2466560bf9": "Your machines",
   "8036e1a6d863435c": "모든 경로",
   "32ba54fde0d97929": "지도",
   "b11c890761d84354": "목록",
   "593abd9b1add352b": "경로 보기",
   "c5e679aeacc3d7f1": "컴퓨터 공유",
-  "a4ae801090688519": "이 앱의 서버에서 홈 머신 목록을 불러올 때까지 기다리는 중입니다.",
-  "cd3f032604a7f431": "먼저 홈 머신을 저장하세요",
+  "26571c4a24d9c658": "Waiting for this app’s server to load your machine list.",
+  "e475501e5088da3d": "Save your machines first",
   "cf10ac1de607cb63": [["target"], " from ", ["home"]],
-  "59de441df5203fe9": ["Review home for ", ["machine"]],
-  "539b6350b2417a75": "홈 머신",
+  "442bf1b0ce6693cd": ["Review sign-in source for ", ["machine"]],
+  "1eb8086c01e947cf": "Your machines",
   "126b0d457eb4388a": "작업에 사용할 컴퓨터 선택",
   "19daee7d7801d018": "제공자 로그인",
   "6c3754ac1c4f6126": "Choose a sign-in source for each machine",
@@ -15740,25 +15741,25 @@
   "c3e77b8d24f24f41": "앱",
   "c5b68c212e076670": "에이전트",
   "b45a8f2424c1c7c1": ["이 기기에서 연결된 주소로 ", ["label"], "에 연결할 수 없습니다."],
-  "b57049738a9f227c": [
+  "6c2d144d22b30f45": [
     [
       "count",
       "plural",
       {
-        "one": [0, "대의 추가 워커"],
-        "other": [0, "대의 추가 워커"]
+        "one": [0, " more remote server"],
+        "other": [0, " more remote servers"]
       }
     ]
   ],
-  "f4f68c28f94c5b6f": [["usable"], "대가 에이전트에서 사용 가능"],
-  "5a42afbd6757501c": "워커",
-  "b4bcccd727949cd2": [
+  "1a359801ddad0d60": [["usable"], " reachable by agents"],
+  "700c567498957ba3": "Remote servers",
+  "df7a0b9d11f8cdb1": [
     [
       "homes",
       "plural",
       {
-        "one": [0, "대의 홈 머신"],
-        "other": [0, "대의 홈 머신"]
+        "one": [0, " machine you use"],
+        "other": [0, " machines you use"]
       }
     ],
     ", ",
@@ -15766,9 +15767,9 @@
       "workers",
       "plural",
       {
-        "=0": "워커 없음",
-        "one": [0, "대의 워커"],
-        "other": [0, "대의 워커"]
+        "=0": "no remote servers",
+        "one": [0, " remote server"],
+        "other": [0, " remote servers"]
       }
     ]
   ],
@@ -15785,7 +15786,7 @@
     ]
   ],
   "1fbf6082ac8c13af": [["usable"], " of ", ["total"], " links ready"],
-  "6e1713f2c6729b70": [["linked"], " / ", ["total"], "쌍의 홈 머신이 양방향으로 연결됨"],
+  "ceab69e1e7c023a5": [["linked"], " of ", ["total"], " pairs of your machines linked both ways"],
   "7faa182e9651f8ac": [
     [
       "count",
@@ -15800,23 +15801,23 @@
     ["machines"],
     "에서 링크를 읽을 수 없어 일부 링크가 표시되지 않을 수 있습니다."
   ],
-  "fa2853e5d0acea89": [
+  "02ea18eea7ccecbe": [
     [
       "count",
       "plural",
       {
-        "one": [0, "대의 홈 머신이 이 앱이나 읽을 수 있는 링크에서 발견되지 않습니다."],
-        "other": [0, "대의 홈 머신이 이 앱이나 읽을 수 있는 링크에서 발견되지 않습니다."]
+        "one": [0, " machine you use is not found in this app or in any link it can read."],
+        "other": [0, " machines you use are not found in this app or in any link it can read."]
       }
     ]
   ],
-  "6cb0a7a329680be4": [
+  "f27b629840d36c41": [
     [
       "count",
       "plural",
       {
-        "one": [0, "개의 홈 머신 간 링크가 없습니다."],
-        "other": [0, "개의 홈 머신 간 링크가 없습니다."]
+        "one": [0, " link between your machines is missing."],
+        "other": [0, " links between your machines are missing."]
       }
     ]
   ],
@@ -15826,7 +15827,7 @@
   "515e51144f464bb3": "응답 없음",
   "68e242fbb4e1a37a": "→",
   "20b87e7f49f66711": "세부정보",
-  "59b78827eb2e4c11": "링크 없음. 워커는 링크만 받습니다.",
+  "d94f929832fad775": "No link. Remote servers only receive links.",
   "f708fe396c32b6ba": "링크 없음.",
   "13874d6edd9e7ab1": [
     "알 수 없음: 이 앱은 ",
@@ -15835,10 +15836,10 @@
   ],
   "b95c11bcd54bf70c": "갱신…",
   "e556b1baf47d9e1e": "링크…",
-  "b8b32fd9cc83a32d": "워커로 설정",
-  "fc2bf0fbd7998d25": "홈 머신으로 설정",
-  "e38558c488dc1871": "워커는 링크만 받습니다. 에이전트 링크를 시작하고 공급자 로그인을 보내는 것은 홈 머신뿐입니다.",
-  "c4992ee167924f0b": "홈 머신으로 선택되었지만 이 앱에 항목이 없고, 읽을 수 있는 링크에서도 이름이 나오지 않습니다.",
+  "69dc873c6fa2e43f": "Make it a remote server",
+  "6fad210409531b77": "Use as your machine",
+  "a3adae706474bc8b": "Remote servers only receive links and sign-ins. Your machines start agent links and share sign-ins.",
+  "1ce396c39b6285b2": "Chosen as your machine, but this app has no entry for it and no link it can read names it.",
   "fff6204c94ef6fb2": "이 앱의 연결이 작동합니다. 저장된 경로는 아래에 나열됩니다.",
   "ae0e32105d3967ae": [
     "연결은 이 앱과 ",
@@ -15864,9 +15865,9 @@
   ],
   "edf844a23a544c8a": [["from"], "에서 ", ["to"], "(으)로 가는 링크가 만료되었습니다."],
   "11d36b81d9ee0144": [["from"], "은(는) ", ["to"], "에 연결되어 있지 않습니다."],
-  "fe3ce02a4869218c": "홈 맵",
-  "66c633cec36bb2bf": "홈 맵에서 선택됨",
-  "911f3d6653a796d4": "지도에 배치된 순서대로 모든 워커를 표시합니다. 하나를 선택하면 해당 링크와 컨트롤이 표시됩니다.",
+  "acb326362e058543": "Machine map",
+  "d051235b7ae22a72": "Selected on the machine map",
+  "29b9e531bfa077ae": "Every remote server, in the order the map places them. Select one for its links and controls.",
   "b3f75956c0383b83": "만료됨",
   "64cb46f72002c126": "실패 중",
   "b76bd86598f18228": "연결 가능",
@@ -15921,8 +15922,8 @@
       }
     ]
   ],
-  "46db8ac602ac9df4": "홈 머신",
-  "75077a76ff46ac25": "워커",
+  "19c7f0aa9b57828b": "Your machine",
+  "f8ec24d2d2df2802": "Remote server",
   "69d18e18f41915dc": ["이 앱을 ", ["from"], "에 연결하면 해당 머신에서 링크할 수 있습니다."],
   "6c0af040b1ed0841": [
     "해당 머신에서 링크하려면 ",
@@ -15938,18 +15939,17 @@
   "9d05421baf6e6d4b": "로컬",
   "af62f47adc48f93d": "공개",
   "fce3f6e470201cf9": "이 앱의 서버",
-  "ecb3cb6877ce50d5": "홈 머신 등록",
   "98cb48d61bd2ba59": "변경 사항 저장됨",
-  "bf592b0b3c65f892": ["이 홈 머신를 제거하기 전에 ", ["label"], "의 링크를 확인하세요."],
-  "514ecd0b02f9bf4e": "작업할 컴퓨터를 선택하세요. 홈 머신만 링크를 시작할 수 있습니다. 로그인 공유는 별도 설정입니다.",
-  "ff772f8efce0e5ed": "각 홈 머신에서 지원되는 제공자 로그인을 받을 컴퓨터를 선택하세요. 각 스위치는 한 방향으로만 작동합니다.",
-  "121ff777fd4c6566": "모든 작업 머신에 로그인 정보 보내기",
-  "da4a4f1c313294d3": "나중에 연결하는 작업 머신도 포함됩니다. 각 머신에서 로그인 동기화나 제공업체를 끌 수 있습니다.",
-  "74718e681f3b435b": "다른 홈 머신을 예비로 사용",
-  "0cbfa6b41e0ea076": [
-    "작업 머신은 ",
+  "06f9f653946895bf": ["Check links from ", ["label"], " before removing this machine."],
+  "174d7a3c20bbb51b": "Choose the computers you work from. Only your machines can start links. Sign-in sharing is separate.",
+  "b8ad604e626a7362": "Choose which machines get supported provider sign-ins from each of your machines. Each switch works in one direction.",
+  "3daff89c47f718ee": "Share sign-ins with every remote server",
+  "bbd3a9a9faa28ee1": "Includes remote servers linked later. Each one can still turn off sign-ins or a provider.",
+  "def38effbb52a23f": "Use your other machines as backups",
+  "a76da9f71cfbd109": [
+    "Remote servers get sign-ins from ",
     ["main"],
-    "에서 로그인 정보를 받습니다. 연결이 끊기면 목록의 다음 홈 머신이 같은 계정을 맡고 연결이 복구되면 기본 홈으로 돌아갑니다."
+    ". While it is unreachable, the next machine in your list stands in for the same account and gives way when it returns."
   ],
   "96f92398f077a95b": "이 앱이나 해당 링크에서 찾을 수 없음",
   "6ee680ce140df035": "링크를 통해서만 알려짐",
@@ -15957,18 +15957,18 @@
   "ba59947948072e09": ["예비 ", ["rank"]],
   "95e7bb99ed0bf082": [["label"], " 위로 이동"],
   "180d3d48a8ebb733": [["label"], " 아래로 이동"],
-  "58e2a23154ee1062": [["label"], "은(는) 홈 머신입니다"],
-  "1118a9b6f3077793": "홈 머신 지우기",
+  "a7af69c47d74f0b8": [["label"], " is your machine"],
+  "4ac6b9c6064ee7a3": "Clear your machines",
   "c3487344d3e66b0b": "로그인을 받을 대상 선택",
-  "550cd305dfb4abba": [["machines"], "의 홈 목록 업데이트"],
-  "a561a13e2e9c7257": [
-    "작업 머신은 ",
+  "1d94067fa2d38639": ["Update the list of your machines on ", ["machines"]],
+  "6672181311c8489d": [
+    "Remote servers get sign-ins from ",
     ["main"],
-    "에서 로그인 정보를 받고 연결이 끊기면 ",
+    ", then ",
     ["backups"],
-    "에서 받습니다"
+    " while it is down"
   ],
-  "9640c0beacae89a7": "작업 머신은 기본 홈에서만 로그인 정보를 받습니다",
+  "e4d7a7f4b5a7d9e4": "Remote servers get sign-ins from your main machine only",
   "30cc3c9501cd4ea5": ["공급자 로그인 보내기 중지: ", ["host"], "에서 ", ["target"]],
   "4381d39ef4f6ec22": ["공급자 로그인 보내기: ", ["host"], "에서 ", ["target"]],
   "969c6dfdfacd5f51": "확인 필요",
@@ -15981,7 +15981,7 @@
   "2ff4c4faf1040838": [["target"], "에 설치 중: ", ["providers"], "."],
   "8086022cade80334": ["확인 필요: ", ["providers"], "."],
   "4e9868e6ff954c54": ["건너뜀: ", ["providers"], "."],
-  "fbf65f876e08b4ce": "No accounts to share. On the home machine, enable the provider, sign in and turn on Share this account.",
+  "eec7a14e3bc085e0": "No accounts to share. On your machine, enable the provider, sign in and turn on Share this account.",
   "a0f2495110665ef6": [
     "Some sign-ins reached ",
     ["target"],
@@ -15996,9 +15996,10 @@
     ["target"],
     "에서 로그인 정보 수신을 거부했습니다. 해당 머신의 제공자 설정을 확인하세요."
   ],
-  "8f8dacba0c2878ee": [
+  "3e9ec36b2715f602": [
+    "Sharing is on for ",
     ["target"],
-    "에 공유가 켜져 있지만 확인된 로그인 정보가 없습니다. 홈 머신의 제공자 설정을 확인하세요."
+    ". No sign-ins confirmed. Check Providers on your machine."
   ],
   "34cb3fbb08720c80": [["target"], "에 로그인 동기화됨"],
   "ab6576537f2e442e": [
@@ -16017,9 +16018,9 @@
     "로 연결되는 링크가 변경되었습니다. 다시 확인하세요."
   ],
   "c793b2b2aa3cb8ca": [["host"], " → ", ["target"], "의 연결과 권한을 확인하세요."],
-  "5fcbdad1aa6707a1": "이 머신이 대상의 홈 머신으로 설정되어 있지 않음",
+  "c74c07c8d6ce074d": "it doesn’t list this as one of your machines",
   "918e8bc817599677": "대상에서 자동 로그인이 꺼져 있음",
-  "35335ea78c0cb4f9": "다른 홈에서 로그인 정보를 받음",
+  "205507adeddb8a35": "it takes sign-ins from another of your machines",
   "74b99b5d5a725a9f": "대상에서 삭제됨",
   "3d084f38918b4b74": "대상에서 사용 중지됨",
   "acaaa29968ee144b": "대상에서 동기화가 꺼져 있음",
@@ -16036,16 +16037,16 @@
   "9aa79121f5acec20": "해당 머신에서 키체인 잠금을 해제하고 다시 시도하세요",
   "3c2e7e3aaec2362a": "이 머신에서 Tess를 업데이트하세요",
   "33c1290d57c1f9d9": "기존 로그인 정보를 유지함",
-  "53fe5402bd80e796": "이 홈에 속한 작업 머신이 아닙니다",
-  "0a6361081df96ba3": "기본 홈을 사용할 수 있는 동안 대기 중",
-  "352e810df6ab6e29": "예비 홈 설정이 다릅니다. 홈 순서를 확인하고 다시 저장하세요",
-  "cb70150923135edf": "기본 홈의 연결이 끊겼는지 확인할 수 없습니다. 연결 상태를 확인하세요",
+  "7d338ce8f59fc2a1": "not one of this machine’s remote servers",
+  "9e4d3c4d286a102d": "on standby while your main machine is available",
+  "2867be404269172f": "backup settings differ. Check the order of your machines and save again",
+  "47bec92c454adb85": "can’t confirm your main machine is down. Check this machine’s link to it",
   "35435bda47b3e7c0": "다른 계정이거나 해당 머신에서 확인할 수 없는 계정입니다",
   "15c060768f24af41": "대상에서 거부됨",
   "1b82b71a03a42288": "응답이 없습니다. 다시 시도하세요",
   "2372bfbe508f6d42": "컴퓨터 공유",
   "deb1c9e2299b5551": "먼저 환경을 추가하세요. 이 앱이 저장하거나 연결하는 머신이 여기에 표시됩니다.",
-  "0f53d8b741438a63": "마지막 홈 머신를 지우면 모든 컴퓨터가 다시 링크를 시작할 수 있습니다.",
+  "07fb1a8d708596b3": "Clearing the last of your machines lets every machine start links again.",
   "9bced9356044f21c": "변경 내용",
   "de3065f9f52ff518": "연결과 Tess 버전을 확인한 후 다시 저장하여 재시도하세요.",
   "b6c07ff58fac32f9": "이 브라우저",
@@ -16744,7 +16745,7 @@
   "80bbda74ee500b82": "머신",
   "613383a88d730855": "여러 환경 연결",
   "5b94e4df777b5267": [["source"], "에서 여러 머신 연결"],
-  "10e0071dee9fc143": "홈 머신만 에이전트 링크를 시작합니다.",
+  "8ea41e79b4393ff4": "Only your machines start agent links.",
   "7a06c344a44a1337": "선택 해제",
   "9dd213c5175c8eca": "모두 선택",
   "9a39c49efb0558f8": [
@@ -17010,20 +17011,21 @@
   "111dbc8f88feacff": "일치하는 언어가 없습니다.",
   "003aa9115365f752": "정렬 기준",
   "736406a96ddadcd8": "다운로드한 항목만",
-  "cf1a463ba5c0f5c7": [
-    "We do not recommend managing multiple ",
+  "79d43aa07f1844c7": [
+    "For more ",
     {
       "i": 1,
       "v": "v"
     },
-    " accounts in Tess.",
+    " accounts, sign them in to a CLIProxyAPI hub and connect the hub here.",
     " ",
     {
       "t": "a",
       "i": 2,
-      "c": "More info"
+      "c": "How it works"
     }
   ],
+  "2ec4025c340f2efc": "Connect a hub",
   "c0abc7c8e894db8c": "스레드가 완료되거나 실패하거나, 입력 또는 승인이 필요할 때 시스템 알림을 표시합니다. Tess가 열려 있는 동안 이 기기에 적용됩니다.",
   "8f3543ce0f2efc8f": "알림을 사용하려면 HTTPS로 접속한 지원 브라우저나 데스크톱 앱이 필요합니다. 소리만 사용하는 옵션은 계속 사용할 수 있습니다.",
   "ef17f1556922239b": "이 브라우저에서는 알림을 사용할 수 없습니다. 소리만 사용하는 옵션은 계속 사용할 수 있습니다.",
@@ -17363,13 +17365,9 @@
   "414878b799fb5244": "Qoder 개인 액세스 토큰만 공유할 수 있습니다. CLI 로그인 정보는 이 머신에만 남습니다.",
   "786ca8c6657456e8": "Account sharing saved",
   "6ddade8e36a3fac5": ["Turn on ", ["provider"], " to start sharing its sign-in."],
-  "b60ffc935b6b85a4": ["Install ", ["provider"], " on this home machine, then sign in."],
-  "3bbb552cd601087a": ["Sign in to ", ["provider"], " on this home machine to start sharing."],
-  "9926ccab8827fe61": [
-    "Check your ",
-    ["provider"],
-    " sign-in on this home machine, then try again."
-  ],
+  "682b112217d1e8dd": ["Install ", ["provider"], " on this machine, then sign in."],
+  "594ed9cee21abd0c": ["Sign in to ", ["provider"], " on this machine to start sharing."],
+  "4ea77a4a4d08a6b1": ["Check your ", ["provider"], " sign-in on this machine, then try again."],
   "df277f5e18c2a3d7": "이 머신에서 직접 로그인해야 합니다.",
   "d2ac95ab5e24dc11": "This sign-in stays on this machine. Turn on sharing to send it to approved machines.",
   "be895bdb7f554c6b": "연결된 머신 중 전체 액세스 권한이 있는 머신이 없습니다. 이 로그인 정보는 여기에만 저장됩니다.",
@@ -17480,6 +17478,7 @@
   "0090d619504b62bc": ["꺼짐(", ["count"], ")"],
   "33c6046b170b5be7": [["count"], "개 중 ", ["ready"], "개 사용 가능"],
   "4abf0b2d05290920": ["Ready on ", ["total"], " machines"],
+  "5c9245d765bca214": [["window"], " · 사용량 한도 열기"],
   "b7d2b3e87fd73e81": [["remaining"], "% 남음"],
   "1de4de5947a025c6": [
     ["machine"],
@@ -17515,10 +17514,10 @@
   "35a74e9aade04202": "Manage sign-ins",
   "a94560b69a177a5a": "Automatic sign-in is off for this account.",
   "fbfcce8c6bc224e0": "Turn on this provider to receive its sign-in.",
-  "a7f2f5ad11257f9d": "Tess가 이 머신에 제공업체를 설치하고 홈에서 공유한 로그인 정보를 사용할 수 있습니다.",
+  "b46d58f233d93a6a": "Tess can install this provider here and use the sign-in shared by your machine.",
   "58c8830ec39d6355": ["Keep this account in sync with ", ["machine"], "."],
-  "f7fc68575c1ff8d7": "Uses the home chosen in Provider sign-ins.",
-  "f97c974421cbb507": "Only approved home machines can update this sign-in.",
+  "36a7e71e55bde6ad": "Uses the machine chosen in Provider sign-ins.",
+  "4a5df97d91f8e717": "Only your approved machines can update this sign-in.",
   "9fd41a07d5ee6c76": "설치 및 동기화",
   "442ac037be542898": ["Receive ", ["provider"], " sign-in"],
   "85697da1df22eb98": [["machine"], ": ", ["problem"], " · ", ["count"], "개 더"],
@@ -17710,24 +17709,24 @@
   "eb08f55326b65995": "공유를 다시 시작하려면 다시 연결",
   "82e997f72289e12b": "전체 액세스 필요",
   "4f243e09d4643ec3": "보내는 컴퓨터의 Tess 업데이트",
-  "ace6ac6e9100e258": "This machine doesn’t accept this home. Change its source in Provider sign-ins.",
-  "fde3d72e36a5f2a7": "이 컴퓨터를 연결하고 홈 목록 확인",
-  "0e53221ca809a827": "보내는 컴퓨터의 홈 목록 확인",
+  "c1c9b15f7863db92": "This machine doesn’t accept sign-ins from here. Change its source in Provider sign-ins.",
+  "d2c7dcea7c4386f0": "Connect this machine and check its list of your machines",
+  "262bf3cfdbcbe466": "Check the sending machine’s list of your machines",
   "b243daacf9c1cf8d": "저장할 때 시작",
   "d2dcf5bcc1cb23a1": "저장할 때 중지",
-  "9891506d4c3b73c0": "공유 켜짐 · 모든 작업 머신과 이 연결",
-  "0bba2b3cd46f4673": "공유 켜짐 · 모든 작업 머신",
-  "f75e7029faa1b267": "공유 켜짐 · 이 연결과 홈 목록을 받은 모든 작업 머신",
-  "0b79de3df5fefb9c": "공유 켜짐 · 홈 목록을 받은 모든 작업 머신",
+  "6461ebccd1dc1531": "Sharing on · every remote server and this link",
+  "6140b17a19bb1998": "Sharing on · every remote server",
+  "5c7390359b04ee91": "Sharing on · this link, and every remote server once it has your machine list",
+  "daf20193c34f87fc": "Sharing on · every remote server, once it has your machine list",
   "d0548ec0161f8044": "공유 켜짐 · 이 연결만",
-  "d4fe919edbb75bb1": "공유 꺼짐 · 홈마다 자체 로그인 유지",
-  "415935117cf75ab9": "공유 꺼짐 · 이 홈의 작업 머신이 아님",
+  "6a1d6cf55c14c6b0": "Sharing off · your machines keep their own sign-ins",
+  "fb9455869e4870a2": "Sharing off · not one of this machine’s remote servers",
   "9c1a6f13412d8c04": "공유 켜짐",
   "cc573d88e889bccd": "공유 꺼짐",
-  "c7c172aeb4d2842a": "로그인 전송에 사용할 홈 머신를 선택하세요.",
-  "174b6de3b9a9873d": "홈 머신 선택…",
+  "2449840887151f97": "Choose a machine to share sign-ins from.",
+  "c2bdd9a761d304ba": "Choose your machines…",
   "04cf1614c893d7bb": "보내는 컴퓨터",
-  "ae7e37053e62543c": "이 홈 머신에서 컴퓨터에 링크하여 로그인을 공유하세요.",
+  "92a35e6b0511ce81": "Link a machine from here to share sign-ins with it.",
   "9cdb402ba1be5df7": "전체 액세스 링크만 로그인을 받을 수 있습니다. 공유를 끄면 앞으로의 복사가 중지됩니다. 기존 로그인은 그대로 유지됩니다.",
   "823a2c8a6913d3d1": [["environment"], "에서 제공자 설정을 확인하고 있습니다."],
   "47707c446d5d4f6b": "나중에 하기",
@@ -18134,7 +18133,7 @@
   "de5dbbd16dbe2c49": "이 샌드박스는 더 이상 Instabox 계정에 없습니다. 목록을 새로고침하세요.",
   "36181a414580aead": "이 샌드박스가 실행 중이 아닙니다. 목록을 새로고침하고 실행될 때까지 기다린 후 연결를 다시 시도하세요.",
   "4a4f16a5a6276953": "로그인된 Instabox 계정이 이 샌드박스와 일치하지 않습니다. 계정을 확인하고 목록을 새로고침한 후 다시 시도하세요.",
-  "3cbf01b6c9651198": "홈 머신에서만 샌드박스에 연결할 수 있습니다. 이미 홈 머신을 사용 중이라면 설정 → 실험 기능에서 ‘연결된 환경’이 켜져 있는지 확인한 후 다시 시도하세요.",
+  "0ee18a4ca7c1aa8d": "Only your machine can connect to a sandbox. If you're already on it, check that Linked environments is on in Settings → Labs, then try again.",
   "877345b4b69f3b8b": "연결를 확인하지 못했습니다. 목록을 새로고침하세요. 이 행에 연결됨라고 표시되면 완료입니다. 그렇지 않으면 연결를 다시 시도하세요.",
   "97c7f9743b461317": "Instabox 계정이 아직 활성화되지 않았습니다. 활성화한 후 이 동일한 샌드박스에서 연결를 다시 시도하세요.",
   "d2b99b5351dc6d4e": "이 샌드박스에 대한 연결가 거부되었습니다. 목록을 새로고침한 후 연결를 다시 시도하세요.",
@@ -19127,32 +19126,31 @@
   "819b8358f449c6c2": "행 높이",
   "042b10f45d813e48": "The connection changed. Check the machines and try again.",
   "ebaa9a94521c1470": "Couldn’t confirm this change. Reconnect and check the source before retrying.",
-  "c4bdd3736901c738": "Receiving is off. Check the previous home’s sending permission when it reconnects.",
+  "97e37e60de56b7b6": "Receiving is off. Check the previous machine’s sending permission when it reconnects.",
   "497188af4575a0af": "Automatic sign-ins are off. Existing accounts stay signed in.",
   "2a440fc7a0df1820": "Sync wasn’t confirmed. Check the connection and try again.",
-  "ce689976820d857b": "Source saved. The home hasn’t confirmed sharing. Check its connection and retry.",
+  "2eefaa8b13e03f37": "Source saved. Your machine hasn’t confirmed sharing. Check its connection and retry.",
   "74525d0e9d3a639d": "No reply from the receiver. Check the connection and retry.",
   "b0a4cc9922e2d67f": "일부 제공업체에서 세부 정보를 보내지 않았습니다. 받는 머신에서 확인하세요.",
-  "944bf05c19aeae11": "이전 홈이 다시 연결되면 공유 권한을 확인하세요.",
-  "eb55e456907b4285": "Missing home",
-  "0b3cabaec6548848": "Choose a home",
+  "04fab0807dd08984": "Check the previous machine’s permission when it reconnects.",
+  "55d0fa952e49d395": "Missing machine",
   "30744965b7824336": "끔",
   "f312277a290a9a00": [["home"], "만 사용"],
-  "e2e74d6240eaacdb": "Update Tess to choose a home",
+  "60c1c7251331a3e4": "Update Tess to choose a machine",
   "d9ebe36ce66e693a": "Permission to manage providers required",
   "0a1055d026d7f608": "Waiting for settings",
-  "a4e4d83e81c888c6": "Choose a new home",
-  "5440dba505ee59ef": "Allow this home to send sign-ins",
+  "81c78b9c780d1703": "Choose a new machine",
+  "7401e169a1815665": "Allow this machine to share sign-ins",
   "b469ca45c29565d6": "Couldn’t confirm the change. Check the connection and try again.",
-  "e86a04acf82ba5a1": "Apply homes",
+  "8377a893ed1506c9": "Apply machines",
   "9fdf739d520b9e3c": ["Link ", ["home"], " to ", ["machine"], " with full access"],
-  "c473ea1b727e66b8": ["Apply the home list to ", ["machine"], " to start sharing."],
+  "d1703b8a91efba53": ["Apply your machine list to ", ["machine"], " to start sharing."],
   "94fe95145e78c8fe": "Updating sign-ins…",
   "0f6893844eae1c70": "Review change",
   "61219f2614b4919d": ["자동 · 예비 홈 ", ["homes"]],
-  "4958cbd6c1ff4f3c": "Existing sharing · choose one home",
-  "958eb6e89697ebc7": "홈 · 자체 로그인 사용",
-  "e1ae5362232163dc": "No home is sharing sign-ins",
+  "bfdf137ada6d6b0b": "Existing sharing · choose one machine",
+  "6868daf75971928e": "Your machine · uses its own sign-ins",
+  "13d06d369395a235": "None of your machines is sharing sign-ins",
   "55256b21694e92ee": "Automatic sign-ins off",
   "c81190ffbe745bcc": ["Get sign-ins on ", ["machine"], " from"],
   "449f2a18fa05802f": ["자동 · ", ["main"]],
@@ -19160,13 +19158,17 @@
   "6a7a56211b5b7cba": "Allow & sync",
   "4ebed5de0ee0f82b": "Connection changed. Choose the source again.",
   "2a969082f8c9d9fe": "Resolve this connection before sharing. No sign-ins have changed.",
-  "67da95b35e8c2d02": [["main"], "에서 로그인 정보를 받고 같은 계정에 예비 홈을 사용합니다."],
-  "e8b6ea4b624e411b": [
+  "9a0e5234e7413470": [
+    "Get sign-ins from ",
+    ["main"],
+    " and use your backup machines for the same accounts."
+  ],
+  "339be12d36cb37be": [
     "Copy eligible sign-ins from ",
     ["home"],
     " to ",
     ["destination"],
-    " now and keep them in sync. This machine will only accept sign-ins from that home."
+    " now and keep them in sync. This machine will only accept sign-ins from that machine."
   ],
   "3f6a4b5f143fd83e": ["Stop copying sign-ins to ", ["machine"], ". This won’t sign you out."],
   "4cd831b19e545e73": "Save & sync",
@@ -19174,24 +19176,24 @@
   "92b140ef8f0f0a6f": ["Providers on ", ["machine"]],
   "74f17ae01b3c5212": "Unavailable machine",
   "6b5f505f96ceae4f": "제공자 계정",
-  "9c09e62a156194c2": "Edit homes",
-  "a1114cdf9a7d4727": "Choose home",
-  "206b0d9929c469db": ["기본 홈 · ", ["main"], " · 예비 홈 · ", ["backups"]],
-  "0bc01ca64006d30c": ["Home · ", ["names"]],
+  "f0dbebd6fae7c0d3": "Edit machines",
+  "bbd60ba26e0f6beb": "Choose machine",
+  "a5f5ce79926f2050": ["Main machine · ", ["main"], " · Backups · ", ["backups"]],
+  "e57e07e6f32598df": ["Your machines · ", ["names"]],
   "5dbd69d696f572eb": "Where are you signed in?",
-  "24b2b6befa840e00": "작업 머신은 기본 홈에서 로그인 정보를 받습니다. 연결할 수 없을 때는 다음 홈이 같은 계정의 로그인 정보를 제공합니다. 끄기로 설정한 머신은 자체 로그인 정보를 유지합니다.",
-  "c49905a11399c77d": "Choose a home for each machine. Tess keeps shared accounts signed in automatically.",
-  "bbd3358a1d60cea5": "Choose your signed-in computer as a home, then select which machines should receive its accounts.",
+  "459dad696eb434c5": "Remote servers get sign-ins from your main machine. While it is unreachable, the next one stands in for the same account. Machines set to Off keep their own.",
+  "fbb1aaba27db9e18": "Choose a machine to share sign-ins from. Tess keeps shared accounts signed in automatically.",
+  "925fd29dd3f612e0": "Choose the computer you’re signed in on, then pick which remote servers get its accounts.",
   "6470489f2efeb4e7": "Connect to choose a sign-in source",
   "537dd6ce531da14f": "Manage which links can share sign-ins.",
   "4606f3f245820b5d": "Link permissions",
-  "3fcdbf45d30e8572": "Connect the home machine",
+  "7467f6679c4e527a": "Connect your machine",
   "f51c4d042ce53a80": "Update Tess on both machines",
-  "1799cbff5dec4817": "Save the home list on both machines",
+  "88af6e733e8e0e28": "Save your machine list on both machines",
   "f9fa059292cb64e7": "Link the machines again",
   "a1ad1d7e6b574605": "Link with full access",
-  "a648fb838eb51d25": "Check the home connection",
-  "1d3cfa652e13fa17": "Home can’t reach this machine",
+  "fc719eefbb0dbc08": "Check the connection to your machine",
+  "c74f1c421a3e74ca": "Your machine can’t reach this one",
   "57e88ae189f9bf46": "Connect a second machine to share sign-ins.",
   "69dca37ce37d2ecc": "Connect another machine",
   "c29d5f2a4c4e6870": "Simlock 호스트 추가",
@@ -21663,7 +21665,7 @@
   "f3ad6fb1c4a347e5": "localhost 루프백 포트 포워딩 이 기기에서 열기 브라우저 탭 스트리밍 보안 port forwarding",
   "c9830652a255727f": "연결 서버 백엔드 로컬 원격 액세스 관리 권한 범위 페어링 링크 QR 코드 인증된 클라이언트 세션 취소 엔드포인트",
   "7a08bf5ecf7df3eb": "다른 머신 연결 피어 vps 에이전트 원격 작업 넘기기 페어링 코드",
-  "56abff48f7b44a4a": "automatic sync sign in login provider accounts home machine sharing credentials",
+  "bbf703706e29ccd7": "automatic sync sign in login provider accounts your machine home remote server worker sharing credentials",
   "51a915c9766bd28c": "add pair backend host code ssh config agent tunnel saved",
   "4bfcc5874edbfbc4": "부하 분산",
   "71d313d6073a3f20": "자동 머신 환경 리소스 cpu 메모리 용량 선호도 가중치 공유 프로젝트",
@@ -22400,8 +22402,10 @@
       }
     ]
   ],
+  "2f9d6fec5dce2b01": "사용량 액세스 허용",
   "9de56438b790ea40": "공급자 설정",
-  "41f3328940bf1211": ["계정 ", ["initials"]],
+  "a0f48f33bb92c477": "공급자 설정에서 열기",
+  "762c149e801b5e21": "기본 계정",
   "97c571f70aed6998": "마지막 보고 값",
   "bd285e910d8d3f7c": "한도 도달",
   "0325345a208bc875": "활성",
@@ -22672,12 +22676,12 @@
   "622ab8e6cf6c4984": "The receiving machine confirmed this account’s sign-in.",
   "672b47f9a274b2e7": "이 로그인을 동기화할 수 없습니다",
   "0a76628d202c9aae": "이 컴퓨터가 오프라인이거나 사용할 수 없거나, 해당 제공자를 관리할 수 없습니다.",
-  "55b77d3298fcd92f": "로그인 공유가 꺼져 있거나, 어떤 홈 머신도 이 로그인을 수락하지 않았습니다. 켜고 다시 시도하세요.",
+  "ccf113f641db0c50": "Sign-in sharing is off, or none of your machines accepted this sign-in. Turn it on, then try again.",
   "e910c8e1774c8948": "Provider sign-in sync is turned off on this machine. Turn it on in Provider sign-ins, then try again.",
-  "1c52c7ca478b17cf": "The selected sign-in source is offline, unavailable, or not enrolled as a home on both machines. Check sign-in sharing, then try again.",
-  "3fab41d0d60cf8e0": "The home couldn’t send a matching account. Check the link permission and turn on Share this account in Providers.",
+  "3e6e17c504916dad": "The selected sign-in source is offline, unavailable, or not set up as your machine on both machines. Check sign-in sharing, then try again.",
+  "aab646eafa7b95d6": "Your machine couldn’t send a matching account. Check the link permission and turn on Share this account in Providers.",
   "55244ec20533c7ed": "The selected sign-in source has no saved sign-in for this account. Sign in there, then try again.",
-  "5b5217d56eb22db4": "Tess couldn’t confirm delivery. Check the connection to your home and this account in Settings → Providers.",
+  "a56212a5ed5272de": "Tess couldn’t confirm delivery. Check the connection to your machine and this account in Settings → Providers.",
   "26ffeeded08f3dd4": "이 계정에는 로그인 동기화에 필요한 정보가 없습니다. 설정 → 제공자에서 확인하세요.",
   "59331920eee9a89a": "The sign-in sync request failed or did not get an answer. Check your connections, then try again.",
   "9ce91be3980c4704": ["This account’s sign-in was updated on ", ["machine"], "."],

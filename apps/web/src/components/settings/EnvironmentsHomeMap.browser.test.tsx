@@ -66,7 +66,7 @@ it("pairs a linked-only worker through a full-access link, else asks for a code"
     />,
   );
 
-  await expect.element(page.getByRole("button", { name: /^Desktop, Home machine/ })).toBeVisible();
+  await expect.element(page.getByRole("button", { name: /^Desktop, Your machine/ })).toBeVisible();
   await page.getByRole("button", { name: "Connect", exact: true }).click();
   expect(onConnect).toHaveBeenCalledWith(expect.objectContaining({ label: "cloud" }));
   // Below full access the link may not hand this app a pairing: the code flow, never a reverse link.

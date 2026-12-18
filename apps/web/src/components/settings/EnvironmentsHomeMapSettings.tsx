@@ -509,7 +509,7 @@ export function HomeEnvironmentsDialog({
     await applyPlan()
       .catch(() => {
         primaryOk = false;
-        record("save", gt`Home enrollment`, false);
+        record("save", gt`Your machines`, false);
       })
       .finally(() => {
         inFlight.current = false;
@@ -583,7 +583,7 @@ export function HomeEnvironmentsDialog({
       ...plan.syncBlocked.map((item) => syncBlockedText(item, gt)),
       ...[...plan.uncertainHosts, ...plan.loadingHosts, ...plan.refreshingHosts]
         .filter((host) => !draftHomes.includes(host.environmentId))
-        .map((host) => gt`Check links from ${{ label: host.label }} before removing this home.`),
+        .map((host) => gt`Check links from ${{ label: host.label }} before removing this machine.`),
     ]),
   ];
   const hasChanges =
@@ -612,8 +612,8 @@ export function HomeEnvironmentsDialog({
           </DialogTitle>
           <DialogDescription>
             {section === "homes"
-              ? gt`Choose the computers you work from. Only homes can start links. Sign-in sharing is separate.`
-              : gt`Choose which machines receive supported provider sign-ins from each home. Each switch works in one direction.`}
+              ? gt`Choose the computers you work from. Only your machines can start links. Sign-in sharing is separate.`
+              : gt`Choose which machines get supported provider sign-ins from each of your machines. Each switch works in one direction.`}
           </DialogDescription>
         </DialogHeader>
         <DialogPanel>
@@ -630,7 +630,7 @@ export function HomeEnvironmentsDialog({
               <Toggle
                 value="homes"
                 ref={section === "homes" ? selectedSection : undefined}
-              >{gt`Home machines`}</Toggle>
+              >{gt`Your machines`}</Toggle>
               <Toggle
                 value="sign-ins"
                 ref={section === "sign-ins" ? selectedSection : undefined}
@@ -645,9 +645,9 @@ export function HomeEnvironmentsDialog({
           {section === "sign-ins" && allWorkersSupported ? (
             <label className="mb-3 flex items-start justify-between gap-3 text-sm">
               <span className="min-w-0">
-                <span className="block font-medium">{gt`Send sign-ins to every worker`}</span>
+                <span className="block font-medium">{gt`Share sign-ins with every remote server`}</span>
                 <span className="block text-xs text-muted-foreground">
-                  {gt`Includes workers linked later. Each worker can still turn off sign-ins or a provider.`}
+                  {gt`Includes remote servers linked later. Each one can still turn off sign-ins or a provider.`}
                 </span>
               </span>
               <Switch
@@ -657,16 +657,16 @@ export function HomeEnvironmentsDialog({
                   edited();
                   setAllWorkersDraft(Boolean(checked));
                 }}
-                aria-label={gt`Send sign-ins to every worker`}
+                aria-label={gt`Share sign-ins with every remote server`}
               />
             </label>
           ) : null}
           {section === "sign-ins" && allWorkersSupported && allWorkers && backupsOffered ? (
             <label className="mb-3 flex items-start justify-between gap-3 text-sm">
               <span className="min-w-0">
-                <span className="block font-medium">{gt`Use the other homes as backups`}</span>
+                <span className="block font-medium">{gt`Use your other machines as backups`}</span>
                 <span className="block text-xs text-muted-foreground">
-                  {gt`Workers take sign-ins from ${{ main: machineLabel(draftHomes[0]) }}. While it is unreachable, the next home in your list stands in for the same account and gives way when it returns.`}
+                  {gt`Remote servers get sign-ins from ${{ main: machineLabel(draftHomes[0]) }}. While it is unreachable, the next machine in your list stands in for the same account and gives way when it returns.`}
                 </span>
               </span>
               <Switch
@@ -676,7 +676,7 @@ export function HomeEnvironmentsDialog({
                   edited();
                   setBackupsDraft(Boolean(checked));
                 }}
-                aria-label={gt`Use the other homes as backups`}
+                aria-label={gt`Use your other machines as backups`}
               />
             </label>
           ) : null}
@@ -765,7 +765,7 @@ export function HomeEnvironmentsDialog({
                           </>
                         ) : null}
                         <Switch
-                          aria-label={gt`${{ label }} is a home machine`}
+                          aria-label={gt`${{ label }} is your machine`}
                           checked={home}
                           disabled={!editable || busy || (!home && environment === null)}
                           onCheckedChange={(next) => {
@@ -787,7 +787,7 @@ export function HomeEnvironmentsDialog({
                 size="xs"
                 disabled={!editable || busy}
                 onClick={() => setHomes([])}
-              >{gt`Clear home machines`}</Button>
+              >{gt`Clear your machines`}</Button>
               <Button
                 size="xs"
                 variant="outline"
@@ -797,7 +797,7 @@ export function HomeEnvironmentsDialog({
           ) : null}
           {draftHomes.length === 0 && savedIds.length > 0 ? (
             <p className="mt-3 text-xs text-warning">
-              <T>Clearing the last home lets every machine start links again.</T>
+              <T>Clearing the last of your machines lets every machine start links again.</T>
             </p>
           ) : null}
           {hasChanges ? (
@@ -806,13 +806,13 @@ export function HomeEnvironmentsDialog({
                 <T>What will change</T>
               </p>
               {writeLabels.size > 0 ? (
-                <p>{gt`Update the home list on ${{ machines: [...writeLabels.values()].join(", ") }}`}</p>
+                <p>{gt`Update the list of your machines on ${{ machines: [...writeLabels.values()].join(", ") }}`}</p>
               ) : null}
               {backupsWrites.length > 0 ? (
                 <p>
                   {backups
-                    ? gt`Workers take sign-ins from ${{ main: machineLabel(draftHomes[0]) }}, then ${{ backups: draftHomes.slice(1).map(machineLabel).join(", ") }} while it is down`
-                    : gt`Workers take sign-ins from their main home only`}
+                    ? gt`Remote servers get sign-ins from ${{ main: machineLabel(draftHomes[0]) }}, then ${{ backups: draftHomes.slice(1).map(machineLabel).join(", ") }} while it is down`
+                    : gt`Remote servers get sign-ins from your main machine only`}
                 </p>
               ) : null}
               {plan.syncDisable.map((item) => (

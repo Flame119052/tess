@@ -1939,8 +1939,9 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
                   {hasHomes ? (
                     <Toggle value="home">
                       {gt({
-                        context: "view switch: home machines in a row with their workers below",
-                      })`Home`}
+                        context:
+                          "view switch: the machines you use in a row with their remote servers below",
+                      })`Your machines`}
                     </Toggle>
                   ) : null}
                   {roomForMap ? (
@@ -2085,7 +2086,7 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
           <DialogPopup>
             <DialogHeader>
               <DialogTitle>{gt`Machine sharing`}</DialogTitle>
-              <DialogDescription>{gt`Waiting for this app’s server to load the home list.`}</DialogDescription>
+              <DialogDescription>{gt`Waiting for this app’s server to load your machine list.`}</DialogDescription>
             </DialogHeader>
             <DialogFooter>
               <DialogClose
@@ -2103,7 +2104,7 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
             homeSetting.ids.includes(hostId) ? (
               <LinkEnvironmentAction environmentId={hostId} disabled={busy} />
             ) : (
-              <span className="text-xs text-muted-foreground">{gt`Save home machines first`}</span>
+              <span className="text-xs text-muted-foreground">{gt`Save your machines first`}</span>
             )
           }
           renderRecovery={(route, busy) => {
@@ -2178,7 +2179,7 @@ function SharingActions({
     return [
       home
         ? gt`${{ target: machine.label }} from ${{ home: home.label }}`
-        : gt`Review home for ${{ machine: machine.label }}`,
+        : gt`Review sign-in source for ${{ machine: machine.label }}`,
     ];
   });
   const homeNames = homes.map(
@@ -2191,7 +2192,7 @@ function SharingActions({
       <button type="button" className={action} onClick={() => onOpen({ section: "homes" })}>
         <HouseIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden />
         <span className="min-w-0 flex-1">
-          <span className="block text-sm font-medium">{gt`Home machines`}</span>
+          <span className="block text-sm font-medium">{gt`Your machines`}</span>
           <span className="block text-xs leading-5 break-words text-muted-foreground">
             {homeNames.length ? homeNames.join(", ") : gt`Choose the machines you work from`}
           </span>

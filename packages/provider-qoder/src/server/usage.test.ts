@@ -167,6 +167,16 @@ describe("Qoder usage", () => {
     const empty = qoderUsageLimits({ isQuotaExceeded: true }, checkedAt);
     assert.equal(empty.unavailable?.reason, "probeFailed");
     assert.deepEqual(empty.notes, ["Qoder reports the Credits quota is used up."]);
+    assert.equal(
+      qoderUsageLimits(
+        {
+          userType: "personal_professional",
+          userQuota: { total: 2000, used: 0, remaining: 2000, percentage: 0 },
+        },
+        checkedAt,
+      ).plan,
+      "Pro",
+    );
   });
 
   it.effect("discards the cached balance on a new login even if its first read fails", () =>
@@ -249,17 +259,26 @@ describe("Qoder usage", () => {
   );
 
   it.effect(
-    "reads the live catalog without a prompt and closes the SDK even when quota is unavailable",
+    "reads the live catalog without a prompt, falls back to cache when live is empty, and closes the SDK even when quota is unavailable",
     () =>
       Effect.gen(function* () {
         let stopped = 0;
-        let live = false;
+        const strategies: Array<string | undefined> = [];
         const report = yield* readQoderControlReport(
           { command: "/fake/qodercli", environment: {} },
           async () => ({
             async getModels(options) {
-              live = options?.fetchStrategy === "live";
-              return [];
+              strategies.push(options?.fetchStrategy);
+              return options?.fetchStrategy === "cache"
+                ? [
+                    {
+                      value: "mmodel_latest",
+                      displayName: "MiniMax-M4",
+                      description: "",
+                      priceFactor: 0.2,
+                    },
+                  ]
+                : [];
             },
             async getUsageInfo() {
               throw new Error("quota temporarily unavailable");
@@ -269,9 +288,77 @@ describe("Qoder usage", () => {
             },
           }),
         );
-        assert.isTrue(live);
+        assert.deepEqual(strategies, ["live", "cache"]);
         assert.strictEqual(stopped, 1);
-        assert.deepEqual(report, { models: [], usageInfo: { usage: null } });
+        assert.strictEqual(report.models.length, 1);
+        assert.deepEqual(report.usageInfo, { usage: null });
+      }),
+  );
+
+  it.effect(
+    "reads live model multipliers without touching getUsageInfo when includeUsage is false",
+    () =>
+      Effect.gen(function* () {
+        let usageCalls = 0;
+        let modelCalls = 0;
+        const report = yield* readQoderControlReport(
+          { command: "/fake/qodercli", environment: {}, includeUsage: false },
+          async () => ({
+            async getModels() {
+              modelCalls += 1;
+              return [
+                { value: "auto", displayName: "Auto", description: "", priceFactor: 0.3 },
+                {
+                  value: "gmodel_latest",
+                  displayName: "GLM-5.4",
+                  description: "",
+                  priceFactor: 0.8,
+                },
+              ];
+            },
+            async getUsageInfo() {
+              usageCalls += 1;
+              return usageInfoResponse.usage;
+            },
+            async stop() {},
+          }),
+        );
+        assert.strictEqual(usageCalls, 0);
+        assert.strictEqual(modelCalls, 1);
+        assert.strictEqual(report.models.length, 2);
+        assert.deepEqual(report.usageInfo, { usage: null });
+
+        let fullReads = 0;
+        let modelsOnlyReads = 0;
+        const reader = yield* makeQoderAccountReader({
+          readReport: Effect.sync(() => {
+            fullReads += 1;
+            return {
+              models: [{ value: "gmodel_latest", displayName: "GLM-5.4", priceFactor: 0.8 }],
+              usageInfo: usageInfoResponse,
+            };
+          }),
+          readModelsReport: Effect.sync(() => {
+            modelsOnlyReads += 1;
+            return {
+              models: [{ value: "gmodel_latest", displayName: "GLM-5.4", priceFactor: 0.8 }],
+              usageInfo: { usage: null },
+            };
+          }),
+        });
+        const models = yield* reader.readModels;
+        assert.strictEqual(modelsOnlyReads, 1);
+        assert.strictEqual(fullReads, 0);
+        assert.equal(models[0]?.creditRate?.priceFactor, 0.8);
+        assert.equal((yield* reader.lastModels)[0]?.slug, "gmodel_latest");
+
+        // Once usage access is granted, `read` still probes quota immediately.
+        const full = yield* reader.read;
+        assert.strictEqual(fullReads, 1);
+        assert.equal(full.usageLimits.windows[0]?.usedPercent, 30);
+        // Subsequent `readModels` within TTL reuses the cached catalog with zero extra probes.
+        yield* reader.readModels;
+        assert.strictEqual(modelsOnlyReads, 1);
       }),
   );
 });

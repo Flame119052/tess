@@ -43,7 +43,7 @@ Tess uses the provider runtime and login you configure. Claude Code, Codex, Goog
 
 ## Can I add a bunch of accounts for one provider?
 
-Add separate provider instances for work and personal accounts. Tess does not switch automatically among accounts to pool capacity. To view limits from an externally managed [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI) pool, [add a usage hub](./usage.md#connect-a-cliproxyapi-hub). [Codex accounts](./providers-codex.md#use-multiple-accounts) · [Claude accounts](./providers-claude.md#multiple-accounts-and-presets)
+For multiple Codex or Claude accounts, sign them in to a [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI) hub and [connect the hub in Tess](./usage.md#connect-a-cliproxyapi-hub). You can also add separate manual provider instances when you want isolated directories or custom endpoints. [Codex accounts](./providers-codex.md#use-multiple-accounts) · [Claude accounts](./providers-claude.md#multiple-accounts-and-presets)
 
 ## Can I use an API key or OpenRouter instead of a subscription?
 

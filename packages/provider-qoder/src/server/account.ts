@@ -44,7 +44,10 @@ const openAccount = async (input: {
 };
 
 export const readQoderControlReport = Effect.fn("QoderAccount.readControlReport")(
-  (input: Parameters<typeof openAccount>[0], open: typeof openAccount = openAccount) =>
+  (
+    input: Parameters<typeof openAccount>[0] & { readonly includeUsage?: boolean },
+    open: typeof openAccount = openAccount,
+  ) =>
     Effect.tryPromise({
       try: async (signal): Promise<QoderControlReport> => {
         const daemon = await open(input);
@@ -53,10 +56,18 @@ export const readQoderControlReport = Effect.fn("QoderAccount.readControlReport"
         signal.addEventListener("abort", stop, { once: true });
         try {
           signal.throwIfAborted();
+          const includeUsage = input.includeUsage !== false;
           // The SDK's default catalog can be empty until another session populates it.
           const [usage, models] = await Promise.all([
-            daemon.getUsageInfo().catch(() => null),
-            daemon.getModels({ fetchStrategy: "live" }).catch(() => []),
+            includeUsage ? daemon.getUsageInfo().catch(() => null) : Promise.resolve(null),
+            daemon
+              .getModels({ fetchStrategy: "live" })
+              .catch(() => [])
+              .then(async (liveModels) =>
+                liveModels.length > 0
+                  ? liveModels
+                  : daemon.getModels({ fetchStrategy: "cache" }).catch(() => []),
+              ),
           ]);
           // Without a user id, an identical personal token identifies copies across machines.
           // Organization and dedicated allowances can differ under the same login.
@@ -97,11 +108,16 @@ const QODER_CONTROL_TIMEOUT = "30 seconds";
  */
 export const makeQoderAccountReader = Effect.fn("QoderAccount.makeReader")(function* (input: {
   readonly readReport: Effect.Effect<QoderControlReport, QoderControlError>;
+  readonly readModelsReport?: Effect.Effect<QoderControlReport, QoderControlError>;
 }) {
   const lock = yield* Semaphore.make(1);
   let login: string | undefined;
   let lastGood: QoderAccountReport | undefined;
+  let lastGoodModels: ReadonlyArray<ServerProviderModel> = [];
   let lastRead: { readonly atMs: number; readonly report: QoderAccountReport } | undefined;
+  let lastModelsRead:
+    | { readonly atMs: number; readonly models: ReadonlyArray<ServerProviderModel> }
+    | undefined;
 
   const probe = Effect.fnUntraced(function* (checkedAt: string) {
     const result = yield* input.readReport.pipe(
@@ -117,10 +133,12 @@ export const makeQoderAccountReader = Effect.fn("QoderAccount.makeReader")(funct
             reason: "probeFailed",
             message: "Qoder CLI could not report the Credits quota.",
           }),
-          models: [],
+          models: lastGoodModels,
         }
       );
     }
+    const models = qoderModelsFromModelInfo(result.value.models, checkedAt);
+    if (models.length > 0) lastGoodModels = models;
     const info = readQoderUsageInfo(result.value.usageInfo);
     const report: QoderAccountReport = {
       usageLimits:
@@ -131,10 +149,13 @@ export const makeQoderAccountReader = Effect.fn("QoderAccount.makeReader")(funct
               message: "Qoder CLI reported no Credits quota.",
             })
           : qoderUsageLimits(info, checkedAt, result.value.personalFingerprint),
-      models: qoderModelsFromModelInfo(result.value.models, checkedAt),
+      models: models.length > 0 ? models : lastGoodModels,
     };
     if (info !== undefined) lastGood = report;
-    return info === undefined && lastGood !== undefined ? lastGood : report;
+    if (info === undefined && lastGood !== undefined) {
+      return { ...lastGood, models: report.models };
+    }
+    return report;
   });
 
   // Failures are held for the TTL too, so a broken CLI is not relaunched on every poll.
@@ -147,29 +168,60 @@ export const makeQoderAccountReader = Effect.fn("QoderAccount.makeReader")(funct
       }
       const report = yield* probe(DateTime.formatIso(now));
       lastRead = { atMs: nowMs, report };
+      lastModelsRead = { atMs: nowMs, models: report.models };
       return report;
+    }),
+  );
+
+  // Reads only the live model catalog (multipliers, promotions, efforts) without touching quota.
+  const readModels = lock.withPermits(1)(
+    Effect.gen(function* () {
+      const now = yield* DateTime.now;
+      const nowMs = DateTime.toEpochMillis(now);
+      const modelsTtlMs = lastModelsRead?.models.length ? QODER_ACCOUNT_TTL_MS : 15_000;
+      if (lastModelsRead !== undefined && nowMs - lastModelsRead.atMs < modelsTtlMs) {
+        return lastModelsRead.models;
+      }
+      const source = input.readModelsReport ?? input.readReport;
+      const result = yield* source.pipe(
+        Effect.timeoutOption(QODER_CONTROL_TIMEOUT),
+        Effect.option,
+        Effect.map(Option.flatten),
+      );
+      const models = Option.isSome(result)
+        ? qoderModelsFromModelInfo(result.value.models, DateTime.formatIso(now))
+        : [];
+      if (models.length > 0) lastGoodModels = models;
+      const resolved = models.length > 0 ? models : lastGoodModels;
+      lastModelsRead = { atMs: nowMs, models: resolved };
+      return resolved;
     }),
   );
 
   return {
     read,
+    readModels,
     setLogin: (next: string | undefined) =>
       lock.withPermits(1)(
         Effect.sync(() => {
           if (login === next && next !== undefined) return false;
-          const changed = login !== undefined || lastRead !== undefined;
+          const changed =
+            login !== undefined || lastRead !== undefined || lastModelsRead !== undefined;
           login = next;
           lastRead = undefined;
+          lastModelsRead = undefined;
           lastGood = undefined;
+          lastGoodModels = [];
           return changed;
         }),
       ),
     invalidate: lock.withPermits(1)(
       Effect.sync(() => {
         lastRead = undefined;
+        lastModelsRead = undefined;
       }),
     ),
     lastLimits: Effect.sync(() => lastGood?.usageLimits),
-    lastModels: Effect.sync(() => lastGood?.models ?? []),
+    lastModels: Effect.sync(() => lastGoodModels),
   };
 });
