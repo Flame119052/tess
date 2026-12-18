@@ -224,8 +224,8 @@ describe("UsageLimitsPooled usage access", () => {
     await expect
       .element(screen.getByRole("button", { name: "Allow usage access" }))
       .not.toBeInTheDocument();
-    // Denied is still a quiet account note, not an urgent action or setup prompt.
-    await expect.element(screen.getByText(/Provider setup/)).toBeVisible();
+    expect(screen.container.textContent).not.toContain("Allow usage access");
+    expect(screen.container.textContent).not.toContain("Provider setup");
     await expect.element(screen.getByRole("link", { name: "Provider settings" })).toBeVisible();
     expect(screen.container.textContent).toContain(
       "No provider on the selected environments reports subscription limits.",

@@ -11,14 +11,14 @@ function Harness({
   readonly showingLimits: boolean;
   readonly hash: string;
 }) {
-  useUsageHashLanding(showingLimits, hash);
-  return null;
+  const ref = useUsageHashLanding(showingLimits, hash);
+  return <div ref={ref} data-usage-page />;
 }
 
 function addAnchor(id: string): HTMLElement {
   const anchor = document.createElement("section");
   anchor.id = id;
-  document.body.append(anchor);
+  (document.querySelector("[data-usage-page]") ?? document.body).append(anchor);
   return anchor;
 }
 
@@ -87,6 +87,7 @@ describe("useUsageHashLanding", () => {
     expect(scroll.spy).toHaveBeenCalledWith({ block: "start", behavior: "smooth" });
 
     // Later updates to the provider row must not steal the user's scroll position.
+    await _screen.rerender(<Harness showingLimits hash="usage-codex" />);
     anchor.append(document.createElement("span"));
     await flushMutations();
     frames.flush();
@@ -97,7 +98,7 @@ describe("useUsageHashLanding", () => {
     using scroll = spyScroll();
     using frames = frameQueue();
     using _anchors = limitAnchors();
-    const screen = await render(<Harness showingLimits hash="usage-codex" />);
+    await using screen = await render(<Harness showingLimits hash="usage-codex" />);
     frames.flush();
     await screen.rerender(<Harness showingLimits hash="usage-qoder" />);
     frames.flush();
@@ -112,6 +113,25 @@ describe("useUsageHashLanding", () => {
     frames.flush();
     expect(scroll.spy).toHaveBeenCalledTimes(1);
     expect(scroll.spy.mock.contexts[0]).toBe(target);
+  });
+
+  it("ignores matching elements outside this Usage page", async () => {
+    using scroll = spyScroll();
+    using frames = frameQueue();
+    using _anchors = limitAnchors();
+    await using _screen = await render(<Harness showingLimits hash="usage-qoder" />);
+    frames.flush();
+    const unrelated = document.createElement("section");
+    unrelated.id = "usage-qoder";
+    document.body.append(unrelated);
+    await flushMutations();
+    frames.flush();
+    expect(scroll.spy).not.toHaveBeenCalled();
+
+    const target = addAnchor("usage-qoder");
+    await flushMutations();
+    frames.flush();
+    expect(scroll.spy.mock.contexts).toEqual([target]);
   });
 
   it("stops waiting on unmount", async () => {

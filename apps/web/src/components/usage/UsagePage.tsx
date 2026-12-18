@@ -171,36 +171,36 @@ function selectUsageModel(key: string | null): void {
  * animation frame. Later provider updates leave the user's scroll position alone.
  */
 export function useUsageHashLanding(showingLimits: boolean, locationHash: string) {
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- scrolls the DOM anchor matching the URL hash into view when opening Usage limits
+  const enabled = showingLimits && locationHash.startsWith("usage-");
+  const [root, setRoot] = useState<HTMLDivElement | null>(null);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the route dialog can mount after the hash and before its requested account
   useEffect(() => {
-    if (!showingLimits || !locationHash.startsWith("usage-")) return;
+    if (!enabled || root === null) return;
+    const selector = `#${CSS.escape(locationHash)}`;
     let frame: number | null = null;
-    let settled = false;
     const cleanup = () => {
       observer.disconnect();
+      globalThis.clearTimeout(deadline);
       if (frame !== null) globalThis.cancelAnimationFrame(frame);
       frame = null;
     };
-    const attempt = () => {
-      if (settled) return;
-      const target = document.getElementById(locationHash);
-      if (target === null) return;
-      settled = true;
-      cleanup();
-      target.scrollIntoView({ block: "start", behavior: "smooth" });
-    };
     const schedule = () => {
-      if (settled || frame !== null) return;
+      if (frame !== null) return;
       frame = globalThis.requestAnimationFrame(() => {
         frame = null;
-        attempt();
+        const target = root.querySelector(selector);
+        if (target === null) return;
+        cleanup();
+        target.scrollIntoView({ block: "start", behavior: "smooth" });
       });
     };
     const observer = new MutationObserver(schedule);
-    observer.observe(document.body, { childList: true, subtree: true });
+    const deadline = globalThis.setTimeout(cleanup, 30_000);
+    observer.observe(root, { childList: true, subtree: true });
     schedule();
     return cleanup;
-  }, [showingLimits, locationHash]);
+  }, [root, enabled, locationHash]);
+  return enabled ? setRoot : undefined;
 }
 
 function UsageModelDialogHost({
@@ -262,7 +262,7 @@ export function UsagePage() {
   }));
   const metric = openLimits ? "limits" : preferences.metric;
   const showingLimits = metric === "limits";
-  useUsageHashLanding(showingLimits, locationHash);
+  const usagePageRef = useUsageHashLanding(showingLimits, locationHash);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [limitsNow, setLimitsNow] = useState(() => Date.now());
   const refreshingRef = useRef(false);
@@ -591,7 +591,7 @@ export function UsagePage() {
 
   return (
     <AppRouteModal label={gt`Usage`} actionsRef={modalActionsRef}>
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+      <div ref={usagePageRef} className="flex min-h-0 min-w-0 flex-1 flex-col">
         <header className="@container/usage-header flex min-h-12 shrink-0 items-center gap-1 border-b ps-5 pe-2">
           {fromSettings && router.history.canGoBack() ? (
             <Button

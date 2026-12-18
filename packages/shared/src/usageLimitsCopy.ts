@@ -238,6 +238,9 @@ export function collectLimitNoticeEntries(
       const subject = label(environmentLabel, name);
       const limits =
         provider.installed && isProviderAvailable(provider) ? provider.usageLimits : undefined;
+      if (limits?.needsUsageAccess && configured[provider.instanceId]?.usageAccess === "denied") {
+        continue;
+      }
       const identity = {
         environmentId: String(environmentId),
         environmentLabel,
