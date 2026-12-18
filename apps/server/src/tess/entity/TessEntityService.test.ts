@@ -11,6 +11,7 @@ import {
   type TessEntityPortableState,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -1939,6 +1940,109 @@ describe("TessEntityService", () => {
         yield* TestClock.adjust("500 millis");
         const write = yield* imac.service.publishLocalState().pipe(Effect.flip);
         expect(write).toMatchObject({ code: "not_active" });
+      }),
+    ),
+  );
+
+  it.effect("stops serving by the skew deadline when a renewal vote is still in flight", () =>
+    withCluster((cluster) =>
+      Effect.gen(function* () {
+        const imac = cluster.byId("imac");
+        yield* activateImac(cluster);
+        const original = (yield* imac.service.getStatus).lease;
+        const started = yield* Deferred.make<void>();
+        const release = yield* Deferred.make<void>();
+        cluster.network.afterLeaseVote = () =>
+          Deferred.succeed(started, undefined).pipe(Effect.andThen(Deferred.await(release)));
+        yield* TestClock.adjust("850 millis");
+        const heartbeat = yield* imac.service.heartbeatNow.pipe(Effect.forkChild);
+        yield* Deferred.await(started);
+        expect(yield* Ref.get(imac.provider.mode)).toBe("active");
+        yield* TestClock.adjust("50 millis");
+        expect(yield* Ref.get(imac.provider.mode)).toBe("standby");
+        yield* Deferred.succeed(release, undefined);
+        yield* Fiber.join(heartbeat);
+        expect((yield* imac.service.getStatus).lease?.expiresAt).toBe(original?.expiresAt);
+        expect(yield* Ref.get(imac.provider.mode)).toBe("standby");
+      }),
+    ),
+  );
+
+  it.effect("a slow vote cannot fence a lease renewed by a second heartbeat", () =>
+    withCluster((cluster) =>
+      Effect.gen(function* () {
+        const imac = cluster.byId("imac");
+        yield* activateImac(cluster);
+        const started = yield* Deferred.make<void>();
+        const release = yield* Deferred.make<void>();
+        cluster.network.afterLeaseVote = () =>
+          Deferred.succeed(started, undefined).pipe(Effect.andThen(Deferred.await(release)));
+        yield* TestClock.adjust("850 millis");
+        const first = yield* imac.service.heartbeatNow.pipe(Effect.forkChild);
+        yield* Deferred.await(started);
+        delete cluster.network.afterLeaseVote;
+        yield* TestClock.adjust("5 millis");
+        yield* imac.service.heartbeatNow;
+        const renewed = (yield* imac.service.getStatus).lease;
+        yield* TestClock.adjust("50 millis");
+        yield* Deferred.succeed(release, undefined);
+        yield* Fiber.join(first);
+        expect(yield* Ref.get(imac.provider.mode)).toBe("active");
+        expect(yield* imac.service.getStatus).toMatchObject({
+          localRole: "active",
+          lease: renewed,
+        });
+      }),
+    ),
+  );
+
+  it.effect("rejects a delayed activation after the target fenced the pending lease", () =>
+    withCluster((cluster) =>
+      Effect.gen(function* () {
+        const imac = cluster.byId("imac");
+        const vps = cluster.byId("vps");
+        yield* activateImac(cluster);
+        const current = (yield* imac.service.getStatus).lease;
+        if (!current) throw new Error("missing lease");
+        const lease = { ...current, hostId: "vps", generation: current.generation + 1 };
+        expect((yield* vps.service.peerWriteLease(lease)).accepted).toBe(true);
+        yield* TestClock.adjust("900 millis");
+        yield* vps.service.heartbeatNow;
+        const result = yield* vps.service
+          .peerActivate(
+            {
+              lease,
+              expectedStateVersion: lease.stateVersion,
+              migrationId: "delayed-move",
+            },
+            "imac",
+          )
+          .pipe(Effect.result);
+        expect(result._tag).toBe("Failure");
+        expect(yield* Ref.get(vps.provider.mode)).toBe("standby");
+        expect(yield* vps.service.getStatus).toMatchObject({
+          localRole: "inactive",
+          activeHostId: null,
+        });
+        const extended = {
+          ...lease,
+          expiresAt: DateTime.formatIso(
+            DateTime.makeUnsafe((yield* Clock.currentTimeMillis) + 1_000),
+          ),
+        };
+        expect((yield* vps.service.peerWriteLease(extended)).accepted).toBe(true);
+        const late = yield* vps.service
+          .peerActivate(
+            {
+              lease: extended,
+              expectedStateVersion: extended.stateVersion,
+              migrationId: "late-retry",
+            },
+            "imac",
+          )
+          .pipe(Effect.result);
+        expect(late._tag).toBe("Failure");
+        expect(yield* Ref.get(vps.provider.mode)).toBe("standby");
       }),
     ),
   );

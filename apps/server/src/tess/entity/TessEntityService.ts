@@ -1232,7 +1232,14 @@ export const make = Effect.fn("TessEntityService.make")(function* (
     voters: ReadonlyArray<TessEntityHost>,
     minimumRemoteVotes = 0,
     allowSolo = false,
+    renewing?: TessEntityLease,
   ) {
+    const deadline = renewing ? millis(renewing.expiresAt) - leaseSkewMarginMs : undefined;
+    const remaining =
+      deadline === undefined ? Infinity : deadline - (yield* Clock.currentTimeMillis);
+    if (remaining <= 0) return [];
+    // Leave time to persist the vote or stop local work before our old lease becomes unsafe.
+    const voteBudget = Math.min(config.leaseDurationMs / 4, Math.floor(remaining / 2));
     const remoteVoters = voters.filter((host) => host.hostId !== config.localHost.hostId);
     const results = yield* Effect.forEach(
       remoteVoters,
@@ -1243,7 +1250,7 @@ export const make = Effect.fn("TessEntityService.make")(function* (
             accepted: response.accepted,
             reason: response.reason,
           })),
-          Effect.timeout(Duration.millis(config.leaseDurationMs / 4)),
+          Effect.timeout(Duration.millis(voteBudget)),
           Effect.orElseSucceed(() => ({
             hostId: host.hostId,
             accepted: false,
@@ -1257,6 +1264,16 @@ export const make = Effect.fn("TessEntityService.make")(function* (
       (results.filter((vote) => vote.accepted).length >= minimumRemoteVotes ||
         (allowSolo && results.every((vote) => vote.accepted || vote.reason === "unreachable")))
     ) {
+      if (renewing && deadline !== undefined) {
+        const current = yield* read;
+        if (
+          current.lease?.generation !== renewing.generation ||
+          current.lease.expiresAt !== renewing.expiresAt ||
+          (yield* Ref.get(fencedLocalGenerationsRef)).has(renewing.generation) ||
+          (yield* Clock.currentTimeMillis) >= deadline
+        )
+          return results;
+      }
       const response = yield* writeLeaseLocally(lease);
       return [
         ...results,
@@ -1914,12 +1931,24 @@ export const make = Effect.fn("TessEntityService.make")(function* (
     };
     const quorum = quorumSizeFor(initial);
     const allowSolo = mayHoldLeaseAlone(initial, config.localHost.hostId);
-    const results = yield* writeLeaseEverywhere(renewed, voters, quorum - 1, allowSolo);
+    const results = yield* writeLeaseEverywhere(
+      renewed,
+      voters,
+      quorum - 1,
+      allowSolo,
+      initial.lease,
+    );
     const acceptedLocally = results.some(
       (vote) => vote.accepted && vote.hostId === config.localHost.hostId,
     );
     if (!acceptedLocally || !hasLeaseVotes(results, quorum, allowSolo)) {
       if (acceptedLocally) yield* rollbackUnquorumedLease(renewed, initial.lease);
+      const current = yield* read;
+      if (
+        current.lease?.generation !== initial.lease.generation ||
+        current.lease.expiresAt !== initial.lease.expiresAt
+      )
+        return current;
       yield* fenceLocalRuntime(renewed.generation);
       return yield* read;
     }
@@ -2866,7 +2895,8 @@ export const make = Effect.fn("TessEntityService.make")(function* (
         current.lease.generation !== request.lease.generation ||
         current.highestGeneration !== request.lease.generation ||
         current.lease.stateVersion !== request.expectedStateVersion ||
-        millis(current.lease.expiresAt) <= (yield* Clock.currentTimeMillis)
+        (yield* Ref.get(fencedLocalGenerationsRef)).has(request.lease.generation) ||
+        millis(current.lease.expiresAt) - leaseSkewMarginMs <= (yield* Clock.currentTimeMillis)
       ) {
         return yield* entityError("stale_generation", "The activation lease is not current.");
       }
