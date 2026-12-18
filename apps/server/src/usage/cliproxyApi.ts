@@ -38,6 +38,7 @@ export interface CliproxyHub {
 
 const AuthFile = Schema.Struct({
   id: Schema.String,
+  name: Schema.optional(Schema.String),
   auth_index: Schema.String,
   provider: Schema.String,
   email: Schema.optional(Schema.String),
@@ -121,6 +122,9 @@ const CreditList = Schema.Struct({
 });
 
 const decodeAuthFiles = Schema.decodeUnknownEffect(AuthFiles);
+const SignInStart = Schema.Struct({ url: Schema.String, state: Schema.optional(Schema.String) });
+const decodeSignInStart = Schema.decodeUnknownEffect(SignInStart);
+const decodeSignInStatus = Schema.decodeUnknownEffect(Schema.Struct({ status: Schema.String }));
 const decodeAuthFileModels = Schema.decodeUnknownEffect(AuthFileModels);
 const encodeJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 const decodeApiResponse = Schema.decodeUnknownEffect(ApiResponse);
@@ -453,6 +457,7 @@ export const makeCliproxyApi = Effect.gen(function* () {
     hub: CliproxyHub,
     path: string,
     body?: unknown,
+    method: "GET" | "POST" | "DELETE" = body === undefined ? "GET" : "POST",
   ) {
     const url = yield* Effect.try({
       try: () => {
@@ -464,7 +469,11 @@ export const makeCliproxyApi = Effect.gen(function* () {
       catch: () => new UsageLimitSourceError({ detail: "The hub URL is not valid." }),
     });
     const request = (
-      body === undefined ? HttpClientRequest.get(url) : HttpClientRequest.post(url)
+      method === "GET"
+        ? HttpClientRequest.get(url)
+        : method === "DELETE"
+          ? HttpClientRequest.delete(url)
+          : HttpClientRequest.post(url)
     ).pipe(HttpClientRequest.setHeader("Authorization", `Bearer ${hub.managementKey}`));
     const response = yield* client
       .execute(body === undefined ? request : request.pipe(HttpClientRequest.bodyJsonUnsafe(body)))
@@ -662,5 +671,88 @@ export const makeCliproxyApi = Effect.gen(function* () {
       ),
     );
   });
-  return { readAccounts, consume };
+  // Only Codex is offered: the documented manual callback names no provider for Claude.
+  const startSignIn = Effect.fn("CliproxyApi.startSignIn")(function* (hub: CliproxyHub) {
+    const response = yield* management(hub, "codex-auth-url?is_webui=true").pipe(
+      Effect.flatMap(decodeSignInStart),
+      Effect.mapError((error) =>
+        isUsageLimitSourceError(error)
+          ? error
+          : new UsageLimitSourceError({ detail: "The hub did not start a sign-in." }),
+      ),
+    );
+    const url = URL.parse(response.url);
+    const state = response.state?.trim() || url?.searchParams.get("state")?.trim();
+    // The page opens in the user's browser, so only the provider's own HTTPS sign-in is accepted.
+    if (!url || url.protocol !== "https:" || !state) {
+      return yield* new UsageLimitSourceError({ detail: "The hub did not start a sign-in." });
+    }
+    return { url: url.toString(), state };
+  });
+
+  const checkSignIn = Effect.fn("CliproxyApi.checkSignIn")(function* (
+    hub: CliproxyHub,
+    state: string,
+    redirectUrl: string | undefined,
+  ) {
+    const failed = new UsageLimitSourceError({ detail: "The hub could not finish the sign-in." });
+    if (redirectUrl !== undefined) {
+      const callback = URL.parse(redirectUrl);
+      if (
+        !callback ||
+        !/^https?:$/.test(callback.protocol) ||
+        callback.searchParams.get("state") !== state
+      ) {
+        return yield* new UsageLimitSourceError({
+          detail: "Paste the full address from the browser after signing in.",
+        });
+      }
+      yield* management(hub, "oauth-callback", {
+        provider: "codex",
+        state,
+        redirect_url: redirectUrl,
+      }).pipe(Effect.mapError(() => failed));
+    }
+    const response = yield* management(
+      hub,
+      `get-auth-status?state=${encodeURIComponent(state)}`,
+    ).pipe(
+      Effect.flatMap(decodeSignInStatus),
+      Effect.mapError(() => failed),
+    );
+    const status =
+      response.status === "ok" ? "complete" : response.status === "wait" ? "waiting" : "failed";
+    return { status } as const;
+  });
+
+  const removeAccount = Effect.fn("CliproxyApi.removeAccount")(function* (
+    hub: CliproxyHub,
+    accountId: string,
+    email: string | undefined,
+  ) {
+    const missing = new UsageLimitSourceError({
+      detail: "That account is no longer on the hub. Refresh to see its current accounts.",
+    });
+    const files = yield* authFiles(hub).pipe(
+      Effect.mapError((error) =>
+        isUsageLimitSourceError(error)
+          ? error
+          : new UsageLimitSourceError({ detail: "The hub could not list accounts." }),
+      ),
+    );
+    const account = files.find((file) => file.id === accountId && HUB_PROVIDERS.has(file.provider));
+    if (!account || (email !== undefined && listedIdentity(account).email !== email)) {
+      return yield* missing;
+    }
+    // The hub deletes by file name; a listing without one cannot name the file safely.
+    const name = account.name?.trim();
+    if (!name || !name.toLowerCase().endsWith(".json")) {
+      return yield* new UsageLimitSourceError({
+        detail: "This hub does not name the account's file. Remove it in the hub's own panel.",
+      });
+    }
+    yield* management(hub, `auth-files?name=${encodeURIComponent(name)}`, undefined, "DELETE");
+  });
+
+  return { readAccounts, consume, startSignIn, checkSignIn, removeAccount };
 });

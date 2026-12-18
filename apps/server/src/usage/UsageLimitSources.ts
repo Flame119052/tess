@@ -3,6 +3,11 @@ import {
   HttpQuotaResponse,
   UsageLimitSourceError,
   type UsageLimitSourceConsumeResetCreditInput,
+  type UsageLimitSourceRemoveAccountInput,
+  type UsageLimitSourceSignInCheckInput,
+  type UsageLimitSourceSignInCheckResult,
+  type UsageLimitSourceSignInStartInput,
+  type UsageLimitSourceSignInStartResult,
   type ProviderConsumeResetCreditResult,
   type ProviderDriverKind,
   type ServerSettings,
@@ -73,6 +78,15 @@ export class UsageLimitSources extends Context.Service<
     readonly consumeResetCredit: (
       input: UsageLimitSourceConsumeResetCreditInput,
     ) => Effect.Effect<ProviderConsumeResetCreditResult, UsageLimitSourceError>;
+    readonly startHubSignIn: (
+      input: UsageLimitSourceSignInStartInput,
+    ) => Effect.Effect<UsageLimitSourceSignInStartResult, UsageLimitSourceError>;
+    readonly checkHubSignIn: (
+      input: UsageLimitSourceSignInCheckInput,
+    ) => Effect.Effect<UsageLimitSourceSignInCheckResult, UsageLimitSourceError>;
+    readonly removeHubAccount: (
+      input: UsageLimitSourceRemoveAccountInput,
+    ) => Effect.Effect<void, UsageLimitSourceError>;
   }
 >()("t3/usage/UsageLimitSources") {}
 
@@ -314,15 +328,14 @@ export const make = Effect.gen(function* () {
     yield* publish(snapshots);
   }).pipe(refreshLock.withPermits(1), Effect.ignoreCause({ log: true }));
 
-  // Shares the refresh lock so a stale in-flight read cannot overwrite a redemption.
-  const consumeResetCredit = Effect.fn("UsageLimitSources.consumeResetCredit")(function* (
-    input: UsageLimitSourceConsumeResetCreditInput,
+  const enabledHub = Effect.fn("UsageLimitSources.enabledHub")(function* (
+    sourceId: UsageLimitSourceId,
   ) {
     const settings = yield* settingsService.getSettings.pipe(
       // oxlint-disable-next-line t3code/require-error-cause -- RPC wire error with no cause field; clients show only this detail
       Effect.mapError(() => new UsageLimitSourceError({ detail: "Could not read hub settings." })),
     );
-    const config = settings.usageLimitSources[input.sourceId];
+    const config = settings.usageLimitSources[sourceId];
     if (!config?.enabled || config.kind !== "cliproxy") {
       return yield* new UsageLimitSourceError({
         detail: "The usage limit source is missing or disabled.",
@@ -332,16 +345,53 @@ export const make = Effect.gen(function* () {
     if (managementKey.length === 0) {
       return yield* new UsageLimitSourceError({ detail: missingManagementKey(config) });
     }
-    const result = yield* api.consume(
-      { url: config.url, managementKey },
-      input.accountId,
-      input.creditId,
-    );
-    // A redemption changes the reading, so a refused re-read must not bring back the one before it.
-    const snapshot = yield* readSource(input.sourceId, config);
+    return { config, hub: { url: config.url, managementKey } };
+  });
+
+  // A change to the hub's accounts must not be undone by a refused re-read.
+  const republish = Effect.fn("UsageLimitSources.republish")(function* (
+    sourceId: UsageLimitSourceId,
+    config: UsageLimitSourceConfig,
+  ) {
+    const snapshot = yield* readSource(sourceId, config);
     const previous = yield* Ref.get(stateRef);
-    yield* publish(previous.map((source) => (source.id === input.sourceId ? snapshot : source)));
+    yield* publish(previous.map((source) => (source.id === sourceId ? snapshot : source)));
+  });
+
+  // Shares the refresh lock so a stale in-flight read cannot overwrite a redemption.
+  const consumeResetCredit = Effect.fn("UsageLimitSources.consumeResetCredit")(function* (
+    input: UsageLimitSourceConsumeResetCreditInput,
+  ) {
+    const { config, hub } = yield* enabledHub(input.sourceId);
+    const result = yield* api.consume(hub, input.accountId, input.creditId);
+    yield* republish(input.sourceId, config);
     return result;
+  }, refreshLock.withPermits(1));
+
+  const startHubSignIn = Effect.fn("UsageLimitSources.startHubSignIn")(function* (
+    input: UsageLimitSourceSignInStartInput,
+  ) {
+    const { hub } = yield* enabledHub(input.sourceId);
+    return yield* api.startSignIn(hub);
+  });
+
+  const checkHubSignIn = Effect.fn("UsageLimitSources.checkHubSignIn")(function* (
+    input: UsageLimitSourceSignInCheckInput,
+  ) {
+    const { config, hub } = yield* enabledHub(input.sourceId);
+    const result = yield* api.checkSignIn(hub, input.state, input.redirectUrl);
+    if (result.status === "complete") {
+      yield* republish(input.sourceId, config).pipe(refreshLock.withPermits(1));
+    }
+    return result;
+  });
+
+  const removeHubAccount = Effect.fn("UsageLimitSources.removeHubAccount")(function* (
+    input: UsageLimitSourceRemoveAccountInput,
+  ) {
+    const { config, hub } = yield* enabledHub(input.sourceId);
+    yield* api.removeAccount(hub, input.accountId, input.email);
+    yield* republish(input.sourceId, config);
   }, refreshLock.withPermits(1));
 
   const emptyWatchedSettings = {
@@ -388,6 +438,9 @@ export const make = Effect.gen(function* () {
   return {
     current: Ref.get(stateRef),
     consumeResetCredit,
+    startHubSignIn,
+    checkHubSignIn,
+    removeHubAccount,
     refresh,
     get streamChanges() {
       return Stream.unwrap(

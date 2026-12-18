@@ -2368,6 +2368,23 @@ export function createServerEnvironmentAtoms<R, E>(
         key: ({ environmentId, input }) => JSON.stringify([environmentId, input]),
       },
     }),
+    startHubSignIn: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:hub-sign-in-start",
+      tag: WS_METHODS.usageLimitSourceSignInStart,
+    }),
+    checkHubSignIn: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:hub-sign-in-check",
+      tag: WS_METHODS.usageLimitSourceSignInCheck,
+    }),
+    removeHubAccount: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:hub-account-remove",
+      tag: WS_METHODS.usageLimitSourceRemoveAccount,
+      concurrency: {
+        mode: "singleFlight",
+        key: ({ environmentId, input }) =>
+          JSON.stringify([environmentId, input.sourceId, input.accountId]),
+      },
+    }),
     loadGuardStartNow: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:load-guard-start-now",
       tag: WS_METHODS.serverLoadGuardStartNow,

@@ -3497,6 +3497,12 @@ export const layerWsRpc = (
             );
             return { outcome };
           }),
+        [WS_METHODS.usageLimitSourceSignInStart]: (input) =>
+          usageLimitSources.startHubSignIn(input),
+        [WS_METHODS.usageLimitSourceSignInCheck]: (input) =>
+          usageLimitSources.checkHubSignIn(input),
+        [WS_METHODS.usageLimitSourceRemoveAccount]: (input) =>
+          usageLimitSources.removeHubAccount(input),
         [WS_METHODS.providerAuthStart]: (input) => providerAuth.start(input, currentSessionId),
         [WS_METHODS.providerAuthRespond]: (input) =>
           Effect.annotateCurrentSpan({ instanceId: input.instanceId }).pipe(

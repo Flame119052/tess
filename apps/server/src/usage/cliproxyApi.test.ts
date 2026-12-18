@@ -608,3 +608,172 @@ describe("CLIProxyAPI built-in management API", () => {
       }),
   );
 });
+
+describe("CLIProxyAPI hub accounts", () => {
+  const hubFiles = [
+    {
+      id: "codex-pro.json",
+      name: "codex-pro.json",
+      auth_index: "pro",
+      provider: "codex",
+      email: "owner@example.com",
+      id_token: { chatgpt_account_id: "acct-pro100", plan_type: "prolite" },
+    },
+    {
+      id: "codex-plus.json",
+      name: "codex-plus.json",
+      auth_index: "plus",
+      provider: "codex",
+      email: "second@example.com",
+      id_token: { chatgpt_account_id: "acct-plus", plan_type: "plus" },
+    },
+    { id: "unnamed.json", auth_index: "x", provider: "codex", email: "unnamed@example.com" },
+  ];
+
+  function hub(answer: (path: string, url: URL, body: unknown) => Response) {
+    const requests: Array<{ method: string; path: string; query: string; body?: unknown }> = [];
+    const http = HttpClient.make((request) =>
+      Effect.sync(() => {
+        expect(request.headers.authorization).toBe("Bearer management-secret");
+        const url = new URL(request.url);
+        const body =
+          request.body._tag === "Uint8Array"
+            ? JSON.parse(new TextDecoder().decode(request.body.body))
+            : undefined;
+        requests.push({
+          method: request.method,
+          path: url.pathname,
+          query: url.search,
+          ...(body === undefined ? {} : { body }),
+        });
+        if (url.pathname.endsWith("/auth-files") && request.method === "GET") {
+          return HttpClientResponse.fromWeb(request, Response.json({ files: hubFiles }));
+        }
+        return HttpClientResponse.fromWeb(request, answer(url.pathname, url, body));
+      }),
+    );
+    return {
+      requests,
+      api: makeCliproxyApi.pipe(
+        Effect.provideService(HttpClient.HttpClient, http),
+        Effect.provide(NodeCrypto.layer),
+      ),
+    };
+  }
+
+  it.effect("starts the hub's own Codex sign-in and keeps only an HTTPS sign-in page", () =>
+    Effect.gen(function* () {
+      const signIn = "https://auth.openai.com/oauth/authorize?client_id=x&state=codex-1";
+      const ok = hub(() => Response.json({ status: "ok", url: signIn, state: "codex-1" }));
+      const api = yield* ok.api;
+      expect(yield* api.startSignIn(config)).toEqual({ url: signIn, state: "codex-1" });
+      expect(ok.requests).toEqual([
+        {
+          method: "GET",
+          path: "/v0/management/codex-auth-url",
+          query: "?is_webui=true",
+        },
+      ]);
+
+      const fromUrl = yield* hub(() => Response.json({ status: "ok", url: signIn })).api;
+      expect((yield* fromUrl.startSignIn(config)).state).toBe("codex-1");
+
+      const unsafe = yield* hub(() =>
+        Response.json({ status: "ok", url: "javascript:alert(1)", state: "codex-1" }),
+      ).api;
+      expect((yield* Effect.flip(unsafe.startSignIn(config))).detail).toBe(
+        "The hub did not start a sign-in.",
+      );
+    }),
+  );
+
+  it.effect("reports a pending, finished or failed sign-in by its state", () =>
+    Effect.gen(function* () {
+      for (const [answer, status] of [
+        ["wait", "waiting"],
+        ["ok", "complete"],
+        ["error", "failed"],
+      ] as const) {
+        const fake = hub(() => Response.json({ status: answer, error: "secret detail" }));
+        const api = yield* fake.api;
+        expect(yield* api.checkSignIn(config, "codex-1", undefined)).toEqual({ status });
+        expect(fake.requests).toEqual([
+          {
+            method: "GET",
+            path: "/v0/management/get-auth-status",
+            query: "?state=codex-1",
+          },
+        ]);
+      }
+    }),
+  );
+
+  it.effect("hands a pasted callback to the hub only when it belongs to this sign-in", () =>
+    Effect.gen(function* () {
+      const fake = hub((path) =>
+        Response.json(path.endsWith("/get-auth-status") ? { status: "ok" } : { status: "ok" }),
+      );
+      const api = yield* fake.api;
+      const redirect = "http://localhost:1455/auth/callback?code=abc&state=codex-1";
+      expect(yield* api.checkSignIn(config, "codex-1", redirect)).toEqual({ status: "complete" });
+      expect(fake.requests.map(({ method, path }) => `${method} ${path}`)).toEqual([
+        "POST /v0/management/oauth-callback",
+        "GET /v0/management/get-auth-status",
+      ]);
+      expect(fake.requests[0]?.body).toEqual({
+        provider: "codex",
+        state: "codex-1",
+        redirect_url: redirect,
+      });
+
+      const other = hub(() => Response.json({ status: "ok" }));
+      const otherApi = yield* other.api;
+      const error = yield* Effect.flip(
+        otherApi.checkSignIn(
+          config,
+          "codex-1",
+          "http://localhost:1455/auth/callback?code=abc&state=codex-2",
+        ),
+      );
+      expect(error.detail).toBe("Paste the full address from the browser after signing in.");
+      expect(other.requests).toEqual([]);
+    }),
+  );
+
+  it.effect("removes exactly the account shown, by the hub's file name", () =>
+    Effect.gen(function* () {
+      const fake = hub(() => Response.json({ status: "ok" }));
+      const api = yield* fake.api;
+      yield* api.removeAccount(config, "codex-plus.json", "second@example.com");
+      expect(fake.requests.map(({ method, path, query }) => `${method} ${path}${query}`)).toEqual([
+        "GET /v0/management/auth-files",
+        "DELETE /v0/management/auth-files?name=codex-plus.json",
+      ]);
+
+      for (const [id, email, detail] of [
+        [
+          "codex-plus.json",
+          "owner@example.com",
+          "That account is no longer on the hub. Refresh to see its current accounts.",
+        ],
+        [
+          "gone.json",
+          undefined,
+          "That account is no longer on the hub. Refresh to see its current accounts.",
+        ],
+        [
+          "unnamed.json",
+          "unnamed@example.com",
+          "This hub does not name the account's file. Remove it in the hub's own panel.",
+        ],
+      ] as const) {
+        const refused = hub(() => Response.json({ status: "ok" }));
+        const refusedApi = yield* refused.api;
+        expect((yield* Effect.flip(refusedApi.removeAccount(config, id, email))).detail).toBe(
+          detail,
+        );
+        expect(refused.requests.some(({ method }) => method === "DELETE")).toBe(false);
+      }
+    }),
+  );
+});

@@ -515,6 +515,11 @@ import {
   UsageLimitSourceError,
   ProviderConsumeResetCreditInput,
   ProviderConsumeResetCreditResult,
+  UsageLimitSourceRemoveAccountInput,
+  UsageLimitSourceSignInCheckInput,
+  UsageLimitSourceSignInCheckResult,
+  UsageLimitSourceSignInStartInput,
+  UsageLimitSourceSignInStartResult,
 } from "./providerUsageLimits.ts";
 import { UsagePricing, UsageReadError, UsageSummary, UsageSummaryInput } from "./usage.ts";
 import {
@@ -666,6 +671,9 @@ export const WS_METHODS = {
   providerMcpSignInComplete: "provider.mcpSignIn.complete",
   providerAuthStart: "provider.auth.start",
   providerConsumeResetCredit: "provider.consumeResetCredit",
+  usageLimitSourceSignInStart: "usageLimitSource.signIn.start",
+  usageLimitSourceSignInCheck: "usageLimitSource.signIn.check",
+  usageLimitSourceRemoveAccount: "usageLimitSource.removeAccount",
   providerAuthComplete: "provider.auth.complete",
   chatGptReconnectProfile: "provider.chatgpt.reconnect-profile",
   chatGptImportProfile: "provider.chatgpt.import-profile",
@@ -1010,6 +1018,28 @@ const WsProviderConsumeResetCreditRpc = Rpc.make(WS_METHODS.providerConsumeReset
   payload: ProviderConsumeResetCreditInput,
   success: ProviderConsumeResetCreditResult,
   error: Schema.Union([ProviderSetupError, UsageLimitSourceError, EnvironmentAuthorizationError]),
+});
+
+const UsageLimitSourceRpcError = Schema.Union([
+  UsageLimitSourceError,
+  EnvironmentAuthorizationError,
+]);
+
+const WsUsageLimitSourceSignInStartRpc = Rpc.make(WS_METHODS.usageLimitSourceSignInStart, {
+  payload: UsageLimitSourceSignInStartInput,
+  success: UsageLimitSourceSignInStartResult,
+  error: UsageLimitSourceRpcError,
+});
+
+const WsUsageLimitSourceSignInCheckRpc = Rpc.make(WS_METHODS.usageLimitSourceSignInCheck, {
+  payload: UsageLimitSourceSignInCheckInput,
+  success: UsageLimitSourceSignInCheckResult,
+  error: UsageLimitSourceRpcError,
+});
+
+const WsUsageLimitSourceRemoveAccountRpc = Rpc.make(WS_METHODS.usageLimitSourceRemoveAccount, {
+  payload: UsageLimitSourceRemoveAccountInput,
+  error: UsageLimitSourceRpcError,
 });
 
 const WsProviderAuthStartRpc = Rpc.make(WS_METHODS.providerAuthStart, {
@@ -3121,6 +3151,9 @@ export const WsRpcGroup = RpcGroup.make(
   WsToolsAgentMcpServersRpc,
   WsServerUpdateProviderRpc,
   WsProviderConsumeResetCreditRpc,
+  WsUsageLimitSourceSignInStartRpc,
+  WsUsageLimitSourceSignInCheckRpc,
+  WsUsageLimitSourceRemoveAccountRpc,
   WsProviderAuthStartRpc,
   WsProviderAuthCompleteRpc,
   WsChatGptReconnectProfileRpc,
