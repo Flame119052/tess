@@ -4,7 +4,7 @@ import { page } from "vite-plus/test/browser";
 
 import "~/index.css";
 import { render } from "../../../test/render";
-import { type HubAccountActions, HubAccountsView } from "./HubAccounts";
+import { canManageHubAccounts, type HubAccountActions, HubAccountsView } from "./HubAccounts";
 
 const codex = ProviderDriverKind.make("codex");
 const checkedAt = "2026-12-18T10:05:00.000Z";
@@ -59,6 +59,20 @@ function hub(actions: HubAccountActions, canManage = true) {
     />
   );
 }
+
+describe("canManageHubAccounts", () => {
+  it("offers no account changes on a host that does not serve them", () => {
+    expect(canManageHubAccounts({}, false, true)).toBe(false);
+    expect(canManageHubAccounts(undefined, false, true)).toBe(false);
+  });
+
+  it("offers account changes only where the host serves them and the client may", () => {
+    const served = { hubAccountManagement: true };
+    expect(canManageHubAccounts(served, false, true)).toBe(true);
+    expect(canManageHubAccounts(served, true, true)).toBe(false);
+    expect(canManageHubAccounts(served, false, false)).toBe(false);
+  });
+});
 
 describe("HubAccountsView", () => {
   it("shows each pooled account once with its plan and tightest allowance, without claiming a pin", async () => {

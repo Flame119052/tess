@@ -148,6 +148,9 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   /** Every protocol-2 server sends this; older mobile builds still read it. */
   environmentThemes: Schema.optionalKey(Schema.Boolean),
   usageLimitSources: Schema.optionalKey(Schema.Boolean),
+  /** Serves the hub account RPCs (sign-in start and check, account removal); hide Add and Remove
+      where it is absent, since a host that only reads usage limit sources cannot answer them. */
+  hubAccountManagement: Schema.optionalKey(Schema.Boolean),
   /** Honors `workspaceSnapshotsOnDemand`; older servers send every snapshot and drop them in the stream. */
   providerWorkspaceSnapshotsOnDemand: Schema.optionalKey(Schema.Boolean),
   providerRoutingCheck: Schema.optionalKey(Schema.Boolean),

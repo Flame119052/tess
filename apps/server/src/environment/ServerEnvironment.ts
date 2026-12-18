@@ -148,6 +148,7 @@ export const make = Effect.gen(function* () {
       loadGuard: true,
       environmentThemes: true,
       usageLimitSources: true,
+      hubAccountManagement: true,
       providerWorkspaceSnapshotsOnDemand: true,
       providerRoutingCheck: true,
       modelCatalogRefresh: true,

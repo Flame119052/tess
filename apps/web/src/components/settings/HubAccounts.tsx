@@ -66,6 +66,15 @@ export interface HubAccountActions {
   readonly openExternal: (url: string) => void;
 }
 
+/** An older host still lists a hub's accounts and their bars, but cannot add or remove one. */
+export function canManageHubAccounts(
+  capabilities: { readonly hubAccountManagement?: boolean | undefined } | undefined,
+  readOnly: boolean,
+  hasScope: boolean,
+): boolean {
+  return hasScope && !readOnly && capabilities?.hubAccountManagement === true;
+}
+
 /** The accounts a hub pools, as the hub lists them; the hub, not Tess, picks one per request. */
 export function HubAccounts({
   environmentId,
@@ -79,10 +88,10 @@ export function HubAccounts({
   readonly readOnly: boolean;
 }) {
   const m = useMessages();
-  const canManage = useEnvironmentScope(environmentId, AuthProvidersManageScope) && !readOnly;
-  const snapshot = useAtomValue(
-    serverEnvironment.configValueAtom(environmentId),
-  )?.usageLimitSources?.find((source) => source.id === sourceId);
+  const config = useAtomValue(serverEnvironment.configValueAtom(environmentId));
+  const snapshot = config?.usageLimitSources?.find((source) => source.id === sourceId);
+  const hasScope = useEnvironmentScope(environmentId, AuthProvidersManageScope);
+  const canManage = canManageHubAccounts(config?.environment.capabilities, readOnly, hasScope);
   const start = useAtomCommand(serverEnvironment.startHubSignIn, { reportFailure: false });
   const check = useAtomCommand(serverEnvironment.checkHubSignIn, { reportFailure: false });
   const remove = useAtomCommand(serverEnvironment.removeHubAccount, { reportFailure: false });
