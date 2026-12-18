@@ -641,7 +641,9 @@ export interface OpenCodeAdapterV2Options {
   readonly instanceId: ProviderInstanceId;
   readonly driverKind?: ProviderDriverKind;
   readonly settings: OpenCodeSettings;
-  readonly environment: NodeJS.ProcessEnv;
+  readonly environment:
+    | NodeJS.ProcessEnv
+    | Effect.Effect<NodeJS.ProcessEnv, OpenCodeRuntime.OpenCodeRuntimeError>;
   readonly nativeEventLogger?: ProviderEventLoggers.EventNdjsonLogger;
 }
 
@@ -1305,6 +1307,19 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
         const scope = yield* Effect.scope;
         const cwd = input.runtimePolicy.cwd ?? host.paths.cwd;
         const backgroundCompactionEnabled = input.backgroundCompaction ?? Effect.succeed(false);
+        const environment = Effect.isEffect(options.environment)
+          ? yield* options.environment.pipe(
+              Effect.mapError(
+                (cause) =>
+                  new ProviderSetupError({
+                    instanceId: options.instanceId,
+                    operation: "runtime",
+                    detail: cause.detail,
+                    cause,
+                  }),
+              ),
+            )
+          : options.environment;
         const connection = yield* runtime.connectToOpenCodeServer({
           binaryPath: options.settings.binaryPath,
           directory: cwd,
@@ -1312,7 +1327,7 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
           ...(settingsSecretLiteral(options.settings.serverPassword)
             ? { serverPassword: settingsSecretLiteral(options.settings.serverPassword) }
             : {}),
-          environment: options.environment,
+          environment,
         });
         const broken = brokenVersionDetail({
           name: "OpenCode",
@@ -1418,10 +1433,8 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
         const outputTokenMax =
           (connection.external
             ? undefined
-            : Number.parseInt(
-                options.environment.OPENCODE_EXPERIMENTAL_OUTPUT_TOKEN_MAX ?? "",
-                10,
-              )) || OPENCODE_OUTPUT_TOKEN_MAX;
+            : Number.parseInt(environment.OPENCODE_EXPERIMENTAL_OUTPUT_TOKEN_MAX ?? "", 10)) ||
+          OPENCODE_OUTPUT_TOKEN_MAX;
         const readCompactionConfig = Effect.fnUntraced(function* () {
           if (compactionConfig !== undefined) return;
           const response = yield* OpenCodeRuntime.runOpenCodeSdk("config.get", (signal) =>

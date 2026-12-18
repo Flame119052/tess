@@ -1869,14 +1869,18 @@ export const make = Effect.fn("TessEntityService.make")(function* (
   const chooseVoters = (
     state: TessEntityStoredState,
     preferred: ReadonlyArray<TessEntityHost>,
+    options?: { readonly includeUnreachable?: boolean },
   ): ReadonlyArray<TessEntityHost> => {
     // Attempt every member and count the accepts. Slicing to the quorum first wastes a slot on
     // a peer whose reachability is stale, which is exactly what happens after a crash.
     const members = state.membership.voters.length > 0 ? new Set(state.membership.voters) : null;
     return uniqueHosts([...preferred, ...eligibleVoters(state)]).filter(
       (host) =>
+        hostIsVoter(host) &&
         (members === null || members.has(host.hostId)) &&
-        (host.reachable || host.hostId === config.localHost.hostId),
+        (options?.includeUnreachable === true ||
+          host.reachable ||
+          host.hostId === config.localHost.hostId),
     );
   };
 
@@ -1898,7 +1902,9 @@ export const make = Effect.fn("TessEntityService.make")(function* (
       const host = hostById(initial.hosts, hostId);
       return host === null ? [] : [host];
     });
-    const voters = chooseVoters(initial, [self, ...namedVoters]);
+    // Include unprobed/unreachable authoritative voters so restart renewal still attempts them
+    // via bounded writeLease RPCs before remote heartbeats have probed reachability.
+    const voters = chooseVoters(initial, [self, ...namedVoters], { includeUnreachable: true });
     if (voters.length === 0) return initial;
     const renewed: TessEntityLease = {
       ...initial.lease,
@@ -2119,12 +2125,12 @@ export const make = Effect.fn("TessEntityService.make")(function* (
     );
   }).pipe(Effect.withSpan("TessEntityService.automaticMoveIfNeeded"));
 
-  const heartbeatLease = Effect.gen(function* () {
+  const prepareLocalLease = Effect.gen(function* () {
     const [beforeHeartbeat, heartbeatNowMs] = yield* Effect.all([read, Clock.currentTimeMillis]);
     if (
       beforeHeartbeat.lease !== null &&
       beforeHeartbeat.lease.hostId === config.localHost.hostId &&
-      millis(beforeHeartbeat.lease.expiresAt) <= heartbeatNowMs
+      millis(beforeHeartbeat.lease.expiresAt) - leaseSkewMarginMs <= heartbeatNowMs
     ) {
       yield* fenceLocalRuntime(beforeHeartbeat.lease.generation);
     }
@@ -2134,6 +2140,16 @@ export const make = Effect.fn("TessEntityService.make")(function* (
     const resources = config.sampleResources?.() ?? null;
     const self = { ...localHost(current, version), lastSeenAt: yield* nowIso, resources };
     yield* update((state) => ({ ...state, hosts: upsertHost(state.hosts, self) }));
+    return { current, self } as const;
+  });
+
+  const broadcastPeerHeartbeats = Effect.gen(function* () {
+    const current = yield* read;
+    const self = hostById(current.hosts, config.localHost.hostId) ?? {
+      ...localHost(current, stateVersion(current)),
+      lastSeenAt: yield* nowIso,
+      resources: config.sampleResources?.() ?? null,
+    };
     const heartbeat: TessEntityHeartbeat = {
       // Stamped at construction, just before the send loop, so renewal work cannot bias
       // the round-trip estimate.
@@ -2239,7 +2255,12 @@ export const make = Effect.fn("TessEntityService.make")(function* (
       { concurrency: "unbounded", discard: true },
     );
     yield* publishStatus;
-  }).pipe(Effect.withSpan("TessEntityService.heartbeatLease"));
+  });
+
+  const heartbeatLease = prepareLocalLease.pipe(
+    Effect.andThen(broadcastPeerHeartbeats),
+    Effect.withSpan("TessEntityService.heartbeatLease"),
+  );
 
   const heartbeatData = Effect.gen(function* () {
     yield* reconcileLease;
@@ -2471,6 +2492,17 @@ export const make = Effect.fn("TessEntityService.make")(function* (
         }
         if (localLeaseLive(initial, initialNowMs)) {
           yield* reconcileLease;
+          const [afterReconcile, afterReconcileNowMs] = yield* Effect.all([
+            read,
+            Clock.currentTimeMillis,
+          ]);
+          if (
+            !localLeaseLive(afterReconcile, afterReconcileNowMs) ||
+            afterReconcile.lease === null ||
+            (yield* Ref.get(fencedLocalGenerationsRef)).has(afterReconcile.lease.generation)
+          ) {
+            return yield* publishStatus;
+          }
           if (yield* Ref.get(activationRepairNeededRef)) {
             yield* provider.activate;
             yield* Ref.set(activationRepairNeededRef, false);
@@ -2669,14 +2701,34 @@ export const make = Effect.fn("TessEntityService.make")(function* (
         Effect.forever(
           Effect.sleep(Duration.millis(config.heartbeatIntervalMs)).pipe(Effect.andThen(work)),
         ).pipe(Effect.forkScoped);
-      yield* control;
-      yield* repeat(control);
-      yield* recoverNow.pipe(Effect.ignore);
       const data = recoverNow.pipe(Effect.ignore, Effect.andThen(syncData));
-      // Keep lease recovery on the readiness path. Snapshot uploads can wait for activation.
-      const sync = syncData.pipe(Effect.andThen(repeat(data)));
-      if ((yield* ServerActivation) === undefined) yield* sync;
-      else yield* forkParked(sync);
+      if ((yield* ServerActivation) === undefined) {
+        yield* control;
+        yield* repeat(control);
+        yield* recoverNow.pipe(Effect.ignore);
+        yield* syncData;
+        yield* repeat(data);
+        return;
+      }
+      // Keep local lease fencing, recovery, and scoped renewal/fencing on the readiness path.
+      // Remote peer heartbeat fanout and snapshot uploads wait for activation so unreachable peers
+      // cannot stall local startup, while a single control loop transitions cleanly once activated.
+      const activatedRef = yield* Ref.make(false);
+      const leaseControl = Effect.flatMap(Ref.get(activatedRef), (activated) =>
+        activated ? control : prepareLocalLease.pipe(Effect.asVoid),
+      );
+      yield* prepareLocalLease;
+      yield* recoverNow.pipe(Effect.ignore);
+      yield* repeat(leaseControl);
+      yield* forkParked(
+        Effect.gen(function* () {
+          yield* broadcastPeerHeartbeats;
+          yield* Ref.set(activatedRef, true);
+          yield* recoverNow.pipe(Effect.ignore);
+          yield* syncData;
+          yield* repeat(data);
+        }),
+      );
     }),
     registerHost: Effect.fn("TessEntityService.registerHost")(function* (host) {
       yield* update((state) => ({

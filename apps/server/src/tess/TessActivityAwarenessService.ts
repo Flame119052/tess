@@ -26,6 +26,7 @@ import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 
 import * as ServerConfig from "../config.ts";
+import { forkParked, ServerActivation } from "../serverActivation.ts";
 import * as TessActivityCapture from "./TessActivityCapture.ts";
 import * as TessMemoryService from "./TessMemoryService.ts";
 
@@ -660,9 +661,6 @@ const makeWithDirectory = Effect.fn("TessActivityAwarenessService.makeWithDirect
     );
   });
 
-  yield* sampleOnce.pipe(Effect.ignore);
-  yield* Stream.runForEach(capture.changes, () => sampleOnce).pipe(Effect.forkScoped);
-  yield* pruneNow.pipe(Effect.ignore, Effect.repeat(Schedule.spaced("1 hour")), Effect.forkScoped);
   const rollupIfDue = Effect.gen(function* () {
     const nowMs = yield* Clock.currentTimeMillis;
     const state = yield* Ref.get(stateRef);
@@ -670,11 +668,25 @@ const makeWithDirectory = Effect.fn("TessActivityAwarenessService.makeWithDirect
     if (lastMs !== null && nowMs - lastMs < 6 * 3_600_000) return;
     yield* rollupNow().pipe(Effect.ignore);
   });
-  yield* rollupIfDue.pipe(
-    Effect.ignore,
-    Effect.repeat(Schedule.spaced("1 hour")),
-    Effect.forkScoped,
-  );
+  const startBackground = Effect.gen(function* () {
+    yield* sampleOnce.pipe(Effect.ignore);
+    yield* Stream.runForEach(capture.changes, () => sampleOnce).pipe(Effect.forkScoped);
+    yield* pruneNow.pipe(
+      Effect.ignore,
+      Effect.repeat(Schedule.spaced("1 hour")),
+      Effect.forkScoped,
+    );
+    yield* rollupIfDue.pipe(
+      Effect.ignore,
+      Effect.repeat(Schedule.spaced("1 hour")),
+      Effect.forkScoped,
+    );
+  });
+  if ((yield* ServerActivation) === undefined) {
+    yield* startBackground;
+  } else {
+    yield* forkParked(startBackground);
+  }
 
   const pause = Effect.fn("TessActivityAwarenessService.pause")(function* (
     durationMs = 86_400_000,

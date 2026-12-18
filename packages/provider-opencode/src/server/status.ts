@@ -961,6 +961,11 @@ const checkOpenCode2 = Effect.fn("checkOpenCode2")(function* (
       version,
       cause: result.cause,
     });
+    const catalogError = Cause.findErrorOption(result.cause).pipe(
+      Option.filter((error) => error.operation === "opendesign.catalog"),
+      Option.map((error) => error.detail),
+      Option.getOrUndefined,
+    );
     return buildServerProvider({
       presentation: OPENCODE_2_PRESENTATION,
       enabled: true,
@@ -971,7 +976,7 @@ const checkOpenCode2 = Effect.fn("checkOpenCode2")(function* (
         DEFAULT_OPENCODE_MODEL_CAPABILITIES,
       ),
       slashCommands: [COMPACT_SLASH_COMMAND],
-      probe: probe("error", "OpenCode could not load its model list."),
+      probe: probe("error", catalogError ?? "OpenCode could not load its model list."),
     });
   }
   if (result.value.length === 0) {
@@ -1002,7 +1007,9 @@ export const checkOpenCodeProviderStatus = Effect.fn("checkOpenCodeProviderStatu
     ReadonlyArray<OpenCode2Model>,
     OpenCodeRuntime.OpenCodeRuntimeError
   >,
-  environment?: NodeJS.ProcessEnv,
+  environment?:
+    | NodeJS.ProcessEnv
+    | Effect.Effect<NodeJS.ProcessEnv, OpenCodeRuntime.OpenCodeRuntimeError>,
   compatibility: ProviderCompatibilityLookup = noCompatibilityPolicy,
 ): Effect.fn.Return<
   ServerProviderDraft,
@@ -1121,17 +1128,25 @@ export const checkOpenCodeProviderStatus = Effect.fn("checkOpenCodeProviderStatu
     );
   });
   const inventoryEffect = isExternalServer
-    ? openCodeRuntime
-        .connectToOpenCodeServer({
-          binaryPath: openCodeSettings.binaryPath,
-          directory: cwd,
-          serverUrl: openCodeSettings.serverUrl,
-          ...(settingsSecretLiteral(openCodeSettings.serverPassword)
-            ? { serverPassword: settingsSecretLiteral(openCodeSettings.serverPassword) }
-            : {}),
-          ...(environment !== undefined ? { environment } : {}),
-        })
-        .pipe(Effect.flatMap(loadInventory), Effect.scoped)
+    ? Effect.gen(function* () {
+        const resolvedEnvironment =
+          environment === undefined
+            ? undefined
+            : Effect.isEffect(environment)
+              ? yield* environment
+              : environment;
+        return yield* openCodeRuntime
+          .connectToOpenCodeServer({
+            binaryPath: openCodeSettings.binaryPath,
+            directory: cwd,
+            serverUrl: openCodeSettings.serverUrl,
+            ...(settingsSecretLiteral(openCodeSettings.serverPassword)
+              ? { serverPassword: settingsSecretLiteral(openCodeSettings.serverPassword) }
+              : {}),
+            ...(resolvedEnvironment !== undefined ? { environment: resolvedEnvironment } : {}),
+          })
+          .pipe(Effect.flatMap(loadInventory));
+      }).pipe(Effect.scoped)
     : serverOwner.withServer(loadInventory);
   const inventoryExit = yield* Effect.exit(
     inventoryEffect.pipe(

@@ -505,4 +505,36 @@ describe("ElectronSafeStorage", () => {
       }),
     ),
   );
+
+  it.effect("skips rewriting the marker on repeat launches when already verified", () =>
+    withSafeStorage((baseDir) =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const stateDir = path.join(baseDir, "userdata");
+        const markerPath = path.join(stateDir, ".safe-storage-verified");
+        const catalogPath = path.join(stateDir, "connection-catalog.json");
+        yield* fileSystem.makeDirectory(stateDir, { recursive: true });
+        yield* fileSystem.writeFileString(
+          catalogPath,
+          `${JSON.stringify({
+            version: 1,
+            encryptedCatalog: legacyElectronPayload("catalog").toString("base64"),
+          })}\n`,
+        );
+
+        yield* ElectronSafeStorage.migrateLegacyDocuments;
+        const firstMarker = yield* fileSystem.readFileString(markerPath);
+
+        const repeat = yield* withWarningLog(ElectronSafeStorage.migrateLegacyDocuments);
+        assert.deepEqual(repeat.warnings, []);
+        assert.equal(yield* fileSystem.readFileString(markerPath), firstMarker);
+
+        // Corrupting the key still invalidates the fast path and removes the marker.
+        yield* fileSystem.writeFileString(path.join(stateDir, ".safe-storage-key"), "corrupt");
+        yield* withFreshSafeStorage(baseDir, ElectronSafeStorage.migrateLegacyDocuments);
+        assert.isFalse(yield* fileSystem.exists(markerPath));
+      }),
+    ),
+  );
 });

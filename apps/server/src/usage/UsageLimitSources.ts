@@ -33,6 +33,7 @@ import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretReso
 import * as SecretResolverLayer from "../secrets/SecretResolver.ts";
 import { resolveSettingsSecrets } from "../secrets/settingsSecretValue.ts";
 import * as Settings from "../serverSettings.ts";
+import { forkParked } from "../serverActivation.ts";
 import { windowLimitsModel } from "../provider/claudeUsageLimits.ts";
 import { makeCliproxyApi } from "./cliproxyApi.ts";
 
@@ -380,9 +381,9 @@ export const make = Effect.gen(function* () {
       Effect.flatMap((shouldRun) => (shouldRun ? refresh : Effect.void)),
       Effect.ignoreCause({ log: true }),
     ),
-  ).pipe(Effect.forkScoped);
+  ).pipe(forkParked);
 
-  yield* refresh.pipe(Effect.forkScoped);
+  yield* forkParked(refresh);
 
   return {
     current: Ref.get(stateRef),

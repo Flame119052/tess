@@ -119,6 +119,7 @@ describe("V2 preview upgrade", () => {
         [138, "PeerLinkLoginSync"],
         [139, "RequireLoginSyncConsent"],
         [140, "DropUnusedNodeAndTurnItemIndexes"],
+        [141, "SubagentRecoveryIndexes"],
       ]);
       assert.deepStrictEqual(yield* runMigrations(), []);
       assert.deepStrictEqual(yield* sql`SELECT * FROM orchestration_v2_legacy_imports`, imports);

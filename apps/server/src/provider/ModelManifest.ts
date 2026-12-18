@@ -16,6 +16,7 @@ import { HttpClient, HttpClientResponse } from "effect/http";
 
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import { ServerConfig } from "../config.ts";
+import { ServerActivation, withoutParentSpan } from "../serverActivation.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { hasValidClaudeManifestAdapters } from "./ClaudeModelManifest.ts";
 import bundledManifestJson from "./model-manifest.json" with { type: "json" };
@@ -277,14 +278,19 @@ export const make = Effect.gen(function* () {
     return manifest;
   });
 
+  const activation = yield* ServerActivation;
   const guardedRefresh = refreshSemaphore.withPermits(1)(refresh());
+  const parkedRefresh =
+    activation === undefined
+      ? guardedRefresh
+      : activation.pipe(Effect.andThen(withoutParentSpan(guardedRefresh)));
 
   return ModelManifest.of({
     current: ensureDiskCacheLoaded.pipe(Effect.map(() => manifest)),
     refresh: guardedRefresh,
     forceRefresh: refreshSemaphore.withPermits(1)(refresh(true)),
     refreshOnDemand: refreshSemaphore.withPermits(1)(refresh(false, MANIFEST_ON_DEMAND_TTL_MS)),
-    refreshInBackground: Effect.forkIn(guardedRefresh, serviceScope).pipe(Effect.asVoid),
+    refreshInBackground: Effect.forkIn(parkedRefresh, serviceScope).pipe(Effect.asVoid),
   });
 });
 
