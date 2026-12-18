@@ -75,7 +75,7 @@ import type { ThreadContextRecord, UsageLimitSourceSnapshots } from "@t3tools/co
 import { feedbackBannerItem } from "./chat/ComposerFeedback";
 import { freshSessionBannerItem } from "./chat/ComposerFreshSession";
 import { heldComposerSendBannerItem } from "./chat/ComposerHeldSendBanner";
-import { useLoadGuardBannerItem } from "./chat/LoadGuardBanner";
+import { useHeldRun, useLoadGuardBannerItem } from "./chat/LoadGuardBanner";
 import { armFreshSession, disarmFreshSession, useFreshSessionArmed } from "./chat/freshSessionArms";
 import {
   cancelHeldComposerSend,
@@ -1061,6 +1061,7 @@ export default function ChatView(props: ChatViewProps) {
       : localDraftThread;
   const serverLatestRun =
     serverProjection === null ? null : deriveLatestThreadRun(serverProjection);
+  const heldRun = useHeldRun(environmentId, threadId);
   const serverActivityRun =
     serverProjection === null
       ? null
@@ -1069,6 +1070,7 @@ export default function ChatView(props: ChatViewProps) {
           serverThread === null
             ? undefined
             : providersByEnvironment.get(serverThread.environmentId),
+          heldRun?.runId,
         );
   const serverRuntime =
     serverProjection === null ? null : deriveThreadStructureRuntime(serverProjection);
@@ -3101,7 +3103,7 @@ export default function ChatView(props: ChatViewProps) {
     );
     return item ? [item] : [];
   });
-  const loadGuardBanner = useLoadGuardBannerItem(environmentId, threadId, messages);
+  const loadGuardBanner = useLoadGuardBannerItem(environmentId, heldRun, messages);
   const limitRecoveryBanner = useUsageLimitRecoveryBannerItem(
     limitRecoveryRun !== null && activeThreadShell !== null
       ? {

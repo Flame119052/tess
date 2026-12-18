@@ -2,6 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
 import {
   loadGuardHeldRun,
   type EnvironmentId,
+  type LoadGuardHeldRun,
   type LoadGuardMeasure,
   type LoadGuardReason,
   type RunId,
@@ -66,15 +67,17 @@ function loadGuardReasonLabel(
   }
 }
 
-/** Shown while the machine is too busy to start this thread's work; the work starts by itself when it calms down. */
-export function useLoadGuardBannerItem(
-  environmentId: EnvironmentId,
-  threadId: ThreadId,
-  resolve: MessageResolver = m,
-): ComposerBannerStackItem | null {
-  const held = useAtomValue(environmentLoadGuardAtom, (states) =>
+export function useHeldRun(environmentId: EnvironmentId, threadId: ThreadId) {
+  return useAtomValue(environmentLoadGuardAtom, (states) =>
     loadGuardHeldRun(states.get(environmentId), threadId),
   );
+}
+
+export function useLoadGuardBannerItem(
+  environmentId: EnvironmentId,
+  held: LoadGuardHeldRun | undefined,
+  resolve: MessageResolver = m,
+): ComposerBannerStackItem | null {
   const startNow = useAtomCommand(serverEnvironment.loadGuardStartNow);
   const allowed = useAtomValue(serverEnvironment.loadGuardStartNow.permissionAtom(environmentId));
   if (held === undefined) return null;
