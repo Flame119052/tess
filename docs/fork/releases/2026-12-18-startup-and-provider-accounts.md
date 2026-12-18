@@ -8,7 +8,7 @@
 
 ## Set up accounts on an existing installation
 
-For multiple Codex or Claude accounts, choose **Connect a hub** under the provider in **Settings → Providers → Add provider**. Connect an existing CLIProxyAPI hub. Your local sign-ins stay in place.
+For multiple Codex or Claude accounts, choose **Connect a hub** under the provider in **Settings → Providers → Add provider**. Connect an existing CLIProxyAPI hub. Your local sign-ins stay in place. The hub's accounts appear under **External usage sources**, where **Add Codex account** signs in another one and **Remove** takes one off the hub.
 
 Adding or enabling a provider turns on **Usage access** unless you turned it off for that account. To change this, open the provider in Settings. If an older account has no reading yet, check its access there or use **Allow usage access** in **Usage → Limits**.
 

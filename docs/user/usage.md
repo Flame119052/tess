@@ -67,6 +67,11 @@ Open **Provider setup** to see which machines still need attention. **Retry** ch
 
 For a new Codex or Claude connection, choose **Connect a hub** under that provider in **Settings → Providers → Add provider**. If your threads already use a hub and you only need its readings, choose **Add hub** under **Settings → Providers → External usage sources**. Enter the hub URL and management key for the selected environment. **Usage → Limits** shows its Codex, Claude, and Grok accounts and can offer **Use reset** for Codex. Set the same URL on the provider so a thread can show the hub's limits.
 
+Under **External usage sources**, each hub lists the accounts it pools with their plan and remaining allowance. The hub, not Tess, picks which account serves each request, so a thread cannot be pinned to one of them.
+
+- **Add Codex account** starts the hub's own ChatGPT sign-in. Sign in with the account to add. If the browser is on another computer and ends on a page that doesn't load, paste that page's address into the dialog. Add Claude accounts in the hub's own panel.
+- **Remove** deletes that sign-in from the hub, for every app that uses it. Sign in again to add it back.
+
 ## Connect an HTTP quota source
 
 Use **Add HTTP source** under **Settings → Providers → External usage sources** and supply a GET endpoint and optional bearer token. The endpoint returns a versioned payload like this.
