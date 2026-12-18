@@ -1,3 +1,4 @@
+import { AuthProvidersManageScope } from "@t3tools/contracts";
 import {
   CHATGPT_USAGE_URL,
   collectHttpQuotaSources,
@@ -37,6 +38,7 @@ import {
 
 import { ensureLocalApi } from "../../localApi";
 import { useClientSettings, usePrimarySettings } from "../../hooks/useSettings";
+import { useEnvironmentsWithScope } from "../../state/session";
 import { cn } from "../../lib/utils";
 import { formatFullTimestamp, formatUpcomingTimestamp } from "../../timestampFormat";
 import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
@@ -49,6 +51,7 @@ import { OpenAI } from "../Icons";
 import { Popover, PopoverCreateHandle, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import { PaceIcon, ResetCreditDialog, barColor, usePaceMark, useResetCredit } from "./UsageLimits";
 import { LimitNotices } from "./UsageLimitsNotices";
+import { actionableUsageAccessKeys, groupLimitNotices } from "./UsageLimitsNotices.logic";
 import {
   collectExternalUsageLinks,
   collectLimitNoticeEntries,
@@ -898,15 +901,14 @@ export function UsageLimitsPooled({
   const pools = collectLimitPools(collectLimitAccounts(presentations), now);
   const quotaSources = collectHttpQuotaSources(presentations);
   const noticeEntries = collectLimitNoticeEntries(presentations, m);
-  const usageAccessKeys = new Set(
-    [...presentations].flatMap(([environmentId, presentation]) =>
-      (presentation.serverConfig?.providers ?? []).flatMap((provider) =>
-        provider.usageLimits?.needsUsageAccess
-          ? [`${environmentId}\u0000${provider.instanceId}`]
-          : [],
-      ),
-    ),
+  const manageable = useEnvironmentsWithScope(
+    [...presentations.keys()].map((environmentId) => ({ environmentId })),
+    AuthProvidersManageScope,
   );
+  const usageAccessKeys = actionableUsageAccessKeys(presentations, manageable);
+  const canAllowUsageAccess = (entry: LimitNoticeEntry) =>
+    usageAccessKeys.has(`${entry.environmentId}\u0000${entry.instanceId ?? ""}`);
+  const hasUrgentNotices = groupLimitNotices(noticeEntries, canAllowUsageAccess).urgent.length > 0;
   const externalLinks = collectExternalUsageLinks(presentations, m);
   const unplacedLinks = externalLinks.filter(
     (link) => !pools.some((pool) => pool.driver === link.driver),
@@ -916,7 +918,7 @@ export function UsageLimitsPooled({
       {pools.length === 0 &&
       externalLinks.length === 0 &&
       quotaSources.length === 0 &&
-      noticeEntries.length === 0 ? (
+      !hasUrgentNotices ? (
         <div className="flex flex-wrap items-center justify-between gap-2">
           <p className="text-sm text-muted-foreground">
             <T>No provider on the selected environments reports subscription limits.</T>
@@ -1005,9 +1007,7 @@ export function UsageLimitsPooled({
         hasAllowances={pools.length > 0 || quotaSources.some((s) => s.quotaAccounts?.length)}
         onRequestSync={onRequestSync}
         onRequestRetry={onRequestRetry}
-        needsUsageAccess={(entry) =>
-          usageAccessKeys.has(`${entry.environmentId}\u0000${entry.instanceId ?? ""}`)
-        }
+        needsUsageAccess={canAllowUsageAccess}
       />
     </div>
   );

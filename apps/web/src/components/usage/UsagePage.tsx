@@ -166,6 +166,43 @@ function selectUsageModel(key: string | null): void {
   appAtomRegistry.set(selectedUsageModelKeyAtom, key);
 }
 
+/**
+ * Scrolls to a `usage-<driver>` anchor once, even when its provider arrives after the first
+ * animation frame. Later provider updates leave the user's scroll position alone.
+ */
+export function useUsageHashLanding(showingLimits: boolean, locationHash: string) {
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- scrolls the DOM anchor matching the URL hash into view when opening Usage limits
+  useEffect(() => {
+    if (!showingLimits || !locationHash.startsWith("usage-")) return;
+    let frame: number | null = null;
+    let settled = false;
+    const cleanup = () => {
+      observer.disconnect();
+      if (frame !== null) globalThis.cancelAnimationFrame(frame);
+      frame = null;
+    };
+    const attempt = () => {
+      if (settled) return;
+      const target = document.getElementById(locationHash);
+      if (target === null) return;
+      settled = true;
+      cleanup();
+      target.scrollIntoView({ block: "start", behavior: "smooth" });
+    };
+    const schedule = () => {
+      if (settled || frame !== null) return;
+      frame = globalThis.requestAnimationFrame(() => {
+        frame = null;
+        attempt();
+      });
+    };
+    const observer = new MutationObserver(schedule);
+    observer.observe(document.body, { childList: true, subtree: true });
+    schedule();
+    return cleanup;
+  }, [showingLimits, locationHash]);
+}
+
 function UsageModelDialogHost({
   models,
   onSetPrice,
@@ -225,14 +262,7 @@ export function UsagePage() {
   }));
   const metric = openLimits ? "limits" : preferences.metric;
   const showingLimits = metric === "limits";
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- scrolls the DOM anchor matching the URL hash into view when opening Usage limits
-  useEffect(() => {
-    if (!showingLimits || !locationHash.startsWith("usage-")) return;
-    const frame = globalThis.requestAnimationFrame(() => {
-      document.getElementById(locationHash)?.scrollIntoView({ block: "start", behavior: "smooth" });
-    });
-    return () => globalThis.cancelAnimationFrame(frame);
-  }, [showingLimits, locationHash]);
+  useUsageHashLanding(showingLimits, locationHash);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [limitsNow, setLimitsNow] = useState(() => Date.now());
   const refreshingRef = useRef(false);

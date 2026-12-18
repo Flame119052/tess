@@ -1,4 +1,5 @@
-import type { ProviderDriverKind } from "@t3tools/contracts";
+import type { EnvironmentId, ProviderDriverKind } from "@t3tools/contracts";
+import type { LimitPresentations } from "@t3tools/shared/usageLimits";
 import {
   isVisibleLimitNoticeKind,
   type LimitNoticeEntry,
@@ -6,6 +7,29 @@ import {
 } from "@t3tools/shared/usageLimitsCopy";
 
 import { providerClients } from "../settings/providerDriverMeta";
+
+/**
+ * Usage-access rows the signed-in client can actually answer on each environment. An explicit
+ * denial stays denied, and a client without provider management cannot turn an unasked row urgent.
+ */
+export function actionableUsageAccessKeys(
+  presentations: LimitPresentations,
+  manageable: ReadonlySet<EnvironmentId>,
+): ReadonlySet<string> {
+  const keys = new Set<string>();
+  for (const [environmentId, presentation] of presentations) {
+    if (!manageable.has(environmentId)) continue;
+    const config = presentation.serverConfig;
+    if (config === null) continue;
+    const instances = config.settings?.providerInstances;
+    for (const provider of config.providers ?? []) {
+      if (!provider.usageLimits?.needsUsageAccess) continue;
+      if (instances?.[provider.instanceId]?.usageAccess !== undefined) continue;
+      keys.add(`${environmentId}\u0000${provider.instanceId}`);
+    }
+  }
+  return keys;
+}
 
 const KIND_ORDER: readonly LimitNoticeKind[] = [
   "failedToRun",
