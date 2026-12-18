@@ -109,6 +109,29 @@ describe("ProviderBlockLedger", () => {
     expect(ledger.find(claude, opus.slug, now + 5)).toBeUndefined();
   });
 
+  it("carries a quota block across an unambiguous catalog rename until a later success", () => {
+    const ledger = new ProviderBlockLedger();
+    const legacy = { ...opus, slug: "MiniMax-M4", aliases: [] };
+    const canonical = { ...opus, slug: "mmodel_latest", aliases: ["MiniMax-M4"] };
+    ledger.observe(runEvent("first", "running", legacy.slug), now, [legacy]);
+    ledger.observe(errorEvent("first", { class: "usage_limit" }), now + 1);
+    expect(
+      ledger.find(claude, canonical.slug, now + 2, { models: [legacy, canonical] }),
+    ).toBeUndefined();
+    expect(
+      ledger.find(claude, canonical.slug, now + 2, {
+        models: [canonical],
+        workspaceSnapshots: [workspace("/other", legacy)],
+      }),
+    ).toBeUndefined();
+    expect(ledger.find(claude, canonical.slug, now + 2, { models: [canonical] })?.kind).toBe(
+      "quota",
+    );
+    ledger.observe(runEvent("retry", "completed", canonical.slug, now + 3), now + 4, [canonical]);
+    expect(ledger.find(claude, canonical.slug, now + 5, { models: [canonical] })).toBeUndefined();
+    expect(ledger.find(claude, legacy.slug, now + 5)).toBeUndefined();
+  });
+
   it("clears a failure recorded before a catalog was available when the alias succeeds", () => {
     const ledger = new ProviderBlockLedger();
     ledger.observe(runEvent("first", "running", "opus"), now);

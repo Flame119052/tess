@@ -2400,7 +2400,7 @@ const make = Effect.gen(function* () {
     );
     const now = yield* Clock.currentTimeMillis;
     const usable = (model: ServerProviderModel) =>
-      !providerBlocks.find(provider.instanceId, model.slug, now) &&
+      !providerBlocks.find(provider.instanceId, model.slug, now, provider) &&
       exhaustedUsageWindow(provider, now, model.slug) === undefined;
     return (
       models.find((model) => starred.has(model.slug) && usable(model)) ??
@@ -3642,8 +3642,6 @@ const make = Effect.gen(function* () {
           provider.instanceId,
         );
       const now = yield* Clock.currentTimeMillis;
-      const probed = new Set<ProviderInstanceId>();
-      const scanned = new Set<ProviderInstanceId>();
       const couldAnswer = (provider: ServerProvider) =>
         provider.enabled &&
         provider.installed &&
@@ -3661,8 +3659,9 @@ const make = Effect.gen(function* () {
           return false;
         }
         return (
-          provider.models.length === 0 ||
-          (provider.models.length === 1 && /^(auto|default)$/i.test(provider.models[0]!.slug)) ||
+          provider.models.every(
+            (model) => model.isCustom || /^(auto|default)$/i.test(model.slug),
+          ) ||
           provider.checkedAt === null ||
           !isProviderWorkspaceSnapshotCurrent({ checkedAt: provider.checkedAt }, now)
         );
@@ -3671,15 +3670,12 @@ const make = Effect.gen(function* () {
         providers: ReadonlyArray<ServerProvider>,
         due: (provider: ServerProvider) => boolean,
       ) {
-        const stale = providers.filter(
-          (provider) => due(provider) && !probed.has(provider.instanceId),
-        );
+        const stale = providers.filter(due);
         if (stale.length === 0) return providers;
         for (const [id, until] of nextCatalogProbe) {
           if (until <= now) nextCatalogProbe.delete(id);
         }
         for (const provider of stale) {
-          probed.add(provider.instanceId);
           nextCatalogProbe.set(provider.instanceId, now + PROVIDER_WORKSPACE_SNAPSHOT_TTL_MS);
         }
         yield* Effect.forEach(
@@ -3694,7 +3690,7 @@ const make = Effect.gen(function* () {
         function* (providers: ReadonlyArray<ServerProvider>) {
           if (cwd === undefined) return providers;
           const stale = providers.filter((provider) => {
-            if (!canListModels(provider) || scanned.has(provider.instanceId)) return false;
+            if (!canListModels(provider)) return false;
             const snapshot = provider.workspaceSnapshots?.find(
               (candidate) => candidate.cwd === cwd,
             );
@@ -3706,7 +3702,6 @@ const make = Effect.gen(function* () {
             );
           });
           if (stale.length === 0) return providers;
-          for (const provider of stale) scanned.add(provider.instanceId);
           yield* Effect.forEach(stale, (provider) => scanWorkspace(provider.instanceId, cwd), {
             concurrency: "unbounded",
             discard: true,
@@ -3733,25 +3728,16 @@ const make = Effect.gen(function* () {
           }).listed.length === 0
         );
       };
-      // Periodic health checks need a client lease, so a headless or peer-driven host re-probes here.
-      let providers = withWorkspaceModels(
-        yield* scanStaleFolders(
-          yield* probe(
-            yield* loadProviders,
-            (provider) =>
-              couldAnswer(provider) &&
-              (provider.status === "error" || provider.auth.status === "unauthenticated"),
-          ),
-        ),
-        cwd,
+      // A machine refresh can invalidate the folder snapshot. Probe each account before
+      // scanning its folder so a pending snapshot cannot mask a newly available model.
+      const checked = yield* probe(
+        yield* loadProviders,
+        (provider) =>
+          (couldAnswer(provider) &&
+            (provider.status === "error" || provider.auth.status === "unauthenticated")) ||
+          (searchTerms.length > 0 && missingSearch(provider)),
       );
-      // One account's match cannot establish what another account can run.
-      if (searchTerms.length > 0) {
-        const refreshed = yield* probe(providers, missingSearch);
-        if (refreshed !== providers) {
-          providers = withWorkspaceModels(yield* scanStaleFolders(refreshed), cwd);
-        }
-      }
+      const providers = withWorkspaceModels(yield* scanStaleFolders(checked), cwd);
       const inherited = parent?.thread.modelSelection;
       const inheritedProvider = providers.find(
         (provider) => provider.instanceId === inherited?.instanceId,
@@ -3761,7 +3747,7 @@ const make = Effect.gen(function* () {
           ? advertisedModel(inheritedProvider, inherited.model)
           : undefined;
       const outOfQuota = (provider: ServerProvider, model: string) => {
-        const learned = providerBlocks.find(provider.instanceId, model, now);
+        const learned = providerBlocks.find(provider.instanceId, model, now, provider);
         if (learned?.kind === "quota") {
           return {
             outOfQuotaUntil: learned.resetKnown

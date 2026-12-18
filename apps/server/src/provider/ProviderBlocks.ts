@@ -39,6 +39,29 @@ function runModel(
   return match;
 }
 
+type BlockCatalog = Pick<ServerProvider, "models" | "workspaceSnapshots">;
+
+// After a catalog refresh an old exact id may now be an alias. Never move a block
+// between models when the old id still exists or folders disagree on its meaning.
+function renamedModel(previous: string, current: string, catalog: BlockCatalog) {
+  const lists = [
+    catalog.models,
+    ...(catalog.workspaceSnapshots ?? []).flatMap((workspace) =>
+      workspace.modelsPending || !workspace.models ? [] : [workspace.models],
+    ),
+  ];
+  let matches = false;
+  for (const models of lists) {
+    for (const model of models) {
+      if (model.slug === previous) return false;
+      if (!model.aliases?.some((alias) => alias.toLowerCase() === previous.toLowerCase())) continue;
+      if (model.slug !== current) return false;
+      matches = true;
+    }
+  }
+  return matches;
+}
+
 /** A provider, or one of its models, that a recent turn showed cannot run work now. */
 export interface ProviderBlock {
   readonly instanceId: ProviderInstanceId;
@@ -157,6 +180,20 @@ export class ProviderBlockLedger {
         if (name !== null && name !== model && entry.aliases !== undefined) continue;
         this.#blocks.delete(candidate);
       }
+      if (models && advertised) {
+        for (const [candidate, { block }] of this.#blocks) {
+          if (
+            block.instanceId === instanceId &&
+            block.model !== null &&
+            startedAt > block.learnedAt &&
+            renamedModel(block.model, model, {
+              models,
+              ...(workspaces ? { workspaceSnapshots: workspaces } : {}),
+            })
+          )
+            this.#blocks.delete(candidate);
+        }
+      }
       return;
     }
     if (event.type !== "turn-item.updated") return;
@@ -183,12 +220,28 @@ export class ProviderBlockLedger {
     return matched;
   }
 
-  find(instanceId: ProviderInstanceId, model: string, now: number): ProviderBlock | undefined {
+  find(
+    instanceId: ProviderInstanceId,
+    model: string,
+    now: number,
+    catalog?: BlockCatalog,
+  ): ProviderBlock | undefined {
     for (const candidate of [key(instanceId, null), key(instanceId, model)]) {
       const block = this.#blocks.get(candidate)?.block;
       if (block === undefined) continue;
       if (block.until > now) return block;
       this.#blocks.delete(candidate);
+    }
+    if (catalog && model) {
+      for (const { block } of this.#blocks.values()) {
+        if (
+          block.instanceId === instanceId &&
+          block.model !== null &&
+          block.until > now &&
+          renamedModel(block.model, model, catalog)
+        )
+          return block;
+      }
     }
     return undefined;
   }
@@ -202,6 +255,7 @@ export interface ProviderBlocksService {
     instanceId: ProviderInstanceId,
     model: string,
     now: number,
+    catalog?: BlockCatalog,
   ) => ProviderBlock | undefined;
   readonly observe: ProviderBlockLedger["observe"];
 }
@@ -216,7 +270,7 @@ export class ProviderBlocks extends Context.Reference<ProviderBlocksService>(
 export const layer = Layer.sync(ProviderBlocks, () => {
   const ledger = new ProviderBlockLedger();
   return {
-    find: (instanceId, model, now) => ledger.find(instanceId, model, now),
+    find: (instanceId, model, now, catalog) => ledger.find(instanceId, model, now, catalog),
     observe: (event, now, models, workspaces) => ledger.observe(event, now, models, workspaces),
   } satisfies ProviderBlocksService;
 });

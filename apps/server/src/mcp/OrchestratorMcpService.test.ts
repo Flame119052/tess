@@ -2673,7 +2673,16 @@ describe("OrchestratorMcpService provider resolution", () => {
       });
       let providers: ReadonlyArray<ServerProvider> = [
         providerSnapshot({ instanceId: qoderInstanceId, driver: qoderDriver, model: "auto" }),
-        providerSnapshot({ instanceId: secondInstanceId, driver: qoderDriver, model: "auto" }),
+        {
+          ...providerSnapshot({ instanceId: secondInstanceId, driver: qoderDriver, model: "auto" }),
+          status: "warning",
+          auth: { status: "unknown" },
+          checkedAt: DateTime.formatIso(yield* DateTime.now),
+          models: [
+            { slug: "auto", name: "Auto", isCustom: false, capabilities: null },
+            { slug: "mine", name: "Custom", isCustom: true, capabilities: null },
+          ],
+        },
         { ...complete(disabledInstanceId), enabled: false },
       ];
       const probed: Array<ProviderInstanceId> = [];
@@ -2747,6 +2756,8 @@ describe("OrchestratorMcpService provider resolution", () => {
       const cwd = "/work/pending-catalog";
       const auto = { slug: "auto", name: "Auto", isCustom: false, capabilities: null } as const;
       let staysPending = false;
+      let needsMachineModels = false;
+      let refreshed = false;
       const pending: ServerProvider = {
         ...providerSnapshot({ instanceId, driver, model: "auto" }),
         workspaceSnapshots: [
@@ -2792,11 +2803,17 @@ describe("OrchestratorMcpService provider resolution", () => {
         }),
         Layer.mock(ProviderRegistry.ProviderRegistry)({
           getProviders: Effect.sync(() => providers),
-          refreshInstance: () => Effect.sync(() => providers),
+          refreshInstance: () =>
+            Effect.sync(() => {
+              refreshed = true;
+              return providers;
+            }),
           refreshWorkspaceSnapshot: ({ instanceId: scannedInstanceId, cwd: scannedCwd }) =>
             Effect.sync(() => {
               scanned.push(`${scannedInstanceId} ${scannedCwd}`);
-              providers = [staysPending ? pending : rescanned];
+              providers = [
+                staysPending || (needsMachineModels && !refreshed) ? pending : rescanned,
+              ];
               return providers;
             }),
         }),
@@ -2823,6 +2840,18 @@ describe("OrchestratorMcpService provider resolution", () => {
         staysPending = true;
         scanned.length = 0;
         yield* service.capabilities(scope, { search: "missing-model" });
+        assert.deepEqual(scanned, [`${instanceId} ${cwd}`]);
+        yield* TestClock.adjust("6 minutes");
+        scanned.length = 0;
+        staysPending = false;
+        needsMachineModels = true;
+        refreshed = false;
+        const afterRefresh = yield* service.capabilities(scope, { search: "MiniMax M4" });
+        assert.isTrue(refreshed);
+        assert.deepEqual(
+          afterRefresh.providers[0]?.models.map((model) => model.id),
+          ["mmodel_latest"],
+        );
         assert.deepEqual(scanned, [`${instanceId} ${cwd}`]);
       }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(dependencies))));
     }),
