@@ -907,6 +907,9 @@ it.effect.each([
     const parentThreadId = exemptionParentThreadId;
     const parentRunId = exemptionParentRunId;
     const messageId = MessageId.make("message:effect-worker-child");
+    const parentReads: Array<
+      Parameters<ProjectionStore.ProjectionStoreV2["Service"]["getThreadRecords"]>
+    > = [];
     const events = yield* Ref.make<ReadonlyArray<string>>([]);
     const verdicts = yield* Ref.make<ReadonlyArray<string>>([]);
     const layer = layerExecutorFor({
@@ -936,12 +939,14 @@ it.effect.each([
             ]),
           ),
         findThread: () => Effect.succeed({ lineage: { parentThreadId } } as never),
-        getThreadRecords: () =>
-          Effect.succeed({
+        getThreadRecords: (...args) => {
+          parentReads.push(args);
+          return Effect.succeed({
             runs: [{ id: parentRunId, status: "running" }],
             subagents: scenario.subagents,
             turnItems: scenario.turnItems,
-          } as never),
+          } as never);
+        },
       },
     });
     const exit = yield* Effect.gen(function* () {
@@ -955,6 +960,23 @@ it.effect.each([
     }).pipe(Effect.provide(layer));
     const failure = Exit.isFailure(exit) ? Cause.findErrorOption(exit.cause) : Option.none();
     assert.isTrue(Option.exists(failure, isDeferred));
+    assert.deepEqual(
+      parentReads,
+      scenario.createdBy === "user"
+        ? []
+        : [
+            [
+              parentThreadId,
+              ["runs", "turnItems", "subagents"],
+              {
+                runStatuses: ["running"],
+                turnItemTypes: ["dynamic_tool"],
+                turnItemStatuses: ["running", "waiting"],
+                subagentChildThreadIds: [threadId],
+              },
+            ],
+          ],
+    );
     assert.deepEqual(yield* Ref.get(verdicts), [scenario.expected]);
   }),
 );
