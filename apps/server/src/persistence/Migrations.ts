@@ -414,6 +414,7 @@ const migrationEntries = [
     "DropUnusedNodeAndTurnItemIndexes",
     () => import("./Migrations/140_DropUnusedNodeAndTurnItemIndexes.ts"),
   ],
+  [141, "SubagentRecoveryIndexes", () => import("./Migrations/141_SubagentRecoveryIndexes.ts")],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);

@@ -16,6 +16,7 @@ import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore.ts";
+import { forkParked } from "../serverActivation.ts";
 
 export class TessLiveAwarenessError extends Schema.TaggedError<TessLiveAwarenessError>()(
   "TessLiveAwarenessError",
@@ -426,11 +427,21 @@ const subscriber = Layer.effectDiscard(
   Effect.gen(function* () {
     const awareness = yield* TessLiveAwarenessService;
     const events = yield* OrchestrationEventStore.OrchestrationEventStore;
-    yield* Stream.runForEach(events.streamApplicationEvents(), awareness.ingest).pipe(
+    // Live awareness only tracks ongoing activity; start at current head instead of replaying history.
+    yield* Effect.gen(function* () {
+      const afterSequence = yield* events.latestApplicationSequence.pipe(
+        Effect.catch((cause) =>
+          Effect.logWarning("Tess live awareness could not read latest event sequence.", {
+            cause,
+          }).pipe(Effect.as(0)),
+        ),
+      );
+      yield* Stream.runForEach(events.streamApplicationEvents({ afterSequence }), awareness.ingest);
+    }).pipe(
       Effect.catch((cause) =>
         Effect.logWarning("Tess live awareness stopped reading orchestration events.", { cause }),
       ),
-      Effect.forkScoped,
+      forkParked,
     );
   }),
 ).pipe(Layer.provide(layerState));

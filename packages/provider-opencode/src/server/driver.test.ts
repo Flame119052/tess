@@ -25,6 +25,7 @@ import * as References from "effect/References";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientError from "effect/http/HttpClientError";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import * as UrlParams from "effect/http/UrlParams";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
@@ -243,6 +244,57 @@ it.layer(layer)("OpenCodeDriver runtime selection", (it) => {
         ["opendesign/vendor/fixture"],
       );
     }),
+  );
+
+  it.effect(
+    "defers OpenDesign catalog HTTP requests until status check and reports catalog failure cleanly",
+    () =>
+      Effect.gen(function* () {
+        let catalogCalls = 0;
+        const failingHttp = HttpClient.make((request) => {
+          if (request.url === "https://amr-link.open-design.ai/v1/models") {
+            catalogCalls += 1;
+            return Effect.succeed(
+              HttpClientResponse.fromWeb(request, new Response("unavailable", { status: 503 })),
+            );
+          }
+          return Effect.fail(
+            new HttpClientError.HttpClientError({
+              reason: new HttpClientError.TransportError({
+                request,
+                cause: new Error(`Unexpected request: ${request.url}`),
+              }),
+            }),
+          );
+        });
+        const instance = yield* OpenDesignDriver.create({
+          instanceId: ProviderInstanceId.make("opendesign_lazy"),
+          displayName: undefined,
+          environment: [],
+          config: { ...OpenDesignDriver.defaultConfig(), apiKey: "fixture-opendesign-key" },
+          enabled: true,
+        }).pipe(
+          Effect.provideService(HttpClient.HttpClient, failingHttp),
+          Effect.provideService(OpenCodeRuntime.OpenCodeRuntime, openCode2Runtime),
+        );
+        // Provider construction must never stall startup with a live catalog request.
+        assert.strictEqual(catalogCalls, 0);
+
+        const failed = yield* instance.snapshot.streamChanges.pipe(
+          Stream.filter((snapshot) => snapshot.status === "error"),
+          Stream.take(1),
+          Stream.runCollect,
+          Effect.forkChild,
+        );
+        yield* TestClock.adjust("5 seconds");
+        const [snapshot] = yield* Fiber.join(failed);
+        assert.isAbove(catalogCalls, 0);
+        assert.strictEqual(snapshot?.status, "error");
+        assert.include(
+          snapshot?.message ?? "",
+          "Could not load the OpenDesign catalog. Check the API key or enter a model ID.",
+        );
+      }),
   );
 
   it.effect("never starts a 1.x server for an OpenCode 2 instance", () =>

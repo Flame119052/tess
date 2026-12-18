@@ -583,6 +583,28 @@ export const migrateLegacyDocuments = Effect.gen(function* () {
   const catalogPath = path.join(stateDir, "connection-catalog.json");
   const environmentsPath = path.join(stateDir, "saved-environments.json");
   const keyPath = path.join(stateDir, fileKeyName);
+  const alreadyVerified = Effect.gen(function* () {
+    const markerContent = yield* readDocumentIfPresent(fileSystem, markerPath);
+    if (markerContent === null) return false;
+    const parsedMarker = yield* Schema.decodeEffect(markerDocumentJson)(markerContent);
+    if (parsedMarker.version !== 1) return false;
+    if (yield* fileSystem.exists(keyPath)) {
+      yield* readExistingFileKey(fileSystem, keyPath);
+    }
+    yield* verifyFileKeyDocuments(
+      fileSystem,
+      catalogPath,
+      environmentsPath,
+      safeStorage,
+      "require-file-key",
+    );
+    return true;
+  }).pipe(Effect.orElseSucceed(() => false));
+
+  if (yield* alreadyVerified) {
+    return;
+  }
+
   // The marker claims that every saved login in this state directory reads with the file key right
   // now, so a launch that cannot prove it takes the old marker away again.
   const migrateAndMark = Effect.gen(function* () {

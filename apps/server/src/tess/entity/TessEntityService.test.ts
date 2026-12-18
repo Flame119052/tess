@@ -291,6 +291,7 @@ interface Network {
   authenticateHeartbeats?: boolean;
   /** Hosts that answer the heartbeat and refuse it, the way a peer without our device key does. */
   answeredRefusals?: Set<string>;
+  beforeHeartbeat?: (targetHostId: string, senderHostId: string) => Effect.Effect<void>;
   afterLeaseVote?: (
     hostId: string,
     leaseOwnerId: string,
@@ -352,21 +353,24 @@ const networkTransport = (network: Network): TessEntityTransportShape => {
     heartbeat: (target, heartbeat) =>
       call(target, "heartbeat", (service) => {
         network.lastHeartbeats?.set(target.hostId, heartbeat);
-        return service
-          .peerHeartbeat(
-            heartbeat,
-            network.authenticateHeartbeats ? heartbeat.host.hostId : undefined,
-          )
-          .pipe(
-            Effect.flatMap((receipt) => {
-              const delayMs = network.injectHeartbeatProcessingMs;
-              if (delayMs === undefined) return Effect.succeed(receipt);
-              // The responder spends delayMs between receipt and response; the sender's clock
-              // advances by the same amount, so the two clocks stay equal across the exchange.
-              network.advanceSenderClock?.(delayMs);
-              return Effect.succeed({ ...receipt, processingMs: receipt.processingMs + delayMs });
-            }),
-          );
+        return (
+          network.beforeHeartbeat?.(target.hostId, heartbeat.host.hostId) ?? Effect.void
+        ).pipe(
+          Effect.andThen(
+            service.peerHeartbeat(
+              heartbeat,
+              network.authenticateHeartbeats ? heartbeat.host.hostId : undefined,
+            ),
+          ),
+          Effect.flatMap((receipt) => {
+            const delayMs = network.injectHeartbeatProcessingMs;
+            if (delayMs === undefined) return Effect.succeed(receipt);
+            // The responder spends delayMs between receipt and response; the sender's clock
+            // advances by the same amount, so the two clocks stay equal across the exchange.
+            network.advanceSenderClock?.(delayMs);
+            return Effect.succeed({ ...receipt, processingMs: receipt.processingMs + delayMs });
+          }),
+        );
       }),
     writeLease: (target, lease) =>
       call(target, "writeLease", (service) =>
@@ -2206,5 +2210,40 @@ describe("TessEntityService", () => {
         expect(yield* Ref.get(received)).toEqual([]);
       }),
     ),
+  );
+
+  it.effect(
+    "completes local lease fencing and recovery before activation without waiting on unreachable peers",
+    () =>
+      withCluster((cluster) =>
+        Effect.gen(function* () {
+          const imac = cluster.byId("imac");
+          yield* activateImac(cluster);
+          const ready = yield* Deferred.make<void>();
+          const heartbeatStarted = yield* Deferred.make<void>();
+          const releaseHeartbeat = yield* Deferred.make<void>();
+          const peerHeartbeats = yield* Ref.make(0);
+          cluster.network.beforeHeartbeat = (_targetHostId, senderHostId) =>
+            senderHostId === "imac"
+              ? Ref.update(peerHeartbeats, (count) => count + 1).pipe(
+                  Effect.andThen(Deferred.succeed(heartbeatStarted, undefined)),
+                  Effect.andThen(Deferred.await(releaseHeartbeat)),
+                )
+              : Effect.void;
+
+          // start must not block on remote peer heartbeat delivery while ServerActivation is pending.
+          yield* imac.service.start.pipe(
+            Effect.provideService(ServerActivation, Deferred.await(ready)),
+          );
+          expect((yield* imac.service.getStatus).activeHostId).toBe("imac");
+          expect(yield* Ref.get(peerHeartbeats)).toBe(0);
+
+          yield* Deferred.succeed(ready, undefined);
+          yield* TestClock.adjust("0 millis");
+          yield* Deferred.await(heartbeatStarted);
+          expect(yield* Ref.get(peerHeartbeats)).toBeGreaterThan(0);
+          yield* Deferred.succeed(releaseHeartbeat, undefined);
+        }),
+      ),
   );
 });

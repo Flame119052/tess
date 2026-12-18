@@ -31,6 +31,7 @@ import * as Stream from "effect/Stream";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import { forkParked } from "../serverActivation.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as OrchestratorMcpService from "../mcp/OrchestratorMcpService.ts";
 import { resolveRuntimeMode } from "../mcp/delegatedTaskModes.ts";
@@ -722,7 +723,7 @@ const make = Effect.fn("TessWorkerService.make")(function* (options?: {
         yield* refresh.pipe(Effect.catch(() => Effect.void));
         yield* Effect.sleep(`${interval} millis`);
       }
-    }).pipe(Effect.forkScoped);
+    }).pipe(forkParked);
   }
 
   const pickRepo: TessWorkerService["Service"]["pickRepo"] = (request, screen) =>

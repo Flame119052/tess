@@ -8,6 +8,7 @@ import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
 import * as HttpClient from "effect/http/HttpClient";
@@ -17,6 +18,7 @@ import * as DirectEndpoints from "../../environment/DirectEndpoints.ts";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import * as IdentityVerification from "../../identity/IdentityVerificationService.ts";
 import * as PeerLinks from "../../peer/PeerLinks.ts";
+import { forkParked, ServerActivation } from "../../serverActivation.ts";
 import { exchangeLinkedDeviceKey } from "./peerDeviceExchange.ts";
 import * as TessRuntimeService from "../TessRuntimeService.ts";
 import {
@@ -163,9 +165,19 @@ export const layerProduction = Layer.effect(
             });
       },
     });
-    const links = yield* peerLinks.list.pipe(Effect.orElseSucceed(() => []));
+    // Register peers from local storage without live HTTP status probes; key exchange and
+    // heartbeats verify reachability after server activation.
+    const links = yield* peerLinks.names.pipe(
+      Effect.flatMap((entries) =>
+        Effect.forEach(
+          entries.filter((entry) => entry.environmentId !== descriptor.environmentId),
+          (entry) => peerLinks.get(entry.environmentId),
+        ),
+      ),
+      Effect.map((stored) => stored.flatMap((link) => (Option.isSome(link) ? [link.value] : []))),
+      Effect.orElseSucceed(() => []),
+    );
     for (const link of links) {
-      if (link.environmentId === descriptor.environmentId) continue;
       yield* service.registerHost(
         peerHost({
           environmentId: link.environmentId,
@@ -173,17 +185,24 @@ export const layerProduction = Layer.effect(
           urls: link.urls,
           lastReachedAt:
             link.lastReachedAt === null ? null : DateTime.formatIso(link.lastReachedAt),
-          reachable: link.status === "reachable",
+          reachable: false,
         }),
       );
-      yield* exchangeLinkedDeviceKey({
-        environmentId: link.environmentId,
-        links: peerLinks,
-        http,
-        identity,
-        environment,
-      }).pipe(Effect.ignore);
     }
+    const exchangePeerKeys = Effect.forEach(
+      links,
+      (link) =>
+        exchangeLinkedDeviceKey({
+          environmentId: link.environmentId,
+          links: peerLinks,
+          http,
+          identity,
+          environment,
+        }).pipe(Effect.ignore),
+      { concurrency: 4, discard: true },
+    );
+    if ((yield* ServerActivation) === undefined) yield* exchangePeerKeys;
+    else yield* forkParked(exchangePeerKeys);
     yield* service.start;
     if (descriptor.platform.os === "linux") {
       const inhibitor = new TessEntityShutdownInhibitor();
