@@ -4287,6 +4287,30 @@ describe("Two distinct Codex Hub accounts & cross-machine dedup", () => {
     const macPlus = macCodexReport?.accounts.find((account) => account.plan === plusPlan);
     expect(macPlus?.limits.windows.map((poolWindow) => poolWindow.usedPercent)).toEqual([55, 70]);
 
+    // The Codex Hub instance reaches the hub at its configured base URL and shows each account once.
+    const codexHubOnMac = provider({
+      driver: codexDriver,
+      instanceId: ProviderInstanceId.make("codex_hub"),
+      displayName: "Codex Hub",
+      auth: { status: "authenticated", endpoint: "http://127.0.0.1:8317" },
+      checkedAt: "2026-12-18T10:00:00.000Z",
+    });
+    const hubReport = collectProviderUsageLimits(
+      codexHubOnMac.instanceId,
+      [nativeProOnMac, codexHubOnMac, localClaudeOnMac],
+      [hubSource],
+      fleetNow,
+    );
+    expect(
+      hubReport?.accounts.map((account) => [account.plan, account.limits.windows.length]),
+    ).toEqual(
+      expect.arrayContaining([
+        [proPlan, 2],
+        [plusPlan, 2],
+      ]),
+    );
+    expect(hubReport?.accounts).toHaveLength(2);
+
     const claudeAccounts = accounts.filter((account) => account.driver === claudeDriver);
     expect(claudeAccounts).toHaveLength(1);
     expect(claudeAccounts[0]).toMatchObject({
