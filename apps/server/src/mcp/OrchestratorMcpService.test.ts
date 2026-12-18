@@ -2841,6 +2841,8 @@ describe("OrchestratorMcpService provider resolution", () => {
         scanned.length = 0;
         yield* service.capabilities(scope, { search: "missing-model" });
         assert.deepEqual(scanned, [`${instanceId} ${cwd}`]);
+        yield* service.capabilities(scope, { search: "another-missing-model" });
+        assert.deepEqual(scanned, [`${instanceId} ${cwd}`]);
         yield* TestClock.adjust("6 minutes");
         scanned.length = 0;
         staysPending = false;
@@ -2853,6 +2855,25 @@ describe("OrchestratorMcpService provider resolution", () => {
           ["mmodel_latest"],
         );
         assert.deepEqual(scanned, [`${instanceId} ${cwd}`]);
+        yield* TestClock.adjust("6 minutes");
+        scanned.length = 0;
+        refreshed = false;
+        providers = [
+          {
+            ...rescanned,
+            workspaceSnapshots: (rescanned.workspaceSnapshots ?? []).map((snapshot) => ({
+              ...snapshot,
+              slashCommandsPending: true,
+            })),
+          },
+        ];
+        const local = yield* service.capabilities(scope, { search: "MiniMax M4" });
+        assert.deepEqual(
+          local.providers[0]?.models.map((model) => model.id),
+          ["mmodel_latest"],
+        );
+        assert.deepEqual(scanned, []);
+        assert.isFalse(refreshed);
       }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(dependencies))));
     }),
   );

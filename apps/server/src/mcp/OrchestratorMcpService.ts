@@ -9,7 +9,6 @@ import {
   isProviderAvailable,
   PROVIDER_WORKSPACE_SNAPSHOT_TTL_MS,
   isProviderWorkspaceSnapshotCurrent,
-  isProviderWorkspaceSnapshotPending,
   MessageId,
   type ModelSelection,
   NodeId,
@@ -1968,6 +1967,7 @@ const make = Effect.gen(function* () {
   // A typo can miss on every account. Bound forced discovery even for a provider that
   // keeps publishing only its placeholder model.
   const nextCatalogProbe = new Map<ProviderInstanceId, number>();
+  const nextFolderProbe = new Map<string, number>();
 
   /** The folder the composer's model picker scans for this thread. */
   const parentWorkspaceCwd = Effect.fn("OrchestratorMcpService.parentWorkspaceCwd")(function* (
@@ -3685,35 +3685,62 @@ const make = Effect.gen(function* () {
         );
         return yield* loadProviders;
       });
-      /** A folder catalog that is missing, still loading or past its TTL cannot answer a search. */
+      const folderSnapshot = (provider: ServerProvider) =>
+        provider.workspaceSnapshots?.find((candidate) => candidate.cwd === cwd);
       const scanStaleFolders = Effect.fn("OrchestratorMcpService.capabilities.scanStaleFolders")(
         function* (providers: ReadonlyArray<ServerProvider>) {
           if (cwd === undefined) return providers;
+          const key = (provider: ServerProvider) => `${provider.instanceId}\0${cwd}`;
+          const current = (provider: ServerProvider) => {
+            const snapshot = folderSnapshot(provider);
+            return (
+              snapshot !== undefined &&
+              snapshot.modelsPending !== true &&
+              isProviderWorkspaceSnapshotCurrent(snapshot, now)
+            );
+          };
+          for (const [id, until] of nextFolderProbe) {
+            if (until <= now) nextFolderProbe.delete(id);
+          }
           const stale = providers.filter((provider) => {
             if (!canListModels(provider)) return false;
-            const snapshot = provider.workspaceSnapshots?.find(
-              (candidate) => candidate.cwd === cwd,
-            );
+            if (current(provider)) {
+              nextFolderProbe.delete(key(provider));
+              return false;
+            }
             return (
-              snapshot === undefined ||
-              (input.search !== undefined &&
-                (isProviderWorkspaceSnapshotPending(snapshot) ||
-                  !isProviderWorkspaceSnapshotCurrent(snapshot, now)))
+              !nextFolderProbe.has(key(provider)) &&
+              (folderSnapshot(provider) === undefined || input.search !== undefined)
             );
           });
           if (stale.length === 0) return providers;
+          // A failed scan retains the old models. Repeated searches must not each wait for its timeout.
+          for (const provider of stale) {
+            nextFolderProbe.set(key(provider), now + PROVIDER_WORKSPACE_SNAPSHOT_TTL_MS);
+          }
           yield* Effect.forEach(stale, (provider) => scanWorkspace(provider.instanceId, cwd), {
             concurrency: "unbounded",
             discard: true,
           });
-          return yield* loadProviders;
+          const scanned = yield* loadProviders;
+          for (const provider of scanned) {
+            if (current(provider)) nextFolderProbe.delete(key(provider));
+          }
+          return scanned;
         },
       );
       const searchTerms =
         input.search?.normalize("NFD").toLowerCase().split(/\s+/).filter(Boolean) ?? [];
       const missingSearch = (provider: ServerProvider) => {
         if (!needsCatalog(provider)) return false;
-        const listedProvider = listedProviderOf(provider);
+        const snapshot = folderSnapshot(provider);
+        const listedProvider = listedProviderOf(
+          snapshot?.models !== undefined &&
+            !snapshot.modelsPending &&
+            isProviderWorkspaceSnapshotCurrent(snapshot, now)
+            ? { ...provider, models: snapshot.models }
+            : provider,
+        );
         const searchedModel =
           input.search === undefined ? undefined : advertisedModel(listedProvider, input.search);
         // Hidden choices are already known locally and should not cause a live lookup.
