@@ -2246,4 +2246,232 @@ describe("TessEntityService", () => {
         }),
       ),
   );
+
+  it.effect(
+    "renews on restart in the renewal window when authoritative voters are initially unprobed",
+    () =>
+      withCluster((cluster) =>
+        Effect.gen(function* () {
+          const original = cluster.byId("imac");
+          yield* activateImac(cluster);
+          yield* replicate(original, "state before unprobed restart");
+          const before = yield* original.service.getStatus;
+          if (before.lease === null) throw new Error("missing lease");
+
+          // Advance into the renewal window (<= 50% remaining, > 100ms skew margin).
+          yield* TestClock.adjust("600 millis");
+          cluster.network.services.delete("imac");
+
+          const provider = yield* makeMemoryProvider();
+          const layer = TessEntityServiceModule.layerWithConfig(
+            serviceConfig("imac", original.stateDir),
+          ).pipe(Layer.provide(cluster.transportLayer), Layer.provide(provider.layer));
+          const context = yield* Layer.build(layer);
+          const restarted = Context.get(context, TessEntityServiceModule.TessEntityService);
+          cluster.network.services.set("imac", restarted);
+
+          for (const peerId of ["vps", "dell"]) {
+            yield* restarted.registerHost({
+              ...host(peerId),
+              lastSeenAt: null,
+              reachable: false,
+            });
+          }
+          expect(
+            (yield* restarted.listHosts)
+              .filter((entry) => entry.hostId !== "imac")
+              .every((entry) => entry.reachable === false),
+          ).toBe(true);
+
+          const leaseVotes = yield* Ref.make<ReadonlyArray<string>>([]);
+          const peerHeartbeats = yield* Ref.make(0);
+          cluster.network.afterLeaseVote = (voterHostId, leaseOwnerId) =>
+            leaseOwnerId === "imac"
+              ? Ref.update(leaseVotes, (voters) => [...voters, voterHostId])
+              : Effect.void;
+          cluster.network.beforeHeartbeat = (_targetHostId, senderHostId) =>
+            senderHostId === "imac"
+              ? Ref.update(peerHeartbeats, (count) => count + 1)
+              : Effect.void;
+
+          const ready = yield* Deferred.make<void>();
+          yield* restarted.start.pipe(
+            Effect.provideService(ServerActivation, Deferred.await(ready)),
+          );
+
+          const status = yield* restarted.getStatus;
+          expect(yield* Ref.get(leaseVotes)).toEqual(expect.arrayContaining(["vps", "dell"]));
+          expect(status).toMatchObject({ activeHostId: "imac", localRole: "active" });
+          expect(status.lease?.generation).toBe(before.lease.generation);
+          expect(status.lease?.voters).toEqual(expect.arrayContaining(["imac", "vps", "dell"]));
+          expect(Date.parse(status.lease!.expiresAt)).toBeGreaterThan(
+            Date.parse(before.lease.expiresAt),
+          );
+          expect(yield* Ref.get(provider.mode)).toBe("active");
+          expect(yield* Ref.get(peerHeartbeats)).toBe(0);
+          yield* Ref.set(provider.state, portable("write after unprobed renewal"));
+          const change = yield* restarted.publishLocalState();
+          expect(change.generation).toBe(before.lease.generation);
+        }),
+      ),
+  );
+
+  it.effect(
+    "keeps renewing a pending-activation holder past lease expiry without duplicating loops or early fanout",
+    () =>
+      withCluster((cluster) =>
+        Effect.gen(function* () {
+          const imac = cluster.byId("imac");
+          yield* activateImac(cluster);
+          const firstLease = (yield* imac.service.getStatus).lease;
+          if (firstLease === null) throw new Error("missing lease");
+
+          yield* Ref.set(imac.provider.state, portable("deferred snapshot"));
+          const beforeCapture = yield* Ref.get(imac.provider.captureCalls);
+          const peerHeartbeats = yield* Ref.make(0);
+          cluster.network.beforeHeartbeat = (_targetHostId, senderHostId) =>
+            senderHostId === "imac"
+              ? Ref.update(peerHeartbeats, (count) => count + 1)
+              : Effect.void;
+
+          const ready = yield* Deferred.make<void>();
+          yield* imac.service.start.pipe(
+            Effect.provideService(ServerActivation, Deferred.await(ready)),
+          );
+
+          // Hold ServerActivation well past the original 1000ms lease expiry.
+          yield* TestClock.adjust("600 millis");
+          yield* TestClock.adjust("600 millis");
+
+          const status = yield* imac.service.getStatus;
+          expect(status).toMatchObject({ activeHostId: "imac", localRole: "active" });
+          expect(Date.parse(status.lease!.expiresAt)).toBeGreaterThan(
+            Date.parse(firstLease.expiresAt),
+          );
+          expect(Date.parse(status.lease!.expiresAt)).toBeGreaterThan(1_200);
+          expect(yield* Ref.get(imac.provider.mode)).toBe("active");
+          expect(yield* Ref.get(peerHeartbeats)).toBe(0);
+          expect(yield* Ref.get(imac.provider.captureCalls)).toBe(beforeCapture);
+
+          const published = yield* imac.service.publishLocalState();
+          expect(published.generation).toBe(firstLease.generation);
+          const afterPublishCapture = yield* Ref.get(imac.provider.captureCalls);
+
+          yield* Deferred.succeed(ready, undefined);
+          yield* TestClock.adjust("0 millis");
+          expect(yield* Ref.get(peerHeartbeats)).toBe(2);
+          expect(yield* Ref.get(imac.provider.captureCalls)).toBeGreaterThan(afterPublishCapture);
+
+          // After activation, only one control loop should tick every 100ms (2 ticks * 2 peers = 4).
+          yield* Ref.set(peerHeartbeats, 0);
+          yield* TestClock.adjust("250 millis");
+          expect(yield* Ref.get(peerHeartbeats)).toBe(4);
+        }),
+      ),
+  );
+
+  it.effect(
+    "fences a pending-activation holder when quorum is lost and keeps it unable to write",
+    () =>
+      withCluster((cluster) =>
+        Effect.gen(function* () {
+          const imac = cluster.byId("imac");
+          yield* activateImac(cluster);
+          yield* replicate(imac, "state before quorum loss");
+
+          const ready = yield* Deferred.make<void>();
+          yield* imac.service.start.pipe(
+            Effect.provideService(ServerActivation, Deferred.await(ready)),
+          );
+          cluster.network.blocked.add("vps");
+          cluster.network.blocked.add("dell");
+
+          // Advance into the renewal window while ServerActivation remains pending.
+          yield* TestClock.adjust("600 millis");
+          expect(yield* Ref.get(imac.provider.mode)).toBe("standby");
+          expect(yield* imac.service.getStatus).toMatchObject({
+            activeHostId: null,
+            localRole: "standby",
+          });
+          expect(yield* imac.service.publishLocalState().pipe(Effect.flip)).toMatchObject({
+            code: "not_active",
+          });
+
+          // recoverNow must not reactivate the fenced generation before expiry.
+          yield* imac.service.recoverNow.pipe(Effect.ignore);
+          expect(yield* Ref.get(imac.provider.mode)).toBe("standby");
+          expect(yield* imac.service.publishLocalState().pipe(Effect.flip)).toMatchObject({
+            code: "not_active",
+          });
+
+          // Past nominal expiry, the holder stays fenced and unable to write.
+          yield* TestClock.adjust("600 millis");
+          expect(yield* Ref.get(imac.provider.mode)).toBe("standby");
+          expect(yield* imac.service.getStatus).toMatchObject({
+            activeHostId: null,
+            localRole: "standby",
+          });
+          expect(yield* imac.service.publishLocalState().pipe(Effect.flip)).toMatchObject({
+            code: "not_active",
+          });
+        }),
+      ),
+  );
+
+  it.effect(
+    "does not reactivate a generation fenced during restart when recoverNow or activation runs",
+    () =>
+      withCluster((cluster) =>
+        Effect.gen(function* () {
+          const original = cluster.byId("imac");
+          yield* activateImac(cluster);
+          yield* TestClock.adjust("600 millis");
+          cluster.network.services.delete("imac");
+          cluster.network.blocked.add("vps");
+          cluster.network.blocked.add("dell");
+
+          const provider = yield* makeMemoryProvider();
+          const layer = TessEntityServiceModule.layerWithConfig(
+            serviceConfig("imac", original.stateDir),
+          ).pipe(Layer.provide(cluster.transportLayer), Layer.provide(provider.layer));
+          const context = yield* Layer.build(layer);
+          const restarted = Context.get(context, TessEntityServiceModule.TessEntityService);
+          cluster.network.services.set("imac", restarted);
+
+          for (const peerId of ["vps", "dell"]) {
+            yield* restarted.registerHost({
+              ...host(peerId),
+              lastSeenAt: null,
+              reachable: false,
+            });
+          }
+
+          const ready = yield* Deferred.make<void>();
+          yield* restarted.start.pipe(
+            Effect.provideService(ServerActivation, Deferred.await(ready)),
+          );
+          expect(yield* Ref.get(provider.mode)).toBe("standby");
+          expect(yield* restarted.getStatus).toMatchObject({
+            activeHostId: null,
+            localRole: "standby",
+          });
+          expect(yield* restarted.publishLocalState().pipe(Effect.flip)).toMatchObject({
+            code: "not_active",
+          });
+
+          // Even if peers return and activation resolves before nominal expiry, the fenced generation stays fenced.
+          cluster.network.blocked.clear();
+          yield* Deferred.succeed(ready, undefined);
+          yield* TestClock.adjust("0 millis");
+          expect(yield* Ref.get(provider.mode)).toBe("standby");
+          expect(yield* restarted.getStatus).toMatchObject({
+            activeHostId: null,
+            localRole: "standby",
+          });
+          expect(yield* restarted.publishLocalState().pipe(Effect.flip)).toMatchObject({
+            code: "not_active",
+          });
+        }),
+      ),
+  );
 });

@@ -1869,14 +1869,18 @@ export const make = Effect.fn("TessEntityService.make")(function* (
   const chooseVoters = (
     state: TessEntityStoredState,
     preferred: ReadonlyArray<TessEntityHost>,
+    options?: { readonly includeUnreachable?: boolean },
   ): ReadonlyArray<TessEntityHost> => {
     // Attempt every member and count the accepts. Slicing to the quorum first wastes a slot on
     // a peer whose reachability is stale, which is exactly what happens after a crash.
     const members = state.membership.voters.length > 0 ? new Set(state.membership.voters) : null;
     return uniqueHosts([...preferred, ...eligibleVoters(state)]).filter(
       (host) =>
+        hostIsVoter(host) &&
         (members === null || members.has(host.hostId)) &&
-        (host.reachable || host.hostId === config.localHost.hostId),
+        (options?.includeUnreachable === true ||
+          host.reachable ||
+          host.hostId === config.localHost.hostId),
     );
   };
 
@@ -1898,7 +1902,9 @@ export const make = Effect.fn("TessEntityService.make")(function* (
       const host = hostById(initial.hosts, hostId);
       return host === null ? [] : [host];
     });
-    const voters = chooseVoters(initial, [self, ...namedVoters]);
+    // Include unprobed/unreachable authoritative voters so restart renewal still attempts them
+    // via bounded writeLease RPCs before remote heartbeats have probed reachability.
+    const voters = chooseVoters(initial, [self, ...namedVoters], { includeUnreachable: true });
     if (voters.length === 0) return initial;
     const renewed: TessEntityLease = {
       ...initial.lease,
@@ -2124,7 +2130,7 @@ export const make = Effect.fn("TessEntityService.make")(function* (
     if (
       beforeHeartbeat.lease !== null &&
       beforeHeartbeat.lease.hostId === config.localHost.hostId &&
-      millis(beforeHeartbeat.lease.expiresAt) <= heartbeatNowMs
+      millis(beforeHeartbeat.lease.expiresAt) - leaseSkewMarginMs <= heartbeatNowMs
     ) {
       yield* fenceLocalRuntime(beforeHeartbeat.lease.generation);
     }
@@ -2486,6 +2492,17 @@ export const make = Effect.fn("TessEntityService.make")(function* (
         }
         if (localLeaseLive(initial, initialNowMs)) {
           yield* reconcileLease;
+          const [afterReconcile, afterReconcileNowMs] = yield* Effect.all([
+            read,
+            Clock.currentTimeMillis,
+          ]);
+          if (
+            !localLeaseLive(afterReconcile, afterReconcileNowMs) ||
+            afterReconcile.lease === null ||
+            (yield* Ref.get(fencedLocalGenerationsRef)).has(afterReconcile.lease.generation)
+          ) {
+            return yield* publishStatus;
+          }
           if (yield* Ref.get(activationRepairNeededRef)) {
             yield* provider.activate;
             yield* Ref.set(activationRepairNeededRef, false);
@@ -2693,14 +2710,20 @@ export const make = Effect.fn("TessEntityService.make")(function* (
         yield* repeat(data);
         return;
       }
-      // Keep local lease fencing and recovery on the readiness path. Remote peer heartbeat fanout
-      // and snapshot uploads wait for activation so unreachable peers cannot stall local startup.
+      // Keep local lease fencing, recovery, and scoped renewal/fencing on the readiness path.
+      // Remote peer heartbeat fanout and snapshot uploads wait for activation so unreachable peers
+      // cannot stall local startup, while a single control loop transitions cleanly once activated.
+      const activatedRef = yield* Ref.make(false);
+      const leaseControl = Effect.flatMap(Ref.get(activatedRef), (activated) =>
+        activated ? control : prepareLocalLease.pipe(Effect.asVoid),
+      );
       yield* prepareLocalLease;
       yield* recoverNow.pipe(Effect.ignore);
+      yield* repeat(leaseControl);
       yield* forkParked(
         Effect.gen(function* () {
           yield* broadcastPeerHeartbeats;
-          yield* repeat(control);
+          yield* Ref.set(activatedRef, true);
           yield* recoverNow.pipe(Effect.ignore);
           yield* syncData;
           yield* repeat(data);
