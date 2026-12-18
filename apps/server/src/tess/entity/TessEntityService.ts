@@ -1902,7 +1902,19 @@ export const make = Effect.fn("TessEntityService.make")(function* (
         yield* provider.activate;
         // A concurrent fence may already have deactivated the provider while activate was running.
         if (!current()) {
-          yield* provider.deactivate;
+          const latest = store.read(fallback);
+          // A voter change can advance a live local lease without starting a new runtime.
+          if (
+            latest.lease !== null &&
+            latest.lease.generation > generation &&
+            latest.highestGeneration === latest.lease.generation &&
+            !Ref.getUnsafe(fencedLocalGenerationsRef).has(latest.lease.generation) &&
+            localLeaseLive(latest, clock.currentTimeMillisUnsafe())
+          ) {
+            yield* Ref.set(activationRepairNeededRef, true);
+          } else {
+            yield* provider.deactivate;
+          }
           return yield* entityError("stale_generation", "The lease changed during activation.");
         }
         yield* Ref.set(activationRepairNeededRef, false);
@@ -2494,17 +2506,17 @@ export const make = Effect.fn("TessEntityService.make")(function* (
       );
     }
     const afterMembership = yield* read;
+    const anchoredNowMs = yield* Clock.currentTimeMillis;
     if (
       afterMembership.lease !== null &&
-      afterMembership.lease.hostId === config.localHost.hostId &&
-      uniqueVoters.includes(afterMembership.lease.hostId) &&
-      millis(afterMembership.lease.expiresAt) > (yield* Clock.currentTimeMillis)
+      localLeaseLive(afterMembership, anchoredNowMs) &&
+      !Ref.getUnsafe(fencedLocalGenerationsRef).has(afterMembership.lease.generation) &&
+      uniqueVoters.includes(afterMembership.lease.hostId)
     ) {
       // Joining a new voter set merges clusters that may each have run alone. Reusing the old
       // generation cannot win that tie, so the active writer of the membership change proves
       // continuity with a fresh fencing generation instead of letting two single-host owners
       // ride out their old leases.
-      const anchoredNowMs = yield* Clock.currentTimeMillis;
       const generation =
         Math.max(afterMembership.highestGeneration, afterMembership.lease.generation) + 1;
       const anchoredLease: TessEntityLease = {

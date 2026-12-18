@@ -2076,6 +2076,80 @@ describe("TessEntityService", () => {
     ),
   );
 
+  it.effect("keeps a membership change from promoting a host before its handoff finishes", () =>
+    withCluster((cluster) =>
+      Effect.gen(function* () {
+        const imac = cluster.byId("imac");
+        const vps = cluster.byId("vps");
+        yield* activateImac(cluster);
+        const current = (yield* imac.service.getStatus).lease;
+        if (!current) throw new Error("missing lease");
+        const lease = { ...current, hostId: "vps", generation: current.generation + 1 };
+        expect((yield* vps.service.peerWriteLease(lease)).accepted).toBe(true);
+        const started = yield* Deferred.make<void>();
+        const release = yield* Deferred.make<void>();
+        yield* Ref.set(
+          vps.provider.beforeActivate,
+          Deferred.succeed(started, undefined).pipe(Effect.andThen(Deferred.await(release))),
+        );
+        const activating = yield* vps.service
+          .peerActivate(
+            {
+              lease,
+              expectedStateVersion: lease.stateVersion,
+              migrationId: "membership-activation",
+            },
+            "imac",
+          )
+          .pipe(Effect.result, Effect.forkChild);
+        yield* Deferred.await(started);
+        yield* vps.service.setMembership({ voters: ["imac", "vps", "dell"] });
+        const midChange = yield* vps.service.getStatus;
+        yield* Deferred.succeed(release, undefined);
+        const response = yield* Fiber.join(activating);
+        expect(yield* Ref.get(vps.provider.mode)).toBe("active");
+        expect(midChange.activeHostId).toBeNull();
+        expect(response._tag).toBe("Success");
+        expect((yield* vps.service.getStatus).activeHostId).toBe("vps");
+      }),
+    ),
+  );
+
+  it.effect("keeps the runtime active when a new voter set supersedes startup recovery", () =>
+    withCluster((cluster) =>
+      Effect.gen(function* () {
+        const original = cluster.byId("imac");
+        yield* activateImac(cluster);
+        const old = (yield* original.service.getStatus).lease;
+        if (old === null) throw new Error("missing lease");
+        const provider = yield* makeMemoryProvider();
+        const layer = TessEntityServiceModule.layerWithConfig(
+          serviceConfig("imac", original.stateDir),
+        ).pipe(Layer.provide(cluster.transportLayer), Layer.provide(provider.layer));
+        const context = yield* Layer.build(layer);
+        const restarted = Context.get(context, TessEntityServiceModule.TessEntityService);
+        cluster.network.services.set("imac", restarted);
+        const started = yield* Deferred.make<void>();
+        const release = yield* Deferred.make<void>();
+        yield* Ref.set(
+          provider.beforeActivate,
+          Deferred.succeed(started, undefined).pipe(Effect.andThen(Deferred.await(release))),
+        );
+        const recovering = yield* restarted.recoverNow.pipe(Effect.result, Effect.forkChild);
+        yield* Deferred.await(started);
+        yield* restarted.setMembership({ voters: ["imac", "vps", "dell"] });
+        yield* Deferred.succeed(release, undefined);
+        yield* Fiber.join(recovering);
+        const status = yield* restarted.getStatus;
+        expect(status.lease?.generation).toBeGreaterThan(old.generation);
+        expect(status.activeHostId).toBe("imac");
+        expect(yield* Ref.get(provider.mode)).toBe("active");
+        yield* restarted.recoverNow;
+        expect(yield* Ref.get(provider.mode)).toBe("active");
+      }),
+    ),
+  );
+
   it.effect("stops an expired holder when the clock crosses the cutoff during the heartbeat", () =>
     withCluster((cluster) =>
       Effect.gen(function* () {
