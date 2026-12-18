@@ -292,6 +292,23 @@ interface InstanceSyncSafety {
   readonly scopedCredentials: boolean;
 }
 
+const usesDefaultAmbientCredentialStore = (candidate: ProviderInstanceConfig): boolean => {
+  const candidateEntry = entryForInstance(candidate);
+  const candidateAuthMethod = configString(candidate, "authMethod");
+  return (
+    resolveProviderInstanceEnabled(candidate) &&
+    !hasCredentialLocationOverride(candidate, candidateEntry) &&
+    configString(candidate, "setupMode") !== "managed" &&
+    !configValuePresent(candidate, "apiEndpoint") &&
+    !configValuePresent(candidate, "accountsDirectory") &&
+    (candidateAuthMethod === undefined || candidateAuthMethod === "oauth-personal") &&
+    !unsafeAcpRegistryInstance(candidate) &&
+    (candidate.environment ?? []).length === 0 &&
+    !configValuePresent(candidate, "binaryPath") &&
+    !configValuePresent(candidate, "launchArgs")
+  );
+};
+
 const instanceSyncSafety = (
   settings: Pick<ServerSettingsValue, "providerInstances" | "removedProviderInstanceIds">,
   instanceId: ProviderInstanceId,
@@ -313,7 +330,13 @@ const instanceSyncSafety = (
             candidate.driver === instance.driver && acpAgentId(candidate) === acpAgentId(instance),
         )
       : logicalInstancesForDriver(settings, instance.driver);
-  const singleIdentity = identityInstances.length === 1 && identityInstances[0]?.[0] === instanceId;
+  // Count only enabled instances that actually share the driver's default ambient store so
+  // isolated accounts (custom homes, endpoints, managed shadow homes, API-key instances, or
+  // disabled duplicates) never block the default instance from syncing.
+  const ambientInstances = identityInstances.filter(([, candidate]) =>
+    usesDefaultAmbientCredentialStore(candidate),
+  );
+  const singleIdentity = ambientInstances.length === 1 && ambientInstances[0]?.[0] === instanceId;
   const hasAmbientCredentials = entry.credentialFiles.length > 0 || entry.keychain.length > 0;
   // Environment and launch customizations can redirect or replace the CLI's own sign-in even
   // when they do not name one of the credential paths we know. Scoped secrets remain exact.

@@ -41,6 +41,9 @@ const AuthFile = Schema.Struct({
   auth_index: Schema.String,
   provider: Schema.String,
   email: Schema.optional(Schema.String),
+  account_id: Schema.optional(Schema.String),
+  chatgpt_account_id: Schema.optional(Schema.String),
+  plan_type: Schema.optional(Schema.String),
   disabled: Schema.optional(Schema.Boolean),
   id_token: Schema.optional(
     Schema.Struct({
@@ -274,12 +277,21 @@ interface HubProvider {
   }) => Effect.Effect<HubReading, UsageLimitSourceError | Schema.SchemaError>;
 }
 
-const listedIdentity = (account: AuthFile) => ({
-  ...(account.email ? { email: account.email } : {}),
-  ...(account.id_token?.chatgpt_account_id?.trim()
-    ? { workspaceId: account.id_token.chatgpt_account_id.trim() }
-    : {}),
-});
+const authFileWorkspaceId = (account: AuthFile): string | undefined => {
+  const value =
+    account.id_token?.chatgpt_account_id?.trim() ||
+    account.chatgpt_account_id?.trim() ||
+    account.account_id?.trim();
+  return value || undefined;
+};
+
+const listedIdentity = (account: AuthFile) => {
+  const workspaceId = authFileWorkspaceId(account);
+  return {
+    ...(account.email?.trim() ? { email: account.email.trim() } : {}),
+    ...(workspaceId ? { workspaceId } : {}),
+  };
+};
 
 const credits = Effect.fn("CliproxyApi.credits")(function* (call: HubCall) {
   const response = yield* decodeCreditList(yield* call(CREDIT_URL));
@@ -296,15 +308,16 @@ const credits = Effect.fn("CliproxyApi.credits")(function* (call: HubCall) {
 
 const CODEX_HUB: HubProvider = {
   driver: ProviderDriverKind.make("codex"),
-  header: (account) => ({
-    Authorization: "Bearer $TOKEN$",
-    "Content-Type": "application/json",
-    "OpenAI-Beta": "codex-1",
-    Originator: "Codex Desktop",
-    ...(account.id_token?.chatgpt_account_id
-      ? { "Chatgpt-Account-Id": account.id_token.chatgpt_account_id }
-      : {}),
-  }),
+  header: (account) => {
+    const workspaceId = authFileWorkspaceId(account);
+    return {
+      Authorization: "Bearer $TOKEN$",
+      "Content-Type": "application/json",
+      "OpenAI-Beta": "codex-1",
+      Originator: "Codex Desktop",
+      ...(workspaceId ? { "Chatgpt-Account-Id": workspaceId } : {}),
+    };
+  },
   read: Effect.fnUntraced(function* ({ account, call, checkedAt }) {
     const [usage, available] = yield* Effect.all(
       [
@@ -329,7 +342,10 @@ const CODEX_HUB: HubProvider = {
         : null;
     const next = available?.[0];
     const planType =
-      usage.plan_type ?? account.id_token?.plan_type ?? account.id_token?.chatgpt_plan_type;
+      usage.plan_type ??
+      account.id_token?.plan_type ??
+      account.id_token?.chatgpt_plan_type ??
+      account.plan_type;
     return {
       ...listedIdentity(account),
       plan: codexPlanLabel(planType),
@@ -607,7 +623,7 @@ export const makeCliproxyApi = Effect.gen(function* () {
         `${CREDIT_URL}/consume`,
         {
           redeem_request_id: yield* creditRedeemRequestId(
-            account.id_token?.chatgpt_account_id ?? account.id,
+            authFileWorkspaceId(account) ?? account.id,
             creditId,
           ).pipe(Effect.provideService(Digest.Digest, digest)),
           credit_id: creditId,

@@ -3926,3 +3926,128 @@ it.effect("publishes edits made before the restored settings watch is registered
     }).pipe(Effect.provide(settingsLayer));
   }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
+
+it.effect(
+  "in-place upgrade from populated fleet preserves accounts, routing, opt-outs, home switches, and removals without silent permission changes, and is idempotent across two upgrades",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const populatedFleet = {
+        providerDisplayNamesMigrated: true,
+        providerUsageAccessMigrated: true,
+        homeEnvironmentIds: ["env-primary-home", "env-backup-home"],
+        providerSignInSource: { mode: "linked" },
+        providerSignInsToWorkers: false,
+        providerSignInBackups: false,
+        removedProviderInstanceIds: ["grok"],
+        providerInstances: {
+          codex: {
+            driver: "codex",
+            displayName: "Codex",
+            enabled: true,
+            usageAccess: "allowed",
+            config: {},
+          },
+          codex_hub: {
+            driver: "codex",
+            displayName: "Codex Hub",
+            enabled: true,
+            usageAccess: "denied",
+            syncToLinkedMachines: false,
+            config: {
+              homePath: "/tmp/synthetic-codex-hub",
+              customModels: ["pro100/gpt-6.3-astra", "plus/gpt-6.2-sol"],
+            },
+            environment: [
+              { name: "OPENAI_BASE_URL", value: "http://127.0.0.1:8317/v1", sensitive: false },
+            ],
+          },
+          qoder: {
+            driver: "qoder",
+            displayName: "Qoder",
+            enabled: true,
+            config: {},
+          },
+          acpRegistry_qoder_cli: {
+            driver: "acpRegistry",
+            displayName: "Qoder CLI",
+            enabled: true,
+            config: { agentId: "qoder", source: "registry" },
+          },
+        },
+        usageLimitSources: {
+          cliproxy_local: {
+            kind: "cliproxy",
+            url: "http://127.0.0.1:8317",
+            label: "CLIProxyAPI",
+            managementKey: "synthetic-key",
+            enabled: true,
+          },
+        },
+      };
+
+      const freshSettings = yield* Effect.gen(function* () {
+        const service = yield* ServerSettingsModule.ServerSettingsService;
+        return yield* service.getSettings;
+      }).pipe(Effect.provide(layerServerSettings()));
+
+      const upgraded = yield* Effect.gen(function* () {
+        const config = yield* ServerConfig.ServerConfig;
+        const service = yield* ServerSettingsModule.ServerSettingsService;
+        yield* fs.writeFileString(config.settingsPath, JSON.stringify(populatedFleet, null, 2));
+        const firstUpgrade = yield* service.getSettings;
+        // Persist once via a no-op touch or reload a fresh service against the same settingsPath.
+        const secondUpgrade = yield* Effect.gen(function* () {
+          const secondService = yield* ServerSettingsModule.ServerSettingsService;
+          return yield* secondService.getSettings;
+        }).pipe(
+          Effect.provide(
+            ServerSettingsModule.layer.pipe(
+              Layer.provide(ServerSecretStore.layer),
+              Layer.provide(ManagedPolicy.layerTest()),
+              Layer.provide(Layer.fresh(SqlitePersistence.layerMemory)),
+            ),
+          ),
+        );
+        return { firstUpgrade, secondUpgrade };
+      }).pipe(Effect.provide(layerServerSettings()));
+
+      const { firstUpgrade, secondUpgrade } = upgraded;
+
+      // Fresh install starts empty of custom accounts/rosters; in-place upgrade preserves them.
+      assert.deepEqual(freshSettings.homeEnvironmentIds, []);
+      assert.deepEqual(firstUpgrade.homeEnvironmentIds, [
+        EnvironmentId.make("env-primary-home"),
+        EnvironmentId.make("env-backup-home"),
+      ]);
+      assert.deepEqual(firstUpgrade.providerSignInSource, { mode: "linked" });
+      assert.equal(firstUpgrade.providerSignInsToWorkers, false);
+      assert.equal(firstUpgrade.providerSignInBackups, false);
+      assert.deepEqual(firstUpgrade.removedProviderInstanceIds, [ProviderInstanceId.make("grok")]);
+
+      const codexHub = firstUpgrade.providerInstances[ProviderInstanceId.make("codex_hub")];
+      assert.equal(codexHub?.usageAccess, "denied");
+      assert.equal(codexHub?.syncToLinkedMachines, false);
+      assert.deepEqual(
+        (codexHub?.config as { customModels?: readonly string[] } | undefined)?.customModels,
+        ["pro100/gpt-6.3-astra", "plus/gpt-6.2-sol"],
+      );
+      assert.deepEqual(codexHub?.environment, [
+        { name: "OPENAI_BASE_URL", value: "http://127.0.0.1:8317/v1", sensitive: false },
+      ]);
+
+      // Qoder enabled after one-time usageAccess migration must NOT silently gain usageAccess.
+      const qoder = firstUpgrade.providerInstances[ProviderInstanceId.make("qoder")];
+      assert.isUndefined(qoder?.usageAccess);
+      assert.equal(qoder?.enabled, true);
+
+      // Legacy ACP qoder_cli migrates cleanly to native qoder driver without silently granting usageAccess.
+      const migratedQoderCli =
+        firstUpgrade.providerInstances[ProviderInstanceId.make("acpRegistry_qoder_cli")];
+      assert.equal(migratedQoderCli?.driver, ProviderDriverKind.make("qoder"));
+      assert.isUndefined(migratedQoderCli?.usageAccess);
+
+      // Running the upgrade pass a second time produces identical settings (idempotent).
+      assert.deepEqual(secondUpgrade, firstUpgrade);
+    }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);

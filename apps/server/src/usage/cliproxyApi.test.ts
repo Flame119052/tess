@@ -374,4 +374,85 @@ describe("CLIProxyAPI built-in management API", () => {
       expect(test.requests.every((request) => request.path.endsWith("/auth-files"))).toBe(true);
     }),
   );
+
+  it.effect(
+    "reads two distinct Codex Hub accounts including top-level account_id and plan_type",
+    () =>
+      Effect.gen(function* () {
+        const test = fixture({
+          accounts: [
+            {
+              id: "pro100.json",
+              auth_index: "idx-pro",
+              provider: "codex",
+              email: "owner@example.com",
+              id_token: { chatgpt_account_id: "ws-pro100", plan_type: "prolite" },
+            },
+            {
+              id: "plus.json",
+              auth_index: "idx-plus",
+              provider: "codex",
+              email: "owner@example.com",
+              account_id: "ws-plus",
+              plan_type: "plus",
+            } as (typeof accounts)[number] & { account_id: string; plan_type: string },
+          ],
+          upstream: (request) => {
+            if (request.url?.endsWith("/rate-limit-reset-credits")) {
+              return { status: 200, body: { credits: [] } };
+            }
+            const isPro = request.auth_index === "idx-pro";
+            expect(request.header?.["Chatgpt-Account-Id"]).toBe(isPro ? "ws-pro100" : "ws-plus");
+            return {
+              status: 200,
+              body: {
+                plan_type: isPro ? "prolite" : "plus",
+                rate_limit: {
+                  primary_window: {
+                    used_percent: isPro ? 12 : 48,
+                    reset_at: 4070908800,
+                    limit_window_seconds: 18000,
+                  },
+                  secondary_window: {
+                    used_percent: isPro ? 20 : 65,
+                    reset_at: 4071513600,
+                    limit_window_seconds: 604800,
+                  },
+                },
+              },
+            };
+          },
+        });
+        const api = yield* test.api;
+        const result = yield* api.readAccounts(config);
+        expect(result.accounts).toHaveLength(2);
+        expect(
+          result.accounts.map((account) => ({
+            id: account.id,
+            email: account.email,
+            workspaceId: account.workspaceId,
+            plan: account.plan,
+            primaryUsed: account.usageLimits.windows[0]?.usedPercent,
+            secondaryUsed: account.usageLimits.windows[1]?.usedPercent,
+          })),
+        ).toEqual([
+          {
+            id: "pro100.json",
+            email: "owner@example.com",
+            workspaceId: "ws-pro100",
+            plan: "ChatGPT Pro 100 Subscription",
+            primaryUsed: 12,
+            secondaryUsed: 20,
+          },
+          {
+            id: "plus.json",
+            email: "owner@example.com",
+            workspaceId: "ws-plus",
+            plan: "ChatGPT Plus Subscription",
+            primaryUsed: 48,
+            secondaryUsed: 65,
+          },
+        ]);
+      }),
+  );
 });

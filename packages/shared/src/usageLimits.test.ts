@@ -3892,3 +3892,157 @@ describe("ChatGPT sharing presentation", () => {
     ).toBe(false);
   });
 });
+
+describe("Two distinct Codex Hub accounts & cross-machine dedup", () => {
+  const checkedAt = "2026-12-18T10:00:00.000Z";
+  it("keeps two distinct Codex Hub accounts separate while deduplicating one matched native account across machines", () => {
+    const codexDriver = ProviderDriverKind.make("codex");
+    const hubSource = {
+      id: UsageLimitSourceId.make("cliproxy_local"),
+      kind: "cliproxy" as const,
+      label: "CLIProxyAPI",
+      endpoint: "http://127.0.0.1:8317",
+      checkedAt,
+      accounts: [
+        {
+          id: "pro100.json",
+          driver: codexDriver,
+          email: "owner@example.com",
+          workspaceId: "ws-pro100",
+          plan: "Pro",
+          usageLimits: {
+            checkedAt: "2026-12-18T10:05:00.000Z",
+            windows: [{ ...window, id: "weekly", usedPercent: 18 }],
+          },
+        },
+        {
+          id: "plus.json",
+          driver: codexDriver,
+          email: "owner@example.com",
+          workspaceId: "ws-plus",
+          plan: "Plus",
+          usageLimits: {
+            checkedAt: "2026-12-18T10:05:00.000Z",
+            windows: [{ ...window, id: "weekly", usedPercent: 62 }],
+          },
+        },
+      ],
+    };
+    const nativeProOnMac = provider({
+      driver: codexDriver,
+      instanceId: ProviderInstanceId.make("codex"),
+      displayName: "Codex",
+      auth: {
+        status: "authenticated",
+        email: "owner@example.com",
+        workspaceId: "ws-pro100",
+      },
+      usageLimits: {
+        checkedAt: "2026-12-18T10:00:00.000Z",
+        plan: "Pro",
+        windows: [{ ...window, id: "weekly", usedPercent: 15 }],
+      },
+    });
+    const nativeProOnOmarchy = provider({
+      driver: codexDriver,
+      instanceId: ProviderInstanceId.make("codex"),
+      displayName: "Codex",
+      auth: {
+        status: "authenticated",
+        email: "owner@example.com",
+        workspaceId: "ws-pro100",
+      },
+      usageLimits: {
+        checkedAt: "2026-12-18T10:02:00.000Z",
+        plan: "Pro",
+        windows: [{ ...window, id: "weekly", usedPercent: 16 }],
+      },
+    });
+
+    const accounts = collectLimitAccounts(
+      new Map([
+        [
+          EnvironmentId.make("mac"),
+          {
+            entry: { target: { label: "iMac" } },
+            serverConfig: {
+              providers: [nativeProOnMac],
+              usageLimitSources: [hubSource],
+            },
+          },
+        ],
+        [
+          EnvironmentId.make("omarchy"),
+          {
+            entry: { target: { label: "omarchy" } },
+            serverConfig: {
+              providers: [nativeProOnOmarchy],
+            },
+          },
+        ],
+      ]),
+    );
+
+    expect(accounts).toHaveLength(2);
+    const proAccount = accounts.find((account) => account.plan === "Pro");
+    const plusAccount = accounts.find((account) => account.plan === "Plus");
+    expect(proAccount?.environments.map((env) => env.label)).toEqual(["iMac", "omarchy"]);
+    expect(proAccount?.limits.windows[0]?.usedPercent).toBe(18);
+    expect(plusAccount?.limits.windows[0]?.usedPercent).toBe(62);
+    expect(plusAccount?.environments).toEqual([]);
+  });
+
+  it("qualifies repeated email-less accounts by distinct plan before falling back to machine names", () => {
+    const codexDriver = ProviderDriverKind.make("codex");
+    const accounts = collectLimitAccounts(
+      new Map([
+        [
+          EnvironmentId.make("mac"),
+          {
+            entry: { target: { label: "iMac" } },
+            serverConfig: {
+              providers: [
+                provider({
+                  driver: codexDriver,
+                  instanceId: ProviderInstanceId.make("codex"),
+                  displayName: "Codex",
+                  auth: { status: "authenticated" },
+                  usageLimits: {
+                    checkedAt,
+                    plan: "Pro",
+                    credentialFingerprint: "fp-pro",
+                    windows: [{ ...window, usedPercent: 10 }],
+                  },
+                }),
+              ],
+            },
+          },
+        ],
+        [
+          EnvironmentId.make("omarchy"),
+          {
+            entry: { target: { label: "omarchy" } },
+            serverConfig: {
+              providers: [
+                provider({
+                  driver: codexDriver,
+                  instanceId: ProviderInstanceId.make("codex"),
+                  displayName: "Codex",
+                  auth: { status: "authenticated" },
+                  usageLimits: {
+                    checkedAt,
+                    plan: "Plus",
+                    credentialFingerprint: "fp-plus",
+                    windows: [{ ...window, usedPercent: 40 }],
+                  },
+                }),
+              ],
+            },
+          },
+        ],
+      ]),
+    );
+
+    expect(accounts.map((account) => account.displayName)).toEqual(["Codex · Pro", "Codex · Plus"]);
+  });
+});
