@@ -5746,6 +5746,7 @@
   "b44af9ec1c794684": "No se pudieron leer los límites.",
   "7f885e0e9626b3d2": "No se informaron límites.",
   "12cfe90504e54c45": "Inicia sesión en este agente para ver los límites de uso.",
+  "742e8735fa0fb4ed": "Instala la CLI para ver los límites de uso.",
   "f67e3456378d8df2": "Agent is unavailable on this environment.",
   "441f9d61a434f31a": "Limits appear after this agent reports usage during a turn.",
   "a09e365251e9cc30": "No se pudo verificar el inicio de sesión de este agente.",

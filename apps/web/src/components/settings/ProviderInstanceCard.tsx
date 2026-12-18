@@ -1026,7 +1026,11 @@ export function ProviderInstanceCard({
       projectOverride.onChange(value);
       return;
     }
-    onUpdate({ ...instance, enabled: value });
+    onUpdate({
+      ...instance,
+      enabled: value,
+      ...(value && instance.usageAccess === undefined ? { usageAccess: "allowed" } : {}),
+    });
   };
 
   const readsUsage = Object.values(PROVIDER_PRESENTATION).some(

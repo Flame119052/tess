@@ -5209,6 +5209,7 @@
   "b44af9ec1c794684": "无法读取限额。",
   "7f885e0e9626b3d2": "没有报告限额。",
   "12cfe90504e54c45": "登录此代理以查看用量限制。",
+  "742e8735fa0fb4ed": "安装 CLI 以查看用量限额。",
   "f67e3456378d8df2": "Agent is unavailable on this environment.",
   "441f9d61a434f31a": "Limits appear after this agent reports usage during a turn.",
   "a09e365251e9cc30": "无法验证此代理的登录状态。",
@@ -17194,6 +17195,7 @@
   "0090d619504b62bc": ["已停用（", ["count"], "）"],
   "33c6046b170b5be7": [["count"], " 个账号中有 ", ["ready"], " 个可用"],
   "4abf0b2d05290920": ["Ready on ", ["total"], " machines"],
+  "5c9245d765bca214": [["window"], " · 打开用量限额"],
   "b7d2b3e87fd73e81": ["剩余 ", ["remaining"], "%"],
   "1de4de5947a025c6": [
     "请在 ",
@@ -21997,8 +21999,10 @@
       }
     ]
   ],
+  "2f9d6fec5dce2b01": "允许用量访问",
   "9de56438b790ea40": "提供商设置",
-  "41f3328940bf1211": ["账户 ", ["initials"]],
+  "a0f48f33bb92c477": "在提供商设置中打开",
+  "762c149e801b5e21": "默认账号",
   "97c571f70aed6998": "上次上报值",
   "bd285e910d8d3f7c": "受限",
   "0325345a208bc875": "活跃",

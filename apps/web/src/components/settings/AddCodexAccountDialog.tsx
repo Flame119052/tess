@@ -69,6 +69,7 @@ export function AddCodexAccountDialog({
               driver: CODEX_DRIVER_KIND,
               displayName,
               enabled: true,
+              usageAccess: "allowed",
               config: { enabled: true, setupMode: "managed" },
             },
           },

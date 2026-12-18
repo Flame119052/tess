@@ -5742,6 +5742,7 @@
   "b44af9ec1c794684": "Não foi possível ler os limites.",
   "7f885e0e9626b3d2": "Nenhum limite informado.",
   "12cfe90504e54c45": "Entre neste agente para ver os limites de uso.",
+  "742e8735fa0fb4ed": "Instale a CLI para ver os limites de uso.",
   "f67e3456378d8df2": "Agent is unavailable on this environment.",
   "441f9d61a434f31a": "Limits appear after this agent reports usage during a turn.",
   "a09e365251e9cc30": "Não foi possível confirmar o login deste agente.",
@@ -18470,6 +18471,7 @@
   "0090d619504b62bc": ["Desativados (", ["count"], ")"],
   "33c6046b170b5be7": [["ready"], " de ", ["count"], " disponíveis"],
   "4abf0b2d05290920": ["Ready on ", ["total"], " machines"],
+  "5c9245d765bca214": [["window"], " · Abrir limites de uso"],
   "b7d2b3e87fd73e81": [["remaining"], "% restante"],
   "1de4de5947a025c6": [
     "Instale este provedor em ",
@@ -23564,8 +23566,10 @@
       }
     ]
   ],
+  "2f9d6fec5dce2b01": "Permitir acesso ao uso",
   "9de56438b790ea40": "Configurações do provedor",
-  "41f3328940bf1211": ["Conta ", ["initials"]],
+  "a0f48f33bb92c477": "Abrir nas configurações do provedor",
+  "762c149e801b5e21": "Conta padrão",
   "97c571f70aed6998": "Último registro",
   "bd285e910d8d3f7c": "Limitado",
   "0325345a208bc875": "Ativo",

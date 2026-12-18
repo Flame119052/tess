@@ -162,6 +162,7 @@ describe("AddProviderInstanceDialog environment routing", () => {
         driver: "codex",
         enabled: true,
         displayName: "Codex",
+        usageAccess: "allowed",
         config: { setupMode: "existing" },
       },
     });
@@ -184,6 +185,7 @@ describe("AddProviderInstanceDialog environment routing", () => {
         driver: ProviderDriverKind.make("acpRegistry"),
         enabled: true,
         displayName: "Kilo Code",
+        usageAccess: "allowed",
         config: {
           agentId: "kilo",
           distribution: "auto",
@@ -238,6 +240,7 @@ describe("AddProviderInstanceDialog environment routing", () => {
         driver: "acpRegistry",
         enabled: true,
         displayName: "Deepseek Harness",
+        usageAccess: "allowed",
         config: { source: "local", commandPath: "dsh", commandArgs },
         environment: [
           expect.objectContaining({ name: "DSH_PROFILE", value: "work", sensitive: false }),

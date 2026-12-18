@@ -5711,6 +5711,7 @@
   "b44af9ec1c794684": "Kunde inte läsa gränser.",
   "7f885e0e9626b3d2": "Inga gränser rapporterades.",
   "12cfe90504e54c45": "Logga in hos den här agenten för att se användningsgränserna.",
+  "742e8735fa0fb4ed": "Installera CLI för att se användningsgränser.",
   "f67e3456378d8df2": "Agent is unavailable on this environment.",
   "441f9d61a434f31a": "Limits appear after this agent reports usage during a turn.",
   "a09e365251e9cc30": "Det gick inte att verifiera den här agentens inloggning.",
