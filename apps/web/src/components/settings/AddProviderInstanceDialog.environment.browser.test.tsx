@@ -183,6 +183,13 @@ describe("AddProviderInstanceDialog environment routing", () => {
     expect(actions.toast).not.toHaveBeenCalled();
   });
 
+  it("offers Qoder in the main provider list before the registry is opened", async () => {
+    setup();
+    await using _screen = await render(dialog());
+    expect(button("Show more")).toBeVisible();
+    expect(document.body.innerText.split("\n")).toContain("Qoder");
+  });
+
   it("chooses an unused identity for another account without replacing configured instances", async () => {
     setup();
     settingsHooks.read.mockReturnValue({
