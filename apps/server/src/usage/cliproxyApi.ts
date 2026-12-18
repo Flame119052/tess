@@ -21,6 +21,7 @@ import {
   HttpClientResponse,
 } from "effect/http";
 
+import { codexHubSignIn } from "@t3tools/shared/codexSignInUrl";
 import { codexPlanLabel } from "../provider/CodexProvider.ts";
 import { codexRateLimitsToLimits } from "../provider/codexUsageLimits.ts";
 import { claudeUsageResponseToLimits } from "../provider/claudeUsageLimits.ts";
@@ -681,13 +682,11 @@ export const makeCliproxyApi = Effect.gen(function* () {
           : new UsageLimitSourceError({ detail: "The hub did not start a sign-in." }),
       ),
     );
-    const url = URL.parse(response.url);
-    const state = response.state?.trim() || url?.searchParams.get("state")?.trim();
-    // The page opens in the user's browser, so only the provider's own HTTPS sign-in is accepted.
-    if (!url || url.protocol !== "https:" || !state) {
+    const signIn = codexHubSignIn(response.url, response.state);
+    if (!signIn) {
       return yield* new UsageLimitSourceError({ detail: "The hub did not start a sign-in." });
     }
-    return { url: url.toString(), state };
+    return signIn;
   });
 
   const checkSignIn = Effect.fn("CliproxyApi.checkSignIn")(function* (

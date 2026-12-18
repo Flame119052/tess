@@ -16329,6 +16329,7 @@
   "451e4d2f3675ee93": [["account"], "을(를) 제거할 수 없습니다"],
   "bf7030e6bb858c2d": ["허브에서 ", ["account"], " 제거"],
   "5071bf8f1ab00967": [["hub"], "에 계정을 추가했습니다"],
+  "a6728e355d411a8a": "This hub's sign-in link is not OpenAI's own sign-in page, so it was not opened.",
   "9ef41117423d7645": "로그인이 완료되지 않았습니다. 다시 시작하세요.",
   "97dfd2a3ffda837b": "로그인을 완료할 수 없습니다",
   "ee9781843f7526f5": [["hub"], "에 Codex 계정 추가"],

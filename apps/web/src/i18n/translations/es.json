@@ -17271,6 +17271,7 @@
   "451e4d2f3675ee93": ["No se pudo quitar ", ["account"]],
   "bf7030e6bb858c2d": ["Quitar ", ["account"], " del hub"],
   "5071bf8f1ab00967": ["Cuenta añadida a ", ["hub"]],
+  "a6728e355d411a8a": "This hub's sign-in link is not OpenAI's own sign-in page, so it was not opened.",
   "9ef41117423d7645": "El inicio de sesión no terminó. Vuelve a empezarlo.",
   "97dfd2a3ffda837b": "No se pudo terminar el inicio de sesión",
   "ee9781843f7526f5": ["Añadir una cuenta de Codex a ", ["hub"]],

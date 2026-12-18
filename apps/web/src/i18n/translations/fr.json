@@ -17334,6 +17334,7 @@
   "451e4d2f3675ee93": ["Impossible de retirer ", ["account"]],
   "bf7030e6bb858c2d": ["Retirer ", ["account"], " du hub"],
   "5071bf8f1ab00967": ["Compte ajouté à ", ["hub"]],
+  "a6728e355d411a8a": "This hub's sign-in link is not OpenAI's own sign-in page, so it was not opened.",
   "9ef41117423d7645": "La connexion n’a pas abouti. Recommencez-la.",
   "97dfd2a3ffda837b": "Impossible de terminer la connexion",
   "ee9781843f7526f5": ["Ajouter un compte Codex à ", ["hub"]],

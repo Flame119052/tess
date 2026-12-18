@@ -5,6 +5,7 @@ import {
   type UsageLimitSourceAccount,
   type UsageLimitSourceId,
 } from "@t3tools/contracts";
+import { codexHubSignIn } from "@t3tools/shared/codexSignInUrl";
 import { remainingPercent } from "@t3tools/shared/usageLimits";
 import { T, useGT, useMessages, Var } from "gt-react";
 import { CheckIcon, CopyIcon, ExternalLinkIcon, PlusIcon } from "lucide-react";
@@ -332,10 +333,19 @@ function useHubSignIn(hubLabel: string, actions: HubAccountActions) {
     setCallbackUrl("");
     const result = await actions.start();
     if (current !== attempt.current) return;
+    if (!result.ok) {
+      setSignIn({ phase: "failed", message: result.message });
+      return;
+    }
+    // An older host hands the hub's page through unchecked, so this client checks it too.
+    const opened = codexHubSignIn(result.value.url, result.value.state);
     setSignIn(
-      result.ok
-        ? { phase: "waiting", url: result.value.url, state: result.value.state }
-        : { phase: "failed", message: result.message },
+      opened === undefined
+        ? {
+            phase: "failed",
+            message: gt`This hub's sign-in link is not OpenAI's own sign-in page, so it was not opened.`,
+          }
+        : { phase: "waiting", url: opened.url, state: opened.state },
     );
   };
 

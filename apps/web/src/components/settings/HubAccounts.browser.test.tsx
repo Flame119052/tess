@@ -133,6 +133,21 @@ describe("HubAccountsView", () => {
     expect(actions.start).toHaveBeenCalledTimes(2);
   });
 
+  it.each([
+    "https://hub.test/oauth/authorize?state=codex-1",
+    "https://owner:secret@auth.openai.com/oauth/authorize?state=codex-1",
+    "https://auth.openai.com:8443/oauth/authorize?state=codex-1",
+    "https://auth.openai.com/oauth/authorize?state=other",
+  ])("refuses to open a sign-in page that is not OpenAI's own: %s", async (url) => {
+    const actions = fakeActions();
+    actions.start.mockResolvedValue({ ok: true, value: { url, state: "codex-1" } });
+    await using screen = await render(hub(actions));
+    await screen.getByRole("button", { name: "Add Codex account" }).click();
+    await expect.element(screen.getByRole("alert")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Open sign-in page" }).query()).toBeNull();
+    expect(actions.openExternal).not.toHaveBeenCalled();
+  });
+
   it("offers no account changes without permission to manage providers", async () => {
     await using screen = await render(hub(fakeActions(), false));
     await expect.element(screen.getByText("owner@example.com")).toBeVisible();
