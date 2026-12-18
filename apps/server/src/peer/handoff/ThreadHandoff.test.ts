@@ -667,13 +667,19 @@ it.live("a thread whose subagents were stopped moves with their task and their w
       const { root, laptopRepo, boxRepo } = yield* makeRepos;
       const turns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
       const b = yield* serveBox(boxRepo, path.join(root, "box-state"), turns);
-      const releases = yield* Queue.unbounded<void>();
-      const a = yield* makeLaptop(laptopRepo, turns, Queue.take(releases));
+      const releases = yield* Queue.unbounded<Deferred.Deferred<void>>();
+      const holdTurn = Effect.gen(function* () {
+        const release = yield* Deferred.make<void>();
+        yield* Queue.offer(releases, release);
+        yield* Deferred.await(release);
+      });
+      const a = yield* makeLaptop(laptopRepo, turns, holdTurn);
       yield* linkTo(a.links, b, "full-access");
       const seeding = yield* seedThread(a, laptopRepo).pipe(Effect.forkScoped);
       const asked = (yield* until(a.orchestrator, threadId, (projection) =>
         projection.runs.some((run) => run.status === "running"),
       )).runs.at(-1)!;
+      const parentTurn = yield* Queue.take(releases);
       yield* a.orchestrator.dispatch({
         type: "delegated_task.request",
         commandId: CommandId.make("command:delegate:laptop-login"),
@@ -688,8 +694,9 @@ it.live("a thread whose subagents were stopped moves with their task and their w
         createdBy: "agent",
         creationSource: "mcp",
       });
+      const childTurn = yield* Queue.take(releases);
       // The thread's own turn ends; its subagent is still at work.
-      yield* Queue.offer(releases, undefined);
+      yield* Deferred.succeed(parentTurn, undefined);
       yield* Fiber.join(seeding);
       const refused = yield* a.handoff
         .start({ threadId, environmentId: box.environmentId })
@@ -700,9 +707,25 @@ it.live("a thread whose subagents were stopped moves with their task and their w
         threadId,
         commandId: CommandId.make("command:delegate:laptop-login:stop"),
       });
+      const parent = yield* a.orchestrator.getThreadProjection(threadId);
+      const child = parent.subagents[0]!.childThreadId!;
+      const stopping = yield* a.orchestrator.getThreadProjection(child);
+      expect(stopping.runs.some((run) => run.status === "running")).toBe(true);
+      // Nothing here delivers the stop note to the thread, which is what clears the task.
+      yield* a.orchestrator.dispatch({
+        type: "delegated_task.completion-delivery.dispose",
+        commandId: CommandId.make("command:delegate:laptop-login:dispose"),
+        parentThreadId: threadId,
+        taskId: parent.subagents[0]!.id,
+      });
+      // The capturing adapter ignores interrupts. Its turn finishes separately from the task.
+      yield* Deferred.succeed(childTurn, undefined);
+      const settledParent = yield* until(a.orchestrator, threadId, (projection) =>
+        ["cancelled", "interrupted"].includes(projection.subagents[0]?.status ?? ""),
+      );
+      yield* idle(a.orchestrator, child);
+      const stopped = settledParent.subagents[0];
       // The subagent worked in a checkout of its own, and left a file there.
-      const child = (yield* a.orchestrator.getThreadProjection(threadId)).subagents[0]!
-        .childThreadId!;
       const own = path.join(root, "laptop-subagent");
       yield* git(laptopRepo, ["worktree", "add", "--quiet", "-b", "sub/bisect", own]);
       // Only the subagent branch uses LFS.
@@ -720,16 +743,6 @@ it.live("a thread whose subagents were stopped moves with their task and their w
         threadId: child,
         branch: "sub/bisect",
         worktreePath: own,
-      });
-      const [stopped] = (yield* until(a.orchestrator, threadId, (projection) =>
-        ["cancelled", "interrupted"].includes(projection.subagents[0]?.status ?? ""),
-      )).subagents;
-      // Nothing here delivers the stop note to the thread, which is what clears the task.
-      yield* a.orchestrator.dispatch({
-        type: "delegated_task.completion-delivery.dispose",
-        commandId: CommandId.make("command:delegate:laptop-login:dispose"),
-        parentThreadId: threadId,
-        taskId: stopped!.id,
       });
       // The newest result alone exceeds one report chunk. Older reports exhaust both budgets.
       const newest = "結果".repeat(3900) + " NEWEST_RESULT";
