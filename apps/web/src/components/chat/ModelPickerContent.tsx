@@ -110,7 +110,18 @@ export function resolveModelPickerSelectedModel(input: {
       availableModels.find((option) => option.isDefault)
     );
   }
-  return input.options.find((option) => option.slug === input.model);
+  const direct = input.options.find((option) => option.slug === input.model);
+  if (direct !== undefined || input.driverKind === undefined) return direct;
+  // A name two options share cannot say which of them the selection meant.
+  const wanted = input.model.trim().toLowerCase();
+  const named = input.options.filter(
+    (option) =>
+      option.name.toLowerCase() === wanted ||
+      option.aliases?.some((alias) => alias.toLowerCase() === wanted),
+  );
+  if (named.length > 1) return undefined;
+  const resolved = resolveSelectableModel(input.driverKind, input.model, input.options);
+  return resolved === null ? undefined : input.options.find((option) => option.slug === resolved);
 }
 
 function shouldIncludeModelPickerOption(input: {
