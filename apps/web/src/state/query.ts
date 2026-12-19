@@ -19,6 +19,8 @@ export interface EnvironmentQueryView<A, E = unknown> {
   readonly error: string | null;
   readonly failure: E | null;
   readonly isPending: boolean;
+  /** A refetch is running while earlier data stays on screen. */
+  readonly isRefreshing: boolean;
   readonly isSuccess: boolean;
   readonly refresh: () => void;
 }
@@ -49,13 +51,15 @@ export function useEnvironmentQuery<A, E>(
   const selectedAtom = atom ?? EMPTY_ASYNC_RESULT_ATOM;
   const result = useAtomValue(selectedAtom);
   const refresh = useAtomRefresh(selectedAtom);
+  const data = AsyncResult.getOrElse(result, () => null);
   return {
-    data: AsyncResult.getOrElse(result, () => null),
+    data,
     dataUpdatedAt: queryUpdatedAt(result),
     error: result._tag === "Failure" ? formatEnvironmentQueryError(result.cause, resolve) : null,
     failure:
       result._tag === "Failure" ? Option.getOrNull(Cause.findErrorOption(result.cause)) : null,
     isPending: atom !== null && result.waiting,
+    isRefreshing: atom !== null && result.waiting && data !== null,
     isSuccess: result._tag === "Success",
     refresh,
   };

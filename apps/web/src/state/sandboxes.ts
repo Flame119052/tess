@@ -19,6 +19,8 @@ export interface PrimarySandboxes {
   readonly links?: ReadonlyArray<SandboxManagedLink>;
   readonly error: string | null;
   readonly isPending: boolean;
+  /** Cached boxes are on screen while a refetch runs. */
+  readonly isRefreshing: boolean;
   readonly refresh: () => void;
   /** Effective permission for each write, from the command's own permission atom. */
   readonly canProvision: boolean;
@@ -47,6 +49,7 @@ export function usePrimarySandboxes(enabled: boolean): PrimarySandboxes {
     links: query.data?.links ?? [],
     error: query.error,
     isPending: query.isPending,
+    isRefreshing: query.isRefreshing,
     refresh: query.refresh,
     canProvision,
     canRemove,

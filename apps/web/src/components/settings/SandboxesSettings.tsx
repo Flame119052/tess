@@ -758,7 +758,11 @@ export function SandboxesSettingsView({
                     disabled={sandboxes.isPending}
                     onClick={() => sandboxes.refresh()}
                   >
-                    {sandboxes.isPending ? gt`Loading…` : gt`Refresh`}
+                    {sandboxes.isRefreshing
+                      ? gt`Refreshing…`
+                      : sandboxes.isPending
+                        ? gt`Loading…`
+                        : gt`Refresh`}
                   </Button>
                   <Button
                     size="sm"

@@ -360,16 +360,23 @@ const make = Effect.gen(function* () {
     return boxes;
   };
 
-  /** A full, strict ls. Any malformed entry fails the whole list. */
-  const listFromProvider = Effect.fn("SandboxProvider.listFromProvider")(function* (
+  /** The raw list reply; its owner is read separately so both CLI calls can start together. */
+  const readList = Effect.fn("SandboxProvider.readList")(function* (
     operation: SandboxOperation,
-    account: string,
     requestId?: string,
   ) {
     const args = ["ls", "--json"];
     if (requestId !== undefined) args.push("--meta", `${REQUEST_META_KEY}=${requestId}`);
     const output = yield* runCli(operation, args, READ_TIMEOUT_MS);
-    const decoded = yield* decodeOutput(operation, output.stdout, output.stdoutTruncated);
+    return yield* decodeOutput(operation, output.stdout, output.stdoutTruncated);
+  });
+
+  const boxesFromList = Effect.fn("SandboxProvider.boxesFromList")(function* (
+    operation: SandboxOperation,
+    account: string,
+    decoded: unknown,
+    requestId?: string,
+  ) {
     if (
       requestId !== undefined &&
       Array.isArray(decoded) &&
@@ -385,6 +392,16 @@ const make = Effect.gen(function* () {
     const boxes = parseList(decoded, account);
     if (boxes === null) return yield* makeError(operation, "invalid-output");
     return boxes;
+  });
+
+  /** A full, strict ls. Any malformed entry fails the whole list. */
+  const listFromProvider = Effect.fn("SandboxProvider.listFromProvider")(function* (
+    operation: SandboxOperation,
+    account: string,
+    requestId?: string,
+  ) {
+    const decoded = yield* readList(operation, requestId);
+    return yield* boxesFromList(operation, account, decoded, requestId);
   });
 
   const getFromProvider = Effect.fn("SandboxProvider.getFromProvider")(function* (
@@ -404,8 +421,11 @@ const make = Effect.gen(function* () {
   });
 
   const inventory = Effect.gen(function* () {
-    const account = yield* accountId("list");
-    const boxes = yield* listFromProvider("list", account);
+    // Both calls are independent, so a list costs one CLI round trip instead of two.
+    const [account, decoded] = yield* Effect.all([accountId("list"), readList("list")], {
+      concurrency: 2,
+    });
+    const boxes = yield* boxesFromList("list", account, decoded);
     if (new Set(boxes.map((box) => box.boxId)).size !== boxes.length) {
       return yield* makeError("list", "invalid-output");
     }
