@@ -283,6 +283,7 @@ const makeHarness = Effect.fn("TestConnectionHarness.make")(function* (options?:
               check === "answered" ? "ready" : check,
             ),
           ),
+        checkRoute: (_entry, route) => options?.checkRoute?.(route) ?? checkRoute(route),
         checkHost: (prepared) =>
           options?.checkHost?.(prepared) ??
           Effect.succeed<ConnectionDriver.RouteCheck>("unchecked"),
@@ -481,6 +482,126 @@ describe("EnvironmentSupervisor", () => {
 
       expect(yield* Ref.get(harness.prepareCount)).toBe(2);
     }),
+  );
+
+  it.effect("an explicit retry resets the ladder and opens a fresh connection", () =>
+    Effect.gen(function* () {
+      const reachable = yield* Ref.make(false);
+      const harness = yield* makeHarness({
+        prepare: () =>
+          Ref.get(reachable).pipe(
+            Effect.flatMap((reachable) =>
+              reachable ? Effect.succeed(PREPARED_CONNECTION) : Effect.fail(transient()),
+            ),
+          ),
+      });
+      const supervisor = yield* EnvironmentSupervisor.make(TARGET_ENTRY, {
+        initiallyDesired: true,
+      }).pipe(Effect.provide(harness.dependencies));
+
+      // Climb to the third rung, where a kept ladder would wait sixteen seconds next.
+      for (let attempt = 1; attempt <= 3; attempt += 1) {
+        const waiting = yield* awaitState(
+          supervisor.state,
+          (state) => state.phase === "backoff" && state.attempt === attempt,
+        );
+        if (attempt < 3) {
+          yield* TestClock.adjust((waiting.retryAt ?? 0) - (yield* Clock.currentTimeMillis));
+        }
+      }
+
+      yield* supervisor.retryNow;
+      // The fresh attempt is the first rung again, not the fourth: it waits
+      // two seconds, and its state starts counting attempts from one.
+      const retried = yield* awaitState(
+        supervisor.state,
+        (state) => state.phase === "backoff" && state.attempt === 1,
+      );
+      expect((retried.retryAt ?? 0) - (yield* Clock.currentTimeMillis)).toBe(2_000);
+      expect(yield* Ref.get(harness.prepareCount)).toBe(4);
+
+      // The fresh connection reaches the host once it is back.
+      yield* Ref.set(reachable, true);
+      yield* TestClock.adjust("2 seconds");
+      yield* awaitState(supervisor.state, (state) => state.phase === "connected");
+      expect(yield* Ref.get(harness.prepareCount)).toBe(5);
+    }).pipe(Effect.provide(TestClock.layer())),
+  );
+
+  it.effect("retries a remote that comes back before the capped backoff ends", () =>
+    Effect.gen(function* () {
+      const reachable = yield* Ref.make(false);
+      const harness = yield* makeHarness({
+        // A host that is off answers nothing; once it is back, its descriptor does.
+        checkRoute: () =>
+          Ref.get(reachable).pipe(
+            Effect.map((reachable): ConnectionDriver.RouteCheck =>
+              reachable ? "answered" : "silent",
+            ),
+          ),
+        prepare: () =>
+          Ref.get(reachable).pipe(
+            Effect.flatMap((reachable) =>
+              reachable ? Effect.succeed(PREPARED_CONNECTION) : Effect.fail(transient()),
+            ),
+          ),
+      });
+      const supervisor = yield* EnvironmentSupervisor.make(TARGET_ENTRY, {
+        initiallyDesired: true,
+      }).pipe(Effect.provide(harness.dependencies));
+
+      // Climb the ladder to its five-minute rung, as an outage of several minutes does.
+      let delay = 0;
+      for (let attempt = 1; attempt <= 9; attempt += 1) {
+        const waiting = yield* awaitState(
+          supervisor.state,
+          (state) => state.phase === "backoff" && state.attempt === attempt,
+        );
+        delay = (waiting.retryAt ?? 0) - (yield* Clock.currentTimeMillis);
+        if (attempt < 9) yield* TestClock.adjust(delay);
+      }
+      expect(delay).toBe(300_000);
+      expect(yield* Ref.get(harness.prepareCount)).toBe(9);
+
+      // Nothing answers, so the wait is not cut short and nothing is attempted.
+      yield* TestClock.adjust("10 seconds");
+      expect(yield* SubscriptionRef.get(supervisor.state)).toMatchObject({
+        phase: "backoff",
+        attempt: 9,
+      });
+      expect(yield* Ref.get(harness.prepareCount)).toBe(9);
+
+      // The host comes back with no focus, network, or socket event to say so.
+      yield* Ref.set(reachable, true);
+      yield* TestClock.adjust("10 seconds");
+      expect((yield* SubscriptionRef.get(supervisor.state)).phase).toBe("connected");
+      expect(yield* Ref.get(harness.prepareCount)).toBe(10);
+    }).pipe(Effect.provide(TestClock.layer())),
+  );
+
+  it.effect("a window focus retries a backing-off remote at once", () =>
+    Effect.gen(function* () {
+      const reachable = yield* Ref.make(false);
+      const harness = yield* makeHarness({
+        prepare: () =>
+          Ref.get(reachable).pipe(
+            Effect.flatMap((reachable) =>
+              reachable ? Effect.succeed(PREPARED_CONNECTION) : Effect.fail(transient()),
+            ),
+          ),
+      });
+      const supervisor = yield* EnvironmentSupervisor.make(TARGET_ENTRY, {
+        initiallyDesired: true,
+      }).pipe(Effect.provide(harness.dependencies));
+
+      yield* awaitState(supervisor.state, (state) => state.phase === "backoff");
+      yield* Ref.set(reachable, true);
+      yield* harness.wake("application-focused");
+      // The first rung is two seconds away; a focus must not wait for it.
+      yield* TestClock.adjust("500 millis");
+      expect((yield* SubscriptionRef.get(supervisor.state)).phase).toBe("connected");
+      expect(yield* Ref.get(harness.prepareCount)).toBe(2);
+    }).pipe(Effect.provide(TestClock.layer())),
   );
 
   it.effect("a network change during failed setup shortens one wait and preserves backoff", () =>
