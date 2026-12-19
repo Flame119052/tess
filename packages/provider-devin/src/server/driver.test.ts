@@ -15,21 +15,23 @@ import * as TestClock from "effect/testing/TestClock";
 import type * as EffectAcpSchema from "effect-acp/compat";
 import * as EffectAcpErrors from "effect-acp/errors";
 
-import { DevinDriver, devinRoutingSnapshot, learnDevinProbeConfigurations } from "./driver.ts";
+import { DevinDriver, devinRoutingSnapshot, makeDevinCatalogProbeController } from "./driver.ts";
 import { makeDevinSessionConfigurationPublisher } from "./adapter.ts";
 import { resolveDevinExecutable } from "./executable.ts";
 import { devinUsageReader } from "./devinUsageScan.ts";
 import { devinQuotaWindows } from "./devinUsageLimits.ts";
 import {
   decodeDevinNativeCatalog,
+  type DevinLiveConfiguration,
   type DevinModelCatalogState,
   emptyDevinModelCatalogState,
   makeDevinModelCatalogStore,
   normalizeDevinLiveConfiguration,
   withDevinModelCatalog,
+  withDevinModelCatalogForSnapshot,
 } from "./devinModelDiscovery.ts";
 import { probeDevinSessionConfigurations } from "./devinProbe.ts";
-import { buildInitialDevinProviderSnapshot } from "./status.ts";
+import { buildInitialDevinProviderSnapshot, detectDevinCredentialIdentity } from "./status.ts";
 
 const configOptions = [
   {
@@ -146,6 +148,17 @@ const rawModelConfigOptions = (ids: ReadonlyArray<string>, currentModelId?: stri
       options: ids.map((value) => ({ value, name: value })),
     },
   ] satisfies ReadonlyArray<EffectAcpSchema.SessionConfigOption>;
+
+const learnProbeConfigurations = (
+  store: {
+    readonly learn: (configuration: DevinLiveConfiguration, session: string) => Effect.Effect<void>;
+  },
+  configurations: ReadonlyArray<DevinLiveConfiguration>,
+  session: string,
+) =>
+  Effect.forEach(configurations, (configuration) => store.learn(configuration, session), {
+    discard: true,
+  });
 
 type ProbeRuntime = Parameters<typeof probeDevinSessionConfigurations>[0];
 
@@ -413,6 +426,503 @@ describe("Devin driver", () => {
       }).pipe(Effect.provide(NodeServices.layer)),
   );
 
+  it.effect(
+    "does not share one Devin account's model catalog with another account inside the TTL",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const cacheDir = yield* fs.makeTempDirectoryScoped();
+        const instanceId = ProviderInstanceId.make("devin-account-switch");
+        const settings = DevinDriver.defaultConfig();
+        const store = yield* makeDevinModelCatalogStore({
+          cacheDir,
+          instanceId,
+          settings,
+          credentialIdentity: "account-a",
+        });
+        const controller = yield* makeDevinCatalogProbeController({
+          modelCatalog: store,
+          ttlMs: 5 * 60_000,
+          initialCredentialIdentity: "account-a",
+        });
+        const snapshot = {
+          installed: true,
+          auth: { status: "authenticated" as const, label: "Devin account" },
+        };
+        let probes = 0;
+        const probe = (ids: ReadonlyArray<string>, fail = false) =>
+          controller.probeIfNeeded({
+            snapshot,
+            probeKey: "3000.1\0authenticated\0Devin account",
+            probeNative: Effect.undefined,
+            probeLive: Effect.suspend(() => {
+              probes += 1;
+              return fail ? Effect.die("probe failed") : Effect.succeed([liveConfiguration(ids)]);
+            }),
+            publishCurrent: Effect.void,
+          });
+
+        const accountASession = store.beginSession();
+        assert.isTrue(yield* probe(["account-a-only", "shared"]));
+        assert.deepEqual((yield* store.get).selectableModelIds, ["account-a-only", "shared"]);
+        assert.isFalse(yield* probe(["should-not-run"]));
+        assert.equal(probes, 1);
+
+        yield* controller.bindCredential("account-b");
+        assert.deepEqual((yield* store.get).models, []);
+        // A live session or probe that began under the previous account cannot write here.
+        yield* store.learn(liveConfiguration(["stale-account-a"]), accountASession);
+        const staleNative = yield* decodeDevinNativeCatalog(
+          JSON.stringify({
+            families: [
+              {
+                family_uid: "stale-family",
+                variants: [{ model_uid: "stale-native-a", label: "Stale Native A" }],
+              },
+            ],
+          }),
+        );
+        yield* store.refreshNative(staleNative, "account-a");
+        assert.deepEqual((yield* store.get).models, []);
+        assert.isTrue(yield* probe(["account-b-only"]));
+        assert.equal(probes, 2);
+        assert.deepEqual((yield* store.get).selectableModelIds, ["account-b-only"]);
+
+        const restarted = yield* makeDevinModelCatalogStore({
+          cacheDir,
+          instanceId,
+          settings,
+          credentialIdentity: "account-c",
+        });
+        assert.deepEqual((yield* restarted.get).models, []);
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "drops the Devin catalog when the account signs out and retries after a failed probe",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const cacheDir = yield* fs.makeTempDirectoryScoped();
+        const instanceId = ProviderInstanceId.make("devin-account-failure");
+        const settings = DevinDriver.defaultConfig();
+        const store = yield* makeDevinModelCatalogStore({
+          cacheDir,
+          instanceId,
+          settings,
+          credentialIdentity: "account-a",
+        });
+        const controller = yield* makeDevinCatalogProbeController({
+          modelCatalog: store,
+          ttlMs: 5 * 60_000,
+          initialCredentialIdentity: "account-a",
+        });
+        const snapshot = {
+          installed: true,
+          auth: { status: "authenticated" as const, label: "Devin account" },
+        };
+        let probes = 0;
+        const probe = (ids: ReadonlyArray<string>, fail = false) =>
+          controller.probeIfNeeded({
+            snapshot,
+            probeKey: "3000.1\0authenticated\0Devin account",
+            probeNative: Effect.undefined,
+            probeLive: Effect.suspend(() => {
+              probes += 1;
+              return fail ? Effect.die("probe failed") : Effect.succeed([liveConfiguration(ids)]);
+            }),
+            publishCurrent: Effect.void,
+          });
+
+        assert.isTrue(yield* probe(["account-a-only"]));
+        yield* controller.bindCredential("account-b");
+        assert.isTrue(yield* probe(["account-b-only"], true));
+        assert.deepEqual((yield* store.get).models, []);
+        // A failed probe leaves the cached catalog empty and is retried immediately.
+        assert.isTrue(yield* probe(["account-b-only"]));
+        assert.equal(probes, 3);
+        assert.deepEqual((yield* store.get).selectableModelIds, ["account-b-only"]);
+
+        yield* controller.clearForSignedOut;
+        assert.deepEqual((yield* store.get).models, []);
+        const signedOut = yield* controller.probeIfNeeded({
+          snapshot: { installed: true, auth: { status: "unauthenticated" } },
+          probeKey: "3000.1\0unauthenticated\0",
+          probeNative: Effect.die("must not probe while signed out"),
+          probeLive: Effect.die("must not probe while signed out"),
+          publishCurrent: Effect.void,
+        });
+        assert.isFalse(signedOut);
+        const restarted = yield* makeDevinModelCatalogStore({
+          cacheDir,
+          instanceId,
+          settings,
+          credentialIdentity: null,
+        });
+        assert.deepEqual((yield* restarted.get).models, []);
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("honors an explicit refresh inside the TTL without probing on ordinary polls", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const cacheDir = yield* fs.makeTempDirectoryScoped();
+      const store = yield* makeDevinModelCatalogStore({
+        cacheDir,
+        instanceId: ProviderInstanceId.make("devin-explicit-refresh"),
+        settings: DevinDriver.defaultConfig(),
+        credentialIdentity: "account-a",
+      });
+      const controller = yield* makeDevinCatalogProbeController({
+        modelCatalog: store,
+        ttlMs: 5 * 60_000,
+        initialCredentialIdentity: "account-a",
+      });
+      const snapshot = {
+        installed: true,
+        auth: { status: "authenticated" as const, label: "Devin account" },
+      };
+      let probes = 0;
+      const probe = () =>
+        controller.probeIfNeeded({
+          snapshot,
+          probeKey: "3000.1\0authenticated\0Devin account",
+          probeNative: Effect.undefined,
+          probeLive: Effect.sync(() => {
+            probes += 1;
+            return [liveConfiguration(["model-a"])];
+          }),
+          publishCurrent: Effect.void,
+        });
+
+      assert.isTrue(yield* probe());
+      assert.isFalse(yield* probe());
+      yield* controller.requestExplicitRefresh;
+      assert.isTrue(yield* probe());
+      assert.isFalse(yield* probe());
+      assert.equal(probes, 2);
+      yield* TestClock.adjust("5 minutes");
+      assert.isTrue(yield* probe());
+      assert.equal(probes, 3);
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("fingerprints local Devin credentials to detect account changes and sign-out", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const home = yield* fs.makeTempDirectoryScoped();
+      const settings = { accountsDirectory: "" };
+      const envA = yield* detectDevinCredentialIdentity(
+        settings,
+        { HOME: home, WINDSURF_API_KEY: "fixture-key-a" },
+        "devin",
+      );
+      const envB = yield* detectDevinCredentialIdentity(
+        settings,
+        { HOME: home, WINDSURF_API_KEY: "fixture-key-b" },
+        "devin",
+      );
+      assert.isString(envA);
+      assert.isString(envB);
+      assert.notEqual(envA, envB);
+      assert.isFalse(envA!.includes("fixture-key-a"));
+      assert.isNull(yield* detectDevinCredentialIdentity(settings, { HOME: home }, "devin"));
+
+      const dataDir = path.join(home, "devin-data");
+      yield* fs.makeDirectory(dataDir, { recursive: true });
+      const credentialsFile = path.join(dataDir, "credentials.toml");
+      yield* fs.writeFileString(credentialsFile, 'windsurf_api_key = "fixture-saved-a"\n');
+      const savedA = yield* detectDevinCredentialIdentity(
+        settings,
+        { HOME: home, DEVIN_DATA_DIR: dataDir },
+        "devin",
+      );
+      yield* fs.writeFileString(credentialsFile, 'windsurf_api_key = "fixture-saved-b"\n');
+      const savedB = yield* detectDevinCredentialIdentity(
+        settings,
+        { HOME: home, DEVIN_DATA_DIR: dataDir },
+        "devin",
+      );
+      assert.isString(savedA);
+      assert.isString(savedB);
+      assert.notEqual(savedA, savedB);
+      yield* fs.remove(credentialsFile);
+      assert.isNull(
+        yield* detectDevinCredentialIdentity(
+          settings,
+          { HOME: home, DEVIN_DATA_DIR: dataDir },
+          "devin",
+        ),
+      );
+
+      const poolHome = path.join(home, "pool-home");
+      const pool = path.join(poolHome, "pool");
+      yield* fs.makeDirectory(pool, { recursive: true });
+      const poolFile = path.join(pool, "a.json");
+      yield* fs.writeFileString(
+        poolFile,
+        JSON.stringify({ type: "devin", api_key: "fixture-pool-a" }),
+      );
+      const poolA = yield* detectDevinCredentialIdentity(
+        { accountsDirectory: pool },
+        { HOME: poolHome },
+        "devin",
+      );
+      yield* fs.writeFileString(
+        poolFile,
+        JSON.stringify({ type: "devin", api_key: "fixture-pool-b" }),
+      );
+      const poolB = yield* detectDevinCredentialIdentity(
+        { accountsDirectory: pool },
+        { HOME: poolHome },
+        "devin",
+      );
+      assert.isString(poolA);
+      assert.isString(poolB);
+      assert.notEqual(poolA, poolB);
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "preserves a bound Devin catalog through inconclusive status and clears on sign-out or account change",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const cacheDir = yield* fs.makeTempDirectoryScoped();
+        const instanceId = ProviderInstanceId.make("devin-inconclusive-status");
+        const settings = DevinDriver.defaultConfig();
+        const store = yield* makeDevinModelCatalogStore({
+          cacheDir,
+          instanceId,
+          settings,
+          credentialIdentity: "account-a",
+        });
+        const controller = yield* makeDevinCatalogProbeController({
+          modelCatalog: store,
+          ttlMs: 5 * 60_000,
+          initialCredentialIdentity: "account-a",
+        });
+        const authenticated = {
+          installed: true,
+          auth: { status: "authenticated" as const, label: "Devin account" },
+        };
+        let probes = 0;
+        const probe = () =>
+          controller.probeIfNeeded({
+            snapshot: authenticated,
+            probeKey: "3000.1\0authenticated\0Devin account",
+            probeNative: Effect.undefined,
+            probeLive: Effect.sync(() => {
+              probes += 1;
+              return [liveConfiguration(["account-a-only"])];
+            }),
+            publishCurrent: Effect.void,
+          });
+        assert.isTrue(yield* probe());
+        assert.deepEqual((yield* store.get).selectableModelIds, ["account-a-only"]);
+        assert.isFalse(
+          yield* controller.probeIfNeeded({
+            snapshot: { installed: true, auth: { status: "unknown" } },
+            probeKey: "3000.1\0unknown\0",
+            probeNative: Effect.undefined,
+            probeLive: Effect.die("must not probe while auth is unknown"),
+            publishCurrent: Effect.void,
+          }),
+        );
+
+        // Transient settings read failure (unknown auth) and a failed CLI version probe cannot
+        // prove the account changed, so neither clears the bound catalog or probe cache.
+        yield* controller.observeCredential({ authStatus: "unknown", credentialIdentity: null });
+        yield* controller.observeCredential({
+          authStatus: "unknown",
+          credentialIdentity: undefined,
+        });
+        assert.deepEqual((yield* store.get).selectableModelIds, ["account-a-only"]);
+        assert.isFalse(yield* probe());
+        assert.equal(probes, 1);
+
+        // Confirming the same account still trusts the persisted cache.
+        yield* controller.observeCredential({
+          authStatus: "authenticated",
+          credentialIdentity: "account-a",
+        });
+        assert.isFalse(yield* probe());
+        const reloaded = yield* makeDevinModelCatalogStore({
+          cacheDir,
+          instanceId,
+          settings,
+          credentialIdentity: "account-a",
+        });
+        assert.deepEqual((yield* reloaded.get).selectableModelIds, ["account-a-only"]);
+
+        yield* controller.observeCredential({
+          authStatus: "authenticated",
+          credentialIdentity: "account-b",
+        });
+        assert.deepEqual((yield* store.get).models, []);
+
+        yield* controller.observeCredential({
+          authStatus: "unauthenticated",
+          credentialIdentity: null,
+        });
+        const afterSignOut = yield* makeDevinModelCatalogStore({
+          cacheDir,
+          instanceId,
+          settings,
+          credentialIdentity: "account-a",
+        });
+        assert.deepEqual((yield* afterSignOut.get).models, []);
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("distinguishes unreadable Devin credentials from a confirmed sign-out", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const home = yield* fs.makeTempDirectoryScoped();
+      const dataDir = path.join(home, "devin-data");
+      yield* fs.makeDirectory(path.join(dataDir, "credentials.toml"), { recursive: true });
+      assert.isUndefined(
+        yield* detectDevinCredentialIdentity(
+          { accountsDirectory: "" },
+          { HOME: home, DEVIN_DATA_DIR: dataDir },
+          "devin",
+        ),
+      );
+      assert.isNull(
+        yield* detectDevinCredentialIdentity(
+          { accountsDirectory: "" },
+          { HOME: home, DEVIN_DATA_DIR: path.join(home, "missing") },
+          "devin",
+        ),
+      );
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "preserves a persisted Devin catalog through an uncertain startup and erases it on confirmed sign-out",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const cacheDir = yield* fs.makeTempDirectoryScoped();
+        const instanceId = ProviderInstanceId.make("devin-uncertain-startup");
+        const settings = DevinDriver.defaultConfig();
+        const seed = yield* makeDevinModelCatalogStore({
+          cacheDir,
+          instanceId,
+          settings,
+          credentialIdentity: "account-a",
+        });
+        yield* seed.learn(liveConfiguration(["account-a-only"]), seed.beginSession());
+
+        const uncertain = yield* makeDevinModelCatalogStore({
+          cacheDir,
+          instanceId,
+          settings,
+          credentialIdentity: null,
+        });
+        assert.deepEqual((yield* uncertain.get).models, []);
+        yield* uncertain.ensureCredential("account-a");
+        assert.deepEqual((yield* uncertain.get).selectableModelIds, ["account-a-only"]);
+
+        const changed = yield* makeDevinModelCatalogStore({
+          cacheDir,
+          instanceId,
+          settings,
+          credentialIdentity: null,
+        });
+        yield* changed.ensureCredential("account-b");
+        const afterChange = yield* makeDevinModelCatalogStore({
+          cacheDir,
+          instanceId,
+          settings,
+          credentialIdentity: "account-a",
+        });
+        assert.deepEqual((yield* afterChange.get).models, []);
+
+        const seedAgain = yield* makeDevinModelCatalogStore({
+          cacheDir,
+          instanceId,
+          settings,
+          credentialIdentity: "account-a",
+        });
+        yield* seedAgain.learn(liveConfiguration(["account-a-only"]), seedAgain.beginSession());
+        const signedOutStartup = yield* makeDevinModelCatalogStore({
+          cacheDir,
+          instanceId,
+          settings,
+          credentialIdentity: null,
+        });
+        assert.deepEqual((yield* signedOutStartup.get).models, []);
+        yield* signedOutStartup.clear();
+        const afterSignOut = yield* makeDevinModelCatalogStore({
+          cacheDir,
+          instanceId,
+          settings,
+          credentialIdentity: "account-a",
+        });
+        assert.deepEqual((yield* afterSignOut.get).models, []);
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "bounds Devin live-session credentials and rejects stale or unknown session writes",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const store = yield* makeDevinModelCatalogStore({
+          cacheDir: yield* fs.makeTempDirectoryScoped(),
+          instanceId: ProviderInstanceId.make("devin-session-lifetime"),
+          settings: DevinDriver.defaultConfig(),
+          credentialIdentity: "account-a",
+        });
+        const oldest = store.beginSession();
+        let newest = oldest;
+        for (let index = 0; index < 100; index += 1) newest = store.beginSession();
+        yield* store.learn(liveConfiguration(["stale-model"]), oldest);
+        yield* store.learn(liveConfiguration(["unknown-model"]), "unknown-session");
+        yield* store.learn(liveConfiguration(["no-session-model"]));
+        assert.deepEqual((yield* store.get).models, []);
+        yield* store.learn(liveConfiguration(["fresh-model"]), newest);
+        assert.deepEqual((yield* store.get).selectableModelIds, ["fresh-model"]);
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("hides cached Devin models until auth confirms the bound account", () =>
+    Effect.gen(function* () {
+      const state = {
+        ...emptyDevinModelCatalogState,
+        models: liveConfiguration(["cached-account-model"]).models,
+        selectableModelIds: ["cached-account-model"],
+      } satisfies DevinModelCatalogState;
+      const base = yield* buildInitialDevinProviderSnapshot({
+        ...DevinDriver.defaultConfig(),
+        enabled: true,
+      });
+      const provider = {
+        ...base,
+        instanceId: ProviderInstanceId.make("devin-hidden-catalog"),
+        driver: ProviderDriverKind.make("devin"),
+        displayName: "Devin",
+      };
+      for (const status of ["unknown", "unauthenticated"] as const) {
+        const hidden = withDevinModelCatalogForSnapshot(
+          { ...provider, auth: { status } },
+          state,
+          [],
+        );
+        assert.isFalse(hidden.models.some((model) => model.slug === "cached-account-model"));
+      }
+      const visible = withDevinModelCatalogForSnapshot(
+        { ...provider, auth: { status: "authenticated" } },
+        state,
+        [],
+      );
+      assert.isTrue(visible.models.some((model) => model.slug === "cached-account-model"));
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
   it.effect("publishes live adapter reports within their session boundary", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
@@ -487,13 +997,13 @@ describe("Devin driver", () => {
       yield* publish(rawModelConfigOptions(["shared-a", "shared-b"]), undefined, null, {
         sessionKey: newerLive,
       });
-      yield* learnDevinProbeConfigurations(
+      yield* learnProbeConfigurations(
         store,
         [liveConfiguration(["shared-a", "old-only"])],
         oldProbe,
       );
       assert.deepEqual((yield* store.get).selectableModelIds, ["shared-a", "shared-b"]);
-      yield* learnDevinProbeConfigurations(
+      yield* learnProbeConfigurations(
         store,
         [liveConfiguration(["shared-a", "shared-b", "new-only"])],
         store.beginSession(),
@@ -760,20 +1270,20 @@ describe("Devin driver", () => {
       yield* TestClock.adjust("500 millis");
       const configurations = yield* Fiber.join(probing);
       assert.isAtLeast(configurations.length, 1);
-      yield* learnDevinProbeConfigurations(store, configurations, store.beginSession());
+      yield* learnProbeConfigurations(store, configurations, store.beginSession());
       assert.deepEqual((yield* store.get).selectableModelIds, [
         "fallback-a",
         "fallback-b",
         "synthetic-full-a",
         "synthetic-full-b",
       ]);
-      yield* learnDevinProbeConfigurations(
+      yield* learnProbeConfigurations(
         store,
         [liveConfiguration(["fallback-a", "fallback-b"])],
         store.beginSession(),
       );
       assert.deepEqual((yield* store.get).selectableModelIds, ["fallback-a", "fallback-b"]);
-      yield* learnDevinProbeConfigurations(store, configurations, store.beginSession());
+      yield* learnProbeConfigurations(store, configurations, store.beginSession());
       assert.deepEqual((yield* store.get).selectableModelIds, [
         "fallback-a",
         "fallback-b",

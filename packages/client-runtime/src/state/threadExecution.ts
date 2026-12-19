@@ -227,6 +227,7 @@ function summarizeThreadRun(
   projection: ThreadStructure,
   run: OrchestrationV2ThreadProjection["runs"][number],
   providers?: ProviderDrivers,
+  heldRunId?: RunId,
 ): ThreadRunSummary {
   const turnStatus = ACTIVITY_RUN_STATUSES.has(run.status)
     ? latestProviderTurnForAttempt(projection.providerTurns, run.activeAttemptId)?.status
@@ -235,6 +236,12 @@ function summarizeThreadRun(
     (candidate) => candidate.providerInstanceId === run.providerInstanceId,
   );
   const phase = startupPhaseFor(projection, session);
+  const queued =
+    run.id === heldRunId &&
+    PROVIDER_STARTING_RUN_STATUSES.has(run.status) &&
+    turnStatus === undefined
+      ? msg("Queued: this machine is busy")
+      : undefined;
   return {
     runId: run.id,
     status: run.status,
@@ -248,16 +255,18 @@ function summarizeThreadRun(
     // A run counts as running before its provider opens, which can take minutes. A live
     // session reaches its turn at once unless it reports a slow step, and some providers
     // keep reporting that step after their turn opens, until the first output.
-    ...(turnStatus === undefined
-      ? PROVIDER_STARTING_RUN_STATUSES.has(run.status) &&
-        (phase !== undefined || sessionNeedsLaunch(session))
-        ? providerStarting(run, session, phase, providers)
-        : {}
-      : turnStatus === "pending" || turnStatus === "running"
-        ? phase === undefined || runHasProviderOutput(projection, run.id)
-          ? {}
-          : providerStarting(run, session, phase, providers)
-        : { turnEnded: true }),
+    ...(queued !== undefined
+      ? { providerStartingLabel: markedTextEnglish([queued]), providerStartingLabelMsg: queued }
+      : turnStatus === undefined
+        ? PROVIDER_STARTING_RUN_STATUSES.has(run.status) &&
+          (phase !== undefined || sessionNeedsLaunch(session))
+          ? providerStarting(run, session, phase, providers)
+          : {}
+        : turnStatus === "pending" || turnStatus === "running"
+          ? phase === undefined || runHasProviderOutput(projection, run.id)
+            ? {}
+            : providerStarting(run, session, phase, providers)
+          : { turnEnded: true }),
     ...(run.sourcePlanRef === undefined ? {} : { sourcePlanRef: run.sourcePlanRef }),
   };
 }
@@ -289,11 +298,12 @@ export function deriveLatestThreadRun(projection: ThreadStructure): ThreadRunSum
 export function deriveThreadActivityRun(
   projection: ThreadStructure,
   providers?: ProviderDrivers,
+  heldRunId?: RunId,
 ): ThreadRunSummary | null {
   const run =
     latestMatchingRun(projection, (candidate) => ACTIVITY_RUN_STATUSES.has(candidate.status)) ??
     presentedLatestRun(projection);
-  return run === null ? null : summarizeThreadRun(projection, run, providers);
+  return run === null ? null : summarizeThreadRun(projection, run, providers, heldRunId);
 }
 
 /**

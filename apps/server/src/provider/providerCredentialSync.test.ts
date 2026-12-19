@@ -4390,6 +4390,166 @@ describe("ProviderCredentialSyncService instance identity", () => {
     }).pipe(Effect.scoped),
   );
 
+  it.effect(
+    "treats enabled siblings with only non-credential launch settings as sharing the ambient Codex credential",
+    () =>
+      Effect.gen(function* () {
+        const cases: ReadonlyArray<readonly [string, ProviderInstanceConfig]> = [
+          [
+            "OPENAI_BASE_URL",
+            {
+              driver: codexDriver,
+              enabled: true,
+              environment: [
+                { name: "OPENAI_BASE_URL", value: "http://127.0.0.1:8317/v1", sensitive: false },
+              ],
+            },
+          ],
+          [
+            "binaryPath",
+            {
+              driver: codexDriver,
+              enabled: true,
+              config: { binaryPath: "/opt/codex-wrapper" },
+            },
+          ],
+          [
+            "launchArgs",
+            {
+              driver: codexDriver,
+              enabled: true,
+              config: { launchArgs: "--profile work" },
+            },
+          ],
+        ];
+        for (const [label, sibling] of cases) {
+          const homeDir = tempDir();
+          try {
+            writeCodexCredential(homeDir);
+            const payload = yield* pullPayloadForSettings({
+              homeDir,
+              settings: codexSettings({
+                [codexInstanceId]: { driver: codexDriver, enabled: true },
+                [ProviderInstanceId.make("codex_work")]: sibling,
+              }),
+            });
+            expect(payload, label).toBeUndefined();
+          } finally {
+            cleanup(homeDir);
+          }
+        }
+      }).pipe(Effect.scoped),
+  );
+
+  it.effect(
+    "sends the ambient Codex credential when extra instances are isolated, managed, or disabled",
+    () =>
+      Effect.gen(function* () {
+        const homeDir = tempDir();
+        try {
+          writeCodexCredential(homeDir);
+          const hubId = ProviderInstanceId.make("codex_hub");
+          const managedId = ProviderInstanceId.make("codex_managed");
+          const disabledId = ProviderInstanceId.make("codex_disabled");
+          const payload = yield* pullPayloadForSettings({
+            homeDir,
+            settings: codexSettings({
+              [codexInstanceId]: { driver: codexDriver, enabled: true },
+              [hubId]: {
+                driver: codexDriver,
+                enabled: true,
+                config: { homePath: NodePath.join(homeDir, ".codex_hub") },
+                environment: [
+                  { name: "OPENAI_BASE_URL", value: "http://127.0.0.1:8317/v1", sensitive: false },
+                ],
+              },
+              [managedId]: {
+                driver: codexDriver,
+                enabled: true,
+                config: { setupMode: "managed" },
+              },
+              [disabledId]: {
+                driver: codexDriver,
+                enabled: false,
+              },
+            }),
+          });
+          expect(payload?.providers).toHaveLength(1);
+          expect(payload?.providers[0]?.instance?.instanceId).toBe(codexInstanceId);
+          expect(payload?.providers[0]?.files[0]?.relativePath).toBe("auth.json");
+        } finally {
+          cleanup(homeDir);
+        }
+      }).pipe(Effect.scoped),
+  );
+
+  it.effect("keeps explicit opt-outs enforced even when extra instances are isolated", () =>
+    Effect.gen(function* () {
+      const homeDir = tempDir();
+      try {
+        writeCodexCredential(homeDir);
+        const hubId = ProviderInstanceId.make("codex_hub");
+        const payload = yield* pullPayloadForSettings({
+          homeDir,
+          settings: codexSettings({
+            [codexInstanceId]: {
+              driver: codexDriver,
+              enabled: true,
+              syncToLinkedMachines: false,
+            },
+            [hubId]: {
+              driver: codexDriver,
+              enabled: true,
+              config: { homePath: NodePath.join(homeDir, ".codex_hub") },
+            },
+          }),
+        });
+        expect(payload).toBeUndefined();
+      } finally {
+        cleanup(homeDir);
+      }
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect(
+    "sends the ambient Devin credential when a second Devin instance uses a pooled accounts directory",
+    () =>
+      Effect.gen(function* () {
+        const homeDir = tempDir();
+        const devinDriver = ProviderDriverKind.make("devin");
+        const devinDefault = ProviderInstanceId.make("devin");
+        const devinPool = ProviderInstanceId.make("devin_pool");
+        try {
+          writeCredential(
+            NodePath.join(homeDir, ".local/share/devin/credentials.toml"),
+            `windsurf_api_key = "${SECRET}"\n`,
+            FIXED_NOW,
+          );
+          const payload = yield* pullPayloadForSettings({
+            homeDir,
+            driver: devinDriver,
+            instanceId: devinDefault,
+            settings: {
+              ...DEFAULT_SERVER_SETTINGS,
+              providerInstances: {
+                [devinDefault]: { driver: devinDriver, enabled: true },
+                [devinPool]: {
+                  driver: devinDriver,
+                  enabled: true,
+                  config: { accountsDirectory: NodePath.join(homeDir, ".devin-pool") },
+                },
+              },
+            },
+          });
+          expect(payload?.providers).toHaveLength(1);
+          expect(payload?.providers[0]?.instance?.instanceId).toBe(devinDefault);
+          expect(payload?.providers[0]?.files[0]?.relativePath).toBe("credentials.toml");
+        } finally {
+          cleanup(homeDir);
+        }
+      }).pipe(Effect.scoped),
+  );
+
   it.effect("sends a safe registry ACP sign-in only with its exact agent identity", () =>
     Effect.gen(function* () {
       const homeDir = tempDir();

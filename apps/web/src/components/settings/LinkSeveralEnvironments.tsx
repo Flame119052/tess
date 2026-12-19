@@ -240,7 +240,7 @@ export function LinkSeveralEnvironmentsDialog({
           >
             {startsLinks ? null : (
               <p className="text-xs text-muted-foreground">
-                {gt`Only home machines start agent links.`}
+                {gt`Only your machines start agent links.`}
               </p>
             )}
             {candidates.length === 0 ? (

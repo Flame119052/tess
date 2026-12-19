@@ -91,6 +91,9 @@ function missingLimitsNotice(provider: ServerProvider, resolve: M): string {
   if (available && provider.auth.status === "unauthenticated") {
     return provider.message ?? resolve(msg("Sign in to this agent to see usage limits."));
   }
+  if (!provider.installed) {
+    return provider.message ?? resolve(msg("Install the CLI to see usage limits."));
+  }
   if (!available || provider.status !== "ready") {
     return provider.message ?? resolve(msg("Agent is unavailable on this environment."));
   }
@@ -235,6 +238,9 @@ export function collectLimitNoticeEntries(
       const subject = label(environmentLabel, name);
       const limits =
         provider.installed && isProviderAvailable(provider) ? provider.usageLimits : undefined;
+      if (limits?.needsUsageAccess && configured[provider.instanceId]?.usageAccess === "denied") {
+        continue;
+      }
       const identity = {
         environmentId: String(environmentId),
         environmentLabel,

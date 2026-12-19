@@ -36,6 +36,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 
 import * as ProviderLatestVersions from "@t3tools/provider-core/server/ProviderLatestVersions";
 import * as ModelManifest from "./ModelManifest.ts";
+import { ServerActivation } from "../serverActivation.ts";
 import { applyProviderCompatibility } from "./providerCompatibility.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -585,6 +586,7 @@ export const layer = Layer.effect(
       Effect.orElseSucceed(() => false),
     );
     const serviceScope = yield* Effect.scope;
+    const activation = yield* ServerActivation;
     const config = yield* ServerConfig.ServerConfig;
     const fileSystem = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
@@ -796,9 +798,11 @@ export const layer = Layer.effect(
     // Reclassify the current model after fetch; republishing the old probe could overwrite newer health results.
     const refreshCompatibility = Effect.gen(function* () {
       if (!(yield* Ref.getAndSet(compatibilityRefreshRunning, true))) {
-        yield* manifestService.refresh.pipe(
+        const refresh = manifestService.refresh.pipe(
           Effect.andThen(upsertProviders([], { persist: false })),
           Effect.ensuring(Ref.set(compatibilityRefreshRunning, false)),
+        );
+        yield* (activation === undefined ? refresh : activation.pipe(Effect.andThen(refresh))).pipe(
           Effect.forkIn(serviceScope),
         );
       }

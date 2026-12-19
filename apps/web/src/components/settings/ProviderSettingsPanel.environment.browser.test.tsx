@@ -304,19 +304,19 @@ describe("EnvironmentProviderSettings routing", () => {
       enabled: true,
       installed: true,
       status: "unauthenticated",
-      expected: "Sign in to Codex on this home machine to start sharing.",
+      expected: "Sign in to Codex on this machine to start sharing.",
     },
     {
       enabled: true,
       installed: false,
       status: "unknown",
-      expected: "Install Codex on this home machine, then sign in.",
+      expected: "Install Codex on this machine, then sign in.",
     },
     {
       enabled: true,
       installed: true,
       status: "unknown",
-      expected: "Check your Codex sign-in on this home machine, then try again.",
+      expected: "Check your Codex sign-in on this machine, then try again.",
     },
   ] as const)(
     "explains the missing local step when saving sharing ($status, enabled $enabled, installed $installed)",

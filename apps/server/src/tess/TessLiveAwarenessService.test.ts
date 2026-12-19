@@ -1,7 +1,14 @@
 import { expect, it } from "@effect/vitest";
 import { type ApplicationStoredEvent, ProjectId, ThreadId } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Queue from "effect/Queue";
+import * as Ref from "effect/Ref";
+import * as Stream from "effect/Stream";
+import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore.ts";
+import { ServerActivation } from "../serverActivation.ts";
 import * as TessLiveAwarenessService from "./TessLiveAwarenessService.ts";
 
 const threadId = ThreadId.make("thread:live-test");
@@ -151,4 +158,50 @@ it.effect("exports and imports focus, running work, and activity items", () =>
       );
     }),
   ),
+);
+
+it.effect(
+  "parks its event subscriber until activation and starts at the latest sequence without replaying history",
+  () =>
+    Effect.gen(function* () {
+      const ready = yield* Deferred.make<void>();
+      const subscribedAfter = yield* Ref.make<ReadonlyArray<number | undefined>>([]);
+      const liveEvents = yield* Queue.unbounded<ApplicationStoredEvent>();
+      const eventStore = {
+        latestApplicationSequence: Effect.succeed(42_000),
+        streamApplicationEvents: (options?: { readonly afterSequence?: number }) =>
+          Stream.unwrap(
+            Ref.update(subscribedAfter, (items) => [...items, options?.afterSequence]).pipe(
+              Effect.as(Stream.fromQueue(liveEvents)),
+            ),
+          ),
+      } as unknown as OrchestrationEventStore.OrchestrationEventStore["Service"];
+
+      const layer = TessLiveAwarenessService.layer.pipe(
+        Layer.provide(Layer.succeed(OrchestrationEventStore.OrchestrationEventStore, eventStore)),
+        Layer.provide(Layer.succeed(ServerActivation, Deferred.await(ready))),
+      );
+
+      yield* Effect.gen(function* () {
+        const live = yield* TessLiveAwarenessService.TessLiveAwarenessService;
+        yield* Effect.yieldNow;
+        expect(yield* Ref.get(subscribedAfter)).toEqual([]);
+
+        yield* Deferred.succeed(ready, undefined);
+        yield* Effect.yieldNow;
+        yield* Effect.yieldNow;
+        expect(yield* Ref.get(subscribedAfter)).toEqual([42_000]);
+
+        yield* Queue.offer(
+          liveEvents,
+          orchestrationEvent(42_001, {
+            type: "thread.created",
+            payload: { projectId, title: "Post-ready live thread" },
+          }),
+        );
+        yield* Effect.yieldNow;
+        yield* Effect.yieldNow;
+        expect((yield* live.state).items.map((item) => item.kind)).toContain("thread_updated");
+      }).pipe(Effect.provide(layer), Effect.scoped);
+    }),
 );

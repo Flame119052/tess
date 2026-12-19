@@ -19,6 +19,7 @@ import * as Option from "effect/Option";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
+import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
@@ -280,7 +281,7 @@ export const OpenCodeDriver = {
       usageAccess = Effect.succeed(false),
       config,
     }: ProviderDriverCreateInput<OpenCodeSettings>,
-    openDesign?: { readonly key: string; readonly modelIds: ReadonlyArray<string> },
+    openDesign?: { readonly key: string; readonly fallbackModelId: string },
   ): Effect.fn.Return<ProviderInstance, ProviderDriverError, OpenCodeDriverEnv | Scope.Scope> {
     const driverKind = openDesign === undefined ? DRIVER_KIND : OPENDESIGN_DRIVER_KIND;
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
@@ -294,19 +295,50 @@ export const OpenCodeDriver = {
     const host = yield* ProviderHost.ProviderHost;
     const processEnv = yield* mergeProviderInstanceEnvironment(environment);
     const profile = pathService.join(host.paths.stateDir, "opendesign", instanceId);
-    const runtimeEnvironment = (generation: ProbedOpenCode["generation"]) =>
+    const openDesignModelsRef = yield* Ref.make<ReadonlyArray<string> | undefined>(undefined);
+    // Defer the remote OpenDesign catalog lookup until status/server start so an external HTTPS
+    // request never blocks server startup or ProviderInstanceRegistry construction.
+    const resolveOpenDesignModels =
+      openDesign === undefined
+        ? Effect.succeed<ReadonlyArray<string>>([])
+        : Effect.gen(function* () {
+            const cached = yield* Ref.get(openDesignModelsRef);
+            if (cached !== undefined) return cached;
+            const loaded = enabled
+              ? yield* readOpenDesignModels(openDesign.key, openDesign.fallbackModelId).pipe(
+                  Effect.provideService(HttpClient.HttpClient, httpClient),
+                )
+              : [];
+            if (enabled && loaded.length === 0) {
+              return yield* new OpenCodeRuntime.OpenCodeRuntimeError({
+                operation: "opendesign.catalog",
+                detail:
+                  "Could not load the OpenDesign catalog. Check the API key or enter a model ID.",
+              });
+            }
+            yield* Ref.set(openDesignModelsRef, loaded);
+            return loaded;
+          });
+    const runtimeEnvironment = (
+      generation: ProbedOpenCode["generation"],
+    ): NodeJS.ProcessEnv | Effect.Effect<NodeJS.ProcessEnv, OpenCodeRuntime.OpenCodeRuntimeError> =>
       openDesign === undefined
         ? processEnv
-        : openDesignEnvironment({
-            environment: processEnv,
-            generation,
-            ...openDesign,
-            profile: {
-              config: pathService.join(profile, "config"),
-              data: pathService.join(profile, "data"),
-              state: pathService.join(profile, "state"),
-            },
-          });
+        : resolveOpenDesignModels.pipe(
+            Effect.map((modelIds) =>
+              openDesignEnvironment({
+                environment: processEnv,
+                generation,
+                key: openDesign.key,
+                modelIds,
+                profile: {
+                  config: pathService.join(profile, "config"),
+                  data: pathService.join(profile, "data"),
+                  state: pathService.join(profile, "state"),
+                },
+              }),
+            ),
+          );
     const v1Environment = runtimeEnvironment("v1");
     const v2Environment = runtimeEnvironment("v2");
     const providerModels = (models: ReadonlyArray<OpenCode2Model>) =>
@@ -1020,21 +1052,13 @@ export const OpenDesignDriver: ProviderDriver<OpenDesignSettings, OpenCodeDriver
         detail: "Add your OpenDesign Go API key in Settings → Providers.",
       });
     }
-    const modelIds = enabled ? yield* readOpenDesignModels(key, config.modelId) : [];
-    if (enabled && modelIds.length === 0) {
-      return yield* new ProviderDriverError({
-        driver: OPENDESIGN_DRIVER_KIND,
-        instanceId,
-        detail: "Could not load the OpenDesign catalog. Check the API key or enter a model ID.",
-      });
-    }
     return yield* OpenCodeDriver.create(
       {
         ...input,
         displayName: input.displayName ?? OpenDesignDriver.metadata.displayName,
         config: { ...OpenCodeDriver.defaultConfig(), binaryPath: config.binaryPath },
       },
-      { key, modelIds },
+      { key, fallbackModelId: config.modelId },
     );
   }),
 };

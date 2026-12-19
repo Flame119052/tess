@@ -3354,6 +3354,7 @@
   "8d197b81c6f5e184": ["Conectando con ", ["provider"]],
   "050c92d7ab3abe95": ["Iniciando ", ["provider"]],
   "f000b56920d8deae": "Iniciando",
+  "977cfc4547402d7d": "Queued: this machine is busy",
   "552052a11ae4c14c": "Inactivo",
   "522d9cf03359e241": "Esperando",
   "a9085ba0260e7e7b": "Completado",
@@ -5746,6 +5747,7 @@
   "b44af9ec1c794684": "No se pudieron leer los límites.",
   "7f885e0e9626b3d2": "No se informaron límites.",
   "12cfe90504e54c45": "Inicia sesión en este agente para ver los límites de uso.",
+  "742e8735fa0fb4ed": "Instala la CLI para ver los límites de uso.",
   "f67e3456378d8df2": "Agent is unavailable on this environment.",
   "441f9d61a434f31a": "Limits appear after this agent reports usage during a turn.",
   "a09e365251e9cc30": "No se pudo verificar el inicio de sesión de este agente.",
@@ -10004,7 +10006,6 @@
   "58b0fc94f12291c9": "Disk space is running low. It starts when space frees up.",
   "73c37ee5171d2989": ["Disk: ", ["reading"], " free. It starts when space frees up."],
   "7780d276b7778d92": "Esta máquina ejecuta tantos ayudantes como permitas. En cuanto uno termina, comienza otro.",
-  "977cfc4547402d7d": "Queued: this machine is busy",
   "07738a0c196148f6": ["Start now anyway. ", ["cause"]],
   "2eeb2777b4b59949": "Start now anyway",
   "40feda290b02e463": ["Lenguaje: ", ["language"]],
@@ -16257,17 +16258,17 @@
   "3ab31a0f85df9efb": "Check connection",
   "e07af20313f28479": "Esta app",
   "26562aa6a47c090c": "Mostrar entornos como",
-  "2cc35a70a26c0dee": "Principal",
+  "19f55f2466560bf9": "Your machines",
   "8036e1a6d863435c": "Todas las rutas",
   "32ba54fde0d97929": "Mapa",
   "b11c890761d84354": "Lista",
   "593abd9b1add352b": "Ver ruta",
   "c5e679aeacc3d7f1": "Uso compartido de equipos",
-  "a4ae801090688519": "Esperando a que el servidor de esta aplicación cargue la lista de equipos principales.",
-  "cd3f032604a7f431": "Guarda primero los equipos principales",
+  "26571c4a24d9c658": "Waiting for this app’s server to load your machine list.",
+  "e475501e5088da3d": "Save your machines first",
   "cf10ac1de607cb63": [["target"], " from ", ["home"]],
-  "59de441df5203fe9": ["Review home for ", ["machine"]],
-  "539b6350b2417a75": "Equipos principales",
+  "442bf1b0ce6693cd": ["Review sign-in source for ", ["machine"]],
+  "1eb8086c01e947cf": "Your machines",
   "126b0d457eb4388a": "Elige los equipos desde los que trabajas",
   "19daee7d7801d018": "Inicios de sesión de proveedores",
   "6c3754ac1c4f6126": "Choose a sign-in source for each machine",
@@ -16628,25 +16629,25 @@
     ["label"],
     " en sus direcciones vinculadas."
   ],
-  "b57049738a9f227c": [
+  "6c2d144d22b30f45": [
     [
       "count",
       "plural",
       {
-        "one": [0, " equipo de trabajo más"],
-        "other": [0, " equipos de trabajo más"]
+        "one": [0, " more remote server"],
+        "other": [0, " more remote servers"]
       }
     ]
   ],
-  "f4f68c28f94c5b6f": [["usable"], " que los agentes pueden alcanzar"],
-  "5a42afbd6757501c": "Equipos de trabajo",
-  "b4bcccd727949cd2": [
+  "1a359801ddad0d60": [["usable"], " reachable by agents"],
+  "700c567498957ba3": "Remote servers",
+  "df7a0b9d11f8cdb1": [
     [
       "homes",
       "plural",
       {
-        "one": [0, " equipo principal"],
-        "other": [0, " equipos principales"]
+        "one": [0, " machine you use"],
+        "other": [0, " machines you use"]
       }
     ],
     ", ",
@@ -16654,9 +16655,9 @@
       "workers",
       "plural",
       {
-        "=0": "sin equipos de trabajo",
-        "one": [0, " equipo de trabajo"],
-        "other": [0, " equipos de trabajo"]
+        "=0": "no remote servers",
+        "one": [0, " remote server"],
+        "other": [0, " remote servers"]
       }
     ]
   ],
@@ -16673,12 +16674,7 @@
     ]
   ],
   "1fbf6082ac8c13af": [["usable"], " of ", ["total"], " links ready"],
-  "6e1713f2c6729b70": [
-    ["linked"],
-    " de ",
-    ["total"],
-    " pares de equipos principales vinculados en ambos sentidos"
-  ],
+  "ceab69e1e7c023a5": [["linked"], " of ", ["total"], " pairs of your machines linked both ways"],
   "7faa182e9651f8ac": [
     [
       "count",
@@ -16695,29 +16691,23 @@
     ["machines"],
     "."
   ],
-  "fa2853e5d0acea89": [
+  "02ea18eea7ccecbe": [
     [
       "count",
       "plural",
       {
-        "one": [
-          0,
-          " equipo principal no se encuentra en esta app ni en ningún vínculo que pueda leer."
-        ],
-        "other": [
-          0,
-          " equipos principales no se encuentran en esta app ni en ningún vínculo que pueda leer."
-        ]
+        "one": [0, " machine you use is not found in this app or in any link it can read."],
+        "other": [0, " machines you use are not found in this app or in any link it can read."]
       }
     ]
   ],
-  "6cb0a7a329680be4": [
+  "f27b629840d36c41": [
     [
       "count",
       "plural",
       {
-        "one": [0, " vínculo entre equipos principales falta."],
-        "other": [0, " vínculos entre equipos principales faltan."]
+        "one": [0, " link between your machines is missing."],
+        "other": [0, " links between your machines are missing."]
       }
     ]
   ],
@@ -16727,7 +16717,7 @@
   "515e51144f464bb3": "No responde",
   "68e242fbb4e1a37a": "vincula con",
   "20b87e7f49f66711": "Detalles",
-  "59b78827eb2e4c11": "Sin vínculo. Los equipos de trabajo solo reciben vínculos.",
+  "d94f929832fad775": "No link. Remote servers only receive links.",
   "f708fe396c32b6ba": "Sin vínculo.",
   "13874d6edd9e7ab1": [
     "Desconocido: esta app no puede enumerar los vínculos que mantiene ",
@@ -16736,10 +16726,10 @@
   ],
   "b95c11bcd54bf70c": "Renovar…",
   "e556b1baf47d9e1e": "Vincular…",
-  "b8b32fd9cc83a32d": "Convertir en equipo de trabajo",
-  "fc2bf0fbd7998d25": "Convertir en equipo principal",
-  "e38558c488dc1871": "Los equipos de trabajo solo reciben vínculos. Solo los equipos principales inician vínculos de agentes y envían inicios de sesión de proveedores.",
-  "c4992ee167924f0b": "Elegido como equipo principal, pero esta app no tiene una entrada para él y ningún vínculo que pueda leer lo nombra.",
+  "69dc873c6fa2e43f": "Make it a remote server",
+  "6fad210409531b77": "Use as your machine",
+  "a3adae706474bc8b": "Remote servers only receive links and sign-ins. Your machines start agent links and share sign-ins.",
+  "1ce396c39b6285b2": "Chosen as your machine, but this app has no entry for it and no link it can read names it.",
   "fff6204c94ef6fb2": "La conexión de esta app funciona. Las rutas guardadas se enumeran a continuación.",
   "ae0e32105d3967ae": [
     "Conectar vincula esta app con ",
@@ -16765,9 +16755,9 @@
   ],
   "edf844a23a544c8a": [["from"], ": vínculo vencido hacia ", ["to"], "."],
   "11d36b81d9ee0144": [["from"], " no se vincula con ", ["to"], "."],
-  "fe3ce02a4869218c": "Mapa principal",
-  "66c633cec36bb2bf": "Seleccionado en el mapa principal",
-  "911f3d6653a796d4": "Todos los equipos de trabajo, en el orden en que los coloca el mapa. Selecciona uno para ver sus vínculos y controles.",
+  "acb326362e058543": "Machine map",
+  "d051235b7ae22a72": "Selected on the machine map",
+  "29b9e531bfa077ae": "Every remote server, in the order the map places them. Select one for its links and controls.",
   "b3f75956c0383b83": "Caducado",
   "64cb46f72002c126": "Con errores",
   "b76bd86598f18228": "Accesible",
@@ -16823,8 +16813,8 @@
       }
     ]
   ],
-  "46db8ac602ac9df4": "Equipo principal",
-  "75077a76ff46ac25": "Equipo de trabajo",
+  "19c7f0aa9b57828b": "Your machine",
+  "f8ec24d2d2df2802": "Remote server",
   "69d18e18f41915dc": ["Conecta esta app con ", ["from"], " para vincular desde ahí."],
   "6c0af040b1ed0841": [
     "Activa Entornos vinculados en los ajustes de Labs de ",
@@ -16840,22 +16830,17 @@
   "9d05421baf6e6d4b": "Local",
   "af62f47adc48f93d": "Pública",
   "fce3f6e470201cf9": "Servidor de esta app",
-  "ecb3cb6877ce50d5": "Registro principal",
   "98cb48d61bd2ba59": "Cambios guardados",
-  "bf592b0b3c65f892": [
-    "Comprueba los vínculos desde ",
-    ["label"],
-    " antes de quitar este equipo principal."
-  ],
-  "514ecd0b02f9bf4e": "Elige los equipos desde los que trabajas. Solo los equipos principales pueden iniciar vínculos. El uso compartido de inicios de sesión va por separado.",
-  "ff772f8efce0e5ed": "Elige qué equipos reciben los inicios de sesión de proveedores admitidos desde cada equipo principal. Cada interruptor funciona en una sola dirección.",
-  "121ff777fd4c6566": "Enviar los inicios de sesión a todos los equipos de trabajo",
-  "da4a4f1c313294d3": "Incluye los equipos que vincules más adelante. Cada equipo puede desactivar los inicios de sesión o un proveedor.",
-  "74718e681f3b435b": "Usar los otros equipos de origen como respaldo",
-  "0cbfa6b41e0ea076": [
-    "Los equipos de trabajo reciben los inicios de sesión de ",
+  "06f9f653946895bf": ["Check links from ", ["label"], " before removing this machine."],
+  "174d7a3c20bbb51b": "Choose the computers you work from. Only your machines can start links. Sign-in sharing is separate.",
+  "b8ad604e626a7362": "Choose which machines get supported provider sign-ins from each of your machines. Each switch works in one direction.",
+  "3daff89c47f718ee": "Share sign-ins with every remote server",
+  "bbd3a9a9faa28ee1": "Includes remote servers linked later. Each one can still turn off sign-ins or a provider.",
+  "def38effbb52a23f": "Use your other machines as backups",
+  "a76da9f71cfbd109": [
+    "Remote servers get sign-ins from ",
     ["main"],
-    ". Si se pierde la conexión, el siguiente equipo de la lista toma el relevo para la misma cuenta hasta que vuelva el principal."
+    ". While it is unreachable, the next machine in your list stands in for the same account and gives way when it returns."
   ],
   "96f92398f077a95b": "No encontrado en esta app ni en sus vínculos",
   "6ee680ce140df035": "Conocida solo por un vínculo",
@@ -16863,17 +16848,18 @@
   "ba59947948072e09": ["Respaldo ", ["rank"]],
   "95e7bb99ed0bf082": ["Mover ", ["label"], " hacia arriba"],
   "180d3d48a8ebb733": ["Mover ", ["label"], " hacia abajo"],
-  "58e2a23154ee1062": [["label"], " es un equipo principal"],
-  "1118a9b6f3077793": "Borrar equipos principales",
+  "a7af69c47d74f0b8": [["label"], " is your machine"],
+  "4ac6b9c6064ee7a3": "Clear your machines",
   "c3487344d3e66b0b": "Elige quién recibe los inicios de sesión",
-  "550cd305dfb4abba": ["Actualizar la lista de equipos principales en ", ["machines"]],
-  "a561a13e2e9c7257": [
-    "Los equipos de trabajo reciben los inicios de sesión de ",
+  "1d94067fa2d38639": ["Update the list of your machines on ", ["machines"]],
+  "6672181311c8489d": [
+    "Remote servers get sign-ins from ",
     ["main"],
-    " y, si no está disponible, de ",
-    ["backups"]
+    ", then ",
+    ["backups"],
+    " while it is down"
   ],
-  "9640c0beacae89a7": "Los equipos de trabajo solo reciben inicios de sesión del equipo principal",
+  "e4d7a7f4b5a7d9e4": "Remote servers get sign-ins from your main machine only",
   "30cc3c9501cd4ea5": [
     "Dejar de enviar inicios de sesión de proveedores desde ",
     ["host"],
@@ -16896,7 +16882,7 @@
   "2ff4c4faf1040838": ["Instalando en ", ["target"], ": ", ["providers"], "."],
   "8086022cade80334": ["Requieren atención: ", ["providers"], "."],
   "4e9868e6ff954c54": ["Omitidos: ", ["providers"], "."],
-  "fbf65f876e08b4ce": "No accounts to share. On the home machine, enable the provider, sign in and turn on Share this account.",
+  "eec7a14e3bc085e0": "No accounts to share. On your machine, enable the provider, sign in and turn on Share this account.",
   "a0f2495110665ef6": [
     "Some sign-ins reached ",
     ["target"],
@@ -16912,10 +16898,10 @@
     ["target"],
     " rechazó los inicios de sesión. Revisa Proveedores en ese equipo."
   ],
-  "8f8dacba0c2878ee": [
-    "Compartir está activado para ",
+  "3e9ec36b2715f602": [
+    "Sharing is on for ",
     ["target"],
-    ". No se confirmó ningún inicio de sesión. Revisa Proveedores en el equipo principal."
+    ". No sign-ins confirmed. Check Providers on your machine."
   ],
   "34cb3fbb08720c80": ["Inicios de sesión sincronizados en ", ["target"]],
   "ab6576537f2e442e": [
@@ -16954,9 +16940,9 @@
     ["target"],
     "."
   ],
-  "5fcbdad1aa6707a1": "este equipo no está entre sus equipos principales",
+  "c74c07c8d6ce074d": "it doesn’t list this as one of your machines",
   "918e8bc817599677": "los inicios de sesión automáticos están desactivados allí",
-  "35335ea78c0cb4f9": "recibe los inicios de sesión de otro equipo principal",
+  "205507adeddb8a35": "it takes sign-ins from another of your machines",
   "74b99b5d5a725a9f": "eliminado en ese equipo",
   "3d084f38918b4b74": "desactivado en ese equipo",
   "acaaa29968ee144b": "sincronización desactivada en ese equipo",
@@ -16973,16 +16959,16 @@
   "9aa79121f5acec20": "Desbloquea el llavero allí y vuelve a intentarlo.",
   "3c2e7e3aaec2362a": "actualiza Tess aquí",
   "33c1290d57c1f9d9": "se conservó el inicio de sesión local",
-  "53fe5402bd80e796": "No pertenece a los equipos de trabajo de este origen.",
-  "0a6361081df96ba3": "en espera mientras el equipo principal esté disponible",
-  "352e810df6ab6e29": "los ajustes de respaldo no coinciden. Revisa el orden de los equipos y vuelve a guardar",
-  "cb70150923135edf": "No se pudo confirmar la desconexión del equipo principal. Comprueba el enlace con él.",
+  "7d338ce8f59fc2a1": "not one of this machine’s remote servers",
+  "9e4d3c4d286a102d": "on standby while your main machine is available",
+  "2867be404269172f": "backup settings differ. Check the order of your machines and save again",
+  "47bec92c454adb85": "can’t confirm your main machine is down. Check this machine’s link to it",
   "35435bda47b3e7c0": "Otra cuenta o una que no se puede verificar allí",
   "15c060768f24af41": "rechazado en ese equipo",
   "1b82b71a03a42288": "Sin confirmación. Vuelve a intentarlo.",
   "2372bfbe508f6d42": "Uso compartido de equipos",
   "deb1c9e2299b5551": "Primero agrega un entorno. Aquí se enumeran las máquinas que esta app guarda o con las que se vincula.",
-  "0f53d8b741438a63": "Al borrar el último equipo principal, todos los equipos podrán iniciar vínculos de nuevo.",
+  "07fb1a8d708596b3": "Clearing the last of your machines lets every machine start links again.",
   "9bced9356044f21c": "Qué cambiará",
   "de3065f9f52ff518": "Comprueba la conexión y la versión de Tess, y guarda de nuevo para reintentarlo.",
   "b6c07ff58fac32f9": "Este navegador",
@@ -17280,6 +17266,39 @@
   "dda62607690bac8e": "El código y la terminal necesitan una fuente de ancho fijo, así que se mantuvo la fuente actual.",
   "3a6db4ed8fb7bb53": "Buscar fuentes…",
   "ea08337bcadd35b4": "No se encontraron fuentes.",
+  "fe35c815a2015563": ["Cuentas en ", ["hub"]],
+  "558b52bdfdb5edf0": [["account"], " restante"],
+  "451e4d2f3675ee93": ["No se pudo quitar ", ["account"]],
+  "bf7030e6bb858c2d": ["Quitar ", ["account"], " del hub"],
+  "5071bf8f1ab00967": ["Cuenta añadida a ", ["hub"]],
+  "a6728e355d411a8a": "This hub's sign-in link is not OpenAI's own sign-in page, so it was not opened.",
+  "9ef41117423d7645": "El inicio de sesión no terminó. Vuelve a empezarlo.",
+  "97dfd2a3ffda837b": "No se pudo terminar el inicio de sesión",
+  "ee9781843f7526f5": ["Añadir una cuenta de Codex a ", ["hub"]],
+  "7545d3b2e504c7ff": "Este hub aún no tiene cuentas.",
+  "2e31aa6bccab6072": "El hub elige cuál de sus cuentas atiende cada solicitud.",
+  "8d833728048acd45": "Añadir cuenta de Codex",
+  "730d43233a95051a": "Sin lectura",
+  "3ef5c308620f2dd2": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " % restante"
+  ],
+  "111a44209dc6e701": "Quitar",
+  "7397b4260faf992c": [
+    "¿Quitar ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " del hub?"
+  ],
+  "cae503bd1bb12022": "El hub elimina este inicio de sesión y deja de usar la cuenta en todas las apps que usan el hub. Vuelve a iniciar sesión para añadirla de nuevo.",
+  "235f25266f14adb6": "Quitando…",
+  "9af641c4dd2b04e3": "Inicia sesión con la cuenta de ChatGPT que quieres añadir. El hub guarda el inicio de sesión y este cuadro se cierra cuando el hub lo tiene.",
+  "5ad9de9a891cc901": "Si el navegador termina en una página que no carga, pega aquí su dirección",
   "3ec3a197a45d7ce1": "Test identity verification",
   "94dc7d39710502d9": "Confirm that face or Touch ID verification is working on this machine.",
   "bc8eaf8522e7a974": ["Verification succeeded using ", ["method"], "."],
@@ -17697,7 +17716,7 @@
   "80bbda74ee500b82": "Máquina",
   "613383a88d730855": "Vincular varios entornos",
   "5b94e4df777b5267": ["Vincular varias máquinas desde ", ["source"]],
-  "10e0071dee9fc143": "Solo los equipos principales inician vínculos de agentes.",
+  "8ea41e79b4393ff4": "Only your machines start agent links.",
   "7a06c344a44a1337": "No seleccionar nada",
   "9dd213c5175c8eca": "Seleccionar todo",
   "9a39c49efb0558f8": [
@@ -17979,20 +17998,21 @@
   "111dbc8f88feacff": "Ningún idioma coincide.",
   "003aa9115365f752": "Ordenar por",
   "736406a96ddadcd8": "Solo descargados",
-  "cf1a463ba5c0f5c7": [
-    "We do not recommend managing multiple ",
+  "79d43aa07f1844c7": [
+    "For more ",
     {
       "i": 1,
       "v": "v"
     },
-    " accounts in Tess.",
+    " accounts, sign them in to a CLIProxyAPI hub and connect the hub here.",
     " ",
     {
       "t": "a",
       "i": 2,
-      "c": "More info"
+      "c": "How it works"
     }
   ],
+  "2ec4025c340f2efc": "Connect a hub",
   "c0abc7c8e894db8c": "Alertas del sistema cuando un hilo termina, falla o necesita una respuesta o aprobación. Se aplica a este dispositivo mientras Tess está abierto.",
   "8f3543ce0f2efc8f": "Las notificaciones requieren un navegador compatible con HTTPS, o la app de escritorio. Solo sonido sigue disponible.",
   "ef17f1556922239b": "Las notificaciones no están disponibles en este navegador. Solo sonido sigue disponible.",
@@ -18145,7 +18165,6 @@
   "ef0e6fc93fbefb08": ["Añadir ", ["name"], " al proyecto"],
   "6d08f0285e2bbf34": "Añadir carpeta",
   "b7820a37d8ff1918": "Los repositorios dentro de esta carpeta forman parte del proyecto en cuanto están ahí. Añade una carpeta para incorporar uno de otro lugar.",
-  "111a44209dc6e701": "Quitar",
   "daafb41c2b3c066f": "En el archivo del espacio de trabajo",
   "2c5c798252f91fdc": "Añadir",
   "7e4d1ce9725c2327": "Sigue un repositorio o una carpeta en cualquier lugar del equipo de este proyecto.",
@@ -18340,13 +18359,9 @@
   "414878b799fb5244": "Solo puedes compartir un token de acceso personal de Qoder. El inicio de sesión de la CLI se queda en este equipo.",
   "786ca8c6657456e8": "Account sharing saved",
   "6ddade8e36a3fac5": ["Turn on ", ["provider"], " to start sharing its sign-in."],
-  "b60ffc935b6b85a4": ["Install ", ["provider"], " on this home machine, then sign in."],
-  "3bbb552cd601087a": ["Sign in to ", ["provider"], " on this home machine to start sharing."],
-  "9926ccab8827fe61": [
-    "Check your ",
-    ["provider"],
-    " sign-in on this home machine, then try again."
-  ],
+  "682b112217d1e8dd": ["Install ", ["provider"], " on this machine, then sign in."],
+  "594ed9cee21abd0c": ["Sign in to ", ["provider"], " on this machine to start sharing."],
+  "4ea77a4a4d08a6b1": ["Check your ", ["provider"], " sign-in on this machine, then try again."],
   "df277f5e18c2a3d7": "Tienes que iniciar sesión localmente en este equipo.",
   "d2ac95ab5e24dc11": "This sign-in stays on this machine. Turn on sharing to send it to approved machines.",
   "be895bdb7f554c6b": "Ningún equipo vinculado tiene acceso completo. Este inicio de sesión se queda aquí.",
@@ -18463,6 +18478,7 @@
   "0090d619504b62bc": ["Desactivados (", ["count"], ")"],
   "33c6046b170b5be7": [["ready"], " de ", ["count"], " disponibles"],
   "4abf0b2d05290920": ["Ready on ", ["total"], " machines"],
+  "5c9245d765bca214": [["window"], " · Abrir límites de uso"],
   "b7d2b3e87fd73e81": ["Queda un ", ["remaining"], "%"],
   "1de4de5947a025c6": [
     "Instala este proveedor en ",
@@ -18500,10 +18516,10 @@
   "35a74e9aade04202": "Manage sign-ins",
   "a94560b69a177a5a": "Automatic sign-in is off for this account.",
   "fbfcce8c6bc224e0": "Turn on this provider to receive its sign-in.",
-  "a7f2f5ad11257f9d": "Tess puede instalar este proveedor aquí y usar el inicio de sesión compartido por tu equipo de origen.",
+  "b46d58f233d93a6a": "Tess can install this provider here and use the sign-in shared by your machine.",
   "58c8830ec39d6355": ["Keep this account in sync with ", ["machine"], "."],
-  "f7fc68575c1ff8d7": "Uses the home chosen in Provider sign-ins.",
-  "f97c974421cbb507": "Only approved home machines can update this sign-in.",
+  "36a7e71e55bde6ad": "Uses the machine chosen in Provider sign-ins.",
+  "4a5df97d91f8e717": "Only your approved machines can update this sign-in.",
   "9fd41a07d5ee6c76": "Instalar y sincronizar",
   "442ac037be542898": ["Receive ", ["provider"], " sign-in"],
   "85697da1df22eb98": [["machine"], ": ", ["problem"], " · ", ["count"], " más"],
@@ -18715,24 +18731,24 @@
   "eb08f55326b65995": "Reconectar para reanudar el uso compartido",
   "82e997f72289e12b": "Se requiere acceso completo",
   "4f243e09d4643ec3": "Actualiza Tess en el equipo que envía",
-  "ace6ac6e9100e258": "This machine doesn’t accept this home. Change its source in Provider sign-ins.",
-  "fde3d72e36a5f2a7": "Conecta este equipo y comprueba su lista de equipos principales",
-  "0e53221ca809a827": "Comprueba la lista de equipos principales del equipo que envía",
+  "c1c9b15f7863db92": "This machine doesn’t accept sign-ins from here. Change its source in Provider sign-ins.",
+  "d2c7dcea7c4386f0": "Connect this machine and check its list of your machines",
+  "262bf3cfdbcbe466": "Check the sending machine’s list of your machines",
   "b243daacf9c1cf8d": "Empieza al guardar",
   "d2dcf5bcc1cb23a1": "Se detiene al guardar",
-  "9891506d4c3b73c0": "Uso compartido activo · todos los equipos de trabajo y este enlace",
-  "0bba2b3cd46f4673": "Uso compartido activo · todos los equipos de trabajo",
-  "f75e7029faa1b267": "Uso compartido activo · este enlace y cada equipo de trabajo cuando reciba la lista de orígenes",
-  "0b79de3df5fefb9c": "Uso compartido activo · cada equipo de trabajo cuando reciba la lista de orígenes",
+  "6461ebccd1dc1531": "Sharing on · every remote server and this link",
+  "6140b17a19bb1998": "Sharing on · every remote server",
+  "5c7390359b04ee91": "Sharing on · this link, and every remote server once it has your machine list",
+  "daf20193c34f87fc": "Sharing on · every remote server, once it has your machine list",
   "d0548ec0161f8044": "Uso compartido activo · solo este enlace",
-  "d4fe919edbb75bb1": "Uso compartido desactivado · los equipos de origen conservan sus inicios de sesión",
-  "415935117cf75ab9": "Uso compartido desactivado · no es un equipo de trabajo de este origen",
+  "6a1d6cf55c14c6b0": "Sharing off · your machines keep their own sign-ins",
+  "fb9455869e4870a2": "Sharing off · not one of this machine’s remote servers",
   "9c1a6f13412d8c04": "Uso compartido activado",
   "cc573d88e889bccd": "Uso compartido desactivado",
-  "c7c172aeb4d2842a": "Elige un equipo principal desde el que enviar inicios de sesión.",
-  "174b6de3b9a9873d": "Elige equipos principales…",
+  "2449840887151f97": "Choose a machine to share sign-ins from.",
+  "c2bdd9a761d304ba": "Choose your machines…",
   "04cf1614c893d7bb": "Enviar desde",
-  "ae7e37053e62543c": "Vincula un equipo desde este equipo principal para compartir inicios de sesión con ese equipo.",
+  "92a35e6b0511ce81": "Link a machine from here to share sign-ins with it.",
   "9cdb402ba1be5df7": "Solo los vínculos con acceso completo pueden recibir inicios de sesión. Desactivar el uso compartido detiene las copias futuras. Los inicios de sesión existentes quedan como están.",
   "823a2c8a6913d3d1": ["Comprobando la configuración del proveedor en ", ["environment"], "."],
   "47707c446d5d4f6b": "Omitir por ahora",
@@ -19183,7 +19199,7 @@
   "de5dbbd16dbe2c49": "Este sandbox ya no está en tu cuenta de Instabox. Actualiza la lista.",
   "36181a414580aead": "Este sandbox no está en ejecución. Actualiza la lista, espera a que se ejecute y prueba Conectar de nuevo.",
   "4a4f16a5a6276953": "La cuenta de Instabox con sesión iniciada no coincide con este sandbox. Comprueba la cuenta, actualiza la lista y vuelve a intentarlo.",
-  "3cbf01b6c9651198": "Solo un equipo principal puede conectarse a un sandbox. Si ya estás en tu equipo principal, comprueba que «Entornos vinculados» esté activado en Ajustes → Experimentos y vuelve a intentarlo.",
+  "0ee18a4ca7c1aa8d": "Only your machine can connect to a sandbox. If you're already on it, check that Linked environments is on in Settings → Labs, then try again.",
   "877345b4b69f3b8b": "No se pudo confirmar Conectar. Actualiza la lista: si esta fila dice Conectado, ya está. Si no, prueba Conectar de nuevo.",
   "97c7f9743b461317": "Tu cuenta de Instabox aún no está activada. Actívala y prueba Conectar de nuevo en este mismo sandbox.",
   "d2b99b5351dc6d4e": "Conectar fue rechazado para este sandbox. Actualiza la lista y prueba Conectar de nuevo.",
@@ -20188,32 +20204,31 @@
   "819b8358f449c6c2": "Altura de fila",
   "042b10f45d813e48": "The connection changed. Check the machines and try again.",
   "ebaa9a94521c1470": "Couldn’t confirm this change. Reconnect and check the source before retrying.",
-  "c4bdd3736901c738": "Receiving is off. Check the previous home’s sending permission when it reconnects.",
+  "97e37e60de56b7b6": "Receiving is off. Check the previous machine’s sending permission when it reconnects.",
   "497188af4575a0af": "Automatic sign-ins are off. Existing accounts stay signed in.",
   "2a440fc7a0df1820": "Sync wasn’t confirmed. Check the connection and try again.",
-  "ce689976820d857b": "Source saved. The home hasn’t confirmed sharing. Check its connection and retry.",
+  "2eefaa8b13e03f37": "Source saved. Your machine hasn’t confirmed sharing. Check its connection and retry.",
   "74525d0e9d3a639d": "No reply from the receiver. Check the connection and retry.",
   "b0a4cc9922e2d67f": "Algunos proveedores no enviaron detalles. Revísalos en el equipo de destino.",
-  "944bf05c19aeae11": "Comprueba el permiso del equipo de origen anterior cuando vuelva a conectarse.",
-  "eb55e456907b4285": "Missing home",
-  "0b3cabaec6548848": "Choose a home",
+  "04fab0807dd08984": "Check the previous machine’s permission when it reconnects.",
+  "55d0fa952e49d395": "Missing machine",
   "30744965b7824336": "Desactivado",
   "f312277a290a9a00": ["Solo ", ["home"]],
-  "e2e74d6240eaacdb": "Update Tess to choose a home",
+  "60c1c7251331a3e4": "Update Tess to choose a machine",
   "d9ebe36ce66e693a": "Permission to manage providers required",
   "0a1055d026d7f608": "Waiting for settings",
-  "a4e4d83e81c888c6": "Choose a new home",
-  "5440dba505ee59ef": "Allow this home to send sign-ins",
+  "81c78b9c780d1703": "Choose a new machine",
+  "7401e169a1815665": "Allow this machine to share sign-ins",
   "b469ca45c29565d6": "Couldn’t confirm the change. Check the connection and try again.",
-  "e86a04acf82ba5a1": "Apply homes",
+  "8377a893ed1506c9": "Apply machines",
   "9fdf739d520b9e3c": ["Link ", ["home"], " to ", ["machine"], " with full access"],
-  "c473ea1b727e66b8": ["Apply the home list to ", ["machine"], " to start sharing."],
+  "d1703b8a91efba53": ["Apply your machine list to ", ["machine"], " to start sharing."],
   "94fe95145e78c8fe": "Updating sign-ins…",
   "0f6893844eae1c70": "Review change",
   "61219f2614b4919d": ["Automático · respaldo ", ["homes"]],
-  "4958cbd6c1ff4f3c": "Existing sharing · choose one home",
-  "958eb6e89697ebc7": "Equipo de origen · usa sus propios inicios de sesión",
-  "e1ae5362232163dc": "No home is sharing sign-ins",
+  "bfdf137ada6d6b0b": "Existing sharing · choose one machine",
+  "6868daf75971928e": "Your machine · uses its own sign-ins",
+  "13d06d369395a235": "None of your machines is sharing sign-ins",
   "55256b21694e92ee": "Automatic sign-ins off",
   "c81190ffbe745bcc": ["Get sign-ins on ", ["machine"], " from"],
   "449f2a18fa05802f": ["Automático · ", ["main"]],
@@ -20221,17 +20236,17 @@
   "6a7a56211b5b7cba": "Allow & sync",
   "4ebed5de0ee0f82b": "Connection changed. Choose the source again.",
   "2a969082f8c9d9fe": "Resolve this connection before sharing. No sign-ins have changed.",
-  "67da95b35e8c2d02": [
-    "Obtener los inicios de sesión de ",
+  "9a0e5234e7413470": [
+    "Get sign-ins from ",
     ["main"],
-    " y usar los equipos de respaldo para las mismas cuentas."
+    " and use your backup machines for the same accounts."
   ],
-  "e8b6ea4b624e411b": [
+  "339be12d36cb37be": [
     "Copy eligible sign-ins from ",
     ["home"],
     " to ",
     ["destination"],
-    " now and keep them in sync. This machine will only accept sign-ins from that home."
+    " now and keep them in sync. This machine will only accept sign-ins from that machine."
   ],
   "3f6a4b5f143fd83e": ["Stop copying sign-ins to ", ["machine"], ". This won’t sign you out."],
   "4cd831b19e545e73": "Save & sync",
@@ -20239,24 +20254,24 @@
   "92b140ef8f0f0a6f": ["Providers on ", ["machine"]],
   "74f17ae01b3c5212": "Unavailable machine",
   "6b5f505f96ceae4f": "Cuentas de proveedores",
-  "9c09e62a156194c2": "Edit homes",
-  "a1114cdf9a7d4727": "Choose home",
-  "206b0d9929c469db": ["Equipo principal · ", ["main"], " · Respaldos · ", ["backups"]],
-  "0bc01ca64006d30c": ["Home · ", ["names"]],
+  "f0dbebd6fae7c0d3": "Edit machines",
+  "bbd60ba26e0f6beb": "Choose machine",
+  "a5f5ce79926f2050": ["Main machine · ", ["main"], " · Backups · ", ["backups"]],
+  "e57e07e6f32598df": ["Your machines · ", ["names"]],
   "5dbd69d696f572eb": "Where are you signed in?",
-  "24b2b6befa840e00": "Los equipos de trabajo reciben los inicios de sesión del equipo principal. Si no está disponible, el siguiente equipo toma el relevo para la misma cuenta. Los equipos con la opción desactivada conservan sus propios inicios de sesión.",
-  "c49905a11399c77d": "Choose a home for each machine. Tess keeps shared accounts signed in automatically.",
-  "bbd3358a1d60cea5": "Choose your signed-in computer as a home, then select which machines should receive its accounts.",
+  "459dad696eb434c5": "Remote servers get sign-ins from your main machine. While it is unreachable, the next one stands in for the same account. Machines set to Off keep their own.",
+  "fbb1aaba27db9e18": "Choose a machine to share sign-ins from. Tess keeps shared accounts signed in automatically.",
+  "925fd29dd3f612e0": "Choose the computer you’re signed in on, then pick which remote servers get its accounts.",
   "6470489f2efeb4e7": "Connect to choose a sign-in source",
   "537dd6ce531da14f": "Manage which links can share sign-ins.",
   "4606f3f245820b5d": "Link permissions",
-  "3fcdbf45d30e8572": "Connect the home machine",
+  "7467f6679c4e527a": "Connect your machine",
   "f51c4d042ce53a80": "Update Tess on both machines",
-  "1799cbff5dec4817": "Save the home list on both machines",
+  "88af6e733e8e0e28": "Save your machine list on both machines",
   "f9fa059292cb64e7": "Link the machines again",
   "a1ad1d7e6b574605": "Link with full access",
-  "a648fb838eb51d25": "Check the home connection",
-  "1d3cfa652e13fa17": "Home can’t reach this machine",
+  "fc719eefbb0dbc08": "Check the connection to your machine",
+  "c74f1c421a3e74ca": "Your machine can’t reach this one",
   "57e88ae189f9bf46": "Connect a second machine to share sign-ins.",
   "69dca37ce37d2ecc": "Connect another machine",
   "c29d5f2a4c4e6870": "Añadir host de Simlock",
@@ -22764,7 +22779,7 @@
   "f3ad6fb1c4a347e5": "localhost loopback reenvío de puertos abrir en este dispositivo pestañas navegador transmitir seguridad port forwarding",
   "c9830652a255727f": "conexiones servidor backend local remoto acceso administrativo permisos ámbito enlaces de emparejamiento código qr clientes autorizados sesiones revocar endpoint",
   "7a08bf5ecf7df3eb": "vincular par otra máquina vps agentes trabajar allí traspaso código de emparejamiento",
-  "56abff48f7b44a4a": "automatic sync sign in login provider accounts home machine sharing credentials",
+  "bbf703706e29ccd7": "automatic sync sign in login provider accounts your machine home remote server worker sharing credentials",
   "51a915c9766bd28c": "add pair backend host code ssh config agent tunnel saved",
   "4bfcc5874edbfbc4": "Equilibrio de carga",
   "71d313d6073a3f20": "automático máquina entorno recursos cpu memoria capacidad preferencia peso proyectos compartidos",
@@ -23582,8 +23597,10 @@
       }
     ]
   ],
+  "2f9d6fec5dce2b01": "Permitir acceso al uso",
   "9de56438b790ea40": "Ajustes del proveedor",
-  "41f3328940bf1211": ["Cuenta ", ["initials"]],
+  "a0f48f33bb92c477": "Abrir en ajustes del proveedor",
+  "762c149e801b5e21": "Cuenta predeterminada",
   "97c571f70aed6998": "Último informe",
   "bd285e910d8d3f7c": "Limitado",
   "0325345a208bc875": "Activo",
@@ -23883,12 +23900,12 @@
   "622ab8e6cf6c4984": "The receiving machine confirmed this account’s sign-in.",
   "672b47f9a274b2e7": "No se pudo sincronizar este inicio de sesión",
   "0a76628d202c9aae": "Este equipo está sin conexión o no disponible, o no puedes gestionar sus proveedores.",
-  "55b77d3298fcd92f": "El uso compartido de inicios de sesión está desactivado, o ningún equipo principal aceptó este inicio de sesión. Actívalo y vuelve a intentarlo.",
+  "ccf113f641db0c50": "Sign-in sharing is off, or none of your machines accepted this sign-in. Turn it on, then try again.",
   "e910c8e1774c8948": "Provider sign-in sync is turned off on this machine. Turn it on in Provider sign-ins, then try again.",
-  "1c52c7ca478b17cf": "The selected sign-in source is offline, unavailable, or not enrolled as a home on both machines. Check sign-in sharing, then try again.",
-  "3fab41d0d60cf8e0": "The home couldn’t send a matching account. Check the link permission and turn on Share this account in Providers.",
+  "3e6e17c504916dad": "The selected sign-in source is offline, unavailable, or not set up as your machine on both machines. Check sign-in sharing, then try again.",
+  "aab646eafa7b95d6": "Your machine couldn’t send a matching account. Check the link permission and turn on Share this account in Providers.",
   "55244ec20533c7ed": "The selected sign-in source has no saved sign-in for this account. Sign in there, then try again.",
-  "5b5217d56eb22db4": "Tess couldn’t confirm delivery. Check the connection to your home and this account in Settings → Providers.",
+  "a56212a5ed5272de": "Tess couldn’t confirm delivery. Check the connection to your machine and this account in Settings → Providers.",
   "26ffeeded08f3dd4": "Esta cuenta no tiene los datos necesarios para sincronizar su inicio de sesión. Compruébala en Ajustes → Proveedores.",
   "59331920eee9a89a": "The sign-in sync request failed or did not get an answer. Check your connections, then try again.",
   "9ce91be3980c4704": ["This account’s sign-in was updated on ", ["machine"], "."],

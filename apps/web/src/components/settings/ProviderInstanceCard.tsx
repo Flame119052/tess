@@ -1026,7 +1026,11 @@ export function ProviderInstanceCard({
       projectOverride.onChange(value);
       return;
     }
-    onUpdate({ ...instance, enabled: value });
+    onUpdate({
+      ...instance,
+      enabled: value,
+      ...(value && instance.usageAccess === undefined ? { usageAccess: "allowed" } : {}),
+    });
   };
 
   const readsUsage = Object.values(PROVIDER_PRESENTATION).some(
@@ -1054,10 +1058,10 @@ export function ProviderInstanceCard({
         description: !enabled
           ? gt`Turn on ${{ provider: displayName }} to start sharing its sign-in.`
           : liveProvider?.installed === false
-            ? gt`Install ${{ provider: displayName }} on this home machine, then sign in.`
+            ? gt`Install ${{ provider: displayName }} on this machine, then sign in.`
             : liveProvider?.auth.status === "unauthenticated"
-              ? gt`Sign in to ${{ provider: displayName }} on this home machine to start sharing.`
-              : gt`Check your ${{ provider: displayName }} sign-in on this home machine, then try again.`,
+              ? gt`Sign in to ${{ provider: displayName }} on this machine to start sharing.`
+              : gt`Check your ${{ provider: displayName }} sign-in on this machine, then try again.`,
       });
     } else {
       onSyncToLinkedMachinesEnabled?.();

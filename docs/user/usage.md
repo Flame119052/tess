@@ -11,7 +11,7 @@ Open Usage to compare tokens, cache hits, estimated API costs, and subscription 
 
 Dollar figures estimate equivalent API costs. Your subscription invoice can differ. **Premium** shows the Fast or Ultrafast surcharge. **Other** includes unsplit provider-reported costs. Provider credits appear separately.
 
-- **Usage access**: Choose **Review usage access** in Usage or change your answer per agent in **Settings → Providers → Usage access** on web or desktop. Only allow agents whose local history you want Tess to read. Grok Build, OpenCode Go, Antigravity and Qoder limits, Claude reset credits and matching Claude limits to your account also require this permission.
+- **Usage access** lets Tess read the agent's local usage history and request supported account limits. Adding or enabling a provider in Settings turns this on unless you already declined. To change it for an account, open **Settings → Providers → Usage access** on web or desktop. If an older account has no answer yet, choose **Review usage access** in Usage. Turning access off also disables Grok Build, OpenCode Go, Antigravity and Qoder limit checks, Claude reset credits and matching Claude limits to your account.
 - **Retention**: Servers keep scanned usage history for **92 days** by default (preserving Claude history after Claude's 30-day cleanup). Change `usageHistoryRetentionDays` in `<t3-home>/userdata/settings.json` (e.g. `365` or `"unlimited"`; views show up to 90 days).
 - **Legacy Grok Build ACP**: Usage history stays visible for instances previously granted usage access.
 - **Custom data directories**: Honors `CODEX_HOME`, `CLAUDE_CONFIG_DIR`, `GROK_HOME`, `PI_CODING_AGENT_DIR` / `PI_CODING_AGENT_SESSION_DIR`, `OPENCODE_DATA_DIR`, `ANTIGRAVITY_DATA_DIR`, and `XDG_DATA_HOME` (Muse). Use absolute or `~/` paths. Set `T3CODE_HOST_ID` to pin a container's host identity.
@@ -65,7 +65,12 @@ Open **Provider setup** to see which machines still need attention. **Retry** ch
 
 ## Connect a CLIProxyAPI hub
 
-Choose **Add hub** under **Settings → Providers → External usage sources**, then enter its URL and management key for the selected environment. **Usage → Limits** shows its Codex, Claude, and Grok accounts and can offer **Use reset** for Codex. Set the same URL on the provider so a thread can show the hub's limits.
+For a new Codex or Claude connection, choose **Connect a hub** under that provider in **Settings → Providers → Add provider**. If your threads already use a hub and you only need its readings, choose **Add hub** under **Settings → Providers → External usage sources**. Enter the hub URL and management key for the selected environment. **Usage → Limits** shows its Codex, Claude, and Grok accounts and can offer **Use reset** for Codex. Set the same URL on the provider so a thread can show the hub's limits.
+
+Under **External usage sources**, each hub lists the accounts it pools with their plan and remaining allowance. The hub, not Tess, picks which account serves each request, so a thread cannot be pinned to one of them.
+
+- **Add Codex account** starts the hub's own ChatGPT sign-in. Sign in with the account to add. If the browser is on another computer and ends on a page that doesn't load, paste that page's address into the dialog. Add Claude accounts in the hub's own panel.
+- **Remove** deletes that sign-in from the hub, for every app that uses it. Sign in again to add it back.
 
 ## Connect an HTTP quota source
 

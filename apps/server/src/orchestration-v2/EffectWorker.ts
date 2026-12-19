@@ -185,11 +185,18 @@ export const layerExecutor: Layer.Layer<
             const thread = yield* projectionStore.findThread(threadId);
             const parentThreadId = thread?.lineage.parentThreadId ?? null;
             if (parentThreadId === null) return false;
-            const parent = yield* projectionStore.getThreadRecords(parentThreadId, [
-              "runs",
-              "turnItems",
-              "subagents",
-            ]);
+            // This check repeats while queued. Keep earlier child tasks for explicit thread
+            // waits, but never load the parent's completed tools and messages.
+            const parent = yield* projectionStore.getThreadRecords(
+              parentThreadId,
+              ["runs", "turnItems", "subagents"],
+              {
+                runStatuses: ["running"],
+                turnItemTypes: ["dynamic_tool"],
+                turnItemStatuses: ["running", "waiting"],
+                subagentChildThreadIds: [threadId],
+              },
+            );
             return deriveParentBlockedOnChildWait({
               parentThreadId,
               activeRun: parent.runs.find((parentRun) => parentRun.status === "running") ?? null,

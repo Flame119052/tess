@@ -1,8 +1,9 @@
 import { type OrchestrationV2ProviderCapabilities, ProviderDriverKind } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { readCustomModelEntries } from "@t3tools/shared/model";
 import { resolveSelfInvocation, type SelfInvocation } from "@t3tools/shared/nodeRuntime";
 import type * as EffectAcpSchema from "effect-acp/compat";
-import type * as EffectAcpErrors from "effect-acp/errors";
+import * as EffectAcpErrors from "effect-acp/errors";
 import type * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import type * as FileSystem from "effect/FileSystem";
@@ -38,6 +39,7 @@ import {
   qoderRuntimeModeForSessionMode,
   qoderSessionModeForPolicy,
 } from "./acpSupport.ts";
+import { findQoderModelConfigOption, resolveQoderWireModelId } from "./models.ts";
 import { normalizeQoderPromptUsage } from "./usage.ts";
 
 const QODER_PROVIDER = ProviderDriverKind.make("qoder");
@@ -62,6 +64,7 @@ const QoderProviderCapabilitiesV2 = {
 export interface QoderAdapterV2Options {
   readonly instanceId: Parameters<typeof makeAcpAdapterV2>[0]["instanceId"];
   readonly command: string;
+  readonly customModels?: ReadonlyArray<string>;
   readonly onPromptUsage?: AcpAdapterV2Flavor["onPromptUsage"];
   readonly environment: NodeJS.ProcessEnv;
   readonly selfInvocation: SelfInvocation;
@@ -83,7 +86,8 @@ export interface QoderAdapterV2Options {
   readonly testHooks?: Parameters<typeof makeAcpAdapterV2>[0]["testHooks"];
 }
 
-function makeQoderAcpAdapterFlavor(options: QoderAdapterV2Options): AcpAdapterV2Flavor {
+export function makeQoderAcpAdapterFlavor(options: QoderAdapterV2Options): AcpAdapterV2Flavor {
+  const customModels = options.customModels ?? [];
   const makeRuntime =
     options.makeRuntime ??
     ((input: AcpAdapterV2RuntimeInput) => {
@@ -99,12 +103,45 @@ function makeQoderAcpAdapterFlavor(options: QoderAdapterV2Options): AcpAdapterV2
     driver: QODER_PROVIDER,
     runtimeHarness: "Qoder",
     capabilities: QoderProviderCapabilitiesV2,
+    ...(customModels.length > 0 ? { customModels } : {}),
     makeRuntime,
     requiresSignIn: qoderRequiresSignIn,
     lockSessionModeToPolicy: true,
     sessionModeForPolicy: qoderSessionModeForPolicy,
     runtimeModeForSessionMode: qoderRuntimeModeForSessionMode,
     permissionDisposition: qoderPermissionDisposition,
+    applyModelSelection: Effect.fnUntraced(function* ({ runtime, startResult, modelSelection }) {
+      const requested = modelSelection.model.trim();
+      if (requested.length === 0 || requested === "default") return undefined;
+      const configOptions = yield* runtime.getConfigOptions;
+      const modelState = startResult.sessionSetupResult.models;
+      const resolved = resolveQoderWireModelId({
+        requested,
+        configOptions,
+        modelState,
+        customModels,
+      });
+      if (resolved === undefined) {
+        return yield* EffectAcpErrors.AcpRequestError.invalidParams(
+          `The requested model "${modelSelection.model}" is not available in this Qoder session.`,
+        );
+      }
+      const modelOption = findQoderModelConfigOption(configOptions);
+      if (modelOption !== undefined) {
+        yield* runtime.setConfigOption(modelOption.id, resolved, {
+          allowUnlistedValue: customModels.includes(resolved),
+        });
+      } else if (modelState != null) {
+        if (modelState.currentModelId !== resolved) {
+          yield* runtime.setSessionModel(resolved);
+        }
+      } else {
+        return yield* EffectAcpErrors.AcpRequestError.invalidParams(
+          `The requested model "${modelSelection.model}" is not available in this Qoder session.`,
+        );
+      }
+      return resolved;
+    }),
     // Counters reset with each prompt (Qoder 1.1.114 `beginPrompt`); input needs its cache added.
     reportsPerTurnPromptUsage: true,
     ...(options.onPromptUsage ? { onPromptUsage: options.onPromptUsage } : {}),
@@ -154,6 +191,7 @@ export const makeQoderAdapterV2Driver = (input: {
       return yield* makeQoderAdapterV2({
         instanceId: create.instanceId,
         command: input.command,
+        customModels: readCustomModelEntries(create.config.customModels).map((entry) => entry.slug),
         onPromptUsage: input.onPromptUsage,
         environment: yield* mergeProviderInstanceEnvironment(create.environment, hostEnvironment),
         selfInvocation,

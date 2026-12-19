@@ -6,7 +6,6 @@ import { QoderSettings } from "./settings.ts";
 export const qoderClient = defineProviderClient({
   driverKind: ProviderDriverKind.make("qoder"),
   label: "Qoder",
-  featured: false,
   acpRegistryAgentIds: ["qoder"],
   // https://cdn.agentclientprotocol.com/registry/v1/latest/qoder.svg
   icon: {

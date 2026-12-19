@@ -160,6 +160,37 @@ export const UsageLimitSourceConsumeResetCreditInput = Schema.Struct({
 export type UsageLimitSourceConsumeResetCreditInput =
   typeof UsageLimitSourceConsumeResetCreditInput.Type;
 
+/** Starts the hub's own browser sign-in, which adds one more account to the hub's pool. */
+export const UsageLimitSourceSignInStartInput = Schema.Struct({ sourceId: UsageLimitSourceId });
+export type UsageLimitSourceSignInStartInput = typeof UsageLimitSourceSignInStartInput.Type;
+
+export const UsageLimitSourceSignInStartResult = Schema.Struct({
+  state: TrimmedNonEmptyString,
+  url: TrimmedNonEmptyString,
+});
+export type UsageLimitSourceSignInStartResult = typeof UsageLimitSourceSignInStartResult.Type;
+
+/** With `redirectUrl`, hands the hub a callback the browser could not deliver to it. */
+export const UsageLimitSourceSignInCheckInput = Schema.Struct({
+  sourceId: UsageLimitSourceId,
+  state: TrimmedNonEmptyString,
+  redirectUrl: Schema.optional(TrimmedNonEmptyString),
+});
+export type UsageLimitSourceSignInCheckInput = typeof UsageLimitSourceSignInCheckInput.Type;
+
+export const UsageLimitSourceSignInCheckResult = Schema.Struct({
+  status: Schema.Literals(["waiting", "complete", "failed"]),
+});
+export type UsageLimitSourceSignInCheckResult = typeof UsageLimitSourceSignInCheckResult.Type;
+
+/** The email is the one the client showed, so a reused auth file name is not removed by mistake. */
+export const UsageLimitSourceRemoveAccountInput = Schema.Struct({
+  sourceId: UsageLimitSourceId,
+  accountId: TrimmedNonEmptyString,
+  email: Schema.optional(TrimmedNonEmptyString),
+});
+export type UsageLimitSourceRemoveAccountInput = typeof UsageLimitSourceRemoveAccountInput.Type;
+
 export const ProviderConsumeResetCreditInput = Schema.Union([
   Schema.Struct({
     instanceId: ProviderInstanceId,

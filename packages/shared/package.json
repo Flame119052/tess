@@ -548,6 +548,10 @@
       "types": "./src/codexAuthCallback.ts",
       "import": "./src/codexAuthCallback.ts"
     },
+    "./codexSignInUrl": {
+      "types": "./src/codexSignInUrl.ts",
+      "import": "./src/codexSignInUrl.ts"
+    },
     "./codexAuthHandoff": {
       "types": "./src/codexAuthHandoff.ts",
       "import": "./src/codexAuthHandoff.ts"

@@ -125,16 +125,22 @@ export const make = Effect.fn("OpenCode2Server.make")(function* (input: {
   readonly serverUrl: string;
   readonly serverPassword: string;
   readonly directory: string;
-  readonly environment: NodeJS.ProcessEnv;
+  readonly environment:
+    | NodeJS.ProcessEnv
+    | Effect.Effect<NodeJS.ProcessEnv, OpenCodeRuntime.OpenCodeRuntimeError>;
 }) {
   const opencode = yield* OpenCode2Client.OpenCode2Client;
+  const resolveEnvironment = Effect.isEffect(input.environment)
+    ? input.environment
+    : Effect.succeed(input.environment);
   const connectTo = Effect.fn("OpenCode2Server.connectTo")(function* (
     url: string,
     password: Redacted.Redacted,
     external: boolean,
   ) {
+    const environment = yield* resolveEnvironment;
     const api = yield* opencode.connect({ baseUrl: url, password });
-    const version = yield* verifyServer(api.client, input.environment);
+    const version = yield* verifyServer(api.client, environment);
     return { ...api, url, version, external } satisfies OpenCode2Connection;
   });
   let latest: OpenCode2Connection | undefined;
@@ -172,7 +178,11 @@ export const make = Effect.fn("OpenCode2Server.make")(function* (input: {
   const owner = yield* OpenCodeServerOwner.make({
     binaryPath: input.binaryPath,
     directory: input.directory,
-    environment: serverEnvironment(input.environment, password),
+    environment: Effect.isEffect(input.environment)
+      ? input.environment.pipe(
+          Effect.map((environment) => serverEnvironment(environment, password)),
+        )
+      : serverEnvironment(input.environment, password),
     verify: (url) => connectTo(url, password, false).pipe(Effect.flatMap(remember)),
   });
   return OpenCode2Server.of({

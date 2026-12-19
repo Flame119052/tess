@@ -375,6 +375,32 @@ describe("thread execution presentation", () => {
     expect(threadRuntimeHasInterruptibleRun(runtime)).toBe(false);
   });
 
+  it("shows the machine queue while the current run waits, then shows the launching provider", () => {
+    const starting = run("run-starting", 1, "starting");
+    const projection = { ...v2Projection, runs: [starting], updatedAt: now };
+    const providers = [
+      {
+        instanceId: starting.providerInstanceId,
+        driver: ProviderDriverKind.make("qoder"),
+        displayName: "Qoder",
+      },
+    ];
+
+    const waiting = deriveThreadActivityRun(projection, providers, starting.id);
+    expect(waiting?.providerStartingLabel).toBe("Queued: this machine is busy");
+    expect(waiting?.providerStartingLabelMsg).toBeDefined();
+    expect(waiting?.providerStarting).toBeUndefined();
+    for (const held of [RunId.make("other-run"), undefined]) {
+      const startingAgain = deriveThreadActivityRun(projection, providers, held);
+      expect(startingAgain?.providerStartingLabel).toBe("Starting Qoder");
+      expect(startingAgain?.providerStarting?.driver).toBe("qoder");
+    }
+    const ended = { ...projection, runs: [run("run-starting", 1, "completed")] };
+    expect(
+      deriveThreadActivityRun(ended, providers, starting.id)?.providerStartingLabel,
+    ).toBeUndefined();
+  });
+
   it("names a starting provider by its instance display name, falling back to the driver label", () => {
     const startingRun = run("run-starting", 1, "starting");
     const projection = { ...v2Projection, runs: [startingRun], updatedAt: now };

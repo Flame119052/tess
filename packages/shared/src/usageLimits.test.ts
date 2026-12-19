@@ -3892,3 +3892,466 @@ describe("ChatGPT sharing presentation", () => {
     ).toBe(false);
   });
 });
+
+describe("Two distinct Codex Hub accounts & cross-machine dedup", () => {
+  const checkedAt = "2026-12-18T10:00:00.000Z";
+  it("keeps two distinct Codex Hub accounts separate while deduplicating one matched native account across machines", () => {
+    const codexDriver = ProviderDriverKind.make("codex");
+    const hubSource = {
+      id: UsageLimitSourceId.make("cliproxy_local"),
+      kind: "cliproxy" as const,
+      label: "CLIProxyAPI",
+      endpoint: "http://127.0.0.1:8317",
+      checkedAt,
+      accounts: [
+        {
+          id: "pro100.json",
+          driver: codexDriver,
+          email: "owner@example.com",
+          workspaceId: "ws-pro100",
+          plan: "Pro",
+          usageLimits: {
+            checkedAt: "2026-12-18T10:05:00.000Z",
+            windows: [{ ...window, id: "weekly", usedPercent: 18 }],
+          },
+        },
+        {
+          id: "plus.json",
+          driver: codexDriver,
+          email: "owner@example.com",
+          workspaceId: "ws-plus",
+          plan: "Plus",
+          usageLimits: {
+            checkedAt: "2026-12-18T10:05:00.000Z",
+            windows: [{ ...window, id: "weekly", usedPercent: 62 }],
+          },
+        },
+      ],
+    };
+    const nativeProOnMac = provider({
+      driver: codexDriver,
+      instanceId: ProviderInstanceId.make("codex"),
+      displayName: "Codex",
+      auth: {
+        status: "authenticated",
+        email: "owner@example.com",
+        workspaceId: "ws-pro100",
+      },
+      usageLimits: {
+        checkedAt: "2026-12-18T10:00:00.000Z",
+        plan: "Pro",
+        windows: [{ ...window, id: "weekly", usedPercent: 15 }],
+      },
+    });
+    const nativeProOnOmarchy = provider({
+      driver: codexDriver,
+      instanceId: ProviderInstanceId.make("codex"),
+      displayName: "Codex",
+      auth: {
+        status: "authenticated",
+        email: "owner@example.com",
+        workspaceId: "ws-pro100",
+      },
+      usageLimits: {
+        checkedAt: "2026-12-18T10:02:00.000Z",
+        plan: "Pro",
+        windows: [{ ...window, id: "weekly", usedPercent: 16 }],
+      },
+    });
+
+    const accounts = collectLimitAccounts(
+      new Map([
+        [
+          EnvironmentId.make("mac"),
+          {
+            entry: { target: { label: "iMac" } },
+            serverConfig: {
+              providers: [nativeProOnMac],
+              usageLimitSources: [hubSource],
+            },
+          },
+        ],
+        [
+          EnvironmentId.make("omarchy"),
+          {
+            entry: { target: { label: "omarchy" } },
+            serverConfig: {
+              providers: [nativeProOnOmarchy],
+            },
+          },
+        ],
+      ]),
+    );
+
+    expect(accounts).toHaveLength(2);
+    const proAccount = accounts.find((account) => account.plan === "Pro");
+    const plusAccount = accounts.find((account) => account.plan === "Plus");
+    expect(proAccount?.environments.map((env) => env.label)).toEqual(["iMac", "omarchy"]);
+    expect(proAccount?.limits.windows[0]?.usedPercent).toBe(18);
+    expect(plusAccount?.limits.windows[0]?.usedPercent).toBe(62);
+    expect(plusAccount?.environments).toEqual([]);
+  });
+
+  it("qualifies repeated email-less accounts by distinct plan before falling back to machine names", () => {
+    const codexDriver = ProviderDriverKind.make("codex");
+    const accounts = collectLimitAccounts(
+      new Map([
+        [
+          EnvironmentId.make("mac"),
+          {
+            entry: { target: { label: "iMac" } },
+            serverConfig: {
+              providers: [
+                provider({
+                  driver: codexDriver,
+                  instanceId: ProviderInstanceId.make("codex"),
+                  displayName: "Codex",
+                  auth: { status: "authenticated" },
+                  usageLimits: {
+                    checkedAt,
+                    plan: "Pro",
+                    credentialFingerprint: "fp-pro",
+                    windows: [{ ...window, usedPercent: 10 }],
+                  },
+                }),
+              ],
+            },
+          },
+        ],
+        [
+          EnvironmentId.make("omarchy"),
+          {
+            entry: { target: { label: "omarchy" } },
+            serverConfig: {
+              providers: [
+                provider({
+                  driver: codexDriver,
+                  instanceId: ProviderInstanceId.make("codex"),
+                  displayName: "Codex",
+                  auth: { status: "authenticated" },
+                  usageLimits: {
+                    checkedAt,
+                    plan: "Plus",
+                    credentialFingerprint: "fp-plus",
+                    windows: [{ ...window, usedPercent: 40 }],
+                  },
+                }),
+              ],
+            },
+          },
+        ],
+      ]),
+    );
+
+    expect(accounts.map((account) => account.displayName)).toEqual(["Codex · Pro", "Codex · Plus"]);
+  });
+
+  it("pools a mixed fleet with two Codex Hub accounts, synced and unsynced copies, and local Claude", () => {
+    const fleetNow = Date.parse("2026-12-18T10:30:00.000Z");
+    const ownerEmail = "owner@example.com";
+    const proPlan = "ChatGPT Pro 100 Subscription";
+    const plusPlan = "ChatGPT Plus Subscription";
+    const claudePlan = "Claude Pro Subscription";
+    const proFingerprint = "acct-pro100";
+    const plusFingerprint = "acct-plus";
+    const claudeFingerprint = "claude-local";
+    const codexDriver = ProviderDriverKind.make("codex");
+    const claudeDriver = ProviderDriverKind.make("claudeAgent");
+    const codexWindows = (primary: number, secondary: number) => [
+      {
+        id: "primary",
+        kind: "session" as const,
+        label: "Session",
+        usedPercent: primary,
+        windowDurationMins: 300,
+        resetsAt: "2026-12-18T15:00:00.000Z",
+      },
+      {
+        id: "secondary",
+        kind: "weekly" as const,
+        label: "Weekly",
+        usedPercent: secondary,
+        windowDurationMins: 10_080,
+        resetsAt: "2026-12-24T10:00:00.000Z",
+      },
+    ];
+    const hubSource = {
+      id: UsageLimitSourceId.make("cliproxy_local"),
+      kind: "cliproxy" as const,
+      label: "CLIProxyAPI",
+      origin: "http://127.0.0.1:8317",
+      endpoint: "http://127.0.0.1:8317",
+      checkedAt: "2026-12-18T10:05:00.000Z",
+      accounts: [
+        {
+          id: "codex-pro100.json",
+          driver: codexDriver,
+          email: ownerEmail,
+          workspaceId: "acct-pro100",
+          plan: proPlan,
+          usageLimits: {
+            checkedAt: "2026-12-18T10:05:00.000Z",
+            plan: proPlan,
+            credentialFingerprint: proFingerprint,
+            windows: codexWindows(18, 30),
+          },
+        },
+        {
+          id: "codex-plus.json",
+          driver: codexDriver,
+          email: ownerEmail,
+          workspaceId: "acct-plus",
+          plan: plusPlan,
+          usageLimits: {
+            checkedAt: "2026-12-18T10:05:00.000Z",
+            plan: plusPlan,
+            credentialFingerprint: plusFingerprint,
+            windows: codexWindows(55, 70),
+          },
+        },
+      ],
+    };
+    const nativeProOnMac = provider({
+      driver: codexDriver,
+      instanceId: ProviderInstanceId.make("codex"),
+      displayName: "Codex",
+      auth: {
+        status: "authenticated",
+        email: ownerEmail,
+        workspaceId: "acct-pro100",
+      },
+      checkedAt: "2026-12-18T10:00:00.000Z",
+      usageLimits: {
+        checkedAt: "2026-12-18T10:00:00.000Z",
+        plan: proPlan,
+        credentialFingerprint: proFingerprint,
+        windows: codexWindows(15, 25),
+      },
+    });
+    const localClaudeOnMac = provider({
+      driver: claudeDriver,
+      instanceId: ProviderInstanceId.make("claude"),
+      displayName: "Claude",
+      auth: { status: "authenticated", email: "claude-local@example.com", label: claudePlan },
+      checkedAt: "2026-12-18T10:00:00.000Z",
+      usageLimits: {
+        checkedAt: "2026-12-18T10:00:00.000Z",
+        plan: claudePlan,
+        credentialFingerprint: claudeFingerprint,
+        windows: [
+          {
+            id: "five_hour",
+            kind: "session",
+            label: "Session",
+            usedPercent: 22,
+            windowDurationMins: 300,
+            resetsAt: "2026-12-18T15:00:00.000Z",
+          },
+          {
+            id: "seven_day",
+            kind: "weekly",
+            label: "Weekly",
+            usedPercent: 44,
+            windowDurationMins: 10_080,
+            resetsAt: "2026-12-24T10:00:00.000Z",
+          },
+        ],
+      },
+    });
+    const syncedProOnRemoteOne = provider({
+      driver: codexDriver,
+      instanceId: ProviderInstanceId.make("codex"),
+      displayName: "Codex",
+      auth: {
+        status: "authenticated",
+        email: ownerEmail,
+        workspaceId: "acct-pro100",
+      },
+      checkedAt: "2026-12-18T10:01:00.000Z",
+      usageLimits: {
+        checkedAt: "2026-12-18T10:01:00.000Z",
+        plan: proPlan,
+        credentialFingerprint: proFingerprint,
+        windows: codexWindows(16, 26),
+      },
+    });
+    const unsyncedProOnRemoteTwo = provider({
+      driver: codexDriver,
+      instanceId: ProviderInstanceId.make("codex-local"),
+      displayName: "Codex",
+      auth: {
+        status: "authenticated",
+        email: ownerEmail,
+        workspaceId: "acct-pro100",
+      },
+      checkedAt: "2026-12-18T10:02:00.000Z",
+      usageLimits: {
+        checkedAt: "2026-12-18T10:02:00.000Z",
+        plan: proPlan,
+        credentialFingerprint: proFingerprint,
+        windows: codexWindows(17, 27),
+      },
+    });
+    const presentations = new Map([
+      [
+        EnvironmentId.make("mac"),
+        {
+          entry: { target: { label: "Mac" } },
+          serverConfig: {
+            providers: [nativeProOnMac, localClaudeOnMac],
+            usageLimitSources: [hubSource],
+          },
+        },
+      ],
+      [
+        EnvironmentId.make("remote-1"),
+        {
+          entry: { target: { label: "Remote Server 1" } },
+          serverConfig: { providers: [syncedProOnRemoteOne] },
+        },
+      ],
+      [
+        EnvironmentId.make("remote-2"),
+        {
+          entry: { target: { label: "Remote Server 2" } },
+          serverConfig: { providers: [unsyncedProOnRemoteTwo] },
+        },
+      ],
+    ]);
+
+    const accounts = collectLimitAccounts(presentations);
+    expect(accounts).toHaveLength(3);
+    const codexAccounts = accounts.filter((account) => account.driver === codexDriver);
+    expect(codexAccounts).toHaveLength(2);
+    const proAccount = codexAccounts.find((account) => account.plan === proPlan);
+    const plusAccount = codexAccounts.find((account) => account.plan === plusPlan);
+    expect(proAccount).toBeDefined();
+    expect(plusAccount).toBeDefined();
+
+    expect(proAccount?.environments).toEqual([
+      { environmentId: "mac", label: "Mac" },
+      { environmentId: "remote-1", label: "Remote Server 1" },
+      { environmentId: "remote-2", label: "Remote Server 2" },
+    ]);
+    expect(proAccount?.email).toBe(ownerEmail);
+    expect(proAccount?.limits.credentialFingerprint).toBe(proFingerprint);
+    const proPrimaryTitle = proAccount?.displayName ?? proAccount?.plan ?? "";
+    expect(proPrimaryTitle).not.toMatch(/Mac|Remote Server/);
+    expect(
+      proAccount?.limits.windows.map(({ id, kind, usedPercent }) => ({ id, kind, usedPercent })),
+    ).toEqual([
+      { id: "primary", kind: "session", usedPercent: 18 },
+      { id: "secondary", kind: "weekly", usedPercent: 30 },
+    ]);
+
+    expect(plusAccount?.environments).toEqual([]);
+    expect(plusAccount?.email).toBe(ownerEmail);
+    expect(plusAccount?.sourceLabel).toBe("Mac · CLIProxyAPI");
+    expect(plusAccount?.limits.credentialFingerprint).toBe(plusFingerprint);
+    expect(
+      plusAccount?.limits.windows.map(({ id, kind, usedPercent }) => ({
+        id,
+        kind,
+        usedPercent,
+      })),
+    ).toEqual([
+      { id: "primary", kind: "session", usedPercent: 55 },
+      { id: "secondary", kind: "weekly", usedPercent: 70 },
+    ]);
+
+    const pools = collectLimitPools(accounts, fleetNow);
+    const codexPool = pools.find((pool) => pool.driver === codexDriver);
+    expect(codexPool?.accounts).toHaveLength(2);
+    expect(codexPool?.accounts.map((account) => account.plan).toSorted()).toEqual(
+      [proPlan, plusPlan].toSorted(),
+    );
+    expect(codexPool?.windows.map((poolWindow) => poolWindow.id)).toEqual(["session", "weekly"]);
+    for (const poolWindow of codexPool?.windows ?? []) {
+      expect(poolWindow.members).toHaveLength(2);
+      const proMember = poolWindow.members.find((member) => member.account === proAccount);
+      const plusMember = poolWindow.members.find((member) => member.account === plusAccount);
+      expect(proMember?.window.usedPercent).toBe(poolWindow.id === "session" ? 18 : 30);
+      expect(plusMember?.window.usedPercent).toBe(poolWindow.id === "session" ? 55 : 70);
+    }
+
+    const macCodexReport = collectProviderUsageLimits(
+      nativeProOnMac.instanceId,
+      [nativeProOnMac, localClaudeOnMac],
+      [hubSource],
+      fleetNow,
+    );
+    expect(macCodexReport?.accounts).toHaveLength(2);
+    expect(macCodexReport?.accounts.map((account) => account.plan).toSorted()).toEqual(
+      [proPlan, plusPlan].toSorted(),
+    );
+    const macPlus = macCodexReport?.accounts.find((account) => account.plan === plusPlan);
+    expect(macPlus?.limits.windows.map((poolWindow) => poolWindow.usedPercent)).toEqual([55, 70]);
+
+    // The Codex Hub instance reaches the hub at its configured base URL and shows each account once.
+    const codexHubOnMac = provider({
+      driver: codexDriver,
+      instanceId: ProviderInstanceId.make("codex_hub"),
+      displayName: "Codex Hub",
+      auth: { status: "authenticated", endpoint: "http://127.0.0.1:8317" },
+      checkedAt: "2026-12-18T10:00:00.000Z",
+    });
+    const hubReport = collectProviderUsageLimits(
+      codexHubOnMac.instanceId,
+      [nativeProOnMac, codexHubOnMac, localClaudeOnMac],
+      [hubSource],
+      fleetNow,
+    );
+    expect(
+      hubReport?.accounts.map((account) => [account.plan, account.limits.windows.length]),
+    ).toEqual(
+      expect.arrayContaining([
+        [proPlan, 2],
+        [plusPlan, 2],
+      ]),
+    );
+    expect(hubReport?.accounts).toHaveLength(2);
+
+    const claudeAccounts = accounts.filter((account) => account.driver === claudeDriver);
+    expect(claudeAccounts).toHaveLength(1);
+    expect(claudeAccounts[0]).toMatchObject({
+      email: "claude-local@example.com",
+      plan: claudePlan,
+      environments: [{ environmentId: "mac", label: "Mac" }],
+      sourceLabel: null,
+      limits: { credentialFingerprint: claudeFingerprint },
+    });
+    expect(
+      claudeAccounts[0]?.limits.windows.map(({ id, kind, usedPercent }) => ({
+        id,
+        kind,
+        usedPercent,
+      })),
+    ).toEqual([
+      { id: "five_hour", kind: "session", usedPercent: 22 },
+      { id: "seven_day", kind: "weekly", usedPercent: 44 },
+    ]);
+    const claudePool = pools.find((pool) => pool.driver === claudeDriver);
+    expect(claudePool?.accounts).toHaveLength(1);
+    expect(claudePool?.windows.map((poolWindow) => poolWindow.id)).toEqual([
+      "five_hour",
+      "seven_day",
+    ]);
+    expect(claudePool?.windows.map((poolWindow) => poolWindow.members.length)).toEqual([1, 1]);
+    expect(claudePool?.windows.map((poolWindow) => poolWindow.usedPercent)).toEqual([22, 44]);
+
+    const macClaudeReport = collectProviderUsageLimits(
+      localClaudeOnMac.instanceId,
+      [nativeProOnMac, localClaudeOnMac],
+      [hubSource],
+      fleetNow,
+    );
+    expect(macClaudeReport?.accounts).toHaveLength(1);
+    expect(macClaudeReport?.accounts[0]?.plan).toBe(claudePlan);
+    expect(
+      macClaudeReport?.accounts[0]?.limits.windows.map(({ id, usedPercent }) => [id, usedPercent]),
+    ).toEqual([
+      ["five_hour", 22],
+      ["seven_day", 44],
+    ]);
+  });
+});

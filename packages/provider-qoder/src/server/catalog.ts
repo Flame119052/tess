@@ -7,6 +7,7 @@ import * as Ref from "effect/Ref";
 
 import type { QoderSettings } from "../settings.ts";
 import {
+  normalizeQoderModelMatchKey,
   parseQoderAcpModelDescription,
   QODER_EFFORT_CONFIG_ID,
   QODER_MODEL_CONFIG_ID,
@@ -85,34 +86,118 @@ export function qoderModelsFromSession(
   });
 }
 
+const modelMatchNameKey = (model: ServerProviderModel) =>
+  normalizeQoderModelMatchKey(stripQoderDefaultSuffix(model.name).name || model.name);
+
+const canonicalModelScore = (model: ServerProviderModel) => {
+  let score = 0;
+  if (model.slug !== model.name) score += 4;
+  if (model.creditRate !== undefined) score += 2;
+  if ((model.capabilities?.optionDescriptors?.length ?? 0) > 0) score += 1;
+  if (model.slug === model.slug.toLowerCase()) score += 1;
+  return score;
+};
+
+function mergeModelPair(
+  existing: ServerProviderModel,
+  candidate: ServerProviderModel,
+): ServerProviderModel {
+  const preferCandidate = canonicalModelScore(candidate) >= canonicalModelScore(existing);
+  const primary = preferCandidate ? candidate : existing;
+  const secondary = preferCandidate ? existing : candidate;
+  const hasPrimaryOptions = (primary.capabilities?.optionDescriptors?.length ?? 0) > 0;
+  const creditRate = primary.creditRate ?? secondary.creditRate;
+  const badge = primary.badge ?? secondary.badge;
+  const isDefault = primary.isDefault === true || secondary.isDefault === true;
+  return {
+    ...secondary,
+    ...primary,
+    ...(creditRate === undefined ? {} : { creditRate }),
+    ...(badge === undefined ? {} : { badge }),
+    ...(isDefault ? { isDefault: true } : {}),
+    capabilities: hasPrimaryOptions ? primary.capabilities : secondary.capabilities,
+  };
+}
+
+/**
+ * Collapses duplicate non-custom entries (such as a cached `--list-models` display name like
+ * `MiniMax-M4` alongside its canonical wire id `mmodel_latest`) into one public choice, keeping
+ * the canonical wire slug and richest metadata.
+ */
+function dedupeModels(
+  models: ReadonlyArray<ServerProviderModel>,
+  preferredDefaultSlug?: string,
+): ReadonlyArray<ServerProviderModel> {
+  const result: Array<ServerProviderModel> = [];
+  const indexBySlug = new Map<string, number>();
+  const wireByName = new Map<string, string | null>();
+  for (const model of models) {
+    if (model.isCustom || model.slug === model.name) continue;
+    const key = modelMatchNameKey(model);
+    if (!key) continue;
+    const slug = model.slug.toLowerCase();
+    const previous = wireByName.get(key);
+    wireByName.set(key, previous === undefined || previous === slug ? slug : null);
+  }
+  const aliases = new Map<string, Set<string>>();
+  for (const model of models) {
+    if (model.isCustom) {
+      result.push(model);
+      continue;
+    }
+    const slug = model.slug.toLowerCase();
+    const wire = wireByName.get(modelMatchNameKey(model));
+    const displayOnly = model.slug === model.name;
+    // CLI names are selectable only when the live model list resolves them to exactly one id.
+    if (displayOnly && wire === null) continue;
+    const identity = displayOnly ? (wire ?? slug) : slug;
+    if (wire === identity) {
+      const names = aliases.get(identity) ?? new Set<string>();
+      names.add(stripQoderDefaultSuffix(model.name).name || model.name);
+      for (const alias of model.aliases ?? []) {
+        if (normalizeQoderModelMatchKey(alias) === modelMatchNameKey(model)) names.add(alias);
+      }
+      aliases.set(identity, names);
+    }
+    const index = indexBySlug.get(identity);
+    if (index === undefined) {
+      indexBySlug.set(identity, result.length);
+      result.push(model);
+    } else {
+      result[index] = mergeModelPair(result[index]!, model);
+    }
+  }
+
+  for (const [slug, index] of indexBySlug) {
+    const model = result[index]!;
+    const names = [...(aliases.get(slug) ?? [])].filter(
+      (alias) =>
+        alias !== model.slug &&
+        (!indexBySlug.has(alias.toLowerCase()) || alias.toLowerCase() === slug),
+    );
+    if (names.length > 0) result[index] = { ...model, aliases: names };
+    else if (model.aliases !== undefined) {
+      const { aliases: _aliases, ...rest } = model;
+      result[index] = rest;
+    }
+  }
+
+  if (preferredDefaultSlug === undefined) return result;
+  return result.map((model) => {
+    if (model.slug === preferredDefaultSlug || model.isDefault !== true) return model;
+    const { isDefault: _isDefault, ...rest } = model;
+    return rest;
+  });
+}
+
 /** Keeps `base` order; a later source fills in rates and effort levels the earlier lacked. */
 function mergeModels(
   base: ReadonlyArray<ServerProviderModel>,
   overlay: ReadonlyArray<ServerProviderModel>,
 ): ReadonlyArray<ServerProviderModel> {
-  if (overlay.length === 0) return base;
-  const bySlug = new Map(overlay.map((model) => [model.slug.toLowerCase(), model]));
+  if (overlay.length === 0) return dedupeModels(base);
   const overlayDefault = overlay.find((model) => model.isDefault === true)?.slug;
-  const merged = base.map((model) => {
-    const key = model.slug.toLowerCase();
-    const next = bySlug.get(key);
-    if (next === undefined || model.isCustom) return model;
-    bySlug.delete(key);
-    const hasOptions = (next.capabilities?.optionDescriptors?.length ?? 0) > 0;
-    return {
-      ...model,
-      ...next,
-      capabilities: hasOptions ? next.capabilities : model.capabilities,
-    };
-  });
-  const all = [...merged, ...bySlug.values()];
-  return overlayDefault === undefined
-    ? all
-    : all.map((model) => {
-        if (model.slug === overlayDefault || model.isDefault !== true) return model;
-        const { isDefault: _isDefault, ...rest } = model;
-        return rest;
-      });
+  return dedupeModels([...base, ...overlay], overlayDefault);
 }
 
 const catalogKey = (models: ReadonlyArray<ServerProviderModel>) =>
@@ -131,6 +216,7 @@ const catalogKey = (models: ReadonlyArray<ServerProviderModel>) =>
 export const makeQoderModelCatalog = Effect.fn("QoderCatalog.make")(function* (
   settings: Pick<QoderSettings, "customModels">,
 ) {
+  const listed = yield* Ref.make<ReadonlyArray<ServerProviderModel>>([]);
   const learned = yield* Ref.make<ReadonlyArray<ServerProviderModel>>([]);
   const reported = yield* Ref.make<ReadonlyArray<ServerProviderModel>>([]);
   return {
@@ -140,14 +226,26 @@ export const makeQoderModelCatalog = Effect.fn("QoderCatalog.make")(function* (
         const next = mergeModels(previous, models);
         return [catalogKey(next) !== catalogKey(previous), next] as const;
       }),
-    reset: Ref.set(reported, []).pipe(Effect.andThen(Ref.set(learned, []))),
+    reset: Ref.set(reported, []).pipe(
+      Effect.andThen(Ref.set(learned, [])),
+      Effect.andThen(Ref.set(listed, [])),
+    ),
+    setListed: (models: ReadonlyArray<ServerProviderModel>) =>
+      models.length === 0 ? Effect.void : Ref.set(listed, models),
     setReported: (models: ReadonlyArray<ServerProviderModel>) =>
       models.length === 0 ? Effect.void : Ref.set(reported, models),
     apply: Effect.fnUntraced(function* (provider: ServerProvider) {
       if (!provider.enabled) return provider;
       const builtIn = provider.models.filter((model) => !model.isCustom);
+      const retained = yield* Ref.get(listed);
+      const base =
+        provider.auth?.status === "unauthenticated"
+          ? builtIn
+          : retained.length > 0
+            ? retained
+            : builtIn;
       const models = mergeModels(
-        mergeModels(builtIn, yield* Ref.get(learned)),
+        mergeModels(base, yield* Ref.get(learned)),
         yield* Ref.get(reported),
       );
       return {

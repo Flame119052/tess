@@ -13,7 +13,9 @@ Click **Set up** next to Claude Code on the Welcome page, or open Claude Code in
 
 ## Multiple accounts and presets
 
-Use a different `CLAUDE_CONFIG_DIR` for each independent login or router preset.
+For extra Claude accounts, sign them in to a [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI) hub and choose **Connect a hub** in **Settings → Providers → Add provider → Claude** (see [Connect a CLIProxyAPI hub](./usage.md#connect-a-cliproxyapi-hub)).
+
+For separate manual logins or router presets, use a different `CLAUDE_CONFIG_DIR` for each instance:
 
 ```bash
 mkdir -p ~/.claude_personal

@@ -135,9 +135,15 @@ export const QoderDriver: ProviderDriver<QoderSettings, QoderDriverEnv, Path.Pat
       readReport: readQoderControlReport({
         command,
         environment: processEnv,
+        includeUsage: true,
+      }),
+      readModelsReport: readQoderControlReport({
+        command,
+        environment: processEnv,
+        includeUsage: false,
       }),
     });
-    // The SDK reads the account's quota, so it runs only with usage access.
+    // Quota reads require usage access; the live model catalog (multipliers and promotions) does not.
     const canReadUsage = usageAccess ?? Effect.succeed(false);
     const checkUsageLimits = withUsageAccess(
       canReadUsage,
@@ -148,15 +154,26 @@ export const QoderDriver: ProviderDriver<QoderSettings, QoderDriverEnv, Path.Pat
         Effect.map((report) => report.usageLimits),
       ),
     );
+    const refreshLiveModels = account.readModels.pipe(
+      Effect.tap((models) =>
+        models.length === 0
+          ? Effect.void
+          : catalog.setReported(models).pipe(Effect.andThen(publishCatalogChange)),
+      ),
+      Effect.asVoid,
+    );
 
     const setLogin = Effect.fnUntraced(function* (login: string | undefined) {
       const changed = yield* account.setLogin(login);
-      if (changed) yield* catalog.reset;
+      if (changed || login === undefined) yield* catalog.reset;
       return changed;
     });
     const limitsForStatus = Effect.fnUntraced(function* (login: string) {
       const changed = yield* setLogin(login);
       const limits = yield* checkUsageLimits;
+      if (limits.needsUsageAccess) {
+        yield* refreshLiveModels;
+      }
       // A failed probe normally retains the old windows, but they belong to another login here.
       return changed && limits.unavailable?.reason === "probeFailed" ? undefined : limits;
     });
@@ -165,22 +182,18 @@ export const QoderDriver: ProviderDriver<QoderSettings, QoderDriverEnv, Path.Pat
       command,
       processEnv,
       limitsForStatus,
+      catalog.setListed,
     ).pipe(
       Effect.map(stampIdentity),
       Effect.flatMap(
         Effect.fnUntraced(function* (provider: ServerProvider) {
-          if (
-            !provider.enabled ||
-            provider.auth.status === "unauthenticated" ||
-            provider.usageLimits?.needsUsageAccess
-          ) {
+          if (!provider.enabled || provider.auth.status === "unauthenticated") {
             yield* setLogin(undefined);
             return provider;
           }
           if (provider.auth.status !== "unknown") return provider;
           // A timed-out status check is not a sign-out. Keep the original reading and timestamp.
           if (!(yield* canReadUsage)) {
-            yield* setLogin(undefined);
             return provider;
           }
           const cached = yield* account.lastLimits;

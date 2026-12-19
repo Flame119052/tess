@@ -62,7 +62,7 @@ export function providerSignInSyncFeedback(
         title: m(msg("Could not sync this sign-in")),
         description: m(
           msg(
-            "Sign-in sharing is off, or no home machine accepted this sign-in. Turn it on, then try again.",
+            "Sign-in sharing is off, or none of your machines accepted this sign-in. Turn it on, then try again.",
           ),
         ),
         actionLabel: m(msg("Manage sign-ins")),
@@ -84,7 +84,7 @@ export function providerSignInSyncFeedback(
         title: m(msg("Could not sync this sign-in")),
         description: m(
           msg(
-            "The selected sign-in source is offline, unavailable, or not enrolled as a home on both machines. Check sign-in sharing, then try again.",
+            "The selected sign-in source is offline, unavailable, or not set up as your machine on both machines. Check sign-in sharing, then try again.",
           ),
         ),
         actionLabel: m(msg("Manage sign-ins")),
@@ -95,7 +95,7 @@ export function providerSignInSyncFeedback(
         title: m(msg("Could not sync this sign-in")),
         description: m(
           msg(
-            "The home couldn’t send a matching account. Check the link permission and turn on Share this account in Providers.",
+            "Your machine couldn’t send a matching account. Check the link permission and turn on Share this account in Providers.",
           ),
         ),
         actionLabel: m(msg("Manage sign-ins")),
@@ -117,7 +117,7 @@ export function providerSignInSyncFeedback(
         title: m(msg("Could not sync this sign-in")),
         description: m(
           msg(
-            "Tess couldn’t confirm delivery. Check the connection to your home and this account in Settings → Providers.",
+            "Tess couldn’t confirm delivery. Check the connection to your machine and this account in Settings → Providers.",
           ),
         ),
         actionLabel: m(msg("Manage sign-ins")),

@@ -1,8 +1,13 @@
-import { ProviderDriverKind } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  ProviderDriverKind,
+  ProviderInstanceId,
+  type ServerProvider,
+} from "@t3tools/contracts";
 import type { LimitNoticeEntry } from "@t3tools/shared/usageLimitsCopy";
 import { describe, expect, it } from "vite-plus/test";
 
-import { groupLimitNotices } from "./UsageLimitsNotices.logic";
+import { actionableUsageAccessKeys, groupLimitNotices } from "./UsageLimitsNotices.logic";
 
 function entry(overrides: Partial<LimitNoticeEntry>): LimitNoticeEntry {
   return {
@@ -21,6 +26,59 @@ function entry(overrides: Partial<LimitNoticeEntry>): LimitNoticeEntry {
     ...overrides,
   };
 }
+
+describe("actionableUsageAccessKeys", () => {
+  const provider = (overrides: Partial<ServerProvider> = {}): ServerProvider => ({
+    instanceId: ProviderInstanceId.make("codex"),
+    driver: ProviderDriverKind.make("codex"),
+    enabled: true,
+    installed: true,
+    version: "1.0.0",
+    status: "ready",
+    auth: { status: "authenticated" },
+    checkedAt: "2026-12-18T10:00:00.000Z",
+    models: [],
+    slashCommands: [],
+    skills: [],
+    usageLimits: {
+      checkedAt: "2026-12-18T10:00:00.000Z",
+      windows: [],
+      needsUsageAccess: true,
+    },
+    ...overrides,
+  });
+  const presentations = (usageAccess: "allowed" | "denied" | undefined) =>
+    new Map([
+      [
+        EnvironmentId.make("desk"),
+        {
+          entry: { target: { label: "Desk" } },
+          serverConfig: {
+            providers: [provider()],
+            ...(usageAccess === undefined
+              ? {}
+              : {
+                  settings: {
+                    providerInstances: {
+                      codex: { driver: ProviderDriverKind.make("codex"), usageAccess },
+                    },
+                  },
+                }),
+          },
+        },
+      ],
+    ]);
+
+  it("only treats unasked usage access on manageable environments as actionable", () => {
+    const desk = EnvironmentId.make("desk");
+    expect([...actionableUsageAccessKeys(presentations(undefined), new Set([desk]))]).toEqual([
+      "desk\u0000codex",
+    ]);
+    expect(actionableUsageAccessKeys(presentations("denied"), new Set([desk])).size).toBe(0);
+    expect(actionableUsageAccessKeys(presentations("allowed"), new Set([desk])).size).toBe(0);
+    expect(actionableUsageAccessKeys(presentations(undefined), new Set()).size).toBe(0);
+  });
+});
 
 describe("groupLimitNotices", () => {
   it("keeps sign-outs quiet when the provider runs on another selected machine", () => {

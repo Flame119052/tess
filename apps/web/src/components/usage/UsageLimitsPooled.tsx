@@ -1,3 +1,4 @@
+import { AuthProvidersManageScope } from "@t3tools/contracts";
 import {
   CHATGPT_USAGE_URL,
   collectHttpQuotaSources,
@@ -18,7 +19,13 @@ import { Link } from "@tanstack/react-router";
 import { T, Var, useGT, useMessages, useLocale, plural, part } from "gt-react";
 import type { Popover as PopoverPrimitive } from "@base-ui/react/popover";
 import { normalizeProviderAccentColor } from "@t3tools/client-runtime/state/provider-instance-display";
-import { ChevronRightIcon, ExternalLinkIcon, InfoIcon, TicketIcon } from "lucide-react";
+import {
+  ChevronRightIcon,
+  ExternalLinkIcon,
+  InfoIcon,
+  Settings2Icon,
+  TicketIcon,
+} from "lucide-react";
 import {
   createContext,
   type ReactNode,
@@ -31,6 +38,7 @@ import {
 
 import { ensureLocalApi } from "../../localApi";
 import { useClientSettings, usePrimarySettings } from "../../hooks/useSettings";
+import { useEnvironmentsWithScope } from "../../state/session";
 import { cn } from "../../lib/utils";
 import { formatFullTimestamp, formatUpcomingTimestamp } from "../../timestampFormat";
 import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
@@ -43,6 +51,7 @@ import { OpenAI } from "../Icons";
 import { Popover, PopoverCreateHandle, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import { PaceIcon, ResetCreditDialog, barColor, usePaceMark, useResetCredit } from "./UsageLimits";
 import { LimitNotices } from "./UsageLimitsNotices";
+import { actionableUsageAccessKeys, groupLimitNotices } from "./UsageLimitsNotices.logic";
 import {
   collectExternalUsageLinks,
   collectLimitNoticeEntries,
@@ -53,31 +62,56 @@ import {
   resetCreditChoices,
 } from "@t3tools/shared/usageLimitsCopy";
 
-function accountInitials(email: string): string {
-  const [local = "", domain = ""] = email.split("@");
-  return `${local[0] ?? ""}${domain[0] ?? ""}`.toUpperCase() || "?";
+function providerLabelOf(driver: LimitAccount["driver"]): string {
+  return providerClients.get(driver)?.label ?? String(driver);
 }
 
-function accountHue(email: string): number {
-  let hash = 0;
-  for (let index = 0; index < email.length; index += 1) {
-    hash = (hash * 31 + email.charCodeAt(index)) | 0;
-  }
-  return Math.abs(hash) % 360;
-}
-
-function AccountChip({ email }: { readonly email: string }) {
-  const hue = accountHue(email);
-  const gt = useGT();
+function accountPlaces(account: LimitAccount): string | null {
   return (
-    <span
-      role="img"
-      aria-label={gt`Account ${{ initials: accountInitials(email) }}`}
-      className="inline-flex size-4 shrink-0 items-center justify-center rounded-full text-3xs leading-none font-semibold"
-      style={{ backgroundColor: `oklch(0.85 0.08 ${hue})`, color: `oklch(0.35 0.1 ${hue})` }}
+    account.environments.map((environment) => environment.label).join(", ") || account.sourceLabel
+  );
+}
+
+function accountPlan(account: LimitAccount): string | null {
+  return account.plan?.trim().replace(/^[a-z]/, (letter) => letter.toUpperCase()) || null;
+}
+
+/**
+ * The account's own name, or null when it only repeats the provider. Unnamed defaults arrive
+ * qualified as "Provider · machine", which would put a machine where the account name belongs.
+ */
+function cleanAccountName(account: LimitAccount): string | null {
+  const name = account.displayName ? providerOverviewLabel(account.displayName) : null;
+  const provider = providerLabelOf(account.driver);
+  if (!name || name.toLowerCase() === provider.toLowerCase()) return null;
+  const places = accountPlaces(account);
+  if (places && name === `${provider} · ${places}`) return null;
+  return name;
+}
+
+function providerSettingsTarget(account: LimitAccount) {
+  const redeem = account.redeem;
+  if (redeem && "instanceId" in redeem.input) {
+    return { environmentId: redeem.environmentId, instanceId: redeem.input.instanceId };
+  }
+  const environmentId = account.environments[0]?.environmentId ?? redeem?.environmentId;
+  return environmentId === undefined ? null : { environmentId };
+}
+
+function AccountSettingsLink({ account }: { readonly account: LimitAccount }) {
+  const gt = useGT();
+  const target = providerSettingsTarget(account);
+  if (target === null) return null;
+  return (
+    <Button
+      size="icon-micro"
+      variant="ghost-muted"
+      aria-label={gt`Open in provider settings`}
+      title={gt`Open in provider settings`}
+      render={<Link to="/settings/providers" search={target} />}
     >
-      {accountInitials(email)}
-    </span>
+      <Settings2Icon className="size-3.5" aria-hidden />
+    </Button>
   );
 }
 
@@ -88,24 +122,17 @@ function AccountAvatar({
   readonly account: LimitAccount;
   readonly className?: string;
 }) {
-  if (account.redeem) {
-    return (
-      <ProviderInstanceIcon
-        driverKind={account.driver}
-        displayName={
-          (account.displayName ? providerOverviewLabel(account.displayName) : null) ??
-          providerClients.get(account.driver)?.label ??
-          String(account.driver)
-        }
-        accentColor={account.accentColor}
-        showBadge={Boolean(account.displayName)}
-        indicatorBackground="var(--popover)"
-        className={cn("size-5", className)}
-        iconClassName="size-4 text-foreground/80"
-      />
-    );
-  }
-  return account.email ? <AccountChip email={account.email} /> : null;
+  return (
+    <ProviderInstanceIcon
+      driverKind={account.driver}
+      displayName={cleanAccountName(account) ?? providerLabelOf(account.driver)}
+      accentColor={account.accentColor}
+      showBadge={cleanAccountName(account) !== null}
+      indicatorBackground="var(--popover)"
+      className={cn("size-5", className)}
+      iconClassName="size-4 text-foreground/80"
+    />
+  );
 }
 
 function AccountName({
@@ -115,21 +142,12 @@ function AccountName({
   readonly account: LimitAccount;
   readonly className?: string;
 }) {
-  if (account.displayName) {
-    return <span className={className}>{providerOverviewLabel(account.displayName)}</span>;
-  }
-  if (account.email) {
-    return (
-      <span className={cn("inline-flex min-w-0 items-center", className)}>
-        <AccountChip email={account.email} />
-      </span>
-    );
-  }
-  return (
-    <span className={className}>
-      {providerClients.get(account.driver)?.label ?? String(account.driver)}
-    </span>
-  );
+  const gt = useGT();
+  const name = cleanAccountName(account);
+  if (name) return <span className={className}>{name}</span>;
+  const plan = accountPlan(account);
+  if (plan) return <span className={className}>{plan}</span>;
+  return <span className={className}>{gt`Default account`}</span>;
 }
 
 function Row({ label, children }: { readonly label: string; readonly children: ReactNode }) {
@@ -195,10 +213,7 @@ function SegmentPopover({
   const timeLeft = paceRemainingPercent(window, now);
   const limited = accountIsLimited(account, now);
   const resetsIn = formatResetsIn(window, now, m, "in");
-  const where =
-    account.environments.length > 0
-      ? account.environments.map((environment) => environment.label).join(", ")
-      : account.sourceLabel;
+  const where = accountPlaces(account);
   const choices =
     redeem && account.redeem && account.limits.resetCredits?.availableCount
       ? resetCreditChoices(account.limits.resetCredits, account.redeem.input, now, true, m)
@@ -209,7 +224,7 @@ function SegmentPopover({
         <span className="flex items-center gap-2 text-sm font-medium text-foreground">
           <AccountAvatar account={account} />
           <span className="min-w-0 truncate">
-            {account.displayName ?? providerClients.get(account.driver)?.label ?? account.driver}
+            {cleanAccountName(account) ?? providerLabelOf(account.driver)}
           </span>
           <AccountStatus limited={limited} lastReported={expiredReport(window, now)} />
         </span>
@@ -443,8 +458,7 @@ function SegmentTriggers({
         : null;
   const resetsIn = expiredReport(window, now) ? gt`Last reported` : formatResetsIn(window, now, m);
   const credits = account.limits.resetCredits?.availableCount ?? 0;
-  const name =
-    account.displayName ?? (account.email ? accountInitials(account.email) : account.driver);
+  const name = cleanAccountName(account) ?? accountPlan(account) ?? providerLabelOf(account.driver);
   const segmentLabel = [
     amount,
     showUsed
@@ -482,14 +496,16 @@ function SegmentTriggers({
     >
       <span className="flex w-full flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5">
         <span className="min-w-0 break-words text-muted-foreground">{label}</span>
-        <span className={cn("font-medium tabular-nums", limited && "text-warning-foreground")}>
+        <span
+          className={cn("text-sm font-semibold tabular-nums", limited && "text-warning-foreground")}
+        >
           {showUsed ? gt`${{ used: displayed }}% used` : gt`${{ remaining }}% left`}
         </span>
       </span>
       <span
         ref={segmentRef}
         aria-hidden
-        className="relative h-1 w-full rounded-full bg-muted"
+        className="relative h-2.5 w-full rounded-full bg-muted"
         style={paceMark?.gappedTrack}
       >
         <span className="absolute inset-0 overflow-hidden rounded-full" style={paceMark?.gap}>
@@ -502,7 +518,10 @@ function SegmentTriggers({
           />
         </span>
         {paceMark ? (
-          <span className="absolute -inset-y-0.5 w-px bg-foreground" style={paceMark.tick} />
+          <span
+            className="absolute -inset-y-0.5 w-0.5 -translate-x-1/2 rounded-full bg-foreground"
+            style={paceMark.tick}
+          />
         ) : null}
       </span>
       {amount ? <span className="text-muted-foreground tabular-nums">{amount}</span> : null}
@@ -674,6 +693,15 @@ function PoolSection({
     (a, b) => Number(accountIsLimited(b, now)) - Number(accountIsLimited(a, now)),
   );
   const count = ordered.length;
+  const titleOrdinals = new Map<string, number>();
+  const seenTitles = new Map<string, number>();
+  // Same-plan accounts need an ordinal once machines leave the title; key order keeps it stable when one hits its limit.
+  for (const account of pool.accounts.toSorted((a, b) => a.key.localeCompare(b.key))) {
+    const title = cleanAccountName(account) ?? accountPlan(account) ?? "";
+    const seen = (seenTitles.get(title) ?? 0) + 1;
+    seenTitles.set(title, seen);
+    if (seen > 1) titleOrdinals.set(account.key, seen);
+  }
   const summaries = count > 1 && (
     <CollapsiblePanel animate={false}>
       <div className="space-y-2 rounded-lg bg-muted/40 px-3 py-2.5">
@@ -690,7 +718,7 @@ function PoolSection({
     </CollapsiblePanel>
   );
   return (
-    <section className="@container/limits min-w-0">
+    <section id={`usage-${pool.driver}`} className="@container/limits min-w-0 scroll-mt-4">
       <Collapsible>
         <div className="flex min-h-8 flex-wrap items-center gap-x-3 gap-y-1 pb-1.5">
           <h2 className="flex items-center gap-2 text-sm font-semibold">
@@ -761,17 +789,13 @@ function PoolSection({
               now={now}
             />
           ));
-          const where =
-            account.environments.map((env) => env.label).join(", ") || account.sourceLabel;
-          const plan = account.plan?.trim().replace(/^[a-z]/, (letter) => letter.toUpperCase());
-          const name = account.displayName && providerOverviewLabel(account.displayName);
-          const machineTitle =
-            !account.email && where && name === `${label} · ${where}` ? where : null;
-          const planTitle = !name || name === label ? plan : null;
-          const showPlan = !planTitle && plan && !name?.toLowerCase().includes(plan.toLowerCase());
-          const details = [showPlan ? plan : null, machineTitle ? null : where]
-            .filter(Boolean)
-            .join(" · ");
+          const name = cleanAccountName(account);
+          const plan = accountPlan(account);
+          const title = name ?? plan;
+          const ordinal = titleOrdinals.get(account.key);
+          const showPlan = name && plan && !name.toLowerCase().includes(plan.toLowerCase());
+          const details = showPlan ? plan : null;
+          const accent = normalizeProviderAccentColor(account.accentColor);
           return (
             <div
               key={account.key}
@@ -779,13 +803,28 @@ function PoolSection({
             >
               <div className="min-w-0 py-1.5 ps-0.5">
                 <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm font-medium">
-                  {account.email && (name || planTitle) ? (
-                    <AccountChip email={account.email} />
+                  {accent ? (
+                    <span
+                      aria-hidden
+                      className="size-2 shrink-0 rounded-full"
+                      style={{ backgroundColor: accent }}
+                    />
                   ) : null}
-                  {machineTitle || planTitle ? (
-                    <span className="min-w-0 wrap-anywhere">{machineTitle || planTitle}</span>
+                  {title ? (
+                    <span className="min-w-0 wrap-anywhere">
+                      {ordinal ? `${title} · ${ordinal}` : title}
+                    </span>
                   ) : (
-                    <AccountName account={account} className="min-w-0 wrap-anywhere" />
+                    <span className="min-w-0 wrap-anywhere">
+                      {ordinal ? (
+                        <>
+                          <AccountName account={account} />
+                          {` · ${ordinal}`}
+                        </>
+                      ) : (
+                        <AccountName account={account} />
+                      )}
+                    </span>
                   )}
                   {accountIsLimited(account, now) ? (
                     <span className="text-xs text-warning-foreground">
@@ -798,6 +837,7 @@ function PoolSection({
                       {credits}
                     </span>
                   ) : null}
+                  <AccountSettingsLink account={account} />
                 </div>
                 {details ? (
                   <p className="mt-0.5 text-xs wrap-anywhere text-muted-foreground">{details}</p>
@@ -861,6 +901,14 @@ export function UsageLimitsPooled({
   const pools = collectLimitPools(collectLimitAccounts(presentations), now);
   const quotaSources = collectHttpQuotaSources(presentations);
   const noticeEntries = collectLimitNoticeEntries(presentations, m);
+  const manageable = useEnvironmentsWithScope(
+    [...presentations.keys()].map((environmentId) => ({ environmentId })),
+    AuthProvidersManageScope,
+  );
+  const usageAccessKeys = actionableUsageAccessKeys(presentations, manageable);
+  const canAllowUsageAccess = (entry: LimitNoticeEntry) =>
+    usageAccessKeys.has(`${entry.environmentId}\u0000${entry.instanceId ?? ""}`);
+  const hasUrgentNotices = groupLimitNotices(noticeEntries, canAllowUsageAccess).urgent.length > 0;
   const externalLinks = collectExternalUsageLinks(presentations, m);
   const unplacedLinks = externalLinks.filter(
     (link) => !pools.some((pool) => pool.driver === link.driver),
@@ -870,7 +918,7 @@ export function UsageLimitsPooled({
       {pools.length === 0 &&
       externalLinks.length === 0 &&
       quotaSources.length === 0 &&
-      noticeEntries.length === 0 ? (
+      !hasUrgentNotices ? (
         <div className="flex flex-wrap items-center justify-between gap-2">
           <p className="text-sm text-muted-foreground">
             <T>No provider on the selected environments reports subscription limits.</T>
@@ -959,6 +1007,7 @@ export function UsageLimitsPooled({
         hasAllowances={pools.length > 0 || quotaSources.some((s) => s.quotaAccounts?.length)}
         onRequestSync={onRequestSync}
         onRequestRetry={onRequestRetry}
+        needsUsageAccess={canAllowUsageAccess}
       />
     </div>
   );

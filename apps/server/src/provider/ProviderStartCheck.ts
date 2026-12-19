@@ -26,7 +26,7 @@ export function helperStartRefusal(
   }
   const slug = advertisedModel(provider, model)?.slug ?? model;
   const learned =
-    blocks.find(provider.instanceId, slug, now) ??
+    blocks.find(provider.instanceId, slug, now, provider) ??
     (slug !== model ? blocks.find(provider.instanceId, model, now) : undefined);
   if (learned !== undefined) {
     const until = DateTime.formatIso(DateTime.makeUnsafe(learned.until));

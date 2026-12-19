@@ -32,7 +32,9 @@ export const make = Effect.fn("OpenCodeServerOwner.make")(function* (input: {
   readonly binaryPath: string;
   readonly directory: string;
   readonly serverPassword?: string;
-  readonly environment?: NodeJS.ProcessEnv;
+  readonly environment?:
+    | NodeJS.ProcessEnv
+    | Effect.Effect<NodeJS.ProcessEnv, OpenCodeRuntime.OpenCodeRuntimeError>;
   readonly verify?: (url: string) => Effect.Effect<string, OpenCodeRuntime.OpenCodeRuntimeError>;
 }) {
   const runtime = yield* OpenCodeRuntime.OpenCodeRuntime;
@@ -100,17 +102,23 @@ export const make = Effect.fn("OpenCodeServerOwner.make")(function* (input: {
           const serverScope = yield* Scope.make();
           const started = yield* Effect.exit(
             restore(
-              runtime
-                .startOpenCodeServerProcess({
+              Effect.gen(function* () {
+                const environment =
+                  input.environment === undefined
+                    ? undefined
+                    : Effect.isEffect(input.environment)
+                      ? yield* input.environment
+                      : input.environment;
+                return yield* runtime.startOpenCodeServerProcess({
                   binaryPath: input.binaryPath,
                   directory: input.directory,
                   ...(input.serverPassword !== undefined
                     ? { serverPassword: input.serverPassword }
                     : {}),
-                  ...(input.environment ? { environment: input.environment } : {}),
+                  ...(environment ? { environment } : {}),
                   ...(input.verify ? { verify: input.verify } : {}),
-                })
-                .pipe(Effect.provideService(Scope.Scope, serverScope)),
+                });
+              }).pipe(Effect.provideService(Scope.Scope, serverScope)),
             ),
           );
           if (Exit.isFailure(started)) {

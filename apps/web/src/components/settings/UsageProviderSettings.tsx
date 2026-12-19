@@ -1,4 +1,4 @@
-import type { EnvironmentId, UnifiedSettings } from "@t3tools/contracts";
+import { type EnvironmentId, type UnifiedSettings, UsageLimitSourceId } from "@t3tools/contracts";
 import { T, useGT, Var } from "gt-react";
 import { PlusIcon } from "lucide-react";
 import { studio } from "../desk/experiment";
@@ -16,6 +16,7 @@ import {
 } from "../ui/alert-dialog";
 import { Button } from "../ui/button";
 import { AddUsageLimitSourceDialog } from "./AddUsageLimitSourceDialog";
+import { HubAccounts } from "./HubAccounts";
 import { useSearchableSetting } from "./settingsSearch";
 import { SettingsRow, SettingsSection } from "./settingsLayout";
 
@@ -78,24 +79,33 @@ export function UsageProviderSettings({
             const kindLabel = source.kind === "http" ? gt`HTTP quota source` : CLI_PROXY_NAME;
             const label = source.label?.trim() || source.url;
             return (
-              <SettingsRow
-                key={id}
-                title={label}
-                description={
-                  <span className="break-all">
-                    {source.enabled ? kindLabel : gt`${{ name: kindLabel }} · Disabled`}
-                    {label !== source.url ? ` · ${source.url}` : ""}
-                  </span>
-                }
-                control={
-                  !readOnly ? (
-                    <RemoveUsageProviderButton
-                      label={label}
-                      onConfirm={() => updateSettings({ usageLimitSources: { [id]: null } })}
-                    />
-                  ) : null
-                }
-              />
+              <div key={id}>
+                <SettingsRow
+                  title={label}
+                  description={
+                    <span className="break-all">
+                      {source.enabled ? kindLabel : gt`${{ name: kindLabel }} · Disabled`}
+                      {label !== source.url ? ` · ${source.url}` : ""}
+                    </span>
+                  }
+                  control={
+                    !readOnly ? (
+                      <RemoveUsageProviderButton
+                        label={label}
+                        onConfirm={() => updateSettings({ usageLimitSources: { [id]: null } })}
+                      />
+                    ) : null
+                  }
+                />
+                {source.kind === "cliproxy" && source.enabled ? (
+                  <HubAccounts
+                    environmentId={environmentId}
+                    sourceId={UsageLimitSourceId.make(id)}
+                    hubLabel={label}
+                    readOnly={readOnly}
+                  />
+                ) : null}
+              </div>
             );
           })
         )}

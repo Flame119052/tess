@@ -22,11 +22,11 @@ function deliveryReasonText(
 ) {
   switch (reason) {
     case "not-a-home":
-      return gt`this machine isn’t one of its homes`;
+      return gt`it doesn’t list this as one of your machines`;
     case "sign-ins-off":
       return gt`automatic sign-ins are off there`;
     case "other-home":
-      return gt`it takes sign-ins from another home`;
+      return gt`it takes sign-ins from another of your machines`;
     case "removed-here":
       return gt`removed there`;
     case "turned-off-here":
@@ -61,13 +61,13 @@ function deliveryReasonText(
     case "declined-earlier":
       return gt`kept its own sign-in`;
     case "outside-fleet":
-      return gt`not one of this home’s workers`;
+      return gt`not one of this machine’s remote servers`;
     case "primary-active":
-      return gt`on standby while the main home is available`;
+      return gt`on standby while your main machine is available`;
     case "backup-changed":
-      return gt`backup settings differ. Check the home order and save again`;
+      return gt`backup settings differ. Check the order of your machines and save again`;
     case "primary-unknown":
-      return gt`can’t confirm its main home is down. Check this home’s link to it`;
+      return gt`can’t confirm your main machine is down. Check this machine’s link to it`;
     case "other-account":
       return gt`a different account, or one it can’t confirm there`;
     case undefined:

@@ -55,6 +55,9 @@ function fixture(
       email?: string;
       disabled?: boolean;
       project_id?: string;
+      account_id?: string;
+      chatgpt_account_id?: string;
+      plan_type?: string;
       id_token?: { chatgpt_account_id: string; plan_type?: string; chatgpt_plan_type?: string };
     }>;
     upstream?: (request: RequestBody) => { status: number; body: unknown };
@@ -372,6 +375,435 @@ describe("CLIProxyAPI built-in management API", () => {
         unreadProviders: ["antigravity", "kimi-ai"],
       });
       expect(test.requests.every((request) => request.path.endsWith("/auth-files"))).toBe(true);
+    }),
+  );
+
+  it.effect(
+    "reads two distinct Codex Hub accounts including top-level account_id and plan_type",
+    () =>
+      Effect.gen(function* () {
+        const test = fixture({
+          accounts: [
+            {
+              id: "pro100.json",
+              auth_index: "idx-pro",
+              provider: "codex",
+              email: "owner@example.com",
+              id_token: { chatgpt_account_id: "ws-pro100", plan_type: "prolite" },
+            },
+            {
+              id: "plus.json",
+              auth_index: "idx-plus",
+              provider: "codex",
+              email: "owner@example.com",
+              account_id: "ws-plus",
+              plan_type: "plus",
+            } as (typeof accounts)[number] & { account_id: string; plan_type: string },
+          ],
+          upstream: (request) => {
+            if (request.url?.endsWith("/rate-limit-reset-credits")) {
+              return { status: 200, body: { credits: [] } };
+            }
+            const isPro = request.auth_index === "idx-pro";
+            expect(request.header?.["Chatgpt-Account-Id"]).toBe(isPro ? "ws-pro100" : "ws-plus");
+            return {
+              status: 200,
+              body: {
+                plan_type: isPro ? "prolite" : "plus",
+                rate_limit: {
+                  primary_window: {
+                    used_percent: isPro ? 12 : 48,
+                    reset_at: 4070908800,
+                    limit_window_seconds: 18000,
+                  },
+                  secondary_window: {
+                    used_percent: isPro ? 20 : 65,
+                    reset_at: 4071513600,
+                    limit_window_seconds: 604800,
+                  },
+                },
+              },
+            };
+          },
+        });
+        const api = yield* test.api;
+        const result = yield* api.readAccounts(config);
+        expect(result.accounts).toHaveLength(2);
+        expect(
+          result.accounts.map((account) => ({
+            id: account.id,
+            email: account.email,
+            workspaceId: account.workspaceId,
+            plan: account.plan,
+            primaryUsed: account.usageLimits.windows[0]?.usedPercent,
+            secondaryUsed: account.usageLimits.windows[1]?.usedPercent,
+          })),
+        ).toEqual([
+          {
+            id: "pro100.json",
+            email: "owner@example.com",
+            workspaceId: "ws-pro100",
+            plan: "ChatGPT Pro 100 Subscription",
+            primaryUsed: 12,
+            secondaryUsed: 20,
+          },
+          {
+            id: "plus.json",
+            email: "owner@example.com",
+            workspaceId: "ws-plus",
+            plan: "ChatGPT Plus Subscription",
+            primaryUsed: 48,
+            secondaryUsed: 65,
+          },
+        ]);
+      }),
+  );
+
+  it.effect(
+    "parses two Codex Hub accounts and a Claude account from one hub without merging them",
+    () =>
+      Effect.gen(function* () {
+        const test = fixture({
+          accounts: [
+            {
+              id: "codex-pro100.json",
+              auth_index: "idx-pro100",
+              provider: "codex",
+              email: "owner@example.com",
+              account_id: "acct-pro100",
+              plan_type: "prolite",
+            },
+            {
+              id: "codex-plus.json",
+              auth_index: "idx-plus",
+              provider: "codex",
+              email: "owner@example.com",
+              account_id: "acct-plus",
+              plan_type: "plus",
+            },
+            {
+              id: "claude.json",
+              auth_index: "idx-claude",
+              provider: "claude",
+              email: "owner@example.com",
+            },
+          ],
+          upstream: (request) => {
+            if (request.url?.endsWith("/rate-limit-reset-credits")) {
+              return { status: 200, body: { credits: [] } };
+            }
+            if (request.url === "https://api.anthropic.com/api/oauth/usage") {
+              expect(request.header?.["User-Agent"]).toMatch(/^claude-code\//);
+              return {
+                status: 200,
+                body: {
+                  five_hour: { utilization: 33, resets_at: "2026-12-18T12:00:00Z" },
+                  seven_day: { utilization: 71, resets_at: "2026-12-24T00:00:00Z" },
+                },
+              };
+            }
+            const isPro = request.auth_index === "idx-pro100";
+            expect(request.header?.["Chatgpt-Account-Id"]).toBe(
+              isPro ? "acct-pro100" : "acct-plus",
+            );
+            return {
+              status: 200,
+              body: {
+                plan_type: isPro ? "prolite" : "plus",
+                rate_limit: {
+                  primary_window: {
+                    used_percent: isPro ? 12 : 48,
+                    reset_at: 4070908800,
+                    limit_window_seconds: 18000,
+                  },
+                  secondary_window: {
+                    used_percent: isPro ? 20 : 65,
+                    reset_at: 4071513600,
+                    limit_window_seconds: 604800,
+                  },
+                },
+              },
+            };
+          },
+        });
+        const api = yield* test.api;
+        const first = yield* api.readAccounts(config);
+        const second = yield* api.readAccounts(config);
+
+        expect(first.unreadProviders).toEqual([]);
+        expect(first.accounts).toHaveLength(3);
+        const byId = new Map(first.accounts.map((account) => [account.id, account]));
+        const pro = byId.get("codex-pro100.json");
+        const plus = byId.get("codex-plus.json");
+        const claude = byId.get("claude.json");
+
+        expect(pro).toMatchObject({
+          driver: "codex",
+          email: "owner@example.com",
+          workspaceId: "acct-pro100",
+          plan: "ChatGPT Pro 100 Subscription",
+        });
+        expect(
+          pro?.usageLimits.windows.map(({ id, kind, usedPercent }) => ({
+            id,
+            kind,
+            usedPercent,
+          })),
+        ).toEqual([
+          { id: "primary", kind: "session", usedPercent: 12 },
+          { id: "secondary", kind: "weekly", usedPercent: 20 },
+        ]);
+
+        expect(plus).toMatchObject({
+          driver: "codex",
+          email: "owner@example.com",
+          workspaceId: "acct-plus",
+          plan: "ChatGPT Plus Subscription",
+        });
+        expect(
+          plus?.usageLimits.windows.map(({ id, kind, usedPercent }) => ({
+            id,
+            kind,
+            usedPercent,
+          })),
+        ).toEqual([
+          { id: "primary", kind: "session", usedPercent: 48 },
+          { id: "secondary", kind: "weekly", usedPercent: 65 },
+        ]);
+
+        expect(claude).toMatchObject({
+          driver: "claudeAgent",
+          email: "owner@example.com",
+          plan: "Claude Subscription",
+        });
+        expect(
+          claude?.usageLimits.windows.map(({ id, kind, usedPercent }) => ({
+            id,
+            kind,
+            usedPercent,
+          })),
+        ).toEqual([
+          { id: "five_hour", kind: "session", usedPercent: 33 },
+          { id: "seven_day", kind: "weekly", usedPercent: 71 },
+        ]);
+
+        expect(pro?.id).not.toBe(plus?.id);
+        expect(pro?.workspaceId).toBe("acct-pro100");
+        expect(plus?.workspaceId).toBe("acct-plus");
+        expect(pro?.workspaceId).not.toBe(plus?.workspaceId);
+
+        const identitiesById = (result: typeof first) =>
+          Object.fromEntries(
+            result.accounts.map((account) => [
+              account.id,
+              {
+                driver: account.driver,
+                email: account.email,
+                workspaceId: account.workspaceId,
+                plan: account.plan,
+              },
+            ]),
+          );
+        expect(identitiesById(second)).toEqual(identitiesById(first));
+      }),
+  );
+});
+
+describe("CLIProxyAPI hub accounts", () => {
+  const hubFiles = [
+    {
+      id: "codex-pro.json",
+      name: "codex-pro.json",
+      auth_index: "pro",
+      provider: "codex",
+      email: "owner@example.com",
+      id_token: { chatgpt_account_id: "acct-pro100", plan_type: "prolite" },
+    },
+    {
+      id: "codex-plus.json",
+      name: "codex-plus.json",
+      auth_index: "plus",
+      provider: "codex",
+      email: "second@example.com",
+      id_token: { chatgpt_account_id: "acct-plus", plan_type: "plus" },
+    },
+    { id: "unnamed.json", auth_index: "x", provider: "codex", email: "unnamed@example.com" },
+  ];
+
+  function hub(answer: (path: string, url: URL, body: unknown) => Response) {
+    const requests: Array<{ method: string; path: string; query: string; body?: unknown }> = [];
+    const http = HttpClient.make((request) =>
+      Effect.sync(() => {
+        expect(request.headers.authorization).toBe("Bearer management-secret");
+        const url = new URL(request.url);
+        const body =
+          request.body._tag === "Uint8Array"
+            ? JSON.parse(new TextDecoder().decode(request.body.body))
+            : undefined;
+        requests.push({
+          method: request.method,
+          path: url.pathname,
+          query: url.search,
+          ...(body === undefined ? {} : { body }),
+        });
+        if (url.pathname.endsWith("/auth-files") && request.method === "GET") {
+          return HttpClientResponse.fromWeb(request, Response.json({ files: hubFiles }));
+        }
+        return HttpClientResponse.fromWeb(request, answer(url.pathname, url, body));
+      }),
+    );
+    return {
+      requests,
+      api: makeCliproxyApi.pipe(
+        Effect.provideService(HttpClient.HttpClient, http),
+        Effect.provide(NodeCrypto.layer),
+      ),
+    };
+  }
+
+  it.effect("starts the hub's own Codex sign-in and keeps only an HTTPS sign-in page", () =>
+    Effect.gen(function* () {
+      const signIn = "https://auth.openai.com/oauth/authorize?client_id=x&state=codex-1";
+      const ok = hub(() => Response.json({ status: "ok", url: signIn, state: "codex-1" }));
+      const api = yield* ok.api;
+      expect(yield* api.startSignIn(config)).toEqual({ url: signIn, state: "codex-1" });
+      expect(ok.requests).toEqual([
+        {
+          method: "GET",
+          path: "/v0/management/codex-auth-url",
+          query: "?is_webui=true",
+        },
+      ]);
+
+      const fromUrl = yield* hub(() => Response.json({ status: "ok", url: signIn })).api;
+      expect((yield* fromUrl.startSignIn(config)).state).toBe("codex-1");
+
+      const unsafe = yield* hub(() =>
+        Response.json({ status: "ok", url: "javascript:alert(1)", state: "codex-1" }),
+      ).api;
+      expect((yield* Effect.flip(unsafe.startSignIn(config))).detail).toBe(
+        "The hub did not start a sign-in.",
+      );
+    }),
+  );
+
+  it.effect("opens only OpenAI's own sign-in page, bound to its one state", () =>
+    Effect.gen(function* () {
+      const refused = [
+        // Another origin, and the right host smuggled into the credentials.
+        { url: "https://hub.test/oauth/authorize?state=codex-1" },
+        { url: "https://auth.openai.com.hub.test/oauth/authorize?state=codex-1" },
+        { url: "https://owner:secret@auth.openai.com/oauth/authorize?state=codex-1" },
+        // An unexpected port, and a page that is not HTTPS.
+        { url: "https://auth.openai.com:8443/oauth/authorize?state=codex-1" },
+        { url: "http://auth.openai.com/oauth/authorize?state=codex-1" },
+        // A page with no state of its own, though the hub reported one.
+        { url: "https://auth.openai.com/oauth/authorize", state: "codex-1" },
+        // Two state parameters, equal or not, and one that is only blank.
+        { url: "https://auth.openai.com/oauth/authorize?state=codex-1&state=codex-1" },
+        { url: "https://auth.openai.com/oauth/authorize?state=codex-1&state=other" },
+        { url: "https://auth.openai.com/oauth/authorize?state=%20", state: " " },
+        // A reported state that is not the page's own value, however near.
+        { url: "https://auth.openai.com/oauth/authorize?state=other", state: "codex-1" },
+        { url: "https://auth.openai.com/oauth/authorize?state=codex-1", state: "codex-1 " },
+        { url: "https://auth.openai.com/oauth/authorize?state=codex-1", state: "Codex-1" },
+      ];
+      for (const answer of refused) {
+        const api = yield* hub(() => Response.json({ status: "ok", ...answer })).api;
+        expect((yield* Effect.flip(api.startSignIn(config))).detail).toBe(
+          "The hub did not start a sign-in.",
+        );
+      }
+    }),
+  );
+
+  it.effect("reports a pending, finished or failed sign-in by its state", () =>
+    Effect.gen(function* () {
+      for (const [answer, status] of [
+        ["wait", "waiting"],
+        ["ok", "complete"],
+        ["error", "failed"],
+      ] as const) {
+        const fake = hub(() => Response.json({ status: answer, error: "secret detail" }));
+        const api = yield* fake.api;
+        expect(yield* api.checkSignIn(config, "codex-1", undefined)).toEqual({ status });
+        expect(fake.requests).toEqual([
+          {
+            method: "GET",
+            path: "/v0/management/get-auth-status",
+            query: "?state=codex-1",
+          },
+        ]);
+      }
+    }),
+  );
+
+  it.effect("hands a pasted callback to the hub only when it belongs to this sign-in", () =>
+    Effect.gen(function* () {
+      const fake = hub((path) =>
+        Response.json(path.endsWith("/get-auth-status") ? { status: "ok" } : { status: "ok" }),
+      );
+      const api = yield* fake.api;
+      const redirect = "http://localhost:1455/auth/callback?code=abc&state=codex-1";
+      expect(yield* api.checkSignIn(config, "codex-1", redirect)).toEqual({ status: "complete" });
+      expect(fake.requests.map(({ method, path }) => `${method} ${path}`)).toEqual([
+        "POST /v0/management/oauth-callback",
+        "GET /v0/management/get-auth-status",
+      ]);
+      expect(fake.requests[0]?.body).toEqual({
+        provider: "codex",
+        state: "codex-1",
+        redirect_url: redirect,
+      });
+
+      const other = hub(() => Response.json({ status: "ok" }));
+      const otherApi = yield* other.api;
+      const error = yield* Effect.flip(
+        otherApi.checkSignIn(
+          config,
+          "codex-1",
+          "http://localhost:1455/auth/callback?code=abc&state=codex-2",
+        ),
+      );
+      expect(error.detail).toBe("Paste the full address from the browser after signing in.");
+      expect(other.requests).toEqual([]);
+    }),
+  );
+
+  it.effect("removes exactly the account shown, by the hub's file name", () =>
+    Effect.gen(function* () {
+      const fake = hub(() => Response.json({ status: "ok" }));
+      const api = yield* fake.api;
+      yield* api.removeAccount(config, "codex-plus.json", "second@example.com");
+      expect(fake.requests.map(({ method, path, query }) => `${method} ${path}${query}`)).toEqual([
+        "GET /v0/management/auth-files",
+        "DELETE /v0/management/auth-files?name=codex-plus.json",
+      ]);
+
+      for (const [id, email, detail] of [
+        [
+          "codex-plus.json",
+          "owner@example.com",
+          "That account is no longer on the hub. Refresh to see its current accounts.",
+        ],
+        [
+          "gone.json",
+          undefined,
+          "That account is no longer on the hub. Refresh to see its current accounts.",
+        ],
+        [
+          "unnamed.json",
+          "unnamed@example.com",
+          "This hub does not name the account's file. Remove it in the hub's own panel.",
+        ],
+      ] as const) {
+        const refused = hub(() => Response.json({ status: "ok" }));
+        const refusedApi = yield* refused.api;
+        expect((yield* Effect.flip(refusedApi.removeAccount(config, id, email))).detail).toBe(
+          detail,
+        );
+        expect(refused.requests.some(({ method }) => method === "DELETE")).toBe(false);
+      }
     }),
   );
 });

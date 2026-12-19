@@ -5430,6 +5430,7 @@
   "b44af9ec1c794684": "上限を読み取れませんでした。",
   "7f885e0e9626b3d2": "報告された上限はありません。",
   "12cfe90504e54c45": "使用制限を表示するには、このエージェントにサインインしてください。",
+  "742e8735fa0fb4ed": "利用上限を表示するには CLI をインストールしてください。",
   "f67e3456378d8df2": "Agent is unavailable on this environment.",
   "441f9d61a434f31a": "Limits appear after this agent reports usage during a turn.",
   "a09e365251e9cc30": "このエージェントのサインインを確認できませんでした。",

@@ -21,6 +21,7 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 import * as EventLoopMonitor from "../observability/EventLoopMonitor.ts";
 import * as HostResources from "../resourceTelemetry/HostResources.ts";
+import { forkParked } from "../serverActivation.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { RunningHelpers } from "./RunningHelpers.ts";
 import {
@@ -274,7 +275,7 @@ const make = Effect.gen(function* () {
     ),
     Effect.andThen(Effect.sleep(SAMPLE_INTERVAL)),
     Effect.forever,
-    Effect.forkScoped,
+    forkParked,
   );
 
   const request = Effect.fn("LoadGuard.request")(function* (input: LoadGuardRequest) {

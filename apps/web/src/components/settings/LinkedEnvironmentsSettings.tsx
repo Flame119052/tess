@@ -343,7 +343,7 @@ export function ReconnectEnvironmentAction({
   const policy = useHomeLinkPolicy();
   if (!homeLinkSourceAllowed(policy, environmentId)) {
     return (
-      <span className="text-xs text-muted-foreground">{gt`Only home machines start agent links.`}</span>
+      <span className="text-xs text-muted-foreground">{gt`Only your machines start agent links.`}</span>
     );
   }
   if (!canLink || link.urls.length === 0) {
@@ -835,7 +835,7 @@ export function LinkEnvironmentDialogView({
           >
             {startsLinks ? null : (
               <p className="text-xs text-muted-foreground">
-                {gt`Only home machines start agent links.`}
+                {gt`Only your machines start agent links.`}
               </p>
             )}
             {reconnect !== undefined ? (

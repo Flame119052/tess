@@ -6458,6 +6458,33 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               `;
             case "subagent-results":
               return sql`
+                -- A follow-up can still need a result after the original transfer.
+                SELECT child.thread_id FROM orchestration_v2_projection_subagents AS task
+                  INDEXED BY orchestration_v2_projection_subagents_pending_result_idx
+                JOIN orchestration_v2_projection_threads AS child
+                  ON child.thread_id = task.child_thread_id
+                WHERE task.child_thread_id IS NOT NULL
+                  AND CASE WHEN json_valid(task.payload_json) THEN
+                    json_extract(task.payload_json, '$.origin') = 'app_owned'
+                    AND json_extract(task.payload_json, '$.result') IS NULL
+                    ELSE 0 END
+                  AND CASE WHEN json_valid(child.payload_json) THEN
+                    json_extract(child.payload_json, '$.lineage.relationshipToParent') = 'subagent'
+                    AND json_extract(child.payload_json, '$.lineage.parentThreadId') IS NOT NULL
+                    AND json_extract(child.payload_json, '$.forkedFrom.type') = 'node'
+                    ELSE 0 END
+                  AND EXISTS (
+                    SELECT 1 FROM orchestration_v2_projection_runs AS requested
+                      INDEXED BY orchestration_v2_projection_runs_delegated_task_idx
+                    WHERE requested.thread_id = child.thread_id
+                      AND json_valid(requested.payload_json)
+                      AND json_extract(requested.payload_json, '$.delegatedTaskId') IS NOT NULL
+                      AND json_extract(requested.payload_json, '$.delegatedTaskId') = task.subagent_id
+                      AND requested.status IN ('completed', 'interrupted', 'failed', 'cancelled', 'rolled_back')
+                  )
+                UNION ALL
+                -- The original task still waits for the latest unheld work; filter settled children
+                -- against the covering transfer index before reading any run rows.
                 SELECT child.thread_id FROM orchestration_v2_projection_threads AS child
                   INDEXED BY orchestration_v2_projection_threads_subagent_result_idx
                 WHERE CASE WHEN json_valid(child.payload_json) THEN
@@ -6465,33 +6492,20 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   AND json_extract(child.payload_json, '$.lineage.parentThreadId') IS NOT NULL
                   AND json_extract(child.payload_json, '$.forkedFrom.type') = 'node'
                   ELSE 0 END
-                  -- A follow-up can still need a result after the original transfer.
-                  AND (EXISTS (
-                    SELECT 1 FROM orchestration_v2_projection_runs AS requested
-                      INDEXED BY orchestration_v2_projection_runs_delegated_task_idx
-                    JOIN orchestration_v2_projection_subagents AS task
-                      ON task.subagent_id = json_extract(requested.payload_json, '$.delegatedTaskId')
-                    WHERE requested.thread_id = child.thread_id
-                      AND json_valid(requested.payload_json)
-                      AND json_extract(requested.payload_json, '$.delegatedTaskId') IS NOT NULL
-                      AND requested.status IN ('completed', 'interrupted', 'failed', 'cancelled', 'rolled_back')
-                      AND task.child_thread_id = child.thread_id
-                      AND json_extract(task.payload_json, '$.origin') = 'app_owned'
-                      AND json_extract(task.payload_json, '$.result') IS NULL
-                  ) OR (
-                    -- The original task still waits for the latest unheld work.
+                  AND NOT EXISTS (
+                    SELECT 1 FROM orchestration_v2_projection_context_transfers
+                      INDEXED BY orchestration_v2_projection_context_transfers_subagent_result_idx
+                    WHERE source_thread_id = child.thread_id
+                      AND target_thread_id = json_extract(child.payload_json, '$.lineage.parentThreadId')
+                      AND type = 'subagent_result'
+                  )
+                  AND (
                     (SELECT status FROM orchestration_v2_projection_runs
                      WHERE thread_id = child.thread_id
                        AND NOT (status = 'queued' AND json_extract(payload_json, '$.queueHeld') IS 1)
                      ORDER BY ordinal DESC LIMIT 1
                     ) IN ('completed', 'interrupted', 'failed', 'cancelled', 'rolled_back')
-                    AND NOT EXISTS (
-                      SELECT 1 FROM orchestration_v2_projection_context_transfers
-                      WHERE source_thread_id = child.thread_id
-                        AND target_thread_id = json_extract(child.payload_json, '$.lineage.parentThreadId')
-                        AND type = 'subagent_result'
-                    )
-                  ))
+                  )
               `;
             case "restart-continuations":
               return sql`

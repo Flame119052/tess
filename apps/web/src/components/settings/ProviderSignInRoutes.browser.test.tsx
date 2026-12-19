@@ -167,7 +167,7 @@ it("offers a retry only for the home that did not answer", async () => {
 it("gives a direct route to choosing the first home", async () => {
   const choose = vi.fn();
   await using _screen = await render(<Choices hosts={[]} choose={choose} />);
-  await page.getByRole("button", { name: /Choose home machines/ }).click();
+  await page.getByRole("button", { name: /Choose your machines/ }).click();
   expect(choose).toHaveBeenCalledOnce();
 });
 
@@ -352,10 +352,10 @@ it("distinguishes a pending check, no sign-ins, a refusal and a verified deliver
   await using screen = await render(<Results />);
   for (const text of [
     "Sharing is on for Studio. No sign-ins confirmed yet.",
-    "Sharing is on for Studio. No sign-ins confirmed. Check Providers on the home machine.",
+    "Sharing is on for Studio. No sign-ins confirmed. Check Providers on your machine.",
     "Studio declined the sign-ins. Check Providers on that machine.",
     "Sign-ins synced on Studio",
-    "No accounts to share. On the home machine, enable the provider, sign in and turn on Share this account.",
+    "No accounts to share. On your machine, enable the provider, sign in and turn on Share this account.",
     "Studio couldn’t save the sign-ins. Check Providers there and retry.",
     "Some sign-ins reached Studio. Check Providers there and retry the rest.",
     "Some sign-ins synced on Studio. Check Providers for the rest.",
@@ -375,12 +375,12 @@ it("offers a direct app connection before a missing recipient can receive sign-i
 
 it("says what the home-wide choice covers: workers, not other homes or another fleet", async () => {
   const cases = [
-    ["worker", false, "Sharing on · every worker"],
-    ["worker", true, "Sharing on · every worker and this link"],
-    ["joining", false, "Sharing on · every worker, once it has the home list"],
-    ["home", false, "Sharing off · homes keep their own sign-ins"],
+    ["worker", false, "Sharing on · every remote server"],
+    ["worker", true, "Sharing on · every remote server and this link"],
+    ["joining", false, "Sharing on · every remote server, once it has your machine list"],
+    ["home", false, "Sharing off · your machines keep their own sign-ins"],
     ["home", true, "Sharing on · this link only"],
-    ["outside", false, "Sharing off · not one of this home’s workers"],
+    ["outside", false, "Sharing off · not one of this machine’s remote servers"],
   ] as const;
   for (const [coverage, explicit, text] of cases) {
     await using _screen = await render(

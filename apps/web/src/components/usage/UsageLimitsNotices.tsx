@@ -1,4 +1,4 @@
-import { EnvironmentId, ProviderInstanceId } from "@t3tools/contracts";
+import { AuthProvidersManageScope, EnvironmentId, ProviderInstanceId } from "@t3tools/contracts";
 import type { LimitNoticeEntry, LimitNoticeKind } from "@t3tools/shared/usageLimitsCopy";
 import { Link } from "@tanstack/react-router";
 import { part, plural, useGT } from "gt-react";
@@ -7,6 +7,7 @@ import { useState, type ReactNode } from "react";
 import { providerSignInSharingSettingsRoute } from "./useProviderSignInSync.logic";
 
 import { cn } from "../../lib/utils";
+import { useEnvironmentScope } from "../../state/session";
 import { providerOverviewLabel } from "../settings/providerOverview.logic";
 import {
   moveProviderRowFocus,
@@ -19,6 +20,7 @@ import {
 import { PROVIDER_STATUS_STYLES } from "../settings/providerStatus";
 import { Button } from "../ui/button";
 import { Collapsible, CollapsiblePanel } from "../ui/collapsible";
+import { UsageAccessDialog } from "./UsageAccessDialog";
 import { groupLimitNotices, type LimitNoticeGroup } from "./UsageLimitsNotices.logic";
 
 type NoticeAction = (entry: LimitNoticeEntry) => void | Promise<unknown>;
@@ -48,16 +50,26 @@ export function LimitNotices({
   hasAllowances,
   onRequestSync,
   onRequestRetry,
+  needsUsageAccess,
 }: {
   readonly entries: readonly LimitNoticeEntry[];
   readonly hasAllowances: boolean;
   readonly onRequestSync?: NoticeAction | undefined;
   readonly onRequestRetry?: NoticeAction | undefined;
+  /** The account reads no limits until the user allows usage access for it. */
+  readonly needsUsageAccess?: ((entry: LimitNoticeEntry) => boolean) | undefined;
 }) {
   const gt = useGT();
   const [openChoices, setOpenChoices] = useState<ReadonlyMap<string, boolean>>(() => new Map());
   const [pending, setPending] = useState<ReadonlySet<string>>(() => new Set());
-  const { urgent, quiet, quietMachines } = groupLimitNotices(entries);
+  const canAllowUsageAccess = (entry: LimitNoticeEntry) =>
+    entry.instanceId !== undefined &&
+    entry.driver !== undefined &&
+    (needsUsageAccess?.(entry) ?? false);
+  const { urgent, quiet, quietMachines, machines } = groupLimitNotices(
+    entries,
+    canAllowUsageAccess,
+  );
   if (urgent.length === 0 && quiet.length === 0) return null;
 
   // Keyed by the notice line, so the row's lead button and its detail line share one busy state.
@@ -74,6 +86,11 @@ export function LimitNotices({
   };
   const fixFor = (entry: LimitNoticeEntry) => {
     const busy = pending.has(entry.text);
+    if (canAllowUsageAccess(entry) && entry.instanceId !== undefined && entry.driver) {
+      return (
+        <AllowUsageAccessButton entry={entry} instanceId={entry.instanceId} driver={entry.driver} />
+      );
+    }
     if (canSync(entry)) {
       return (
         <Button
@@ -116,9 +133,7 @@ export function LimitNotices({
 
   const foldRepairs = hasAllowances || urgent.length > 2;
   const setup = foldRepairs ? [...urgent, ...quiet] : quiet;
-  const count = foldRepairs
-    ? new Set(entries.map((entry) => entry.environmentId)).size
-    : quietMachines;
+  const count = foldRepairs ? machines : quietMachines;
   return (
     <div className="flex flex-col gap-2">
       {!foldRepairs && urgent.length > 0 ? (
@@ -150,6 +165,42 @@ export function LimitNotices({
         </details>
       ) : null}
     </div>
+  );
+}
+
+function AllowUsageAccessButton({
+  entry,
+  instanceId,
+  driver,
+}: {
+  readonly entry: LimitNoticeEntry;
+  readonly instanceId: string;
+  readonly driver: NonNullable<LimitNoticeEntry["driver"]>;
+}) {
+  const gt = useGT();
+  const [open, setOpen] = useState(false);
+  const environmentId = EnvironmentId.make(entry.environmentId);
+  const canAnswer = useEnvironmentScope(environmentId, AuthProvidersManageScope);
+  if (!canAnswer) return null;
+  return (
+    <>
+      <Button type="button" size="xs" variant="outline" onClick={() => setOpen(true)}>
+        {gt`Allow usage access`}
+      </Button>
+      {open ? (
+        <UsageAccessDialog
+          prompts={[
+            {
+              environmentId,
+              environmentLabel: entry.environmentLabel,
+              instanceId: ProviderInstanceId.make(instanceId),
+              driver,
+            },
+          ]}
+          onOpenChange={setOpen}
+        />
+      ) : null}
+    </>
   );
 }
 
@@ -220,7 +271,7 @@ function NoticeGroupRow({
             )
           }
         />
-        {leadFix ? <span className="shrink-0 pe-3 sm:pe-4">{leadFix}</span> : null}
+        {leadFix ? <span className="shrink-0 pe-3 empty:hidden sm:pe-4">{leadFix}</span> : null}
       </div>
       <CollapsiblePanel animate={false}>
         <div className="space-y-3 pb-3 ps-9 pe-3 text-sm sm:pe-4">

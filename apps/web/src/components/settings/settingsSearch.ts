@@ -1844,7 +1844,9 @@ export const SETTINGS_SEARCH_ITEMS = [
     title: msg("Provider sign-ins"),
     to: "/settings/connections",
     searchTerms: [
-      msg("automatic sync sign in login provider accounts home machine sharing credentials"),
+      msg(
+        "automatic sync sign in login provider accounts your machine home remote server worker sharing credentials",
+      ),
     ],
   },
   {

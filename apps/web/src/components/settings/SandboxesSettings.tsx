@@ -107,7 +107,7 @@ function connectGuidance(stage: SandboxStage | null, gt: Gt): string {
     case "account-mismatch":
       return gt`The signed-in Instabox account doesn't match this sandbox. Check the account, refresh the list, then try again.`;
     case "not-allowed":
-      return gt`Only a home machine can connect to a sandbox. If you're already on your home machine, check that Linked environments is on in Settings → Labs, then try again.`;
+      return gt`Only your machine can connect to a sandbox. If you're already on it, check that Linked environments is on in Settings → Labs, then try again.`;
     case "confirmation-failed":
       return gt`Connect couldn't be confirmed. Refresh the list. If this row says Connected, you're done. Otherwise try Connect again.`;
     case "not-activated":

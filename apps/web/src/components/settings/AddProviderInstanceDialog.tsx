@@ -61,7 +61,8 @@ import { AcpRegistrySearchStep, useAcpRegistrySearch } from "./AcpRegistrySearch
 import { ProviderWizardAuthenticationStep } from "./ProviderWizardAuthenticationStep";
 import { resolveOfficialAcpRegistryIconUrl } from "./AcpRegistryIcon";
 import { AddManagedCodexAccountDialog } from "./CodexSetupSection";
-import { MultipleAccountsNote } from "./MultipleAccountsNote";
+import { AddUsageLimitSourceDialog } from "./AddUsageLimitSourceDialog";
+import { MultipleAccountsNote, useHasSignedInAccount } from "./MultipleAccountsNote";
 import { ProviderEnvironmentSection } from "./ProviderInstanceCard";
 import { useSecretSources } from "./SecretSourceInput";
 
@@ -154,7 +155,7 @@ interface AddProviderInstanceDialogProps {
   readonly initialDriver?: ProviderDriverKind;
   /** Opens with "Show more" expanded, so the ACP Registry search is in view. */
   readonly showMoreProviders?: boolean;
-  /** False leaves out the link to connect a ChatGPT account, as the Welcome page does. */
+  /** False leaves out the ChatGPT account and CLIProxyAPI hub shortcuts, as the Welcome page does. */
   readonly offerChatGptAccount?: boolean;
 }
 
@@ -178,6 +179,7 @@ export function AddProviderInstanceDialog({
 
   const [wizardStep, setWizardStep] = useState(0);
   const [addingChatGptAccount, setAddingChatGptAccount] = useState(false);
+  const [addingHub, setAddingHub] = useState(false);
   // Drivers the administrator's policy leaves out are not offered at all.
   const managedPolicy = useManagedPolicy(environmentId);
   const featuredDriverOptions = FEATURED_DRIVER_OPTIONS.filter((option) =>
@@ -392,6 +394,10 @@ export function AddProviderInstanceDialog({
 
   // A policy that owns this driver's launch settings also rules out ChatGPT's own runtime.
   const driverLocks = managedInstanceLocks(managedPolicy, driver, m);
+  const hasSignedInCodexAccount = useHasSignedInAccount(
+    environmentId,
+    ProviderDriverKind.make("codex"),
+  );
 
   // `signIn` moves on to the new instance's sign-in instead of closing, as Sign in to Codex does.
   const handleSave = async ({ signIn = false } = {}) => {
@@ -410,6 +416,7 @@ export function AddProviderInstanceDialog({
     const nextInstance: ProviderInstanceConfig = {
       driver,
       enabled: true,
+      usageAccess: "allowed",
       ...(label.trim().length > 0 ? { displayName: label.trim() } : {}),
       ...(normalizedAccentColor ? { accentColor: normalizedAccentColor } : {}),
       ...(hasConfig ? { config } : {}),
@@ -458,6 +465,21 @@ export function AddProviderInstanceDialog({
     if (isAcpRegistry) void handleSave();
     else navigateToStep(wizardStep + 1);
   };
+
+  if (addingHub) {
+    return (
+      <AddUsageLimitSourceDialog
+        open
+        kind="cliproxy"
+        environmentId={environmentId}
+        environmentLabel={environmentLabel}
+        sources={settings.usageLimitSources}
+        onOpenChange={(next) => {
+          if (!next) onOpenChange(false);
+        }}
+      />
+    );
+  }
 
   if (addingChatGptAccount) {
     return (
@@ -523,9 +545,14 @@ export function AddProviderInstanceDialog({
                   onValueChange={selectDriver}
                   aria-labelledby="add-instance-driver-label"
                 />
-                <MultipleAccountsNote environmentId={environmentId} driver={driver} />
+                <MultipleAccountsNote
+                  environmentId={environmentId}
+                  driver={driver}
+                  onAddHub={offerChatGptAccount ? () => setAddingHub(true) : null}
+                />
                 {offerChatGptAccount &&
                 driver === "codex" &&
+                !hasSignedInCodexAccount &&
                 !driverLocks?.configKeys.has("setupMode") ? (
                   <Button
                     variant="ghost-muted"

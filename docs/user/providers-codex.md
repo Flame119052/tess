@@ -15,7 +15,9 @@ If a readiness check times out, set `T3CODE_CODEX_PROBE_TIMEOUT_MS=60000` on the
 
 ## Use multiple accounts
 
-Configure multiple CLI logins with a **shadow home** so work and personal accounts can continue the same threads:
+For extra Codex accounts, use a [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI) hub and choose **Connect a hub** in **Settings → Providers → Add provider → Codex**. Once the hub is connected, **Add Codex account** under **External usage sources** signs another account in to it (see [Connect a CLIProxyAPI hub](./usage.md#connect-a-cliproxyapi-hub)).
+
+If you prefer separate manual CLI logins with a **shadow home** so work and personal accounts can continue the same threads:
 
 ```bash
 mkdir -p ~/.codex_personal

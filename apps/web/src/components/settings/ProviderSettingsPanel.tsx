@@ -367,6 +367,7 @@ interface ProviderSettingsTarget {
   readonly scoped?: boolean;
   readonly environmentIds?: readonly EnvironmentId[];
   readonly projectIds?: readonly ProjectId[];
+  readonly projectIdsByEnvironment?: ReadonlyMap<EnvironmentId, readonly ProjectId[]>;
 }
 
 export function ProviderSettingsPanel(target: ProviderSettingsTarget) {
@@ -538,7 +539,11 @@ function ProviderSettingsPanelContent({
             setSelectedInstanceId(null);
           }}
           targetInstanceId={selectedInstanceId ?? undefined}
-          projectIds={target.projectIds ?? []}
+          projectIds={
+            target.projectIdsByEnvironment?.get(selectedEnvironment.environmentId) ??
+            target.projectIds ??
+            []
+          }
         />
       ) : null}
     </>
@@ -1260,6 +1265,11 @@ export function EnvironmentProviderSettings({
               variant="outline"
               onClick={() => void navigate(providerSignInSharingSettingsRoute)}
             >{gt`Provider sign-ins`}</Button>
+            <Button
+              size="xs"
+              variant="outline"
+              onClick={() => void navigate({ to: "/usage", hash: "limits" })}
+            >{gt`Usage limits`}</Button>
             <ProviderUpdatesAction />
             <SharedTooltipTrigger
               render={

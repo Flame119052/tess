@@ -98,15 +98,49 @@ const runQoderCli = Effect.fn("QoderProvider.runQoderCli")(function* (
   );
 });
 
-// Only these fields are read; the command also prints the account's email and name.
+// Identity fields are hashed locally to detect account switches and never leave the snapshot.
 const QoderStatus = Schema.fromJsonString(
   Schema.Struct({
     logged_in: Schema.Boolean,
     auth_error_reason: Schema.optional(Schema.String),
     plan: Schema.optional(Schema.String),
+    user_type: Schema.optional(Schema.String),
+    email: Schema.optional(Schema.String),
+    username: Schema.optional(Schema.String),
+    user_id: Schema.optional(Schema.String),
+    userId: Schema.optional(Schema.String),
+    account_type: Schema.optional(Schema.String),
+    auth_source: Schema.optional(Schema.String),
   }),
 );
 const decodeQoderStatus = Schema.decodeUnknownOption(QoderStatus);
+
+export function qoderLoginKeyFromStatus(stdout: string | undefined): string {
+  const trimmed = stdout?.trim() ?? "";
+  const parsed = Option.getOrUndefined(decodeQoderStatus(trimmed));
+  if (parsed !== undefined) {
+    const stable: Array<readonly [string, string]> = [];
+    if (parsed.email !== undefined) stable.push(["email", parsed.email]);
+    if (parsed.username !== undefined) stable.push(["username", parsed.username]);
+    if (parsed.user_id !== undefined) stable.push(["user_id", parsed.user_id]);
+    if (parsed.userId !== undefined) stable.push(["userId", parsed.userId]);
+    if (parsed.account_type !== undefined) stable.push(["account_type", parsed.account_type]);
+    if (parsed.user_type !== undefined) stable.push(["user_type", parsed.user_type]);
+    if (parsed.auth_source !== undefined) stable.push(["auth_source", parsed.auth_source]);
+    if (stable.length > 0) return bytesToHex(sha256(JSON.stringify(stable)));
+  }
+  return bytesToHex(sha256(trimmed));
+}
+
+const QODER_USER_TYPE_LABELS: Readonly<Record<string, string>> = {
+  personal_free: "Free",
+  personal_plus: "Plus",
+  personal_pro: "Pro",
+  personal_professional: "Pro",
+  personal_ultimate: "Ultimate",
+  team: "Team",
+  enterprise: "Enterprise",
+};
 
 /**
  * Reads `qodercli status -o json` (Qoder 1.1.114 prints `{"logged_in": false, …}` signed
@@ -127,7 +161,9 @@ export function qoderAuthFromStatus(
   const status = Option.getOrUndefined(decodeQoderStatus(output.stdout.trim()));
   if (status === undefined) return { status: "unknown" };
   if (!status.logged_in) return { status: "unauthenticated" };
-  const plan = status.plan?.trim();
+  const rawPlan = status.plan?.trim();
+  const userType = status.user_type?.trim().toLowerCase();
+  const plan = rawPlan || (userType ? QODER_USER_TYPE_LABELS[userType] : undefined);
   return { status: "authenticated", label: plan ? `Qoder ${plan}` : "Qoder account" };
 }
 
@@ -136,6 +172,7 @@ export const checkQoderProviderStatus = Effect.fn("checkQoderProviderStatus")(fu
   command: string,
   environment: NodeJS.ProcessEnv,
   readLimits?: (login: string) => Effect.Effect<ServerProviderUsageLimits | undefined>,
+  onListedModels?: (models: ReadonlyArray<ServerProviderModel>) => Effect.Effect<void>,
 ): Effect.fn.Return<ServerProviderDraft, never, ChildProcessSpawner.ChildProcessSpawner> {
   const checkedAt = DateTime.formatIso(yield* DateTime.now);
   if (!settings.enabled) {
@@ -192,7 +229,7 @@ export const checkQoderProviderStatus = Effect.fn("checkQoderProviderStatus")(fu
   const modelOutput =
     tokenSet || cliAuth.status === "authenticated"
       ? yield* runQoderCli(command, ["--list-models"], probeEnvironment).pipe(
-          Effect.timeoutOption(timeout(AUTH_PROBE_TIMEOUT_MS)),
+          Effect.timeoutOption(timeout(20_000)),
           Effect.map(Option.getOrUndefined),
           Effect.orElseSucceed(() => undefined),
         )
@@ -220,14 +257,18 @@ export const checkQoderProviderStatus = Effect.fn("checkQoderProviderStatus")(fu
           : "Could not confirm the Qoder sign-in. Run `qodercli status` to check.",
     });
   }
-  // Keep the login key local to this instance. A token overrides the saved CLI login.
+  // A token overrides the saved CLI login.
   const usageLimits = readLimits
-    ? yield* readLimits(tokenSet ? "token" : bytesToHex(sha256(result?.stdout.trim() ?? "")))
+    ? yield* readLimits(tokenSet ? "token" : qoderLoginKeyFromStatus(result?.stdout))
     : undefined;
+  const listedModels = listed === undefined ? undefined : qoderModelsFromIds(listed);
+  if (listedModels !== undefined && onListedModels !== undefined) {
+    yield* onListedModels(listedModels);
+  }
   return snapshot(
     settings,
     checkedAt,
     { installed: true, version, status: "ready", auth, ...(usageLimits ? { usageLimits } : {}) },
-    listed === undefined ? undefined : qoderModelsFromIds(listed),
+    listedModels,
   );
 });

@@ -5,6 +5,7 @@ import type {
 } from "@t3tools/contracts";
 import { buildSelectOptionDescriptor } from "@t3tools/provider-core/server/snapshotProbe";
 import { createModelCapabilities } from "@t3tools/shared/model";
+import type * as EffectAcpSchema from "effect-acp/compat";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
@@ -255,4 +256,74 @@ export function qoderModelsFromIds(ids: ReadonlyArray<string>): ReadonlyArray<Se
     ...(slug === QODER_FALLBACK_MODEL ? { isDefault: true } : {}),
     capabilities: EMPTY_CAPABILITIES,
   }));
+}
+
+export function normalizeQoderModelMatchKey(value: string): string {
+  return value
+    .trim()
+    .toLowerCase()
+    .replaceAll(/[^a-z0-9]+/g, "");
+}
+
+type SelectConfigOption = Extract<EffectAcpSchema.SessionConfigOption, { readonly type: "select" }>;
+
+export function findQoderModelConfigOption(
+  configOptions: ReadonlyArray<EffectAcpSchema.SessionConfigOption>,
+): SelectConfigOption | undefined {
+  return configOptions.find(
+    (option): option is SelectConfigOption =>
+      option.type === "select" &&
+      (option.id === QODER_MODEL_CONFIG_ID || option.category === "model"),
+  );
+}
+
+/**
+ * Resolves a requested Qoder model (canonical wire id or saved `--list-models` display name,
+ * e.g. `"MiniMax-M4"` -> `"mmodel_latest"`) against the live ACP session's advertised options.
+ * Returns undefined when no live choice matches (never silently falls back to `auto`).
+ */
+export function resolveQoderWireModelId(input: {
+  readonly requested: string;
+  readonly configOptions: ReadonlyArray<EffectAcpSchema.SessionConfigOption>;
+  readonly modelState: EffectAcpSchema.SessionModelState | null | undefined;
+  readonly customModels?: ReadonlyArray<string>;
+}): string | undefined {
+  const requested = input.requested.trim();
+  if (requested.length === 0) return undefined;
+
+  const modelOption = findQoderModelConfigOption(input.configOptions);
+  const choices: Array<{ readonly id: string; readonly name: string }> =
+    modelOption !== undefined
+      ? modelOption.options
+          .flatMap((entry) => ("value" in entry ? [entry] : entry.options))
+          .map((choice) => ({ id: choice.value, name: choice.name }))
+      : (input.modelState?.availableModels ?? []).map((model) => ({
+          id: model.modelId,
+          name: model.name,
+        }));
+
+  for (const choice of choices) {
+    if (choice.id === requested) return choice.id;
+  }
+  const lowerRequested = requested.toLowerCase();
+  for (const choice of choices) {
+    if (choice.id.toLowerCase() === lowerRequested) return choice.id;
+  }
+  const normalizedRequested = normalizeQoderModelMatchKey(
+    stripQoderDefaultSuffix(requested).name || requested,
+  );
+  if (normalizedRequested.length > 0) {
+    let matchedId: string | undefined;
+    for (const choice of choices) {
+      const displayName = stripQoderDefaultSuffix(choice.name).name || choice.name;
+      if (normalizeQoderModelMatchKey(displayName) !== normalizedRequested) continue;
+      if (matchedId !== undefined && matchedId !== choice.id) return undefined;
+      matchedId = choice.id;
+    }
+    if (matchedId !== undefined) return matchedId;
+  }
+  if (input.customModels?.includes(requested) === true) {
+    return requested;
+  }
+  return undefined;
 }
