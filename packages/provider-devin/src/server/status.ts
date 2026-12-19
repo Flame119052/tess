@@ -251,15 +251,3 @@ export const checkDevinProviderStatusWithCredentials = Effect.fn(
     credentialIdentity,
   };
 });
-
-export const checkDevinProviderStatus = Effect.fn("checkDevinProviderStatus")(function* (
-  settings: DevinSettings,
-  environment: NodeJS.ProcessEnv,
-): Effect.fn.Return<
-  ServerProviderDraft,
-  never,
-  ChildProcessSpawner.ChildProcessSpawner | FileSystem.FileSystem | Path.Path
-> {
-  const { snapshot: draft } = yield* checkDevinProviderStatusWithCredentials(settings, environment);
-  return draft;
-});
