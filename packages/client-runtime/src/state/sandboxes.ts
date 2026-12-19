@@ -10,7 +10,8 @@ import {
   type SandboxesRemoveInput,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
-import type { Atom, AtomRegistry } from "effect/reactivity";
+import * as Exit from "effect/Exit";
+import { AsyncResult, Atom, type AtomRegistry } from "effect/reactivity";
 
 import type { EnvironmentRegistry } from "../connection/registry.ts";
 import { createEnvironmentRpcCommand, createEnvironmentRpcQueryAtomFamily } from "./runtime.ts";
@@ -151,6 +152,9 @@ export const sandboxForgetInput = (
   expectedRevision: link.revision,
 });
 
+const removalIdentity = (value: { readonly accountId: string; readonly boxId: string }): string =>
+  `${value.accountId}\u0000${value.boxId}`;
+
 /** Sandboxes on one environment, addressed by environment id as everywhere else. */
 export function createSandboxEnvironmentAtoms<R, E>(
   runtime: Atom.AtomRuntime<EnvironmentRegistry | R, E>,
@@ -162,14 +166,54 @@ export function createSandboxEnvironmentAtoms<R, E>(
     ) => Effect.Effect<void>;
   },
 ) {
-  const list = createEnvironmentRpcQueryAtomFamily(runtime, {
+  // Boxes removed here stay hidden until a fresh list proves them gone, or roll back on failure.
+  const pendingRemovals = Atom.family((environmentId: string) =>
+    Atom.make<ReadonlyArray<string>>([]).pipe(
+      Atom.withLabel(`environment-data:sandboxes:removing:${environmentId}`),
+    ),
+  );
+  const listSource = createEnvironmentRpcQueryAtomFamily(runtime, {
     label: "environment-data:sandboxes:list",
     tag: WS_METHODS.sandboxesList,
     staleTimeMs: 10_000,
+    onAnswer: (target, value, registry) =>
+      Effect.sync(() => {
+        const atom = pendingRemovals(target.environmentId);
+        const current = registry.get(atom);
+        if (current.length === 0) return;
+        const present = new Set(value.boxes.map((box) => removalIdentity(box)));
+        const next = current.filter((key) => present.has(key));
+        if (next.length !== current.length) registry.set(atom, next);
+      }),
   });
+  const listViews = Atom.family((key: string) => {
+    const [environmentId, mountScope] = JSON.parse(key) as [EnvironmentId, string | null];
+    const source = listSource({ environmentId, input: {} }, mountScope ?? undefined);
+    return Atom.transform(source, (get) => {
+      const result = get(source);
+      const hidden = get(pendingRemovals(environmentId));
+      if (hidden.length === 0) return result;
+      const value = AsyncResult.getOrElse(result, () => null);
+      if (value === null) return result;
+      const boxes = value.boxes.filter((box) => !hidden.includes(removalIdentity(box)));
+      const links = value.links?.filter((link) => !hidden.includes(removalIdentity(link)));
+      if (
+        boxes.length === value.boxes.length &&
+        (value.links === undefined || links?.length === value.links.length)
+      ) {
+        return result;
+      }
+      return AsyncResult.success(
+        { boxes, ...(links === undefined ? {} : { links }) },
+        { waiting: result.waiting },
+      );
+    }).pipe(Atom.withLabel(`environment-data:sandboxes:list-view:${key}`));
+  });
+  const list = (target: Parameters<typeof listSource>[0], mountScope?: string) =>
+    listViews(JSON.stringify([target.environmentId, mountScope ?? null]));
   const refreshList = (registry: AtomRegistry.AtomRegistry, environmentId: EnvironmentId) =>
     Effect.sync(() => {
-      registry.refresh(list({ environmentId, input: {} }));
+      registry.refresh(listSource({ environmentId, input: {} }));
     });
   const refreshAfterRetire = (registry: AtomRegistry.AtomRegistry, environmentId: EnvironmentId) =>
     options?.onRetired === undefined
@@ -199,6 +243,21 @@ export function createSandboxEnvironmentAtoms<R, E>(
         key: ({ environmentId, input }) =>
           JSON.stringify([environmentId, input.accountId, input.boxId]),
       },
+      onStart: ({ environmentId, input }, registry) => {
+        const atom = pendingRemovals(environmentId);
+        const identity = removalIdentity(input);
+        const current = registry.get(atom);
+        if (!current.includes(identity)) registry.set(atom, [...current, identity]);
+      },
+      onSettled: ({ environmentId, input }, registry, exit) =>
+        Effect.sync(() => {
+          if (Exit.isSuccess(exit)) return;
+          const atom = pendingRemovals(environmentId);
+          const identity = removalIdentity(input);
+          const current = registry.get(atom);
+          const next = current.filter((key) => key !== identity);
+          if (next.length !== current.length) registry.set(atom, next);
+        }),
       onSuccess: ({ environmentId }, registry) => refreshAfterRetire(registry, environmentId),
     }),
     adopt: createEnvironmentRpcCommand(runtime, {
