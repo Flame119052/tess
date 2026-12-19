@@ -325,6 +325,27 @@ export function repositoryGroupingKeyOf(identity: RepositoryIdentity): string {
   return identity.origin?.canonicalKey ?? identity.canonicalKey;
 }
 
+/**
+ * Every repository key an identity names: its own, then the fork its `origin` remote records when
+ * that differs. A fork's checkout records one of them as its identity, so matching must accept both.
+ */
+export function repositoryIdentityKeysOf(
+  identity: Pick<RepositoryIdentity, "canonicalKey" | "origin">,
+): ReadonlyArray<string> {
+  const origin = identity.origin?.canonicalKey;
+  return origin === undefined || origin === identity.canonicalKey
+    ? [identity.canonicalKey]
+    : [identity.canonicalKey, origin];
+}
+
+/** Whether an identity names `key` as its own repository or as its `origin` remote. */
+export function repositoryIdentityNamesKey(
+  identity: Pick<RepositoryIdentity, "canonicalKey" | "origin">,
+  key: string,
+): boolean {
+  return repositoryIdentityKeysOf(identity).includes(key);
+}
+
 export function repositoryGroupingDisplayNameOf(identity: RepositoryIdentity): string | undefined {
   return identity.origin
     ? (identity.origin.displayName ?? identity.origin.canonicalKey)

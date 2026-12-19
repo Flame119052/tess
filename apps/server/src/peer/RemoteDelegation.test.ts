@@ -940,11 +940,13 @@ const makeLaptop = (
           ),
           Layer.provide(
             Layer.mock(RepositoryIdentityResolver.RepositoryIdentityResolver)({
+              // A fork checkout: the identity names its upstream and the fork as its origin.
               resolve: (cwd) =>
                 Effect.succeed(
                   cwd === (compute?.projectWorkspaceRoot ?? "/home/me/app")
                     ? ({
-                        canonicalKey: compute?.repositoryKey ?? "github.com/acme/app",
+                        canonicalKey: "github.com/upstream/app",
+                        origin: { canonicalKey: compute?.repositoryKey ?? "github.com/acme/app" },
                       } as RepositoryIdentity)
                     : null,
                 ),

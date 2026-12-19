@@ -11,6 +11,7 @@ import {
   OrchestratorMcpFailure,
   type OrchestrationV2ThreadLaunchWorkspaceStrategy,
   ProjectId,
+  repositoryIdentityNamesKey,
   SourceControlRepositoryError,
   type TaskFolderError,
   type Project as ProjectRecord,
@@ -1276,14 +1277,19 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
             .listPage({ cursor, limit: 100 })
             .pipe(Effect.mapError(unavailable));
           for (const project of page.projects) {
-            const key =
-              project.repositoryIdentity?.canonicalKey ??
+            const projectIdentity =
+              project.repositoryIdentity ??
               (Option.isSome(identities)
-                ? (yield* identities.value
+                ? yield* identities.value
                     .resolve(project.workspaceRoot)
-                    .pipe(Effect.orElseSucceed(() => null)))?.canonicalKey
-                : undefined);
-            if (key === input.repositoryKey) matches.push(project);
+                    .pipe(Effect.orElseSucceed(() => null))
+                : null);
+            if (
+              projectIdentity !== null &&
+              repositoryIdentityNamesKey(projectIdentity, input.repositoryKey)
+            ) {
+              matches.push(project);
+            }
           }
           if (page.nextCursor === null) break;
           cursor = page.nextCursor;

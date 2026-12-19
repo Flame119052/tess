@@ -4,6 +4,7 @@ import {
   type OrchestrationV2DomainEvent,
   type OrchestrationV2ThreadShell,
   type PullRequestSummary,
+  repositoryIdentityKeysOf,
   type ThreadId,
   type ThreadLinkedPullRequest,
 } from "@t3tools/contracts";
@@ -75,11 +76,10 @@ function pullRequestMatchesProject(
   pullRequest: GitManager.GitBranchPullRequest,
   project: OrchestrationProjectShell,
 ): boolean {
-  return (
-    pullRequest.repositoryKey !== null &&
-    project.repositoryIdentity != null &&
-    sourceControlDefinitions.canonicalRepositoryKey(pullRequest.repositoryKey) ===
-      sourceControlDefinitions.canonicalRepositoryKey(project.repositoryIdentity.canonicalKey)
+  if (pullRequest.repositoryKey === null || project.repositoryIdentity == null) return false;
+  const key = sourceControlDefinitions.canonicalRepositoryKey(pullRequest.repositoryKey);
+  return repositoryIdentityKeysOf(project.repositoryIdentity).some(
+    (candidate) => sourceControlDefinitions.canonicalRepositoryKey(candidate) === key,
   );
 }
 
