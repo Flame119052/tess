@@ -202,3 +202,45 @@ it.effect(
       }).pipe(Effect.provide(layer(layerMetadata)));
     }),
 );
+
+it.effect("re-derives a project's repository identity when enrichment refreshes it", () =>
+  Effect.gen(function* () {
+    const version = yield* Ref.make(1);
+    const refreshes = yield* Ref.make(0);
+    const layerMetadata = Layer.merge(
+      Layer.succeed(RepositoryIdentityResolver.RepositoryIdentityResolver, {
+        // A refresh reads the remotes again; later reads see what it found.
+        resolve: (workspaceRoot: string, options?: { readonly refresh?: boolean }) =>
+          options?.refresh === true
+            ? Ref.updateAndGet(refreshes, (count) => count + 1).pipe(
+                Effect.andThen(Ref.set(version, 2)),
+                Effect.as(identity(workspaceRoot, 2)),
+              )
+            : Ref.get(version).pipe(Effect.map((current) => identity(workspaceRoot, current))),
+      }),
+      Layer.succeed(ProjectFaviconResolver.ProjectFaviconResolver, {
+        invalidate: () => Effect.void,
+        resolvePath: () => Effect.succeed(null),
+      }),
+    );
+
+    yield* Effect.gen(function* () {
+      const service = yield* ProjectEnrichment.ProjectEnrichmentService;
+      yield* service.request("/repo");
+      yield* waitForAvailable(
+        service,
+        "/repo",
+        (value) => value.repositoryIdentity?.canonicalKey === "example.test/v1/repo",
+      );
+
+      yield* service.refreshRepositoryIdentity("/repo");
+      const refreshed = yield* waitForAvailable(
+        service,
+        "/repo",
+        (value) => value.repositoryIdentity?.canonicalKey === "example.test/v2/repo",
+      );
+      assert.equal(refreshed.repositoryIdentity?.canonicalKey, "example.test/v2/repo");
+      assert.equal(yield* Ref.get(refreshes), 1);
+    }).pipe(Effect.provide(layer(layerMetadata)));
+  }),
+);

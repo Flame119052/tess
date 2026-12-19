@@ -10,6 +10,7 @@ import {
   type OrchestrationV2ThreadHandoff,
   type OrchestratorMcpImportedMessage,
   type ProjectId,
+  repositoryIdentityKeysOf,
   type RuntimeMode,
   type ThreadGroup,
   type ThreadHandoffOption,
@@ -319,24 +320,30 @@ const make = Effect.gen(function* () {
       Effect.orElseSucceed(() => undefined),
     );
     // The project's own identity reads blank while its cache is cold.
-    const key =
-      here === undefined
-        ? undefined
-        : (yield* repositoryIdentities.resolve(here.workspaceRoot))?.canonicalKey;
-    if (key === undefined) {
+    const identity =
+      here === undefined ? null : yield* repositoryIdentities.resolve(here.workspaceRoot);
+    if (identity === null) {
       return {
         projectId: null,
         projectSelectionRequired: true,
         reason: "Choose the destination project for this thread.",
       } as const;
     }
+    // A fork's checkout records either the fork or the upstream, so either key can name it.
+    const keys = repositoryIdentityKeysOf(identity);
     const matchesById = new Map<ProjectId, ThreadHandoffProjectChoice>();
     let cursor: number | null = 0;
     while (cursor !== null) {
       const page: {
         readonly projects: ReadonlyArray<
           ThreadHandoffProjectChoice & {
-            readonly repositoryIdentity?: { readonly canonicalKey: string } | null | undefined;
+            readonly repositoryIdentity?:
+              | {
+                  readonly canonicalKey: string;
+                  readonly origin?: { readonly canonicalKey: string };
+                }
+              | null
+              | undefined;
           }
         >;
         readonly nextCursor: number | null;
@@ -344,7 +351,10 @@ const make = Effect.gen(function* () {
         .call(scope, ProjectToolkit.tools.t3_project_list, environmentId, { limit: 100, cursor })
         .pipe(Effect.mapError(fromRemote));
       for (const { id, title, workspaceRoot, repositoryIdentity } of page.projects) {
-        if (repositoryIdentity?.canonicalKey === key) {
+        if (
+          repositoryIdentity != null &&
+          repositoryIdentityKeysOf(repositoryIdentity).some((key) => keys.includes(key))
+        ) {
           matchesById.set(id, { id, title, workspaceRoot });
         }
       }
@@ -357,7 +367,7 @@ const make = Effect.gen(function* () {
       projectSelectionRequired: true,
       reason:
         matches.length === 0
-          ? `No project there has this repository (${key}). Add it there first.`
+          ? `No project there has this repository (${identity.canonicalKey}). Add it there first.`
           : `Several projects there have this repository; pick one: ${matches.map((p) => p.title).join(", ")}.`,
       ...(matches.length > 1 ? { projectChoices: matches } : {}),
     } as const;

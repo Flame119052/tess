@@ -14,6 +14,7 @@ import {
   type ProjectScript,
   type RuntimeMode,
   type OrchestrationV2ThreadShell,
+  type RepositoryIdentity,
   SourceControlProviderKind,
   SourceControlRepositoryError,
   ThreadId,
@@ -1810,7 +1811,17 @@ it.effect("pending compute results are listed and discardable, with their worktr
   ).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
-const landRefusalFixture = (ceiling: "full-access" | "auto-accept-edits") =>
+const landRefusalFixture = (
+  ceiling: "full-access" | "auto-accept-edits",
+  repositoryIdentity: RepositoryIdentity = {
+    canonicalKey: "github.com/acme/app",
+    locator: {
+      source: "git-remote",
+      remoteName: "origin",
+      remoteUrl: "https://github.com/acme/app.git",
+    },
+  },
+) =>
   Effect.gen(function* () {
     const fileSystem = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
@@ -1850,7 +1861,7 @@ const landRefusalFixture = (ceiling: "full-access" | "auto-accept-edits") =>
             ? Option.some({
                 id,
                 workspaceRoot: repo,
-                repositoryIdentity: { canonicalKey: "github.com/acme/app" },
+                repositoryIdentity,
               } as unknown as ProjectRecord)
             : Option.none(),
         ),
@@ -1860,7 +1871,7 @@ const landRefusalFixture = (ceiling: "full-access" | "auto-accept-edits") =>
             {
               id: projectId,
               workspaceRoot: repo,
-              repositoryIdentity: { canonicalKey: "github.com/acme/app" },
+              repositoryIdentity,
             },
           ],
           nextCursor: null,
@@ -1924,6 +1935,33 @@ const landRefusalFixture = (ceiling: "full-access" | "auto-accept-edits") =>
       });
     return { land, run, repo };
   });
+
+it.effect("lands a result keyed by the fork a project records as its origin", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      // The checkout still records the upstream as its identity and the fork as its origin.
+      const { land, run, repo } = yield* landRefusalFixture("full-access", {
+        canonicalKey: "github.com/upstream/app",
+        locator: {
+          source: "git-remote",
+          remoteName: "upstream",
+          remoteUrl: "https://github.com/upstream/app.git",
+        },
+        origin: { canonicalKey: "github.com/acme/app" },
+      });
+      expect(yield* land("remote/box/land-2")).toMatchObject({
+        branch: "remote/box/land-2",
+      });
+      const branch = yield* run(repo, [
+        "rev-parse",
+        "--verify",
+        "--quiet",
+        "refs/heads/remote/box/land-2",
+      ]).pipe(Effect.option);
+      expect(Option.isNone(branch)).toBe(false);
+    }),
+  ).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
 
 it.effect("land refuses a below-full-access peer", () =>
   Effect.scoped(

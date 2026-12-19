@@ -144,7 +144,9 @@ function pickPrimaryRemote(
   const marked = pickMarkedRemote(remotes, resolved);
   if (marked) return marked;
 
-  for (const preferredRemoteName of ["upstream", "origin"] as const) {
+  // `origin` is the remote the user pushes to, so a fork's identity is the fork. Machines that
+  // share work match on it; `upstream` is only a clone's remote when there is no `origin`.
+  for (const preferredRemoteName of ["origin", "upstream"] as const) {
     const remoteUrl = remotes.get(preferredRemoteName);
     if (remoteUrl) {
       return { remoteName: preferredRemoteName, remoteUrl };
