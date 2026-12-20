@@ -335,13 +335,15 @@ describe("new thread model fallback", () => {
   });
   it.each([
     ["cursor", ["autoPercentUsed"], "claude-opus-5-5", false, undefined, undefined],
-    ["cursor", ["autoPercentUsed"], "composer-2.5", false, undefined, undefined],
-    ["cursor", ["autoPercentUsed", "apiPercentUsed"], "composer-2.5", false, undefined, undefined],
+    ["cursor", ["autoPercentUsed"], "composer-2.5", true, undefined, undefined],
+    ["cursor", ["autoPercentUsed", "apiPercentUsed"], "composer-2.5", true, undefined, undefined],
     ["cursor", ["totalPercentUsed"], "composer-2.5", true, undefined, undefined],
     ["cursor", ["totalPercentUsed"], "grok-4.5", true, undefined, undefined],
-    ["cursor", ["totalPercentUsed"], "claude-opus-5-5", false, undefined, undefined],
+    ["cursor", ["totalPercentUsed"], "claude-opus-5-5", true, undefined, undefined],
     ["cursor", ["autoPercentUsed"], "auto", true, undefined, undefined],
     ["cursor", ["apiPercentUsed"], "auto", false, undefined, undefined],
+    ["cursor", ["totalPercentUsed"], "auto", true, undefined, undefined],
+    ["cursor", ["autoPercentUsed", "totalPercentUsed"], "claude-opus-5-5", true, undefined, undefined],
     ["codex", ["individual"], "gpt-5.5", true, undefined, undefined],
     ["antigravity", ["3p-5h"], "gemini-4-carbon", false, undefined, undefined],
     ["antigravity", ["3p-5h"], "claude-opus-5-5", true, undefined, undefined],

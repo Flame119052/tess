@@ -86,15 +86,18 @@ export function exhaustedUsageWindow(
   if (resolvedModel === undefined) return exhausted[0];
   switch (driver) {
     case "cursor": {
-      // Cursor meters Auto, its own Grok/Composer models (the included pool reported
-      // as totalPercentUsed), and other models in separate pools; each model spends
-      // only its own pool, so another pool alone never blocks it.
-      const bucket = /^(auto|default)/.test(resolvedModel)
-        ? "autoPercentUsed"
-        : /^(composer|cursor-grok|grok)/.test(resolvedModel)
-          ? "totalPercentUsed"
-          : "apiPercentUsed";
-      return exhausted.find((window) => window.id === bucket);
+      // Cursor models (Auto, Grok, Composer) spend autoPercentUsed and third-party models
+      // spend apiPercentUsed; another pool alone never blocks. Unified plans report only
+      // the overall total, so a spent total blocks any model whose own pool is missing,
+      // and Grok/Composer also stop when the plan's included total is spent.
+      const cursorModel = /^(composer|cursor-grok|grok)/.test(resolvedModel);
+      const bucket =
+        cursorModel || /^(auto|default)/.test(resolvedModel) ? "autoPercentUsed" : "apiPercentUsed";
+      const own = exhausted.find((window) => window.id === bucket);
+      if (own) return own;
+      const total = exhausted.find((window) => window.id === "totalPercentUsed");
+      if (!total) return undefined;
+      return cursorModel || !windows.some((window) => window.id === bucket) ? total : undefined;
     }
     case "antigravity": {
       // `agy usage` meters shared Gemini and Claude/GPT ("3p-") pools separately,
