@@ -10,6 +10,13 @@ consume the runtime. Keeping retry and session ownership here prevents competing
   transport retries. Endpoint resolution and opening an RPC session are single attempts. Transient
   failures use jittered, capped exponential backoff that resets only after a connection stays up;
   offline and auth failures wait for an explicit wakeup.
+- A host that comes back has no close event or network change to announce it, and the ladder's next
+  rung can be minutes away. While backing off, the supervisor asks the saved routes directly (a
+  descriptor read with no session and no credential) at an interval that grows with the rung (the
+  wait divided by eight, clamped to 5–60 s) and retries as soon as one answers as this environment,
+  without resetting the ladder, so a host that answers but still cannot connect keeps backing off.
+  A window focus and an explicit retry also end the wait at once; focus never probes a live socket
+  and does not retry a blocked or offline host.
 - Foregrounding, network changes, explicit retries, offline reports, and a request the socket
   leaves unanswered probe the established session rather than blindly reconnecting (OS offline
   reports are often wrong, especially for loopback). Only a failed probe replaces the socket, with

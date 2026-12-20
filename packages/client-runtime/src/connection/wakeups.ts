@@ -28,11 +28,6 @@ export function shouldResubscribeAfterWakeup(reason: ConnectionWakeup): boolean 
   return reason === "application-active";
 }
 
-// Focus fires on every window switch; any wakeup would arm a running probe's silent-socket check.
-export function reachesConnectionSupervisor(reason: ConnectionWakeup): boolean {
-  return reason !== "application-focused";
-}
-
 export class ConnectionWakeups extends Context.Service<
   ConnectionWakeups,
   {

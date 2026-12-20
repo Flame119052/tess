@@ -84,6 +84,15 @@ export class ConnectionDriver extends Context.Service<
       entry: ConnectionCatalogEntry,
       reportProgress: (progress: ConnectionDriverProgress) => Effect.Effect<void>,
     ) => Effect.Effect<EnvironmentConnectionLease, ConnectionAttemptError, Scope.Scope>;
+    /**
+     * Asks a saved route whether its host answers as this environment, without
+     * preparing a session or sending a credential. A route with no HTTP address
+     * cannot be checked and reports `unchecked`.
+     */
+    readonly checkRoute: (
+      entry: ConnectionCatalogEntry,
+      route: ConnectionRoute,
+    ) => Effect.Effect<RouteCheck>;
     readonly preflight: (
       entry: ConnectionCatalogEntry,
       route: ConnectionRoute,
@@ -359,7 +368,7 @@ export const make = Effect.gen(function* () {
       resolver.prepare(routeEntry(entry, route)),
     ).pipe(Effect.withSpan("ConnectionDriver.preflight"));
 
-  return ConnectionDriver.of({ connect, preflight, checkHost });
+  return ConnectionDriver.of({ connect, preflight, checkHost, checkRoute });
 });
 
 export const layer = Layer.effect(ConnectionDriver, make);
