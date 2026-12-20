@@ -19,7 +19,7 @@ import { accountEnvironment } from "./account.ts";
 import { miniMaxDriverKind, type MiniMaxCodeSettings } from "./settings.ts";
 
 const isRequestError = Schema.is(AcpRequestError);
-export const requiresLogin = (cause: unknown) => isRequestError(cause) && cause.code === -32000;
+const requiresLogin = (cause: unknown) => isRequestError(cause) && cause.code === -32000;
 
 // mcode also lists unrelated BYOK providers. Keep the complete native ID,
 // including #variant, and never resolve an ambiguous bare name by list order.
@@ -81,7 +81,7 @@ export function permissionMode(policy: ProviderAdapterV2RuntimePolicy) {
   }
 }
 
-export const makeRuntime = Effect.fn("MiniMaxCode.makeRuntime")(function* (
+const makeRuntime = Effect.fn("MiniMaxCode.makeRuntime")(function* (
   command: string,
   env: NodeJS.ProcessEnv,
   input: Omit<AcpSessionRuntime.AcpSessionRuntimeOptions, "spawn">,

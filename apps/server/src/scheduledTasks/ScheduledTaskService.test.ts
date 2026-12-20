@@ -563,6 +563,7 @@ it.effect.each([
   { status: "failed", error: "Weekly usage limit reached", heldWarning: false },
   { status: "interrupted", error: "The run was stopped.", heldWarning: false },
   { status: "completed", error: null, heldWarning: true },
+  { status: "completed", error: "The run completed with no reply.", heldWarning: false },
 ] as const)("an accepted run that ends $status (held: $heldWarning) records it", (outcome) =>
   Effect.gen(function* () {
     const projectId = ProjectId.make("project:test");
@@ -590,6 +591,11 @@ it.effect.each([
                       },
                     ],
                     turnItems: [
+                      {
+                        type: "assistant_message",
+                        text: outcome.error === null ? "All done" : "  ",
+                        runId: run.id,
+                      },
                       {
                         type: "error",
                         status: "failed",
@@ -677,7 +683,11 @@ it.effect("a one-time task is removed once its turn completes", () =>
             getProjectThreadRecords: () =>
               Effect.map(
                 Ref.get(sent),
-                (userMessageId) => ({ runs: [{ ...run, userMessageId }] }) as never,
+                (userMessageId) =>
+                  ({
+                    runs: [{ ...run, userMessageId }],
+                    turnItems: [{ type: "proposed_plan", markdown: "Next steps", runId: run.id }],
+                  }) as never,
               ),
             waitForThread: (input) =>
               Deferred.await(ended).pipe(

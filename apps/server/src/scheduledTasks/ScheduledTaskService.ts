@@ -1063,6 +1063,17 @@ export const layer = Layer.effect(
         }
       }
       if (run.status === "completed") {
+        const { turnItems } = yield* threadManagement.getProjectThreadRecords(
+          thread,
+          ["turnItems"],
+          { turnItemRunId: run.id, turnItemTypes: ["assistant_message", "proposed_plan"] },
+        );
+        const replied = turnItems.some(
+          (item) =>
+            (item.type === "assistant_message" && item.text.trim() !== "") ||
+            (item.type === "proposed_plan" && item.markdown.trim() !== ""),
+        );
+        if (!replied) return yield* failRun("The run completed with no reply.");
         const stamped = yield* sql`
           UPDATE scheduled_tasks
           SET last_run_status = 'succeeded', last_run_error = NULL

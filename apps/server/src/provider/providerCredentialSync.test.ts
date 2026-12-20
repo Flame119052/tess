@@ -3226,7 +3226,11 @@ describe("ProviderCredentialSyncService peer sign-in transfers", () => {
 
   it.effect("sends to every worker under the home-wide choice, never to another home", () =>
     Effect.gen(function* () {
-      const worker = peerLinkFixture("worker");
+      const saved = peerLinkFixture("worker", { providerLoginSync: false });
+      const worker = {
+        stored: { ...saved.stored, providerLoginSyncInherited: true },
+        summary: { ...saved.summary, providerLoginSyncInherited: true },
+      };
       const otherHome = peerLinkFixture("other-home");
       const legacy = peerLinkFixture("legacy");
       const receiver = makeProviderSyncReceiver(0);

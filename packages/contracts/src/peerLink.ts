@@ -33,6 +33,8 @@ export const PeerLink = Schema.Struct({
    * Off still lets this machine be told which CLIs to install.
    */
   providerLoginSync: Schema.optionalKey(Schema.Boolean),
+  /** No choice was made for this link. The home-wide worker offer can still apply. */
+  providerLoginSyncInherited: Schema.optionalKey(Schema.Boolean),
 });
 export type PeerLink = typeof PeerLink.Type;
 

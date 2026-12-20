@@ -474,7 +474,7 @@ function migrateProviderInstanceReferences(settings: ServerSettings): ServerSett
     }),
   ) as ServerSettings["projectSettingsOverrides"];
 
-  return {
+  const migrated = {
     ...settings,
     defaultModelSelection,
     fallbackModelSelection,
@@ -492,6 +492,7 @@ function migrateProviderInstanceReferences(settings: ServerSettings): ServerSett
     projectSettingsOverrides,
     tessRuntime: { ...settings.tessRuntime, roleModels, subscriptionProviderInstanceId },
   };
+  return Equal.equals(settings, migrated) ? settings : migrated;
 }
 
 // These registry ids became native drivers under a new id. Fold the instance and every reference

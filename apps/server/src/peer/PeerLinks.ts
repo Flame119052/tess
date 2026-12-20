@@ -491,6 +491,7 @@ const make = Effect.gen(function* () {
           }
         : {}),
       providerLoginSync: row.provider_login_sync === 1,
+      ...(row.provider_login_sync === 0 ? { providerLoginSyncInherited: true } : {}),
     } satisfies PeerLink;
   }, Effect.catch(failStorage));
 
@@ -943,6 +944,7 @@ const make = Effect.gen(function* () {
           auto_via_environment_id = excluded.auto_via_environment_id,
           auto_via_label = excluded.auto_via_label,
           provider_login_sync = CASE
+            WHEN peer_environment_links.provider_login_sync = -1 THEN -1
             WHEN excluded.access = 'full-access' THEN peer_environment_links.provider_login_sync
             ELSE 0
           END
@@ -984,7 +986,16 @@ const make = Effect.gen(function* () {
       Option.isSome(previous) &&
       previous.value.provider_login_sync === 1;
     return {
-      link: { ...linked, providerLoginSync },
+      link: {
+        ...linked,
+        providerLoginSync,
+        ...(!providerLoginSync &&
+        (Option.isNone(previous) ||
+          (previous.value.provider_login_sync !== -1 &&
+            (linked.access !== "full-access" || previous.value.provider_login_sync === 0)))
+          ? { providerLoginSyncInherited: true }
+          : {}),
+      },
       alreadyLinked: false,
       ...(Option.isSome(previous) ? { replacedLinkedAt: previous.value.linked_at } : {}),
     };
@@ -1381,7 +1392,7 @@ const make = Effect.gen(function* () {
           expectedLinkedAt === undefined ? undefined : DateTime.formatIso(expectedLinkedAt);
         const [updated] = yield* sql<PeerLinkRow>`
           UPDATE peer_environment_links
-          SET provider_login_sync = ${enabled ? 1 : 0}
+          SET provider_login_sync = ${enabled ? 1 : -1}
           WHERE environment_id = ${environmentId}
             ${linkedAt === undefined ? sql`` : sql`AND linked_at = ${linkedAt}`}
             AND (${enabled ? 1 : 0} = 0 OR (

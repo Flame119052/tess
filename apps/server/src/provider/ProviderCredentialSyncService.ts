@@ -696,7 +696,13 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
     instanceId: ProviderInstanceId,
   ) {
     const key = pendingRemovalsKey(environmentId, instanceId);
-    if (pendingRemovals.instances[key] === undefined) return;
+    if (
+      pendingRemovals.instances[key] === undefined &&
+      !pendingRemovals.removals.some(
+        (row) => pendingRemovalsKey(String(row.environmentId), row.instanceId) === key,
+      )
+    )
+      return;
     const instances = { ...pendingRemovals.instances };
     delete instances[key];
     pendingRemovals = {
@@ -1026,8 +1032,10 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
       settings.getSettings.pipe(Effect.option),
     ]);
     // Turning logins off for one machine is final: the home-wide choice never overrides it.
-    return (link: Pick<PeerLink, "providerLoginSync" | "environmentId">): boolean =>
-      link.providerLoginSync === false
+    return (
+      link: Pick<PeerLink, "providerLoginSync" | "providerLoginSyncInherited" | "environmentId">,
+    ): boolean =>
+      link.providerLoginSync === false && !link.providerLoginSyncInherited
         ? false
         : peerLinkProviderLoginSync(link) ||
           (Option.isSome(current) &&
@@ -2415,7 +2423,8 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
   const syncNow = Effect.fn("ProviderCredentialSync.syncNow")(function* (periodic = false) {
     // Keep the worker check before listing: list probes peers, and a worker must stay silent.
     const maySendAsSource = yield* canActAsHomeSource;
-    if (!maySendAsSource) return { providersSynced: 0, machines: [] };
+    if (!maySendAsSource && pendingRemovals.removals.length === 0)
+      return { providersSynced: 0, machines: [] };
     const links = yield* fullAccessLinks();
     // A machine that was offline when a sign-in was taken back gets that removal first,
     // so a later sync never brings the provider back to it. One whose link is gone or no
@@ -2423,6 +2432,7 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
     // with a log line once there is nobody left to take the copy back.
     yield* Effect.forEach(links, retryPendingRemovals, { concurrency: "unbounded" });
     yield* retireOrphanedRemovals(links);
+    if (!maySendAsSource) return { providersSynced: 0, machines: [] };
     // Gathering is a person's click on the main home, never an automatic pass.
     const gathered = periodic
       ? {
@@ -2643,7 +2653,7 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
       if (link === undefined) return refused;
       // This machine's owner decides per destination: logins off for the asking machine
       // means no push, and that explicit choice is final even for the main home.
-      if (link.providerLoginSync === false) return refused;
+      if (link.providerLoginSync === false && !link.providerLoginSyncInherited) return refused;
       const asksFromPrimaryHome = Option.exists(
         yield* settings.getSettings.pipe(Effect.option),
         (value) => sourceRank(value, sourceEnvironmentId) === 0,
@@ -2702,7 +2712,7 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
       // never shared with the asker never offers them either. Its own main home is the
       // exception, because that is where the person just clicked Sync, and only an
       // explicit opt-out on the link still refuses.
-      if (link.providerLoginSync === false) return refused;
+      if (link.providerLoginSync === false && !link.providerLoginSyncInherited) return refused;
       const asksFromPrimaryHome = Option.exists(
         yield* settings.getSettings.pipe(Effect.option),
         (value) => sourceRank(value, senderEnvironmentId) === 0,
@@ -2905,6 +2915,7 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
       );
       if (orphans.length === 0) return;
       const now = yield* DateTime.now;
+      const visited = new Set<string>();
       for (const orphan of orphans) {
         const environmentId = String(orphan.environmentId);
         const stored = yield* peerLinksOption.value
@@ -2926,16 +2937,10 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
           yield* clearPendingRemoval(environmentId, orphan.instanceId);
           continue;
         }
-        const instance =
-          pendingRemovals.instances[pendingRemovalsKey(environmentId, orphan.instanceId)];
-        if (instance === undefined) {
-          yield* clearPendingRemoval(environmentId, orphan.instanceId);
-          continue;
-        }
-        const pushed = yield* pushRemoval(orphan.environmentId, [
-          { driver: orphan.driver, instance, files: [], keychain: [] },
-        ]);
-        if (pushed.removed) yield* clearPendingRemoval(environmentId, orphan.instanceId);
+        // Reuse the same refusal limit, including for a peer that changed access.
+        if (visited.has(environmentId)) continue;
+        visited.add(environmentId);
+        yield* retryPendingRemovals(stored.value);
       }
     },
   );
@@ -3425,7 +3430,10 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
           .get(EnvironmentId.make(sender.environmentId))
           .pipe(Effect.option, Effect.map(Option.flatten))
       : Option.none<PeerLink>();
-    const optedOutOfLogins = Option.exists(senderLink, (link) => link.providerLoginSync === false);
+    const optedOutOfLogins = Option.exists(
+      senderLink,
+      (link) => link.providerLoginSync === false && !link.providerLoginSyncInherited,
+    );
     // A gather fills the main home's gap with one machine's sign-in, so that exact instance
     // and account is let in once while the ask is fresh, even though this machine ordinarily
     // takes sign-ins nowhere.
@@ -3641,8 +3649,7 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
       // credential-free install tells; removals above keep their provenance flow.
       if (
         offersCredentials &&
-        (optedOutOfLogins || !signInSourceAllowed) &&
-        !gatheredHere(credentials)
+        (optedOutOfLogins || (!signInSourceAllowed && !gatheredHere(credentials)))
       ) {
         results.push({
           driver: credentials.driver,
