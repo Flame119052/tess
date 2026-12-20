@@ -1282,6 +1282,7 @@ const make = Effect.gen(function* () {
             computeId: computeFork.computeId,
             environmentId: target.environmentId,
             resultBranch: computeFork.resultBranch,
+            projectId: parent.thread.projectId,
           })
           .pipe(Effect.ignore);
       }
@@ -1917,9 +1918,6 @@ const make = Effect.gen(function* () {
       );
     }
     const repoRoot = reachableRepo.path;
-    const localIdentity =
-      project.repositoryIdentity ??
-      (yield* repositoryIdentities.resolve(repoRoot).pipe(Effect.orElseSucceed(() => null)));
 
     const chunks: Array<Uint8Array> = [];
     let entry: ComputeOutboxEntry | undefined;
@@ -1991,11 +1989,31 @@ const make = Effect.gen(function* () {
             notDelivered: undefined,
           };
         }
+        const repositoryKey = pulled.entry.repositoryKey;
+        // Prefer the resolver's cached view over project.repositoryIdentity so a
+        // stale positive (changed origin) cannot route a sibling fork's result;
+        // refresh only on a mismatch to rescue a stale cache missing the origin.
+        let resolved =
+          repositoryKey === null
+            ? null
+            : yield* repositoryIdentities.resolve(repoRoot).pipe(Effect.orElseSucceed(() => null));
         if (
-          pulled.entry.repositoryKey === null ||
-          localIdentity === null ||
-          !repositoryIdentityNamesKey(localIdentity, pulled.entry.repositoryKey)
+          repositoryKey !== null &&
+          (resolved === null || !repositoryIdentityNamesKey(resolved, repositoryKey))
         ) {
+          resolved = yield* repositoryIdentities
+            .resolve(repoRoot, { refresh: true })
+            .pipe(Effect.orElseSucceed(() => null));
+        } else if (repositoryKey !== null) {
+          resolved = yield* repositoryIdentities
+            .resolve(repoRoot, { localOnly: true })
+            .pipe(Effect.orElseSucceed(() => null));
+        }
+        const namesRepository =
+          repositoryKey !== null &&
+          resolved !== null &&
+          repositoryIdentityNamesKey(resolved, repositoryKey);
+        if (repositoryKey === null || !namesRepository) {
           return notDeliveredNote(
             pulled.entry.repositoryKey === null
               ? `The compute result ${resultId} in ${remote.label} names no repository, so it was not pulled; it remains in that machine's outbox.`

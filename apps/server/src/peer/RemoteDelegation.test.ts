@@ -868,6 +868,10 @@ interface LaptopCompute {
   readonly handoffGit: HandoffGit.HandoffGit["Service"];
   readonly projectWorkspaceRoot: string;
   readonly repositoryKey: string;
+  /** The identity the project record reports; null reads as a cold enrichment cache. */
+  readonly storedRepositoryIdentity?: RepositoryIdentity | null;
+  /** Overrides the resolver used on the pull path when testing stale/refreshed behavior. */
+  readonly resolveRepositoryIdentity?: RepositoryIdentityResolver.RepositoryIdentityResolver["Service"]["resolve"];
 }
 
 const makeLaptop = (
@@ -934,22 +938,32 @@ const makeLaptop = (
               getById: () =>
                 Effect.succeedSome({
                   workspaceRoot: compute?.projectWorkspaceRoot ?? "/home/me/app",
-                  repositoryIdentity: null,
+                  repositoryIdentity: compute?.storedRepositoryIdentity ?? null,
                 } as never),
             }),
           ),
           Layer.provide(
             Layer.mock(RepositoryIdentityResolver.RepositoryIdentityResolver)({
               // A fork checkout: the identity names its upstream and the fork as its origin.
-              resolve: (cwd) =>
-                Effect.succeed(
-                  cwd === (compute?.projectWorkspaceRoot ?? "/home/me/app")
-                    ? ({
-                        canonicalKey: "github.com/upstream/app",
-                        origin: { canonicalKey: compute?.repositoryKey ?? "github.com/acme/app" },
-                      } as RepositoryIdentity)
-                    : null,
-                ),
+              resolve:
+                compute?.resolveRepositoryIdentity ??
+                ((cwd) =>
+                  Effect.succeed(
+                    cwd === (compute?.projectWorkspaceRoot ?? "/home/me/app")
+                      ? ({
+                          canonicalKey: "github.com/upstream/app",
+                          locator: {
+                            source: "git-remote",
+                            remoteName: "upstream",
+                            remoteUrl: "https://github.com/upstream/app.git",
+                          },
+                          origin: {
+                            canonicalKey: compute?.repositoryKey ?? "github.com/acme/app",
+                            remoteUrl: `https://${compute?.repositoryKey ?? "github.com/acme/app"}.git`,
+                          },
+                        } as RepositoryIdentity)
+                      : null,
+                  )),
             }),
           ),
           Layer.provide(
@@ -1896,7 +1910,7 @@ it.effect(
             checkedAt: "2026-12-11T00:00:00.000Z",
             windows: [
               {
-                id: "weekly",
+                id: "seven_day",
                 kind: "weekly",
                 label: "Weekly",
                 usedPercent: 100,
@@ -3996,6 +4010,141 @@ it.effect(
 );
 
 it.effect(
+  "a compute result keyed by the fork lands when the project record's stale identity names only the upstream",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const root = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "t3-remote-compute-fork-",
+        });
+        const origin = path.join(root, "origin.git");
+        const seed = path.join(root, "seed");
+        const hostRepo = path.join(root, "host");
+        const boxRepo = path.join(root, "box");
+        const outDir = path.join(root, "out");
+        yield* fileSystem.makeDirectory(seed);
+        yield* fileSystem.makeDirectory(outDir);
+        const hostEnv = yield* makeComputeEnv(
+          "t3-laptop-compute-fork-",
+          laptop.environmentId,
+          "Laptop",
+        );
+        const workerEnv = yield* makeComputeEnv("t3-box-compute-fork-", box.environmentId, "Box");
+        yield* computeGit(hostEnv, root, [
+          "init",
+          "--quiet",
+          "--bare",
+          "--initial-branch=main",
+          origin,
+        ]);
+        yield* computeGit(hostEnv, seed, ["init", "--quiet", "--initial-branch=main"]);
+        yield* fileSystem.writeFileString(path.join(seed, "app.ts"), "export const v = 1;\n");
+        yield* computeGit(hostEnv, seed, ["add", "."]);
+        yield* computeGit(hostEnv, seed, ["commit", "--quiet", "-m", "base"]);
+        yield* computeGit(hostEnv, seed, ["remote", "add", "origin", origin]);
+        yield* computeGit(hostEnv, seed, ["push", "--quiet", "origin", "main"]);
+        yield* computeGit(hostEnv, root, ["clone", "--quiet", origin, hostRepo]);
+        yield* computeGit(hostEnv, root, ["clone", "--quiet", origin, boxRepo]);
+        const basePacked = yield* hostEnv.handoffGit.pack({
+          cwd: hostRepo,
+          handoffId: "compute-base-fork",
+          outDir,
+        });
+        const computeId = "computed-fork";
+        const resultBranch = "remote/box/computed-fork";
+        const taskThreadId = ThreadId.make("thread:box-compute-fork-task");
+        const worktreePath = path.join(root, "box-compute-fork-worktree");
+        yield* workerEnv.handoffGit.applyCommit({
+          repoRoot: boxRepo,
+          worktreePath,
+          branch: `compute/${computeId}`,
+          bundlePath: basePacked.bundlePath,
+          tip: basePacked.tip,
+        });
+        yield* fileSystem.writeFileString(
+          path.join(worktreePath, ".tess-compute-worktree"),
+          `${computeId}\n`,
+        );
+        yield* fileSystem.writeFileString(
+          path.join(worktreePath, "app.ts"),
+          "export const v = 3;\n",
+        );
+        yield* computeGit(workerEnv, worktreePath, ["commit", "--quiet", "-am", "worker v3"]);
+        const record: ComputeService.ComputeForkRecord = {
+          computeId,
+          threadId: taskThreadId,
+          projectId: boxProject,
+          repoRoot: boxRepo,
+          worktreePath,
+          branch: `compute/${computeId}`,
+          baseCommit: basePacked.tip,
+          baseBranch: "main",
+          hostEnvironmentId: laptop.environmentId,
+          hostThreadId: parentThreadId,
+          resultBranch,
+          createdAt: "2026-01-01T00:00:00.000Z",
+        };
+        yield* workerEnv.compute.registerFork(record);
+        const prepared = yield* workerEnv.compute.prepareResult(
+          record,
+          "completed",
+          "worker summary",
+        );
+        yield* hostEnv.compute.registerDelegation({
+          computeId,
+          environmentId: box.environmentId,
+          resultBranch,
+        });
+        const thread = yield* makeBoxThread;
+        const b = yield* serveBox(thread, "always", [boxClaude], workerEnv.compute);
+        const offers = yield* SubscriptionRef.make<
+          ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+        >([]);
+        const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+        const a = yield* makeLaptop(database, offers, undefined, Effect.void, undefined, {
+          compute: hostEnv.compute,
+          handoffGit: hostEnv.handoffGit,
+          projectWorkspaceRoot: hostRepo,
+          repositoryKey: "github.com/acme/app",
+          // The project record's cached identity predates the fork's origin
+          // remote: it names only the upstream, never the fork the worker keys by.
+          storedRepositoryIdentity: {
+            canonicalKey: "github.com/upstream/app",
+            locator: {
+              source: "git-remote",
+              remoteName: "upstream",
+              remoteUrl: "https://github.com/upstream/app.git",
+            },
+          },
+        });
+        yield* linkTo(a.links, b, "full-access");
+        yield* seedParent(a);
+        yield* Ref.set(thread.launched, taskThreadId);
+        yield* Ref.set(thread.reply, "Worker done.");
+        yield* Ref.set(thread.status, "completed");
+        yield* Deferred.succeed(thread.finished, undefined);
+        const taskId = yield* seedRemoteComputeTask(a, {
+          threadId: taskThreadId,
+          commandId: "command:seed-compute-task-fork",
+          computeId,
+          resultBranch,
+        });
+        yield* a.remote.start();
+        const task = yield* taskResult(a, taskId);
+        expect(task?.status).toBe("completed");
+        expect(task?.result).toContain(`Landed on this machine as ${resultBranch} (from Box).`);
+        expect(task?.remoteChild?.resultNotDelivered).toBeUndefined();
+        expect(
+          yield* computeGit(hostEnv, hostRepo, ["rev-parse", `refs/heads/${resultBranch}`]),
+        ).toBe(prepared.snapshot);
+        expect(yield* workerEnv.compute.listOutbox()).toEqual([]);
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect(
   "a finished run whose compute result cannot be pulled stays completed, with the delivery failure recorded",
   () =>
     Effect.scoped(
@@ -4154,6 +4303,433 @@ it.effect(
         const taskId = yield* seedRemoteComputeTask(a, {
           threadId: taskThreadId,
           commandId: "command:seed-compute-task-empty",
+          computeId,
+          resultBranch,
+        });
+        yield* a.remote.start();
+        const task = yield* taskResult(a, taskId);
+        expect(task?.status).toBe("completed");
+        expect(task?.result).toContain("no changes to bring back");
+        expect(task?.remoteChild?.resultNotDelivered).toBeUndefined();
+        expect(yield* workerEnv.compute.listOutbox()).toEqual([]);
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("pull rescues a stale resolver only when refresh runs for the originating root", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: "t3-remote-compute-pull-refresh-",
+      });
+      const origin = path.join(root, "origin.git");
+      const seed = path.join(root, "seed");
+      const hostRepo = path.join(root, "host");
+      const boxRepo = path.join(root, "box");
+      const outDir = path.join(root, "out");
+      yield* fileSystem.makeDirectory(seed);
+      yield* fileSystem.makeDirectory(outDir);
+      const hostEnv = yield* makeComputeEnv(
+        "t3-laptop-compute-pull-refresh-",
+        laptop.environmentId,
+        "Laptop",
+      );
+      const workerEnv = yield* makeComputeEnv(
+        "t3-box-compute-pull-refresh-",
+        box.environmentId,
+        "Box",
+      );
+      yield* computeGit(hostEnv, root, [
+        "init",
+        "--quiet",
+        "--bare",
+        "--initial-branch=main",
+        origin,
+      ]);
+      yield* computeGit(hostEnv, seed, ["init", "--quiet", "--initial-branch=main"]);
+      yield* fileSystem.writeFileString(path.join(seed, "app.ts"), "export const v = 1;\n");
+      yield* computeGit(hostEnv, seed, ["add", "."]);
+      yield* computeGit(hostEnv, seed, ["commit", "--quiet", "-m", "base"]);
+      yield* computeGit(hostEnv, seed, ["remote", "add", "origin", origin]);
+      yield* computeGit(hostEnv, seed, ["push", "--quiet", "origin", "main"]);
+      yield* computeGit(hostEnv, root, ["clone", "--quiet", origin, hostRepo]);
+      yield* computeGit(hostEnv, root, ["clone", "--quiet", origin, boxRepo]);
+      const basePacked = yield* hostEnv.handoffGit.pack({
+        cwd: hostRepo,
+        handoffId: "compute-base-pull-refresh",
+        outDir,
+      });
+      const computeId = "computed-pull-refresh";
+      const resultBranch = "remote/box/computed-pull-refresh";
+      const taskThreadId = ThreadId.make("thread:box-compute-pull-refresh-task");
+      const worktreePath = path.join(root, "box-compute-pull-refresh-worktree");
+      yield* workerEnv.handoffGit.applyCommit({
+        repoRoot: boxRepo,
+        worktreePath,
+        branch: `compute/${computeId}`,
+        bundlePath: basePacked.bundlePath,
+        tip: basePacked.tip,
+      });
+      yield* fileSystem.writeFileString(
+        path.join(worktreePath, ".tess-compute-worktree"),
+        `${computeId}\n`,
+      );
+      yield* fileSystem.writeFileString(path.join(worktreePath, "app.ts"), "export const v = 4;\n");
+      yield* computeGit(workerEnv, worktreePath, ["commit", "--quiet", "-am", "worker v4"]);
+      const record: ComputeService.ComputeForkRecord = {
+        computeId,
+        threadId: taskThreadId,
+        projectId: boxProject,
+        repoRoot: boxRepo,
+        worktreePath,
+        branch: `compute/${computeId}`,
+        baseCommit: basePacked.tip,
+        baseBranch: "main",
+        hostEnvironmentId: laptop.environmentId,
+        hostThreadId: parentThreadId,
+        resultBranch,
+        createdAt: "2026-01-01T00:00:00.000Z",
+      };
+      yield* workerEnv.compute.registerFork(record);
+      const prepared = yield* workerEnv.compute.prepareResult(
+        record,
+        "completed",
+        "worker summary",
+      );
+      yield* hostEnv.compute.registerDelegation({
+        computeId,
+        environmentId: box.environmentId,
+        resultBranch,
+      });
+      const staleIdentity: RepositoryIdentity = {
+        canonicalKey: "github.com/upstream/app",
+        locator: {
+          source: "git-remote",
+          remoteName: "upstream",
+          remoteUrl: "https://github.com/upstream/app.git",
+        },
+      };
+      const freshIdentity: RepositoryIdentity = {
+        ...staleIdentity,
+        origin: {
+          canonicalKey: "github.com/acme/app",
+          remoteUrl: "https://github.com/acme/app.git",
+        },
+      };
+      const calls: Array<{ readonly cwd: string; readonly refresh: boolean }> = [];
+      const thread = yield* makeBoxThread;
+      const b = yield* serveBox(thread, "always", [boxClaude], workerEnv.compute);
+      const offers = yield* SubscriptionRef.make<
+        ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+      >([]);
+      const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+      const a = yield* makeLaptop(database, offers, undefined, Effect.void, undefined, {
+        compute: hostEnv.compute,
+        handoffGit: hostEnv.handoffGit,
+        projectWorkspaceRoot: hostRepo,
+        repositoryKey: "github.com/acme/app",
+        storedRepositoryIdentity: staleIdentity,
+        resolveRepositoryIdentity: (cwd, opts) => {
+          calls.push({ cwd, refresh: opts?.refresh === true });
+          return Effect.succeed(opts?.refresh === true ? freshIdentity : staleIdentity);
+        },
+      });
+      yield* linkTo(a.links, b, "full-access");
+      yield* seedParent(a);
+      yield* Ref.set(thread.launched, taskThreadId);
+      yield* Ref.set(thread.reply, "Worker done.");
+      yield* Ref.set(thread.status, "completed");
+      yield* Deferred.succeed(thread.finished, undefined);
+      const taskId = yield* seedRemoteComputeTask(a, {
+        threadId: taskThreadId,
+        commandId: "command:seed-compute-task-pull-refresh",
+        computeId,
+        resultBranch,
+      });
+      yield* a.remote.start();
+      const task = yield* taskResult(a, taskId);
+      expect(task?.status).toBe("completed");
+      expect(task?.result).toContain(`Landed on this machine as ${resultBranch} (from Box).`);
+      expect(calls.some((call) => call.cwd === hostRepo && call.refresh)).toBe(true);
+      expect(
+        yield* computeGit(hostEnv, hostRepo, ["rev-parse", `refs/heads/${resultBranch}`]),
+      ).toBe(prepared.snapshot);
+      expect(yield* workerEnv.compute.listOutbox()).toEqual([]);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("pull rejects a sibling fork without acknowledging the worker outbox", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: "t3-remote-compute-sibling-",
+      });
+      const origin = path.join(root, "origin.git");
+      const seed = path.join(root, "seed");
+      const hostRepo = path.join(root, "host");
+      const boxRepo = path.join(root, "box");
+      const outDir = path.join(root, "out");
+      yield* fileSystem.makeDirectory(seed);
+      yield* fileSystem.makeDirectory(outDir);
+      const hostEnv = yield* makeComputeEnv(
+        "t3-laptop-compute-sibling-",
+        laptop.environmentId,
+        "Laptop",
+      );
+      const workerEnv = yield* makeComputeEnv("t3-box-compute-sibling-", box.environmentId, "Box");
+      yield* computeGit(hostEnv, root, [
+        "init",
+        "--quiet",
+        "--bare",
+        "--initial-branch=main",
+        origin,
+      ]);
+      yield* computeGit(hostEnv, seed, ["init", "--quiet", "--initial-branch=main"]);
+      yield* fileSystem.writeFileString(path.join(seed, "app.ts"), "export const v = 1;\n");
+      yield* computeGit(hostEnv, seed, ["add", "."]);
+      yield* computeGit(hostEnv, seed, ["commit", "--quiet", "-m", "base"]);
+      yield* computeGit(hostEnv, seed, ["remote", "add", "origin", origin]);
+      yield* computeGit(hostEnv, seed, ["push", "--quiet", "origin", "main"]);
+      yield* computeGit(hostEnv, root, ["clone", "--quiet", origin, hostRepo]);
+      yield* computeGit(hostEnv, root, ["clone", "--quiet", origin, boxRepo]);
+      const basePacked = yield* hostEnv.handoffGit.pack({
+        cwd: hostRepo,
+        handoffId: "compute-base-sibling",
+        outDir,
+      });
+      const computeId = "computed-sibling";
+      const resultBranch = "remote/box/computed-sibling";
+      const taskThreadId = ThreadId.make("thread:box-compute-sibling-task");
+      const worktreePath = path.join(root, "box-compute-sibling-worktree");
+      yield* workerEnv.handoffGit.applyCommit({
+        repoRoot: boxRepo,
+        worktreePath,
+        branch: `compute/${computeId}`,
+        bundlePath: basePacked.bundlePath,
+        tip: basePacked.tip,
+      });
+      yield* fileSystem.writeFileString(
+        path.join(worktreePath, ".tess-compute-worktree"),
+        `${computeId}\n`,
+      );
+      yield* fileSystem.writeFileString(path.join(worktreePath, "app.ts"), "export const v = 9;\n");
+      yield* computeGit(workerEnv, worktreePath, ["commit", "--quiet", "-am", "sibling v9"]);
+      const record: ComputeService.ComputeForkRecord = {
+        computeId,
+        threadId: taskThreadId,
+        projectId: boxProject,
+        repoRoot: boxRepo,
+        worktreePath,
+        branch: `compute/${computeId}`,
+        baseCommit: basePacked.tip,
+        baseBranch: "main",
+        hostEnvironmentId: laptop.environmentId,
+        hostThreadId: parentThreadId,
+        resultBranch,
+        createdAt: "2026-01-01T00:00:00.000Z",
+      };
+      yield* workerEnv.compute.registerFork(record);
+      yield* workerEnv.compute.prepareResult(record, "completed", "sibling summary");
+      yield* hostEnv.compute.registerDelegation({
+        computeId,
+        environmentId: box.environmentId,
+        resultBranch,
+      });
+      const stalePositive: RepositoryIdentity = {
+        canonicalKey: "github.com/upstream/app",
+        locator: {
+          source: "git-remote",
+          remoteName: "upstream",
+          remoteUrl: "https://github.com/upstream/app.git",
+        },
+        origin: {
+          canonicalKey: "github.com/acme/app",
+          remoteUrl: "https://github.com/acme/app.git",
+        },
+      };
+      const siblingCurrent: RepositoryIdentity = {
+        ...stalePositive,
+        origin: {
+          canonicalKey: "github.com/sibling/app",
+          remoteUrl: "https://github.com/sibling/app.git",
+        },
+      };
+      const ackAttempts = yield* Ref.make(0);
+      const thread = yield* makeBoxThread;
+      const b = yield* serveBox(thread, "always", [boxClaude], {
+        ...workerEnv.compute,
+        ackOutboxEntry: (input) =>
+          Ref.update(ackAttempts, (n) => n + 1).pipe(
+            Effect.andThen(workerEnv.compute.ackOutboxEntry(input)),
+          ),
+      });
+      const offers = yield* SubscriptionRef.make<
+        ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+      >([]);
+      const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+      const a = yield* makeLaptop(database, offers, undefined, Effect.void, undefined, {
+        compute: hostEnv.compute,
+        handoffGit: hostEnv.handoffGit,
+        projectWorkspaceRoot: hostRepo,
+        repositoryKey: "github.com/acme/app",
+        storedRepositoryIdentity: stalePositive,
+        resolveRepositoryIdentity: (_cwd, opts) =>
+          Effect.succeed(opts?.localOnly ? siblingCurrent : stalePositive),
+      });
+      yield* linkTo(a.links, b, "full-access");
+      yield* seedParent(a);
+      yield* Ref.set(thread.launched, taskThreadId);
+      yield* Ref.set(thread.reply, "Worker done.");
+      yield* Ref.set(thread.status, "completed");
+      yield* Deferred.succeed(thread.finished, undefined);
+      const taskId = yield* seedRemoteComputeTask(a, {
+        threadId: taskThreadId,
+        commandId: "command:seed-compute-task-sibling",
+        computeId,
+        resultBranch,
+      });
+      yield* a.remote.start();
+      const task = yield* taskResult(a, taskId);
+      expect(task?.status).toBe("completed");
+      expect(task?.remoteChild?.resultNotDelivered).toContain(
+        "No project here has this repository (github.com/acme/app)",
+      );
+      expect(yield* Ref.get(ackAttempts)).toBe(0);
+      expect((yield* workerEnv.compute.listOutbox()).map((entry) => entry.resultId)).toEqual([
+        computeId,
+      ]);
+      expect(yield* computeGit(hostEnv, hostRepo, ["branch", "--list", resultBranch])).toBe("");
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect(
+  "an empty advice-only result is still delivered and acked away under a stale repository mismatch",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const root = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "t3-remote-compute-empty-stale-",
+        });
+        const origin = path.join(root, "origin.git");
+        const seed = path.join(root, "seed");
+        const hostRepo = path.join(root, "host");
+        const boxRepo = path.join(root, "box");
+        const outDir = path.join(root, "out");
+        yield* fileSystem.makeDirectory(seed);
+        yield* fileSystem.makeDirectory(outDir);
+        const hostEnv = yield* makeComputeEnv(
+          "t3-laptop-compute-empty-stale-",
+          laptop.environmentId,
+          "Laptop",
+        );
+        const workerEnv = yield* makeComputeEnv(
+          "t3-box-compute-empty-stale-",
+          box.environmentId,
+          "Box",
+        );
+        yield* computeGit(hostEnv, root, [
+          "init",
+          "--quiet",
+          "--bare",
+          "--initial-branch=main",
+          origin,
+        ]);
+        yield* computeGit(hostEnv, seed, ["init", "--quiet", "--initial-branch=main"]);
+        yield* fileSystem.writeFileString(path.join(seed, "app.ts"), "export const v = 1;\n");
+        yield* computeGit(hostEnv, seed, ["add", "."]);
+        yield* computeGit(hostEnv, seed, ["commit", "--quiet", "-m", "base"]);
+        yield* computeGit(hostEnv, seed, ["remote", "add", "origin", origin]);
+        yield* computeGit(hostEnv, seed, ["push", "--quiet", "origin", "main"]);
+        yield* computeGit(hostEnv, root, ["clone", "--quiet", origin, hostRepo]);
+        yield* computeGit(hostEnv, root, ["clone", "--quiet", origin, boxRepo]);
+        const basePacked = yield* hostEnv.handoffGit.pack({
+          cwd: hostRepo,
+          handoffId: "compute-base-empty-stale",
+          outDir,
+        });
+        const computeId = "computed-empty-stale";
+        const resultBranch = "remote/box/computed-empty-stale";
+        const taskThreadId = ThreadId.make("thread:box-compute-empty-stale-task");
+        const worktreePath = path.join(root, "box-compute-empty-stale-worktree");
+        yield* workerEnv.handoffGit.applyCommit({
+          repoRoot: boxRepo,
+          worktreePath,
+          branch: `compute/${computeId}`,
+          bundlePath: basePacked.bundlePath,
+          tip: basePacked.tip,
+        });
+        yield* fileSystem.writeFileString(
+          path.join(worktreePath, ".tess-compute-worktree"),
+          `${computeId}\n`,
+        );
+        const record: ComputeService.ComputeForkRecord = {
+          computeId,
+          threadId: taskThreadId,
+          projectId: boxProject,
+          repoRoot: boxRepo,
+          worktreePath,
+          branch: `compute/${computeId}`,
+          baseCommit: basePacked.tip,
+          baseBranch: "main",
+          hostEnvironmentId: laptop.environmentId,
+          hostThreadId: parentThreadId,
+          resultBranch,
+          createdAt: "2026-01-01T00:00:00.000Z",
+        };
+        yield* workerEnv.compute.registerFork(record);
+        yield* workerEnv.compute.prepareResult(record, "completed", "advice only");
+        yield* hostEnv.compute.registerDelegation({
+          computeId,
+          environmentId: box.environmentId,
+          resultBranch,
+        });
+        const staleIdentity: RepositoryIdentity = {
+          canonicalKey: "github.com/upstream/app",
+          locator: {
+            source: "git-remote",
+            remoteName: "upstream",
+            remoteUrl: "https://github.com/upstream/app.git",
+          },
+        };
+        const otherIdentity: RepositoryIdentity = {
+          canonicalKey: "github.com/other/repo",
+          locator: {
+            source: "git-remote",
+            remoteName: "origin",
+            remoteUrl: "https://github.com/other/repo.git",
+          },
+        };
+        const thread = yield* makeBoxThread;
+        const b = yield* serveBox(thread, "always", [boxClaude], workerEnv.compute);
+        const offers = yield* SubscriptionRef.make<
+          ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+        >([]);
+        const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+        const a = yield* makeLaptop(database, offers, undefined, Effect.void, undefined, {
+          compute: hostEnv.compute,
+          handoffGit: hostEnv.handoffGit,
+          projectWorkspaceRoot: hostRepo,
+          repositoryKey: "github.com/acme/app",
+          storedRepositoryIdentity: staleIdentity,
+          resolveRepositoryIdentity: () => Effect.succeed(otherIdentity),
+        });
+        yield* linkTo(a.links, b, "full-access");
+        yield* seedParent(a);
+        yield* Ref.set(thread.launched, taskThreadId);
+        yield* Ref.set(thread.reply, "Advice given.");
+        yield* Ref.set(thread.status, "completed");
+        yield* Deferred.succeed(thread.finished, undefined);
+        const taskId = yield* seedRemoteComputeTask(a, {
+          threadId: taskThreadId,
+          commandId: "command:seed-compute-task-empty-stale",
           computeId,
           resultBranch,
         });
