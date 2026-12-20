@@ -944,6 +944,26 @@ it.effect("arms durable title generation after accepting the first message", () 
   }),
 );
 
+it.effect("carries the launch's job class to the first run", () =>
+  Effect.gen(function* () {
+    const harness = makeHarness();
+    yield* Effect.gen(function* () {
+      const launches = yield* ThreadLaunch.ThreadLaunchService;
+      const threads = yield* ThreadManagement.ThreadManagementService;
+      const launched = yield* launches.launch({
+        ...launchInput({
+          command: "command:launch:job-class",
+          thread: "thread:launch:job-class",
+          message: "Typecheck everything",
+        }),
+        jobClass: "heavy",
+      });
+      const projection = yield* threads.getThreadProjection(launched.threadId);
+      assert.equal(projection.runs[0]?.jobClass, "heavy");
+    }).pipe(Effect.provide(harness.layer));
+  }),
+);
+
 it.effect("a rejected initial message leaves no title change and no new thread", () =>
   Effect.gen(function* () {
     const harness = makeHarness({ adapters: [adapter, claudeAdapter] });

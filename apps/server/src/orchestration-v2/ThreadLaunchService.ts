@@ -25,6 +25,7 @@ import {
   type ScheduledTaskId,
   type GitCommandError,
   type GitManagerServiceError,
+  type JobClass,
   TaskFolderError,
   ThreadId,
 } from "@t3tools/contracts";
@@ -66,6 +67,7 @@ import * as TextGeneration from "../textGeneration/TextGeneration.ts";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import * as EventSink from "./EventSink.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import { threadBypassesResourceQueue } from "./resourceBypass.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as Orchestrator from "./Orchestrator.ts";
 import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
@@ -122,6 +124,8 @@ export interface ThreadLaunchInput {
   readonly runtimeMode: RuntimeMode;
   readonly interactionMode: ProviderInteractionMode;
   readonly toolOverrides?: ThreadToolOverrides;
+  /** How big the first run is; admission keeps the machine's reserve for it. */
+  readonly jobClass?: JobClass;
   /** The group a new thread starts in. */
   readonly group?: ThreadGroup;
   readonly workspaceStrategy: ThreadLaunchWorkspaceStrategy;
@@ -142,6 +146,8 @@ export interface ThreadLaunchInput {
   readonly delegatedFrom?: OrchestrationV2DelegatedFrom;
   /** The workflow run this thread is an agent step of. */
   readonly workflowRun?: OrchestrationV2WorkflowOrigin;
+  /** The thread whose agent launched this one here, when it was a local launch. */
+  readonly launchedByThreadId?: ThreadId;
 }
 
 type PreparationInput = Pick<
@@ -1560,6 +1566,7 @@ const make = Effect.gen(function* () {
           threadId,
           runId,
           preparation: true,
+          exempt: threadBypassesResourceQueue(projections, threadId),
           origin: Effect.succeed(input.origin ?? "agent"),
         })
         .pipe(Effect.andThen(prepare));
@@ -1751,6 +1758,7 @@ const make = Effect.gen(function* () {
               ...(input.initialMessage.outputSchema === undefined
                 ? {}
                 : { outputSchema: input.initialMessage.outputSchema }),
+              ...(input.jobClass === undefined ? {} : { jobClass: input.jobClass }),
               ...(input.generateTitle === true ? { titleSeed: input.title } : {}),
             };
       const claimDispatch =
@@ -1781,6 +1789,9 @@ const make = Effect.gen(function* () {
               ...(input.linkOrigin === undefined ? {} : { linkOrigin: input.linkOrigin }),
               ...(input.delegatedFrom === undefined ? {} : { delegatedFrom: input.delegatedFrom }),
               ...(input.workflowRun === undefined ? {} : { workflowRun: input.workflowRun }),
+              ...(input.launchedByThreadId === undefined
+                ? {}
+                : { launchedByThreadId: input.launchedByThreadId }),
               createdBy: input.createdBy,
               creationSource: input.creationSource,
               ...(initialMessage === undefined

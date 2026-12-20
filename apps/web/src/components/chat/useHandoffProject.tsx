@@ -2,8 +2,8 @@ import {
   type EnvironmentId,
   type ProjectId,
   repositoryIdentityKeysOf,
-  repositoryIdentityNamesKey,
   type ScopedThreadRef,
+  selectRepositoryIdentityMatches,
   type ThreadHandoffProjectChoice,
 } from "@t3tools/contracts";
 import { useGT } from "gt-react";
@@ -40,18 +40,18 @@ export function useHandoffProject(
           ...synced.filter((project) => !projectChoices.some(({ id }) => id === project.id)),
         ]
       : synced;
-  // A fork's checkout records either the fork or the upstream, so either may name this one.
+  // A fork's checkout records either the fork or the upstream, so either may name this one; the
+  // repository's own checkout wins over a fork that only names it.
   const sourceKeys =
     source?.repositoryIdentity == null ? null : repositoryIdentityKeysOf(source.repositoryIdentity);
   const matches =
     sourceKeys === null || projectChoices
       ? []
-      : synced.filter((project) => {
-          const target = project.repositoryIdentity;
-          return (
-            target != null && sourceKeys.some((key) => repositoryIdentityNamesKey(target, key))
-          );
-        });
+      : selectRepositoryIdentityMatches(
+          synced,
+          (project) => project.repositoryIdentity,
+          sourceKeys,
+        );
   const project =
     candidates.find(
       (candidate) => picked?.environmentId === targetId && picked?.projectId === candidate.id,

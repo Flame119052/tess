@@ -29,6 +29,7 @@ import { assert, it } from "@effect/vitest";
 import { vi } from "vite-plus/test";
 import {
   type ApplicationStoredEvent,
+  CALM_HOST_PRESSURE,
   CheckpointId,
   CheckpointRef,
   CheckpointScopeId,
@@ -79,6 +80,11 @@ import * as ProjectEnrichmentService from "../project/ProjectEnrichmentService.t
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as LoadGuard from "../loadGuard/LoadGuard.ts";
+import { RunningHelpers } from "../loadGuard/RunningHelpers.ts";
+import * as HostResources from "../resourceTelemetry/HostResources.ts";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import { ChildProcessSpawner } from "effect/process";
 import * as McpSessionRegistryTestkit from "../mcp/McpSessionRegistry.testkit.ts";
 import * as ModelManifest from "../provider/ModelManifest.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
@@ -414,6 +420,29 @@ const layerTest = Layer.mergeAll(
   Layer.provideMerge(ServerSettings.layerTest()),
   Layer.provide(layerTestProviderInstanceRegistry),
   Layer.provide(layerPlatformTest),
+);
+
+const layerTestLoadGuard = layerTest.pipe(
+  Layer.provideMerge(
+    LoadGuard.layer.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          Layer.succeed(RunningHelpers, { count: () => Effect.succeed(0) }),
+          Layer.succeed(HostResources.HostResources, {
+            read: Effect.never,
+            pressure: Stream.empty,
+            readPressure: Effect.succeed({ ...CALM_HOST_PRESSURE, memory: "severe" as const }),
+          }),
+          ServerSettings.layerTest({ loadGuard: { scope: "all" } }),
+          Layer.succeed(HostProcess.Platform, "linux"),
+          Layer.succeed(
+            ChildProcessSpawner.ChildProcessSpawner,
+            ChildProcessSpawner.make(() => Effect.die("the guard must not spawn off macOS")),
+          ),
+        ),
+      ),
+    ),
+  ),
 );
 
 const layerLegacyImportTest = Layer.merge(RuntimeLayer.layer, layerProjectionReplayTest).pipe(
@@ -4377,6 +4406,166 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
     }),
   );
 
+  it.effect("marks a queued message the user starts now so the load guard admits it", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const outbox = yield* EffectOutbox.EffectOutboxV2;
+      const threadId = ThreadId.make("runtime-layer-user-starts-queued");
+      const dispatcher = yield* queueTestThread(threadId);
+      yield* dispatcher.send("active", "agent", true);
+      yield* dispatcher.send("queued", "user", false);
+      yield* dispatcher.end("active", "failed");
+      yield* dispatcher.awaitHeld("queued");
+
+      const queuedRun = yield* dispatcher.runFor("queued");
+      yield* orchestrator.dispatch({
+        type: "queue.resume",
+        commandId: CommandId.make(`${threadId}:resume`),
+        threadId,
+      });
+
+      const startRequest = (yield* outbox.listByCommandId(
+        CommandId.make(`command:system:start-queued:${queuedRun.id}`),
+      ))
+        .map(({ request }) => request)
+        .find(
+          (request) => request.type === "provider-turn.start" && request.runId === queuedRun.id,
+        );
+      assert.isTrue(startRequest?.type === "provider-turn.start" && startRequest.startNow === true);
+    }),
+  );
+
+  it.effect("marks a run the user sends now and leaves an agent's run guarded", () =>
+    Effect.gen(function* () {
+      const outbox = yield* EffectOutbox.EffectOutboxV2;
+      const startRequestOf = (threadId: ThreadId, key: string) =>
+        Effect.map(
+          outbox.listByCommandId(CommandId.make(`${threadId}:message:${key}`)),
+          (effects) =>
+            effects
+              .map(({ request }) => request)
+              .find((request) => request.type === "provider-turn.start"),
+        );
+      const userThreadId = ThreadId.make("runtime-layer-user-starts-now");
+      const userDispatcher = yield* queueTestThread(userThreadId);
+      yield* userDispatcher.send("mine", "user", true);
+      const userRequest = yield* startRequestOf(userThreadId, "mine");
+      assert.isTrue(userRequest?.type === "provider-turn.start" && userRequest.startNow === true);
+
+      const agentThreadId = ThreadId.make("runtime-layer-agent-guarded");
+      const agentDispatcher = yield* queueTestThread(agentThreadId);
+      yield* agentDispatcher.send("theirs", "agent", true);
+      const agentRequest = yield* startRequestOf(agentThreadId, "theirs");
+      assert.isTrue(
+        agentRequest?.type === "provider-turn.start" && agentRequest.startNow === undefined,
+      );
+    }),
+  );
+
+  const queuedStartRequest = (outbox: EffectOutbox.EffectOutboxV2["Service"], runId: RunId) =>
+    Effect.map(
+      outbox.listByCommandId(CommandId.make(`command:system:start-queued:${runId}`)),
+      (effects) =>
+        effects
+          .map(({ request }) => request)
+          .find((request) => request.type === "provider-turn.start" && request.runId === runId),
+    );
+
+  const heldAgentQueue = (threadId: ThreadId) =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const outbox = yield* EffectOutbox.EffectOutboxV2;
+      const dispatcher = yield* queueTestThread(threadId);
+      yield* dispatcher.send("active", "agent", true);
+      yield* dispatcher.send("queued", "agent", false);
+      yield* dispatcher.end("active", "failed");
+      yield* dispatcher.awaitHeld("queued");
+      return { orchestrator, outbox, dispatcher, queuedRun: yield* dispatcher.runFor("queued") };
+    });
+
+  it.effect("leaves an agent's queued run guarded when the queue is resumed", () =>
+    Effect.gen(function* () {
+      const threadId = ThreadId.make("runtime-layer-resume-agent-queued");
+      const { orchestrator, outbox, queuedRun } = yield* heldAgentQueue(threadId);
+      yield* orchestrator.dispatch({
+        type: "queue.resume",
+        commandId: CommandId.make(`${threadId}:resume`),
+        threadId,
+      });
+      const startRequest = yield* queuedStartRequest(outbox, queuedRun.id);
+      assert.isTrue(
+        startRequest?.type === "provider-turn.start" && startRequest.startNow === undefined,
+      );
+    }),
+  );
+
+  it.effect("starts an agent's queued run past the guard when the user asks for that row", () =>
+    Effect.gen(function* () {
+      const threadId = ThreadId.make("runtime-layer-send-now-agent-queued");
+      const { orchestrator, outbox, queuedRun } = yield* heldAgentQueue(threadId);
+      yield* orchestrator.dispatch({
+        type: "queued-run.start",
+        commandId: CommandId.make(`${threadId}:send-now`),
+        threadId,
+        runId: queuedRun.id,
+      });
+      const startRequest = yield* queuedStartRequest(outbox, queuedRun.id);
+      assert.isTrue(startRequest?.type === "provider-turn.start" && startRequest.startNow === true);
+    }),
+  );
+
+  it.effect("leaves an older agent queued run guarded when the user sends a new message", () =>
+    Effect.gen(function* () {
+      const threadId = ThreadId.make("runtime-layer-user-send-agent-queued");
+      const outbox = yield* EffectOutbox.EffectOutboxV2;
+      const dispatcher = yield* queueTestThread(threadId);
+      yield* dispatcher.send("active", "agent", true);
+      yield* dispatcher.send("queued", "agent", false);
+      const queuedRun = yield* dispatcher.runFor("queued");
+      yield* dispatcher.end("active", "completed");
+      // The send races the run-end reaction; whichever starts the queued run, a new user
+      // message must not stamp another sender's run.
+      yield* dispatcher.send("mine", "user", true);
+      let started = yield* Queue.take(dispatcher.startedRunIds);
+      while (started !== queuedRun.id) started = yield* Queue.take(dispatcher.startedRunIds);
+      const startRequest = yield* queuedStartRequest(outbox, queuedRun.id);
+      assert.isDefined(startRequest);
+      assert.isTrue(
+        startRequest?.type === "provider-turn.start" && startRequest.startNow === undefined,
+      );
+    }),
+  );
+
+  it.effect("leaves a delegated message guarded even when it carries user provenance", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const outbox = yield* EffectOutbox.EffectOutboxV2;
+      const threadId = ThreadId.make("runtime-layer-delegated-provenance");
+      yield* queueTestThread(threadId);
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        createdBy: "user",
+        creationSource: "web",
+        senderThreadId: ThreadId.make(`${threadId}:sender`),
+        commandId: CommandId.make(`${threadId}:message:delegated`),
+        threadId,
+        messageId: MessageId.make(`${threadId}:message:delegated`),
+        text: "delegated",
+        attachments: [],
+        modelSelection,
+        dispatchMode: { type: "start_immediately" },
+      });
+      const startRequest = (yield* outbox.listByCommandId(
+        CommandId.make(`${threadId}:message:delegated`),
+      ))
+        .map(({ request }) => request)
+        .find((request) => request.type === "provider-turn.start");
+      assert.isTrue(
+        startRequest?.type === "provider-turn.start" && startRequest.startNow === undefined,
+      );
+    }),
+  );
+
   it.effect.each(["startup"] as const)(
     "sends a delegated task's prompt again after a %s cut it before the provider accepted it",
     (trigger) =>
@@ -6002,3 +6191,109 @@ it.layer(layerQueueResumeDisabledInstanceTest)(
     );
   },
 );
+
+it.layer(layerTestLoadGuard)("OrchestrationV2LayerLive load-guard steering", (it) => {
+  const setupThread = (threadId: ThreadId) =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        createdBy: "user",
+        creationSource: "web",
+        commandId: CommandId.make(`${threadId}:create`),
+        threadId,
+        projectId: ProjectId.make(`${threadId}:project`),
+        title: "Steering",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: process.cwd(),
+      });
+      const send = (key: string, start: boolean) =>
+        orchestrator.dispatch({
+          type: "message.dispatch",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make(`${threadId}:message:${key}`),
+          threadId,
+          messageId: MessageId.make(`${threadId}:message:${key}`),
+          text: key,
+          attachments: [],
+          modelSelection,
+          dispatchMode: { type: start ? "start_immediately" : "queue_after_active" },
+        });
+      const runFor = (key: string) =>
+        Effect.map(orchestrator.getThreadProjection(threadId), ({ runs }) => {
+          const run = runs.find(
+            (candidate) => candidate.userMessageId === MessageId.make(`${threadId}:message:${key}`),
+          );
+          assert.isDefined(run);
+          return run;
+        });
+      return { orchestrator, send, runFor };
+    });
+
+  const awaitSevereLoad = Effect.gen(function* () {
+    const guard = yield* LoadGuard.LoadGuard;
+    yield* guard.changes.pipe(
+      Stream.filter((state) => state.level === "severe"),
+      Stream.take(1),
+      Stream.runDrain,
+    );
+    return guard;
+  });
+
+  it.effect("admits a held starting run when the user steers into it", () =>
+    Effect.gen(function* () {
+      const threadId = ThreadId.make("runtime-layer-steer-admits-held");
+      const { orchestrator, send, runFor } = yield* setupThread(threadId);
+      yield* send("active", true);
+      const activeRun = yield* runFor("active");
+      const guard = yield* awaitSevereLoad;
+      assert.strictEqual(yield* guard.request({ threadId, runId: activeRun.id }), "hold");
+
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        createdBy: "user",
+        creationSource: "web",
+        commandId: CommandId.make(`${threadId}:message:steer`),
+        threadId,
+        messageId: MessageId.make(`${threadId}:message:steer`),
+        text: "steer now",
+        attachments: [],
+        modelSelection,
+        dispatchMode: { type: "steer_active", targetRunId: activeRun.id },
+      });
+
+      const steerRun = yield* runFor("steer");
+      assert.strictEqual(steerRun.steerWhenReadyRunId, activeRun.id);
+      assert.strictEqual(yield* guard.request({ threadId, runId: activeRun.id }), "admit");
+    }),
+  );
+
+  it.effect("admits a held starting run when a queued message is promoted to a steer", () =>
+    Effect.gen(function* () {
+      const threadId = ThreadId.make("runtime-layer-promote-admits-held");
+      const { orchestrator, send, runFor } = yield* setupThread(threadId);
+      yield* send("active", true);
+      yield* send("queued", false);
+      const activeRun = yield* runFor("active");
+      const queuedRun = yield* runFor("queued");
+      const guard = yield* awaitSevereLoad;
+      assert.strictEqual(yield* guard.request({ threadId, runId: activeRun.id }), "hold");
+
+      yield* orchestrator.dispatch({
+        type: "queued-message.promote-to-steer",
+        commandId: CommandId.make(`${threadId}:promote`),
+        threadId,
+        queuedRunId: queuedRun.id,
+        targetRunId: activeRun.id,
+      });
+
+      const promoted = yield* runFor("queued");
+      assert.strictEqual(promoted.steerWhenReadyRunId, activeRun.id);
+      assert.strictEqual(yield* guard.request({ threadId, runId: activeRun.id }), "admit");
+    }),
+  );
+});

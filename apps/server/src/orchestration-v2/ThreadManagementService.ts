@@ -112,6 +112,7 @@ export function withCreationProvenance(
         delegatedFrom: _delegatedFrom,
         initialMessage: _initialMessage,
         workflowRun: _workflowRun,
+        launchedByThreadId: _launchedByThreadId,
         ...rest
       } = command;
       return { ...rest, ...provenance };

@@ -61,6 +61,7 @@ import {
   reorderPinnedThread,
   reorderActiveThread,
   setThreadAutoSettle,
+  setThreadResourceBypass,
   settleThread,
   snoozeThread,
   startThreadTurn,
@@ -353,6 +354,12 @@ export function createThreadEnvironmentAtoms<R, E>(
     setAutoSettle: createEnvironmentCommand(runtime, {
       label: "environment-data:commands:thread:set-auto-settle",
       execute: withShellReceipt(setThreadAutoSettle),
+      scheduler,
+      concurrency,
+    }),
+    setResourceBypass: createEnvironmentCommand(runtime, {
+      label: "environment-data:commands:thread:set-resource-bypass",
+      execute: withShellReceipt(setThreadResourceBypass),
       scheduler,
       concurrency,
     }),
@@ -707,6 +714,10 @@ export function createThreadEnvironmentAtoms<R, E>(
     setAutoSettle: optimistic.wrap(commands.setAutoSettle, (thread, input, now) => ({
       ...thread,
       autoSettleDisabledAt: input.enabled ? null : (thread.autoSettleDisabledAt ?? now),
+    })),
+    setResourceBypass: optimistic.wrap(commands.setResourceBypass, (thread, input) => ({
+      ...thread,
+      bypassResourceQueue: input.enabled,
     })),
     pin: optimistic.wrap(commands.pin, (thread, input, now) => ({
       ...thread,

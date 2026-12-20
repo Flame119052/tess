@@ -5059,6 +5059,14 @@ describe("OrchestratorMcpService provider resolution", () => {
       quota: false,
       pinned: true,
     },
+    {
+      name: "would eat into the peer's reserve",
+      here: "always",
+      quota: false,
+      busy: true,
+      balance: true,
+      reserveBlocked: true,
+    },
     { name: "is out of quota for the model", here: "always", quota: true },
   ] as const)("places a helper when this machine $name", (scenario) =>
     Effect.gen(function* () {
@@ -5188,6 +5196,19 @@ describe("OrchestratorMcpService provider resolution", () => {
                       runningHelpers: "busy" in scenario || "prefer" in scenario ? 0 : 1,
                       maxHelpers: 4,
                       load: "calm",
+                      ...("reserveBlocked" in scenario
+                        ? {
+                            resources: {
+                              sampleAgeMs: 1_000,
+                              cpuCount: 4,
+                              cpuUsedPercent: 0,
+                              memoryAvailableGb: 1,
+                              memoryTotalGb: 8,
+                              diskFreeGb: null,
+                              reserve: { memoryGb: 2.5, cpu: 1 },
+                            },
+                          }
+                        : {}),
                       providers: [
                         {
                           providerInstanceId: ProviderInstanceId.make(offered.providerInstanceId),
@@ -5222,6 +5243,16 @@ describe("OrchestratorMcpService provider resolution", () => {
             .pipe(Effect.flip);
           assert.equal(refusal.code, "provider_unavailable");
           assert.equal(yield* Ref.get(dispatched), 0);
+          assert.deepEqual(delegated, []);
+          return;
+        }
+        if ("reserveBlocked" in scenario) {
+          const refusal = yield* service
+            .delegateTask(scope, { task: "Review the change.", mode: "async" })
+            .pipe(Effect.flip);
+          assert.equal(refusal.code, "provider_unavailable");
+          assert.include(refusal.message, "keeping room for its other work");
+          assert.equal(yield* Ref.get(dispatched), 0, "started here anyway");
           assert.deepEqual(delegated, []);
           return;
         }
@@ -5285,11 +5316,17 @@ describe("OrchestratorMcpService provider resolution", () => {
 
   it.effect.each([
     { name: "a task that names this machine", namesHere: true },
+    {
+      name: "a task that names this machine and asks for automatic placement",
+      namesHere: true,
+      auto: true,
+    },
     { name: "a retry of a task already placed on a linked machine", namesHere: false },
   ] as const)("keeps $name where it is", (scenario) =>
     Effect.gen(function* () {
       const delegated: Array<unknown> = [];
       const dispatched = yield* Ref.make(0);
+      const commands = yield* Ref.make<ReadonlyArray<{ type?: string; jobClass?: string }>>([]);
       const asked = yield* Ref.make(0);
       const dell = EnvironmentId.make("env-dell");
       const recorded = RemoteDelegation.remoteDelegateCommandId(scope.requestNamespace, "req-1");
@@ -5326,8 +5363,9 @@ describe("OrchestratorMcpService provider resolution", () => {
                 ? parentProjection(scenario.namesHere ? [] : [remoteTask])
                 : childProjection,
             ),
-          dispatch: () =>
-            Ref.update(dispatched, (count) => count + 1).pipe(
+          dispatch: (command) =>
+            Ref.update(commands, (all) => [...all, command as never]).pipe(
+              Effect.andThen(Ref.update(dispatched, (count) => count + 1)),
               Effect.as({ storedEvents: [] } as never),
             ),
         }),
@@ -5379,7 +5417,13 @@ describe("OrchestratorMcpService provider resolution", () => {
             task: "Review the change.",
             mode: "async",
             ...(scenario.namesHere
-              ? { target: { environmentId: scope.environmentId } }
+              ? {
+                  target: {
+                    environmentId: scope.environmentId,
+                    jobClass: "heavy" as const,
+                    ...("auto" in scenario ? { placement: "auto" as const } : {}),
+                  },
+                }
               : { clientRequestId: "req-1" }),
           })
           .pipe(Effect.result);
@@ -5387,6 +5431,10 @@ describe("OrchestratorMcpService provider resolution", () => {
         assert.equal(yield* Ref.get(asked), 0, "asked the linked machines where to go");
         if (scenario.namesHere) {
           assert.equal(yield* Ref.get(dispatched), 1);
+          const request = (yield* Ref.get(commands)).find(
+            (command) => command.type === "delegated_task.request",
+          );
+          assert.equal(request?.jobClass, "heavy");
         } else {
           assert.equal(yield* Ref.get(dispatched), 0);
           assert.isTrue(Result.isSuccess(result));
@@ -5397,7 +5445,7 @@ describe("OrchestratorMcpService provider resolution", () => {
   );
 
   it.effect.each([
-    { name: "on this machine when it offers one", localClaude: true, dellClaude: false },
+    { name: "nowhere when only this machine offers one", localClaude: true, dellClaude: false },
     { name: "on a linked machine when this one has none", localClaude: false, dellClaude: true },
     {
       name: "nowhere, and says why, when no machine has one",
@@ -5541,12 +5589,6 @@ describe("OrchestratorMcpService provider resolution", () => {
             assert.equal(result.failure.code, "target_required");
             assert.include(result.failure.message, "which model family auto belongs to");
           }
-        } else if (scenario.localClaude && !("namesDell" in scenario)) {
-          assert.deepEqual(
-            dispatched.map((command) => (command as { modelSelection: unknown }).modelSelection),
-            [{ instanceId: claudeInstanceId, model: "claude-sonnet-4-6" }],
-          );
-          assert.deepEqual(delegated, []);
         } else if (scenario.dellClaude) {
           assert.deepEqual(dispatched, []);
           assert.deepEqual(delegated, [
@@ -5569,10 +5611,7 @@ describe("OrchestratorMcpService provider resolution", () => {
           assert.isTrue(Result.isFailure(result));
           if (Result.isFailure(result)) {
             assert.equal(result.failure.code, "provider_unavailable");
-            assert.include(
-              result.failure.message,
-              "another model family than the author's gpt-5.4",
-            );
+            assert.include(result.failure.message, "another model family than");
           }
         }
       }).pipe(

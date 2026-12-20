@@ -44,6 +44,12 @@ const withGuard = <A, E>(
     diskFreeBytes: Ref.Ref<number | null>,
     /** Helper threads whose runs read as starting or running. */
     runningHelpers: Ref.Ref<ReadonlyArray<ThreadId>>,
+    /** Free/total memory (GB) and idle cores the guard samples for its reserve check. */
+    memoryGb: Ref.Ref<{
+      readonly availableGb: number;
+      readonly totalGb: number;
+      readonly cpuFreeCores: number | null;
+    } | null>,
   ) => Effect.Effect<A, E>,
 ) =>
   Effect.gen(function* () {
@@ -53,6 +59,11 @@ const withGuard = <A, E>(
     const memoryFreeShare = yield* Ref.make<number | null>(0.8);
     const diskFreeBytes = yield* Ref.make<number | null>(100 * 1024 ** 3);
     const runningHelpers = yield* Ref.make<ReadonlyArray<ThreadId>>([]);
+    const memoryGb = yield* Ref.make<{
+      readonly availableGb: number;
+      readonly totalGb: number;
+      readonly cpuFreeCores: number | null;
+    } | null>({ availableGb: 64, totalGb: 64, cpuFreeCores: 8 });
     const layer = LoadGuard.layer.pipe(
       Layer.provide(
         Layer.mergeAll(
@@ -71,6 +82,7 @@ const withGuard = <A, E>(
             }),
             readLoadSample: Ref.get(loadSample),
             readMemoryFreeShare: Ref.get(memoryFreeShare),
+            readMemoryGb: Ref.get(memoryGb),
             readDiskFreeBytes: Ref.get(diskFreeBytes),
           }),
           ServerSettings.layerTest(settings),
@@ -92,6 +104,7 @@ const withGuard = <A, E>(
         memoryFreeShare,
         diskFreeBytes,
         runningHelpers,
+        memoryGb,
       );
     }).pipe(Effect.provide(layer));
   });
@@ -105,6 +118,48 @@ describe("LoadGuard", () => {
         assert.strictEqual(yield* guard.request(first), "admit");
         assert.deepStrictEqual((yield* guard.state).held, []);
       }),
+    ),
+  );
+
+  it.effect("holds an agent run that would dip into this machine's own reserve", () =>
+    withGuard(
+      { loadGuard: { reserve: { memoryGb: 2.5, cpu: 1 } } },
+      (
+        _pressure,
+        guard,
+        _loadSample,
+        _failReads,
+        _memoryFreeShare,
+        _diskFreeBytes,
+        _rh,
+        memoryGb,
+      ) =>
+        Effect.gen(function* () {
+          yield* Ref.set(memoryGb, { availableGb: 3, totalGb: 16, cpuFreeCores: 4 });
+          yield* resample;
+          // Light (0.5 GB) fits in the 0.5 GB above the reserve.
+          assert.strictEqual(
+            yield* guard.request({
+              ...first,
+              origin: Effect.succeed("agent" as const),
+              jobClass: Effect.succeed("light" as const),
+            }),
+            "admit",
+          );
+          // Heavy (4 GB) would dip into the reserve, so this machine holds it.
+          assert.strictEqual(
+            yield* guard.request({
+              ...second,
+              origin: Effect.succeed("agent" as const),
+              jobClass: Effect.succeed("heavy" as const),
+            }),
+            "hold",
+          );
+          assert.deepStrictEqual(
+            (yield* guard.state).held.map((run) => [run.runId, run.reason]),
+            [[second.runId, "memory"]],
+          );
+        }),
     ),
   );
 
@@ -162,6 +217,30 @@ describe("LoadGuard", () => {
         assert.isTrue(yield* guard.startNow(first.runId));
         assert.strictEqual(yield* guard.request(first), "admit");
         assert.deepStrictEqual((yield* guard.state).held, []);
+      }),
+    ),
+  );
+
+  it.effect("remembers start-now for a run that has not asked yet", () =>
+    withGuard({}, (pressure, guard) =>
+      Effect.gen(function* () {
+        yield* Ref.set(pressure, SEVERE_MEMORY);
+        yield* resample;
+        // A steer can arrive before the worker's first ask; the intent must survive until it does.
+        assert.isFalse(yield* guard.startNow(first.runId));
+        assert.strictEqual(yield* guard.request(first), "admit");
+        assert.deepStrictEqual((yield* guard.state).held, []);
+      }),
+    ),
+  );
+
+  it.effect("does not remember start-now for a run that is not queued or starting", () =>
+    withGuard({}, (pressure, guard) =>
+      Effect.gen(function* () {
+        yield* Ref.set(pressure, SEVERE_MEMORY);
+        yield* resample;
+        assert.isFalse(yield* guard.startNow(first.runId, Effect.succeed(false)));
+        assert.strictEqual(yield* guard.request(first), "hold");
       }),
     ),
   );

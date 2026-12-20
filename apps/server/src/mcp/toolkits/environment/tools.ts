@@ -61,6 +61,15 @@ const Machine = Schema.Struct({
       "Whether work here is stalling, by cause. `none` is fine even when busy; `elevated` slows agents; `severe` stalls or fails them.",
   }),
   cpuCount: Schema.Number,
+  /** Milliseconds between sampling and this reply, on this machine's own clock. Absent from older servers. */
+  sampleAgeMs: Schema.optionalKey(Schema.Number),
+  /** This machine's own reserve from its settings; absent keeps the coordinator default. */
+  reserve: Schema.optionalKey(
+    Schema.Struct({
+      memoryGb: Schema.Number,
+      cpu: Schema.Number,
+    }),
+  ),
   cpuUsedPercent: Schema.NullOr(Schema.Number),
   memoryAvailableGb: Schema.Number,
   memoryTotalGb: Schema.Number,
@@ -75,6 +84,11 @@ const Machine = Schema.Struct({
       queuedCount: Schema.Number,
     }),
   ),
+  /**
+   * True when this build holds each job's declared class against its own reserve at
+   * admission. Older servers omit it.
+   */
+  enforcesJobClass: Schema.optionalKey(Schema.Boolean),
 });
 const EnvironmentReadTool = Tool.make("t3_environment_read", {
   ...shared,

@@ -275,6 +275,29 @@ const SubmitOutputTool = Tool.make("t3_submit_output", {
   .annotate(Tool.Destructive, false)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
+const ThreadResourceBypassTool = Tool.make("t3_thread_resource_bypass", {
+  ...commandTool,
+  description:
+    "Read or change resource queue bypass for your active root thread and its delegated work. Enable only when needed, with a short public reason. Turn it off when done. Permissions, quotas, and critical disk holds remain.",
+  parameters: Schema.Struct({
+    action: Schema.Literals(["read", "set"]),
+    enabled: Schema.optional(Schema.Boolean),
+    reason: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(240))),
+  }),
+  success: Schema.Union([
+    Schema.Struct({
+      threadId: ThreadId,
+      bypassResourceQueue: Schema.Boolean,
+      resourceBypassReason: Schema.optional(Schema.String),
+    }),
+    OrchestrationV2DispatchCommandResult,
+  ]),
+})
+  .annotate(Tool.Title, "Bypass resource queue")
+  .annotate(Tool.Strict, true)
+  .annotate(Tool.Destructive, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
 export const ThreadToolkit = Toolkit.make(
   ScheduledTaskRunTool,
   ThreadSearchTool,
@@ -282,6 +305,7 @@ export const ThreadToolkit = Toolkit.make(
   ThreadTransferTool,
   ThreadOrganizeTool,
   ThreadGroupTool,
+  ThreadResourceBypassTool,
   PendingRequestTool,
   QueueTool,
   SubmitOutputTool,

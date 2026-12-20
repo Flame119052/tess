@@ -206,12 +206,14 @@ const runDelegation = (input: {
         text: "Delegate a review",
         attachments: [],
         dispatchMode: { type: "start_immediately" },
+        jobClass: "medium",
         createdBy: "user",
         creationSource: "web",
       });
       yield* worker.drain();
       yield* Fiber.join(parentRunning);
       const parentRun = (yield* orchestrator.getThreadProjection(parentThreadId)).runs[0]!;
+      assert.equal(parentRun.jobClass, "medium");
 
       yield* orchestrator.dispatch({
         type: "delegated_task.request",
@@ -223,12 +225,15 @@ const runDelegation = (input: {
         modelSelection,
         runtimeMode: "full-access",
         interactionMode: "default",
+        jobClass: "heavy",
         completionWake: "always",
         createdBy: "agent",
         creationSource: "mcp",
       });
       const task = (yield* orchestrator.getThreadProjection(parentThreadId)).subagents[0]!;
       const childThreadId = task.childThreadId!;
+      const childRun = (yield* orchestrator.getThreadProjection(childThreadId)).runs[0]!;
+      assert.equal(childRun.jobClass, "heavy");
 
       const endParentTurn = Effect.gen(function* () {
         const parentTurn = (yield* orchestrator.getThreadProjection(parentThreadId))
@@ -293,6 +298,9 @@ const runDelegation = (input: {
         ),
         "the parent is woken with the child's failure",
       );
+      // The wake continues the parent's run, so it keeps the class that run was sized by.
+      const wakeRun = parent.runs.find((run) => run.id !== parentRun.id);
+      assert.equal(wakeRun?.jobClass, "medium");
     }).pipe(Effect.provide(layerTest));
   });
 

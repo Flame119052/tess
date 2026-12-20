@@ -78,6 +78,7 @@ import {
   resolveProjectProviderInstanceEnabled,
   liveQuestionRequestIds,
   SECRET_REQUEST_UNSAVED_NOTE,
+  jobClassForRole,
 } from "@t3tools/contracts";
 import { getProviderOptionCurrentValue, withLegacyUltracodeEffort } from "@t3tools/shared/model";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
@@ -105,6 +106,7 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
 import * as LoadGuard from "../loadGuard/LoadGuard.ts";
+import * as HostResources from "../resourceTelemetry/HostResources.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import {
   SUBAGENT_RESULT_TURN_ITEM_TYPES,
@@ -130,6 +132,7 @@ import {
 } from "../orchestration-v2/RestartBackgroundNote.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import { pendingRequestsOf } from "../orchestration-v2/remotePending.ts";
+import { threadBypassesResourceQueue } from "../orchestration-v2/resourceBypass.ts";
 import { placeholderThreadTitle } from "../orchestration-v2/placeholderThreadTitle.ts";
 import { firstLineTitle } from "./firstLineTitle.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
@@ -1696,6 +1699,8 @@ const make = Effect.gen(function* () {
   const remoteDelegation = yield* RemoteDelegation.RemoteDelegation;
   const loadGuard = yield* LoadGuard.LoadGuard;
   const serverEnvironmentOption = yield* Effect.serviceOption(ServerEnvironment.ServerEnvironment);
+  // Optional so compositions without telemetry keep working; placement then treats this machine as unknown.
+  const hostResources = yield* Effect.serviceOption(HostResources.HostResources);
 
   /** Only a run recorded as held can be waiting for the machine. */
   const machineBusyFor = (
@@ -2175,11 +2180,21 @@ const make = Effect.gen(function* () {
     if (linked.length === 0 && Result.isFailure(resolved)) return undefined;
     const machines =
       local === undefined ? linked : [yield* hereMachine(callerScope, local.model), ...linked];
+    const bypassResourceQueue = yield* threadBypassesResourceQueue(
+      {
+        findThread: (id) =>
+          threadManagement.getThreadRecords(id, []).pipe(Effect.map(({ thread }) => thread)),
+      },
+      scope.thread.threadId,
+    );
     const placed = placeHelper({
       named: undefined,
       choices: [request],
       preferences,
       machines,
+      jobClass: input.target?.jobClass ?? jobClassForRole(input.role),
+      nowMs: yield* Clock.currentTimeMillis,
+      bypassResourceQueue,
     });
     if (placed.type === "refuse") {
       return yield* failure(
@@ -2199,7 +2214,9 @@ const make = Effect.gen(function* () {
 
   const hereMachine = (callerScope: McpInvocationScope, model?: string) =>
     service.capabilities(callerScope, placementModelQuery(model)).pipe(
-      Effect.map((capabilities) => placementMachine(null, "this machine", capabilities)),
+      Effect.zipWith(Clock.currentTimeMillis, (capabilities, receivedAtMs) =>
+        placementMachine(null, "this machine", capabilities, receivedAtMs),
+      ),
       Effect.orElseSucceed(() => unreachableMachine(null, "this machine", "unreadable")),
     );
 
@@ -2305,11 +2322,21 @@ const make = Effect.gen(function* () {
       );
     }
     const { preferences, allowHere } = yield* placementGuard;
+    const bypassResourceQueue = yield* threadBypassesResourceQueue(
+      {
+        findThread: (id) =>
+          threadManagement.getThreadRecords(id, []).pipe(Effect.map(({ thread }) => thread)),
+      },
+      scope.thread.threadId,
+    );
     const placed = placeHelper({
       named,
       choices,
       machines,
       preferences,
+      jobClass: input.target?.jobClass ?? jobClassForRole(input.role),
+      nowMs: yield* Clock.currentTimeMillis,
+      bypassResourceQueue,
     });
     if (placed.type === "refuse") {
       return yield* failure(
@@ -2342,10 +2369,14 @@ const make = Effect.gen(function* () {
       if (block !== undefined || preferencesOff) {
         const localMachine = here ?? (yield* hereMachine(callerScope));
         const localPlaced = placeHelper({
-          named: undefined,
+          // The shared-checkout guard forces this machine, so name it past the host
+          // rule; a machine that takes helpers only when asked still refuses.
+          named: localMachine.helpersHere === "always" ? null : undefined,
           choices: reviewerChoices(author, authorDriver, [localMachine]),
           machines: [localMachine],
           preferences,
+          jobClass: input.target?.jobClass ?? jobClassForRole(input.role),
+          nowMs: yield* Clock.currentTimeMillis,
         });
         if (localPlaced.type === "start") return hereTarget(localPlaced);
         if (block !== undefined) {
@@ -3872,6 +3903,26 @@ const make = Effect.gen(function* () {
         const window = exhaustedUsageWindow(provider, now, model);
         return window === undefined ? {} : { outOfQuotaUntil: window.resetsAt ?? null };
       };
+      const machineResources = Option.isNone(hostResources)
+        ? undefined
+        : yield* hostResources.value.read.pipe(
+            Effect.map((snapshot) => ({
+              sampleAgeMs: Math.max(0, now - snapshot.sampledAt),
+              cpuCount: snapshot.cpuCount,
+              cpuUsedPercent:
+                snapshot.cpuUtilization === null ? null : snapshot.cpuUtilization * 100,
+              memoryAvailableGb: snapshot.availableMemoryBytes / 1024 ** 3,
+              memoryTotalGb: snapshot.totalMemoryBytes / 1024 ** 3,
+              diskFreeGb:
+                snapshot.diskFreeBytes === undefined || snapshot.diskFreeBytes === null
+                  ? null
+                  : snapshot.diskFreeBytes / 1024 ** 3,
+              ...(settings.loadGuard.reserve === undefined
+                ? {}
+                : { reserve: settings.loadGuard.reserve }),
+            })),
+            Effect.orElseSucceed(() => undefined),
+          );
       return {
         parentThreadId: parent?.thread.id ?? null,
         inheritedProviderInstanceId: inherited?.instanceId ?? null,
@@ -3953,6 +4004,9 @@ const make = Effect.gen(function* () {
           runningHelpers: yield* loadGuard.runningHelpers,
           maxHelpers: settings.loadGuard.maxHelpers === 0 ? null : settings.loadGuard.maxHelpers,
           load: (yield* loadGuard.state).level,
+          resourceBypass: true,
+          ...(machineResources === undefined ? {} : { resources: machineResources }),
+          enforcesJobClass: settings.loadGuard.enabled && machineResources !== undefined,
         },
         features: {
           appOwnedSubagents: true,
@@ -3984,10 +4038,11 @@ const make = Effect.gen(function* () {
           : readTask(scope, taskId, false, true);
       }
       let automaticReviewerHere: Extract<ReviewerPick, { readonly type: "here" }> | undefined;
-      if (
-        input.target !== undefined &&
-        (environmentId !== undefined || input.target.placement === "auto")
-      ) {
+      // Naming this machine pins the task here; only an unnamed target may be placed
+      // automatically, so `environmentId` equal to this machine never reroutes.
+      const autoPlace =
+        input.target?.placement === "auto" && input.target.environmentId === undefined;
+      if (input.target !== undefined && (environmentId !== undefined || autoPlace)) {
         yield* requireCapability(callerScope);
         const scope = yield* requireThreadScope(callerScope, "delegate_task");
         // Automatic placement picks the least-loaded linked machine; an
@@ -4234,6 +4289,7 @@ const make = Effect.gen(function* () {
               modelSelection: target.modelSelection,
               runtimeMode,
               interactionMode,
+              jobClass: input.target?.jobClass ?? jobClassForRole(input.role),
               ...(workspaceStrategy === undefined ? {} : { workspaceStrategy }),
               // Async delegations wake the parent on every child terminal; wait
               // delegations deliver through the blocking tool call until `awaitTask`

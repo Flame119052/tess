@@ -11,6 +11,7 @@ import {
   type OrchestratorMcpImportedMessage,
   type ProjectId,
   repositoryIdentityKeysOf,
+  selectRepositoryIdentityMatches,
   type RuntimeMode,
   type ThreadGroup,
   type ThreadHandoffOption,
@@ -329,36 +330,35 @@ const make = Effect.gen(function* () {
         reason: "Choose the destination project for this thread.",
       } as const;
     }
-    // A fork's checkout records either the fork or the upstream, so either key can name it.
-    const keys = repositoryIdentityKeysOf(identity);
-    const matchesById = new Map<ProjectId, ThreadHandoffProjectChoice>();
+    type ListedProject = ThreadHandoffProjectChoice & {
+      readonly repositoryIdentity?:
+        | {
+            readonly canonicalKey: string;
+            readonly origin?: { readonly canonicalKey: string };
+          }
+        | null
+        | undefined;
+    };
+    const candidates: Array<ListedProject> = [];
     let cursor: number | null = 0;
     while (cursor !== null) {
       const page: {
-        readonly projects: ReadonlyArray<
-          ThreadHandoffProjectChoice & {
-            readonly repositoryIdentity?:
-              | {
-                  readonly canonicalKey: string;
-                  readonly origin?: { readonly canonicalKey: string };
-                }
-              | null
-              | undefined;
-          }
-        >;
+        readonly projects: ReadonlyArray<ListedProject>;
         readonly nextCursor: number | null;
       } = yield* forwarding
         .call(scope, ProjectToolkit.tools.t3_project_list, environmentId, { limit: 100, cursor })
         .pipe(Effect.mapError(fromRemote));
-      for (const { id, title, workspaceRoot, repositoryIdentity } of page.projects) {
-        if (
-          repositoryIdentity != null &&
-          repositoryIdentityKeysOf(repositoryIdentity).some((key) => keys.includes(key))
-        ) {
-          matchesById.set(id, { id, title, workspaceRoot });
-        }
-      }
+      candidates.push(...page.projects);
       cursor = page.nextCursor;
+    }
+    // A checkout of the repository wins over a fork that only names it as its origin.
+    const matchesById = new Map<ProjectId, ThreadHandoffProjectChoice>();
+    for (const { id, title, workspaceRoot } of selectRepositoryIdentityMatches(
+      candidates,
+      (project) => project.repositoryIdentity,
+      repositoryIdentityKeysOf(identity),
+    )) {
+      matchesById.set(id, { id, title, workspaceRoot });
     }
     const matches = [...matchesById.values()];
     if (matches.length === 1) return { projectId: matches[0]!.id, reason: null } as const;

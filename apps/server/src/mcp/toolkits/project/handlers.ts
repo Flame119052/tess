@@ -78,6 +78,7 @@ import { firstLineTitle } from "../../firstLineTitle.ts";
 import * as PeerForwarding from "../../../peer/PeerForwarding.ts";
 import * as SpawnGroup from "../../spawnGroup.ts";
 import {
+  dispatchFailure,
   loadCaller,
   newCommandId,
   readCaller,
@@ -878,6 +879,7 @@ const launchesThread = McpToolAccess.startsThreads(
         modelSelection,
         runtimeMode: startedRuntimeMode,
         interactionMode,
+        ...(input.jobClass === undefined ? {} : { jobClass: input.jobClass }),
         // A worker gets its caller's tools as they are now; later changes stay with the caller.
         ...(caller?.toolOverrides === undefined ? {} : { toolOverrides: caller.toolOverrides }),
         workspaceStrategy: strategy ?? { type: "root" },
@@ -902,6 +904,11 @@ const launchesThread = McpToolAccess.startsThreads(
         ...(linkOrigin === undefined || input.workflowRun === undefined
           ? {}
           : { workflowRun: input.workflowRun }),
+        // A local agent launch inherits its caller's resource-queue bypass
+        // scope; a delegated thread's comes through `delegatedFrom` instead.
+        ...(linkOrigin === undefined && caller !== undefined
+          ? { launchedByThreadId: caller.id }
+          : {}),
       }).pipe(
         Effect.mapError((error) => {
           if (error._tag === "AttachmentClaimError") {
@@ -1494,6 +1501,49 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
           tip: input.tip,
           alreadyLanded: landed.alreadyLanded,
         };
+      }),
+    { linkedCallers: "allowed" },
+  ),
+  t3_thread_delegated_bypass: McpToolAccess.writes(
+    (input) =>
+      Effect.gen(function* () {
+        const scope = yield* McpInvocationContext.McpInvocationContext;
+        const peerEnvironmentId = scope.client?.peerEnvironmentId;
+        if (scope.client?.linked !== true || peerEnvironmentId === undefined) {
+          return yield* new OrchestratorMcpFailure({
+            code: "capability_denied",
+            message:
+              "Only the linked environment a thread was delegated from can mirror its resource-queue bypass.",
+          });
+        }
+        const { threads } = yield* readCaller();
+        const shell = yield* threads
+          .getThreadShell(input.threadId)
+          .pipe(Effect.mapError(unavailable));
+        const senderThread = scope.client?.senderThread;
+        if (
+          shell === null ||
+          shell.delegatedFrom == null ||
+          shell.delegatedFrom.environmentId !== peerEnvironmentId ||
+          senderThread === undefined ||
+          senderThread.environmentId !== peerEnvironmentId ||
+          senderThread.threadId !== shell.delegatedFrom.threadId
+        ) {
+          return yield* new OrchestratorMcpFailure({
+            code: "capability_denied",
+            message:
+              "This thread was not delegated from the calling linked environment, so its bypass grant is not theirs to set.",
+          });
+        }
+        const result = yield* threads
+          .dispatch({
+            type: "thread.delegated-bypass.set",
+            commandId: yield* newCommandId(),
+            threadId: input.threadId,
+            enabled: input.enabled,
+          })
+          .pipe(Effect.mapError(dispatchFailure));
+        return { sequence: result.sequence };
       }),
     { linkedCallers: "allowed" },
   ),

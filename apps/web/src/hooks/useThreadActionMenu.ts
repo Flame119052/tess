@@ -16,6 +16,10 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import { canSnooze, effectiveSnoozed } from "@t3tools/client-runtime/state/thread-settled";
 import {
+  threadBypassesResourceQueue,
+  threadCanSetResourceBypass,
+} from "@t3tools/client-runtime/state/models";
+import {
   AuthOrchestrationOperateScope,
   type ScopedThreadRef,
   type ThreadId,
@@ -51,6 +55,7 @@ import {
   readEnvironmentServerConfigLoaded,
   readEnvironmentSupportsAutoSettleOptOut,
   readThreadShell,
+  readThreadShells,
   useProjects,
 } from "../state/entities";
 import { usePrimaryEnvironmentId } from "../state/environments";
@@ -107,6 +112,7 @@ export function useThreadActionMenu(input: {
     pinThread,
     confirmAndUnpinThread,
     setThreadAutoSettle,
+    setThreadResourceBypass,
     archiveThread,
     deleteThread,
     markThreadUnread,
@@ -146,6 +152,8 @@ export function useThreadActionMenu(input: {
     const supports = {
       settlement: configLoaded,
       autoSettleOptOut: readEnvironmentSupportsAutoSettleOptOut(threadRef.environmentId),
+      resourceBypass:
+        typeof thread.bypassResourceQueue === "boolean" && threadCanSetResourceBypass(thread),
       snooze: configLoaded,
       pinning: configLoaded,
       titleRegeneration: configLoaded,
@@ -168,6 +176,7 @@ export function useThreadActionMenu(input: {
       isPinned: thread.pinnedAt != null,
       isSettled: supports.settlement && thread.settledOverride === "settled",
       autoSettleEnabled: thread.autoSettleDisabledAt == null,
+      bypassResourceQueue: threadBypassesResourceQueue(readThreadShells(), thread),
       isSnoozed: supports.snooze && effectiveSnoozed(thread, { now: now.toISOString() }),
       canSnoozeNow: canSnooze(thread, { now: now.toISOString() }),
       isRegeneratingTitle,
@@ -309,6 +318,12 @@ export function useThreadActionMenu(input: {
         case "auto-settle:disabled":
           await reportFailure(m(msg("Failed to update auto-settle")), () =>
             setThreadAutoSettle(threadRef, action === "auto-settle:enabled"),
+          );
+          return;
+        case "resource-bypass:on":
+        case "resource-bypass:off":
+          await reportFailure(m(msg("Failed to update resource queue bypass")), () =>
+            setThreadResourceBypass(threadRef, action === "resource-bypass:on"),
           );
           return;
         case "rename":

@@ -1,6 +1,7 @@
 import {
   EnvironmentId,
   ProjectId,
+  ProviderInstanceId,
   RunId,
   RuntimeRequestId,
   ThreadId,
@@ -1438,6 +1439,46 @@ describe("targeted thread shell dispatch", () => {
     expect(registry.get(targetQuiet)?.title).toBe("Patched title");
 
     for (const unsubscribe of unsubscribers) unsubscribe();
+    for (const unmount of unmounts) unmount();
+    registry.dispose();
+  });
+
+  it("follows the provider a running thread is set to when a configure lands live", () => {
+    const { registry, snapshotAtom, threads } = makeHarness();
+    const mused = ProviderInstanceId.make("muse");
+    const configured = ProviderInstanceId.make("opendesign");
+    const running: OrchestrationV2ThreadShell = {
+      ...v2ThreadShell,
+      providerInstanceId: mused,
+      modelSelection: { instanceId: mused, model: "muse-ember" },
+      providerInstanceHistory: [mused],
+      latestRunId: RunId.make("run-configure-live"),
+      activeRunId: RunId.make("run-configure-live"),
+      activityRunStatus: "running",
+      status: "running",
+    };
+    const ref = { environmentId, threadId: running.id };
+    let snapshot: OrchestrationV2ShellSnapshot = { ...v2ShellSnapshot, threads: [running] };
+    registry.set(snapshotAtom(environmentId), snapshot);
+    const shell = threads.threadShellAtom(ref);
+    const quiet = threads.quietThreadShellAtom(ref);
+    const unmounts = [registry.mount(shell), registry.mount(quiet)];
+    expect(registry.get(shell)?.runtime?.providerInstanceId).toBe(mused);
+
+    snapshot = patchThreads(
+      snapshot,
+      running.id,
+      {
+        modelSelection: { instanceId: configured, model: "deepseek-v4.1-flash" },
+        updatedAt: DateTime.makeUnsafe("2026-06-20T00:00:03.000Z"),
+      },
+      1,
+    );
+    registry.set(snapshotAtom(environmentId), snapshot);
+
+    // The live row and the quiet one a list keeps both name the provider now set.
+    expect(registry.get(shell)?.runtime?.providerInstanceId).toBe(configured);
+    expect(registry.get(quiet)?.runtime?.providerInstanceId).toBe(configured);
     for (const unmount of unmounts) unmount();
     registry.dispose();
   });

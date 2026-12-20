@@ -8,7 +8,9 @@ import {
   AuthSourceControlWriteScope,
   type EnvironmentId,
   type ProjectId,
+  repositoryIdentityKeysOf,
   type ScopedThreadRef,
+  selectRepositoryIdentityMatches,
   type ThreadHandoffProjectChoice,
   type TurnItemId,
 } from "@t3tools/contracts";
@@ -49,11 +51,18 @@ export function useHandoffProject(
           ...synced.filter((project) => !projectChoices.some(({ id }) => id === project.id)),
         ]
       : synced;
-  const key = source?.repositoryIdentity?.canonicalKey;
+  // A fork's checkout records either the fork or the upstream, so either may name this one; the
+  // repository's own checkout wins over a fork that only names it.
+  const sourceKeys =
+    source?.repositoryIdentity == null ? null : repositoryIdentityKeysOf(source.repositoryIdentity);
   const matches =
-    key && !projectChoices
-      ? synced.filter((project) => project.repositoryIdentity?.canonicalKey === key)
-      : [];
+    sourceKeys === null || projectChoices
+      ? []
+      : selectRepositoryIdentityMatches(
+          synced,
+          (project) => project.repositoryIdentity,
+          sourceKeys,
+        );
   const project =
     candidates.find(
       (candidate) => picked?.environmentId === targetId && picked?.projectId === candidate.id,

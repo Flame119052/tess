@@ -139,4 +139,64 @@ describe("Spec: Provider Switch & Context Handoff", () => {
       );
     },
   );
+
+  it.effect("reports a provider or model change in the thread's shell before it next runs", () => {
+    const t1 = Thread.ref("shell-follows-selection");
+    const nextCodexModel = {
+      instanceId: ProviderInstanceId.make("codex"),
+      model: "gpt-5.4-mini",
+    };
+    return story(
+      Story.runningTurn(t1, "first"),
+      Story.emit(Provider.turnCompleted(t1)),
+      Story.shell(t1, (shell) => {
+        assert.equal(shell.providerInstanceId, codexModel.instanceId);
+        assert.equal(shell.modelSelection.model, codexModel.model);
+      }),
+
+      // A same-provider model change is in the shell, and published as the event clients read it
+      // from, without waiting for the next turn.
+      Story.when(Thread.setModel(t1, nextCodexModel)),
+      Story.shell(t1, (shell) => {
+        assert.equal(shell.providerInstanceId, nextCodexModel.instanceId);
+        assert.equal(shell.modelSelection.model, nextCodexModel.model);
+      }),
+      Story.events(t1, (events) => {
+        const changed = events.findLast((event) => event.type === "thread.model-selection-updated");
+        assert.equal(changed?.type, "thread.model-selection-updated");
+        assert.equal(
+          changed?.type === "thread.model-selection-updated"
+            ? changed.payload.modelSelection.model
+            : null,
+          nextCodexModel.model,
+        );
+      }),
+
+      // So is a switch to another provider.
+      Story.when(Thread.switchProvider(t1, claudeModel)),
+      Story.shell(t1, (shell) => {
+        assert.equal(shell.providerInstanceId, claudeModel.instanceId);
+        assert.equal(shell.modelSelection.instanceId, claudeModel.instanceId);
+        assert.equal(shell.modelSelection.model, claudeModel.model);
+      }),
+      Story.events(t1, (events) => {
+        const switched = events.findLast((event) => event.type === "thread.provider-switched");
+        assert.equal(switched?.type, "thread.provider-switched");
+        assert.equal(
+          switched?.type === "thread.provider-switched"
+            ? switched.payload.providerInstanceId
+            : null,
+          claudeModel.instanceId,
+        );
+        assert.equal(
+          switched?.type === "thread.provider-switched"
+            ? switched.payload.modelSelection.instanceId
+            : null,
+          claudeModel.instanceId,
+        );
+      }),
+      Story.call(codex.unloadThread, { threadId: t1 }),
+      Story.succeed(codex.unloadThread),
+    );
+  });
 });

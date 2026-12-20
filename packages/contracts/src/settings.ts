@@ -1,6 +1,6 @@
 import { ReadAloudPreference } from "./readAloud.ts";
 import { EasDeviceHostConfigs, SimlockDeviceHostConfigs, SshDeviceHostConfigs } from "./device.ts";
-import { LoadGuardHelpersHere } from "./loadGuard.ts";
+import { LoadGuardHelpersHere, MachineReserve } from "./loadGuard.ts";
 import {
   AuthOrchestrationOperateScope,
   AuthAccessWriteScope,
@@ -1535,6 +1535,8 @@ const LoadGuardSettingsValue = Schema.Struct({
   helpersHere: LoadGuardHelpersHere,
   /** Helpers that may run here at once; more wait in the queue. 0 means no limit. */
   maxHelpers: LoadGuardMaxHelpers,
+  /** RAM/CPU this machine keeps for its other work; absent keeps the default (15% of RAM, at least 1 GB). */
+  reserve: Schema.optionalKey(MachineReserve),
 });
 
 type LoadGuardSettingsValue = typeof LoadGuardSettingsValue.Type;
@@ -1557,6 +1559,7 @@ const LoadGuardSettingsInput = Schema.Struct({
   machinePreferences: Schema.optionalKey(MachinePreferences),
   helpersHere: Schema.optionalKey(LoadGuardHelpersHere),
   maxHelpers: Schema.optionalKey(LoadGuardMaxHelpers),
+  reserve: Schema.optionalKey(MachineReserve),
 });
 
 const DEFAULT_LOAD_GUARD_SETTINGS_VALUE: LoadGuardSettingsValue = {
@@ -1611,6 +1614,7 @@ export const LoadGuardSettings = LoadGuardSettingsInput.pipe(
           : { machinePreferences: raw.machinePreferences }),
         helpersHere: raw.helpersHere ?? DEFAULT_LOAD_GUARD_SETTINGS_VALUE.helpersHere,
         maxHelpers: raw.maxHelpers ?? DEFAULT_LOAD_GUARD_SETTINGS_VALUE.maxHelpers,
+        ...(raw.reserve === undefined ? {} : { reserve: raw.reserve }),
       }),
       encode: (value) => value,
     }),
@@ -2705,6 +2709,7 @@ export const ServerSettingsPatch = Schema.Struct({
       machinePreferences: Schema.optionalKey(MachinePreferences),
       helpersHere: Schema.optionalKey(LoadGuardHelpersHere),
       maxHelpers: Schema.optionalKey(LoadGuardMaxHelpers),
+      reserve: Schema.optionalKey(MachineReserve),
     }),
   ),
   worktreesDirectory: Schema.optionalKey(TrimmedString),

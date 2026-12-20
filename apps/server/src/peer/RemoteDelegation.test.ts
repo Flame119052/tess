@@ -34,6 +34,7 @@ import {
 } from "@t3tools/contracts";
 import { expect, it } from "@effect/vitest";
 import * as Context from "effect/Context";
+import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -89,6 +90,7 @@ import * as CloudBuildService from "./CloudBuildService.ts";
 import * as ComputeService from "./ComputeService.ts";
 import * as HandoffGit from "./handoff/HandoffGit.ts";
 import * as PeerForwarding from "./PeerForwarding.ts";
+import * as HostResources from "../resourceTelemetry/HostResources.ts";
 import * as PeerLinks from "./PeerLinks.ts";
 import { descriptorOf, layerLinkingEnvironment, linkTo, servePeer } from "./PeerLinks.testkit.ts";
 import * as PeerMcpClient from "./PeerMcpClient.ts";
@@ -135,8 +137,15 @@ interface BoxThread {
   readonly linkOrigin: Ref.Ref<{ readonly sessionId: string; readonly label: string } | null>;
   /** The parent the launch names, so the thread there can link back to it. */
   readonly delegatedFrom: Ref.Ref<ThreadLaunch.ThreadLaunchInput["delegatedFrom"] | null>;
+  /** Each bypass grant the delegating side mirrors here, in order. */
+  readonly delegatedBypass: Queue.Queue<{
+    readonly threadId: ThreadId;
+    readonly enabled: boolean;
+  }>;
   /** The model and modes it was launched with. */
   readonly launchedWith: Ref.Ref<LaunchedWith | null>;
+  /** The job class the launch carried, so its reserve check sizes it right. */
+  readonly jobClass: Ref.Ref<ThreadLaunch.ThreadLaunchInput["jobClass"] | null>;
   /** The first message the thread there was launched with. */
   readonly message: Ref.Ref<string | null>;
   readonly status: Ref.Ref<OrchestrationV2Run["status"]>;
@@ -201,7 +210,12 @@ const makeBoxThread = Effect.gen(function* () {
       null,
     ),
     delegatedFrom: yield* Ref.make<ThreadLaunch.ThreadLaunchInput["delegatedFrom"] | null>(null),
+    delegatedBypass: yield* Queue.unbounded<{
+      readonly threadId: ThreadId;
+      readonly enabled: boolean;
+    }>(),
     launchedWith: yield* Ref.make<LaunchedWith | null>(null),
+    jobClass: yield* Ref.make<ThreadLaunch.ThreadLaunchInput["jobClass"] | null>(null),
     message: yield* Ref.make<string | null>(null),
     status: yield* Ref.make<OrchestrationV2Run["status"]>("running"),
     reply: yield* Ref.make<string | null>("Working…"),
@@ -342,10 +356,12 @@ const boxToolkitLayer = (
     Effect.gen(function* () {
       if ((yield* Ref.get(thread.launched)) !== threadId) return null;
       const linkOrigin = yield* Ref.get(thread.linkOrigin);
+      const delegatedFrom = yield* Ref.get(thread.delegatedFrom);
       return {
         ...liveThreadShell(threadId, { runtimeMode: "full-access" }),
         projectId: boxProject,
         ...(linkOrigin === null ? {} : { linkOrigin }),
+        ...(delegatedFrom === null || delegatedFrom === undefined ? {} : { delegatedFrom }),
       };
     });
   const runOf = (status: OrchestrationV2Run["status"]) =>
@@ -646,18 +662,23 @@ const boxToolkitLayer = (
         Effect.as({ type: "interrupt_requested", run: runOf("running") } as never),
       ),
     dispatch: (command) =>
-      command.type === "thread.stop"
-        ? recordStop(command.commandId, "thread.stop").pipe(
-            Effect.tap(() =>
-              Effect.gen(function* () {
-                if (!(yield* Ref.getAndSet(thread.holdFirstStop, false))) return;
-                yield* Deferred.succeed(thread.stopStarted, undefined);
-                yield* Deferred.await(thread.releaseStop);
-              }),
-            ),
-            Effect.as({ sequence: 0, storedEvents: [] } as never),
-          )
-        : Effect.die(`The box does not expect ${command.type}`),
+      command.type === "thread.delegated-bypass.set"
+        ? Queue.offer(thread.delegatedBypass, {
+            threadId: command.threadId,
+            enabled: command.enabled,
+          }).pipe(Effect.as({ sequence: 0, storedEvents: [] } as never))
+        : command.type === "thread.stop"
+          ? recordStop(command.commandId, "thread.stop").pipe(
+              Effect.tap(() =>
+                Effect.gen(function* () {
+                  if (!(yield* Ref.getAndSet(thread.holdFirstStop, false))) return;
+                  yield* Deferred.succeed(thread.stopStarted, undefined);
+                  yield* Deferred.await(thread.releaseStop);
+                }),
+              ),
+              Effect.as({ sequence: 0, storedEvents: [] } as never),
+            )
+          : Effect.die(`The box does not expect ${command.type}`),
     stopDelegatedTasks: (input) => recordStop(input.commandId, "delegated-tasks"),
     sendToThread: (input) =>
       Ref.update(thread.sent, (seen) => [...seen, input.text]).pipe(
@@ -712,6 +733,7 @@ const boxToolkitLayer = (
             Effect.andThen(Ref.set(thread.linkOrigin, input.linkOrigin ?? null)),
             Effect.andThen(Ref.set(thread.delegatedFrom, input.delegatedFrom ?? null)),
             Effect.andThen(Ref.set(thread.message, input.initialMessage?.text ?? null)),
+            Effect.andThen(Ref.set(thread.jobClass, input.jobClass ?? null)),
             Effect.andThen(
               Ref.set(thread.launchedWith, {
                 modelSelection: input.modelSelection,
@@ -810,9 +832,26 @@ const boxToolkitLayer = (
           }),
       }),
     ),
-    Layer.provide(Layer.mock(ProjectCloneTracker.ProjectCloneTracker)({})),
-    Layer.provide(Layer.mock(SecretRequests.SecretRequests)({})),
-    Layer.provide(ServerSettings.layerTest({ loadGuard: { helpersHere } })),
+    Layer.provide(
+      Layer.merge(
+        Layer.mock(ProjectCloneTracker.ProjectCloneTracker)({}),
+        Layer.mock(SecretRequests.SecretRequests)({}),
+      ),
+    ),
+    Layer.provide(
+      Layer.mock(HostResources.HostResources)({
+        read: Effect.map(Clock.currentTimeMillis, (sampledAt) => ({
+          sampledAt,
+          cpuUtilization: 0.15,
+          cpuCount: 16,
+          availableMemoryBytes: 12 * 1024 ** 3,
+          totalMemoryBytes: 16 * 1024 ** 3,
+          diskFreeBytes: 100e9,
+          diskTotalBytes: 500e9,
+        })),
+      }),
+    ),
+    Layer.provide(ServerSettings.layerTest({ loadGuard: { helpersHere, enabled: true } })),
     Layer.provide(NodeServices.layer),
   );
 };
@@ -1518,6 +1557,59 @@ it.effect("a task delegated to the box wakes the laptop's parent when it ends th
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
+it.effect("mirrors the parent's resource-queue bypass onto the thread it delegated there", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const thread = yield* makeBoxThread;
+      const b = yield* serveBox(thread);
+      const offers = yield* SubscriptionRef.make<
+        ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+      >([]);
+      const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+      const a = yield* makeLaptop(database, offers);
+      yield* linkTo(a.links, b, "full-access");
+      yield* seedParent(a);
+      yield* a.remote.start();
+
+      // Off at delegation: the grant there starts unset, and the sync says so once.
+      const delegated = yield* delegateToBox(a);
+      expect(yield* Queue.take(thread.delegatedBypass)).toEqual({
+        threadId: delegated.remoteChild.threadId,
+        enabled: false,
+      });
+      expect(yield* Ref.get(thread.delegatedFrom)).toMatchObject({
+        environmentId: laptop.environmentId,
+        threadId: parentThreadId,
+      });
+      expect(yield* Ref.get(thread.delegatedFrom)).not.toHaveProperty("resourceBypass");
+
+      // Enabling on the parent here reaches the grant there on the bypass event.
+      yield* a.orchestrator.dispatch({
+        type: "thread.resource-bypass.set",
+        commandId: CommandId.make("command:bypass:laptop-parent:on"),
+        threadId: parentThreadId,
+        enabled: true,
+      });
+      expect(yield* Queue.take(thread.delegatedBypass)).toEqual({
+        threadId: delegated.remoteChild.threadId,
+        enabled: true,
+      });
+
+      // Disabling mirrors back off, so unstarted work there queues again.
+      yield* a.orchestrator.dispatch({
+        type: "thread.resource-bypass.set",
+        commandId: CommandId.make("command:bypass:laptop-parent:off"),
+        threadId: parentThreadId,
+        enabled: false,
+      });
+      expect(yield* Queue.take(thread.delegatedBypass)).toEqual({
+        threadId: delegated.remoteChild.threadId,
+        enabled: false,
+      });
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
 it.effect.each(["no active parent run"] as const)(
   "preserves remote observation guards with %s",
   (observer) =>
@@ -1716,6 +1808,37 @@ it.effect("a task named only by environment inherits the parent's model, within 
         clientRequestId: "broader",
       });
       expect(broader.isError).toBe(true);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("a delegated job's class reaches the machine it runs on", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const thread = yield* makeBoxThread;
+      const b = yield* serveBox(thread);
+      const offers = yield* SubscriptionRef.make<
+        ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+      >([]);
+      const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+      const a = yield* makeLaptop(database, offers);
+      yield* linkTo(a.links, b, "full-access");
+      yield* seedParent(a);
+
+      const result = yield* a.call("delegate_task", {
+        task: "Typecheck the whole repo on the box.",
+        role: "implementation",
+        target: {
+          environmentId: box.environmentId,
+          providerInstanceId: instanceId,
+          model: "gpt-5.4",
+          jobClass: "heavy",
+        },
+        mode: "async",
+        clientRequestId: "heavy-on-box",
+      });
+      expect(result.isError, JSON.stringify(result.content)).toBe(false);
+      expect(yield* Ref.get(thread.jobClass)).toBe("heavy");
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

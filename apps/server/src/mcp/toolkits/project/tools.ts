@@ -36,6 +36,7 @@ import {
   SourceControlCloneRepositoryResult,
   OrchestratorMcpThreadImportInput,
   OrchestratorMcpThreadImportResult,
+  JobClass,
 } from "@t3tools/contracts";
 import * as FileSystem from "effect/FileSystem";
 import * as DocumentText from "../../../provider/DocumentText.ts";
@@ -182,6 +183,12 @@ const ThreadLaunchTool = Tool.make("t3_thread_launch", {
         description: "As in `t3_thread_send`. Needs `message`.",
       }),
     ),
+    jobClass: Schema.optional(
+      JobClass.annotate({
+        description:
+          "How big this thread's work is, `light`, `medium` or `heavy`. A linked coordinator sets it from the task it delegated; leave it out unless you know better. Needs `message`.",
+      }),
+    ),
     clientRequestId: Schema.optional(OrchestratorMcpClientRequestId),
     notifyOnCompletion: Schema.optional(
       Schema.Boolean.annotate({
@@ -311,9 +318,25 @@ const ComputeOutboxDiscardTool = Tool.make("t3_compute_outbox_discard", {
   success: ComputeOutboxDiscardResult,
 }).annotate(Tool.Destructive, true);
 
+const DelegatedBypassSetTool = Tool.make("t3_thread_delegated_bypass", {
+  ...shared,
+  description:
+    "Mirror this environment's resource-queue bypass onto a thread it delegated here: sets the grant the delegating thread's `delegatedFrom` carries, which admission and the bypass controls read. Only the linked environment named by the thread's `delegatedFrom` may call it; repeating a value writes nothing.",
+  parameters: Schema.Struct({
+    environmentId: OrchestratorMcpEnvironmentTarget,
+    threadId: ThreadId,
+    enabled: Schema.Boolean,
+  }),
+  success: Schema.Struct({ sequence: NonNegativeInt }),
+})
+  .annotate(Tool.Destructive, true)
+  .annotate(Tool.Idempotent, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.linkedCallersOnly);
+
 export const ProjectToolkit = Toolkit.make(
   ThreadLaunchTool,
   ThreadImportTool,
+  DelegatedBypassSetTool,
   ComputeLandTool,
   ComputeOutboxPullTool,
   ComputeOutboxAckTool,

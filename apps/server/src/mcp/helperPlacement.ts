@@ -1,11 +1,33 @@
 import type {
   EnvironmentId,
+  JobClass,
   LoadGuardLevel,
   LoadGuardSettings,
+  MachineReserve,
   OrchestratorMcpCapabilitiesResult,
   ProviderInstanceId,
   ProviderDriverKind,
 } from "@t3tools/contracts";
+
+import {
+  assessFleetMachine,
+  compareFleetAssessments,
+  type FleetAssessment,
+  type FleetMachineSnapshot,
+} from "../placement/fleetPlacement.ts";
+
+/** Free resources a machine sampled for itself; absent from older machines. */
+export interface PlacementMachineResources {
+  /** Milliseconds between sampling and the reply, on that machine's own clock. */
+  readonly sampleAgeMs: number;
+  readonly cpuCount: number;
+  readonly cpuUsedPercent: number | null;
+  readonly memoryAvailableGb: number;
+  readonly memoryTotalGb: number;
+  readonly diskFreeGb: number | null;
+  /** The machine's own reserve from its settings; absent keeps the coordinator default. */
+  readonly reserve?: MachineReserve;
+}
 
 /** A machine that could run a helper, as its own `orchestrator_capabilities` describes it. */
 export interface PlacementMachine {
@@ -19,6 +41,11 @@ export interface PlacementMachine {
   readonly maxHelpers: number | null;
   readonly load: LoadGuardLevel;
   readonly providers: OrchestratorMcpCapabilitiesResult["providers"];
+  readonly resources?: PlacementMachineResources;
+  /** True when its build holds each job's declared class against its own reserve at admission. */
+  readonly enforcesJobClass?: boolean;
+  /** Coordinator time (epoch ms) when its reading was received. */
+  readonly receivedAtMs?: number;
 }
 
 /** One provider and model the helper may run on; a request lists them best first. */
@@ -36,6 +63,10 @@ export type Placement =
       readonly choice: PlacementChoice;
       /** True when it will wait in that machine's queue for load or a helper slot. */
       readonly queued: boolean;
+      /** True when the calling thread bypassed the resource queue for this placement. */
+      readonly bypassed?: boolean;
+      /** Why it waits, when the reserve or another placement call kept it back. */
+      readonly waitReason?: string;
     }
   | { readonly type: "refuse"; readonly reason: string };
 
@@ -59,6 +90,7 @@ export const placementMachine = (
   environmentId: EnvironmentId | null,
   label: string,
   capabilities: Pick<OrchestratorMcpCapabilitiesResult, "machine" | "providers">,
+  receivedAtMs?: number,
 ): PlacementMachine => ({
   environmentId,
   label,
@@ -67,6 +99,11 @@ export const placementMachine = (
   maxHelpers: capabilities.machine?.maxHelpers ?? null,
   load: capabilities.machine?.load ?? "calm",
   providers: capabilities.providers,
+  ...(capabilities.machine?.resources === undefined
+    ? {}
+    : { resources: capabilities.machine.resources }),
+  enforcesJobClass: capabilities.machine?.enforcesJobClass === true,
+  ...(receivedAtMs === undefined ? {} : { receivedAtMs }),
 });
 
 export type PlacementPreferences = LoadGuardSettings["machinePreferences"];
@@ -84,11 +121,33 @@ export function machineWeight(
 export const placementModelQuery = (model?: string) =>
   model?.trim() && model.length <= 200 ? { search: model } : {};
 
-const LOAD_RANK: Record<LoadGuardLevel, number> = { calm: 0, elevated: 1, severe: 2 };
-
-const hasRoom = (machine: PlacementMachine) =>
+const hasSlotRoom = (machine: PlacementMachine) =>
   (machine.maxHelpers === null || machine.runningHelpers < machine.maxHelpers) &&
   machine.load !== "severe";
+
+const fleetSnapshot = (machine: PlacementMachine, weight: number): FleetMachineSnapshot => ({
+  environmentId: machine.environmentId,
+  label: machine.label,
+  reachable: machine.unreachable === undefined,
+  sampleAgeMs: machine.resources?.sampleAgeMs ?? null,
+  receivedAtMs: machine.receivedAtMs ?? null,
+  cpuUsedPercent: machine.resources?.cpuUsedPercent ?? null,
+  cpuCount: machine.resources?.cpuCount ?? null,
+  memoryAvailableGb: machine.resources?.memoryAvailableGb ?? null,
+  memoryTotalGb: machine.resources?.memoryTotalGb ?? null,
+  diskFreeGb: machine.resources?.diskFreeGb ?? null,
+  loadLevel: machine.load,
+  loadGuardState: undefined,
+  severePressure: false,
+  runningHelpers: machine.runningHelpers,
+  maxHelpers: machine.maxHelpers,
+  openTasks: 0,
+  queuedCount: 0,
+  reportedReserve: machine.resources?.reserve ?? null,
+  enforcesJobClass: machine.enforcesJobClass === true,
+  isCoordinatorHost: machine.environmentId === null,
+  weight,
+});
 
 export type RequestedProvider = {
   readonly driverKind: ProviderDriverKind | undefined;
@@ -229,50 +288,90 @@ export function selectPlacementProvider(
 
 /**
  * A named task stays on its machine even when it must queue. Otherwise prefer a machine
- * with a free slot and lower load, breaking ties locally.
+ * with a free slot and lower load, breaking ties locally. Ranking and reserve fit come
+ * from the shared fleet decision; a heavy job is never placed on a stale reading.
  */
 export function placeHelper(input: {
   readonly preferences?: PlacementPreferences;
   readonly named: EnvironmentId | null | undefined;
   readonly choices: ReadonlyArray<PlacementChoice | RequestedProvider>;
   readonly machines: ReadonlyArray<PlacementMachine>;
+  readonly jobClass?: JobClass;
+  readonly nowMs?: number;
+  readonly bypassResourceQueue?: boolean;
 }): Placement {
+  const bypass = input.bypassResourceQueue === true;
+  const jobClass = input.jobClass ?? "light";
+  const nowMs = input.nowMs ?? null;
+  // An explicit naming is the only way onto the coordinator host itself.
+  const allowCoordinatorHost = input.named !== undefined;
   const isNamed = (machine: PlacementMachine) =>
     input.named !== undefined && machine.environmentId === input.named;
   const weight = (machine: PlacementMachine) =>
     machineWeight(input.preferences, machine.environmentId);
+  const assessments = new Map<PlacementMachine, FleetAssessment>();
+  const assess = (machine: PlacementMachine): FleetAssessment => {
+    const existing = assessments.get(machine);
+    if (existing !== undefined) return existing;
+    const assessed = assessFleetMachine(fleetSnapshot(machine, weight(machine)), {
+      jobClass,
+      nowMs,
+      allowCoordinatorHost,
+    });
+    assessments.set(machine, assessed);
+    return assessed;
+  };
+  // A stale reading never takes a heavy job; a legacy peer (no reading) still may,
+  // and its own admission is the backstop.
+  const staleForHeavy = (machine: PlacementMachine) =>
+    jobClass === "heavy" && assess(machine).freshnessTier === 2;
+  // An older build admits every job as light, so a non-light job never goes to one,
+  // named or not: its reserve check would not see the class this decision sized it by.
+  const cannotSize = (machine: PlacementMachine) =>
+    jobClass !== "light" && machine.enforcesJobClass !== true;
+  const hasRoom = (machine: PlacementMachine) =>
+    hasSlotRoom(machine) && !staleForHeavy(machine) && assess(machine).fits;
   const eligible = input.machines.filter(
     (machine) =>
       machine.unreachable === undefined &&
       (input.named === undefined
-        ? machine.helpersHere === "always" && weight(machine) > 0
+        ? // The coordinator host takes no placed helpers unless a task names it.
+          machine.environmentId !== null && machine.helpersHere === "always" && weight(machine) > 0
         : isNamed(machine)),
   );
-  const rank = (machine: PlacementMachine) => [
-    LOAD_RANK[machine.load],
-    (1 + machine.runningHelpers) / Math.max(1, weight(machine)),
-    machine.maxHelpers === null ? 0 : machine.runningHelpers / machine.maxHelpers,
-    machine.runningHelpers,
-    machine.environmentId === null ? 0 : 1,
-  ];
-  const ordered = eligible.toSorted((left, right) => {
-    const a = rank(left);
-    const b = rank(right);
-    const index = a.findIndex((value, position) => value !== b[position]);
-    return index === -1 ? 0 : a[index]! - b[index]!;
-  });
+  const ordered = eligible.toSorted((left, right) =>
+    compareFleetAssessments(assess(left), assess(right)),
+  );
   for (const queued of [false, true]) {
     for (const choice of input.choices) {
       for (const machine of ordered) {
+        if (cannotSize(machine)) continue;
         if (!queued && !hasRoom(machine)) continue;
+        if (!bypass && staleForHeavy(machine) && input.named === undefined) continue;
+        // Automatic placement never dispatches a job that eats into a machine's
+        // reserve; an explicitly named machine takes it queued instead, and its
+        // own admission holds the run there.
+        if (!bypass && input.named === undefined && !assess(machine).fits) continue;
         const provider = selectPlacementProvider(machine.providers, choice);
         if ("instanceId" in provider) {
+          const assessment = assess(machine);
+          const resourceHeld = !hasRoom(machine) || !assessment.fits || staleForHeavy(machine);
+          const bypassing = bypass && resourceHeld;
           return {
             type: "start",
             machine,
             providerInstanceId: provider.instanceId,
             choice: provider.choice,
-            queued: !hasRoom(machine),
+            queued: !hasRoom(machine) && !bypassing,
+            ...(bypassing ? { bypassed: true } : {}),
+            ...(!bypassing && !assessment.fits
+              ? { waitReason: "it is keeping room for its other work" }
+              : !bypassing && staleForHeavy(machine)
+                ? {
+                    waitReason:
+                      "its load reading is too old to trust with a heavy job; its own guard decides",
+                  }
+                : {}),
           };
         }
       }
@@ -284,6 +383,18 @@ export function placeHelper(input: {
       if (machine.unreachable !== undefined) return `${machine.label}: ${machine.unreachable}`;
       if (!isNamed(machine) && (machine.helpersHere === "whenAsked" || weight(machine) === 0)) {
         return `${machine.label}: takes helpers only when a task names it`;
+      }
+      if (machine.environmentId === null && input.named === undefined) {
+        return `${machine.label}: coordinator host takes no placed helpers; name it to run work there`;
+      }
+      if (cannotSize(machine)) {
+        return `${machine.label}: runs a build that cannot hold reserves for ${jobClass} jobs`;
+      }
+      if (staleForHeavy(machine) && input.named === undefined) {
+        return `${machine.label}: load reading too old to trust with a heavy job`;
+      }
+      if (input.named === undefined && !assess(machine).fits) {
+        return `${machine.label}: keeping room for its other work`;
       }
       const problems = input.choices.map((choice) => {
         const provider = selectPlacementProvider(machine.providers, choice);
@@ -300,10 +411,12 @@ export function placeHelper(input: {
 export function placementNote(placement: Extract<Placement, { type: "start" }>): string {
   const { machine } = placement;
   const where = machine.environmentId === null ? "this machine" : machine.label;
+  if (placement.bypassed) return `Runs on ${where} (bypassing resource queue).`;
   if (!placement.queued) return `Runs on ${where}.`;
   const why =
-    machine.load === "severe"
+    placement.waitReason ??
+    (machine.load === "severe"
       ? "it is busy"
-      : `it already runs ${machine.runningHelpers} of ${machine.maxHelpers} helpers`;
+      : `it already runs ${machine.runningHelpers} of ${machine.maxHelpers} helpers`);
   return `Queued on ${where} because ${why}; it starts by itself when there is room.`;
 }

@@ -1,5 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
+  AuthOrchestrationOperateScope,
   loadGuardHeldRun,
   type EnvironmentId,
   type LoadGuardHeldRun,
@@ -8,13 +9,21 @@ import {
   type RunId,
   type ThreadId,
 } from "@t3tools/contracts";
+import {
+  threadBypassesResourceQueue,
+  threadCanSetResourceBypass,
+} from "@t3tools/client-runtime/state/models";
 import { msg } from "gt-react";
 
 import { formatBytes } from "../../lib/formatBytes";
 import { m, type MessageResolver } from "../../i18n/messages";
+import { useThreadShell, useThreadShells } from "../../state/entities";
 import { environmentLoadGuardAtom } from "../../state/presentation";
 import { serverEnvironment } from "../../state/server";
+import { useEnvironmentScope } from "../../state/session";
+import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { useOrchestrationCommand } from "../../state/use-orchestration-command";
 import { QueuedStatusIcon } from "../QueuedStatusIcon";
 import { Button } from "../ui/button";
 import type { ComposerBannerStackItem } from "./ComposerBannerStack";
@@ -80,8 +89,21 @@ export function useLoadGuardBannerItem(
 ): ComposerBannerStackItem | null {
   const startNow = useAtomCommand(serverEnvironment.loadGuardStartNow);
   const allowed = useAtomValue(serverEnvironment.loadGuardStartNow.permissionAtom(environmentId));
+  const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
+  const shell = useThreadShell(
+    held === undefined ? null : { environmentId, threadId: held.threadId },
+  );
+  const shells = useThreadShells();
+  const setResourceBypass = useOrchestrationCommand(threadEnvironment.setResourceBypass, {
+    label: "bypass resource queue for thread",
+  });
   if (held === undefined) return null;
   const cause = loadGuardReasonLabel(held.reason, held.measure, resolve);
+  const supportsBypass =
+    shell != null &&
+    typeof shell.bypassResourceQueue === "boolean" &&
+    threadCanSetResourceBypass(shell);
+  const bypassing = shell != null && threadBypassesResourceQueue(shells, shell);
   return {
     id: `load-guard:${held.runId}`,
     variant: "warning",
@@ -89,14 +111,35 @@ export function useLoadGuardBannerItem(
     icon: <QueuedStatusIcon aria-hidden="true" />,
     title: resolve(msg("Queued: this machine is busy")),
     description: cause,
-    actions: allowed ? (
-      <StartNowButton
-        runId={held.runId}
-        cause={cause}
-        onStart={(runId) => startNow({ environmentId, input: { runId } })}
-        resolve={resolve}
-      />
-    ) : undefined,
+    actions:
+      allowed || (canOperate && supportsBypass) ? (
+        <div className="flex items-center gap-1">
+          {allowed ? (
+            <StartNowButton
+              runId={held.runId}
+              cause={cause}
+              onStart={(runId) =>
+                startNow({ environmentId, input: { runId, threadId: held.threadId } })
+              }
+              resolve={resolve}
+            />
+          ) : null}
+          {canOperate && supportsBypass && !bypassing ? (
+            <Button
+              size="xs"
+              variant="ghost"
+              onClick={() =>
+                void setResourceBypass({
+                  environmentId,
+                  input: { threadId: held.threadId, enabled: true },
+                })
+              }
+            >
+              {resolve(msg("Bypass queue for thread"))}
+            </Button>
+          ) : null}
+        </div>
+      ) : undefined,
   };
 }
 

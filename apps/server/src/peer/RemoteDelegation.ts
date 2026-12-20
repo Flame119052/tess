@@ -24,12 +24,16 @@ import {
   type ProjectId,
   type ProviderInstanceId,
   ProviderDriverKind,
+  jobClassForRole,
+  type JobClass,
   repositoryIdentityKeysOf,
   repositoryIdentityNamesKey,
+  selectRepositoryIdentityMatches,
   type RunId,
   type ThreadId,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
@@ -56,6 +60,7 @@ import {
 } from "../mcp/delegatedTaskModes.ts";
 import { followUpOwnerRun } from "../orchestration-v2/CommandPolicy.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import { threadBypassesResourceQueue } from "../orchestration-v2/resourceBypass.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ProjectService from "../project/ProjectService.ts";
@@ -85,7 +90,7 @@ import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as Base64 from "effect/encoding/Base64";
 import * as Digest from "effect/crypto/Digest";
 import * as Hex from "effect/encoding/Hex";
-import { pickComputeEnvironment, type ComputeCandidate } from "./ComputePlacement.ts";
+import { decideComputeEnvironment, type ComputeCandidate } from "./ComputePlacement.ts";
 import { EnvironmentToolkit } from "../mcp/toolkits/environment/tools.ts";
 import * as HandoffGit from "./handoff/HandoffGit.ts";
 import { AttachmentToolkit } from "../mcp/toolkits/attachment/tools.ts";
@@ -461,9 +466,9 @@ const make = Effect.gen(function* () {
         message: "Pass target.projectId: this thread's project has no repository to match there.",
       });
     }
-    // A fork's checkout records either the fork or the upstream, so either key can name it.
-    const keys = repositoryIdentityKeysOf(identity);
-    const matches: Array<{ readonly id: ProjectId; readonly title: string }> = [];
+    const candidates: Array<
+      Tool.Success<typeof ProjectToolkit.tools.t3_project_list>["projects"][number]
+    > = [];
     let cursor: number | null = 0;
     while (cursor !== null) {
       const listed: Tool.Success<typeof ProjectToolkit.tools.t3_project_list> =
@@ -471,17 +476,15 @@ const make = Effect.gen(function* () {
           cursor,
           limit: 100,
         });
-      matches.push(
-        ...listed.projects.filter((project) => {
-          const listedIdentity = project.repositoryIdentity;
-          return (
-            listedIdentity != null &&
-            repositoryIdentityKeysOf(listedIdentity).some((key) => keys.includes(key))
-          );
-        }),
-      );
+      candidates.push(...listed.projects);
       cursor = listed.nextCursor;
     }
+    // A checkout of the repository wins over a fork that only names it as its origin.
+    const matches = selectRepositoryIdentityMatches(
+      candidates,
+      (project) => project.repositoryIdentity,
+      repositoryIdentityKeysOf(identity),
+    );
     if (matches.length === 1) return matches[0]!.id;
     return yield* new OrchestratorMcpFailure({
       code: "invalid_request",
@@ -698,7 +701,14 @@ const make = Effect.gen(function* () {
             {
               machine: forwarding
                 .call(scope, EnvironmentToolkit.tools.t3_environment_read, link.environmentId, {})
-                .pipe(Effect.timeout(LINKED_MACHINE_ANSWER_TIMEOUT), Effect.option),
+                .pipe(
+                  Effect.timeout(LINKED_MACHINE_ANSWER_TIMEOUT),
+                  Effect.option,
+                  Effect.zipWith(Clock.currentTimeMillis, (value, receivedAtMs) => ({
+                    value,
+                    receivedAtMs,
+                  })),
+                ),
               capabilities: capabilitiesForSelection(scope, link.environmentId, request).pipe(
                 Effect.timeout(LINKED_MACHINE_ANSWER_TIMEOUT),
                 Effect.option,
@@ -708,7 +718,13 @@ const make = Effect.gen(function* () {
           ),
         { concurrency: 4 },
       );
-      for (const [index, { machine, capabilities }] of reports.entries()) {
+      for (const [
+        index,
+        {
+          machine: { value: machine, receivedAtMs },
+          capabilities,
+        },
+      ] of reports.entries()) {
         const link = eligible[index]!;
         const environmentId = link.environmentId;
         const weight = machineWeight(preferences, environmentId);
@@ -749,10 +765,15 @@ const make = Effect.gen(function* () {
           label: link.label,
           reachable: link.status === "reachable",
           cpuUsedPercent: read?.cpuUsedPercent ?? null,
-          // Unknown machine load (an older peer) excludes nothing.
-          memoryAvailableGb: read?.memoryAvailableGb ?? 1,
-          memoryTotalGb: read?.memoryTotalGb ?? 0,
+          // Unknown machine load (an older peer) excludes nothing by itself;
+          // the fleet decision treats a missing reading as stale/unknown.
+          memoryAvailableGb: read?.memoryAvailableGb ?? null,
+          memoryTotalGb: read?.memoryTotalGb ?? null,
           diskFreeGb: read?.diskFreeGb ?? null,
+          sampleAgeMs: read?.sampleAgeMs ?? null,
+          receivedAtMs,
+          reserve: read?.reserve ?? null,
+          cpuCount: read?.cpuCount ?? null,
           severePressure:
             policy?.load === "severe" ||
             read?.pressure.memory === "severe" ||
@@ -762,24 +783,29 @@ const make = Effect.gen(function* () {
           weight,
           openTasks: Math.max(openTasks, policy?.runningHelpers ?? 0),
           hasProvider: true,
-          // The label is this machine's own PeerLinks record, never a
-          // peer-sent descriptor label.
-          protectedHost: !preferences?.enabled && /imac/i.test(link.label),
+          enforcesJobClass: policy?.enforcesJobClass === true,
           loadGuardState: atCapacity ? "queueing" : read?.loadGuard?.state,
           queuedCount: read?.loadGuard?.queuedCount,
         });
       }
-      const picked = pickComputeEnvironment(candidates);
-      if (picked === null) {
-        for (const candidate of candidates)
-          reasons.push(`${candidate.label} (under resource pressure)`);
+      const bypassResourceQueue = yield* threadBypassesResourceQueue(
+        projections,
+        scope.thread.threadId,
+      );
+      const decision = decideComputeEnvironment(candidates, {
+        jobClass: target.jobClass ?? jobClassForRole(input.role),
+        nowMs: yield* Clock.currentTimeMillis,
+        bypassResourceQueue,
+      });
+      if (decision.type === "wait") {
         const needsModel =
           candidates.length === 0 && target.model === undefined && sawProviderWithoutUsableModel;
         return yield* new OrchestratorMcpFailure({
           code: needsModel ? "target_required" : "invalid_request",
-          message: `No linked machine can take this task now. ${reasons.join(", ") || "No linked machines"}. ${needsModel ? "Pass target.model from orchestrator_capabilities." : "Check the linked machines and their available models."}`,
+          message: `No linked machine can take this task now. ${decision.reason}${reasons.length > 0 ? ` ${reasons.join(", ")}.` : ""} ${needsModel ? "Pass target.model from orchestrator_capabilities." : "Name target.environmentId to pin a machine yourself, or check the linked machines and their available models."}`,
         });
       }
+      const picked = decision.candidate;
       return { environmentId: picked.environmentId, ...selected.get(picked.environmentId) };
     },
   );
@@ -1143,6 +1169,28 @@ const make = Effect.gen(function* () {
       }
       const parentNodeId = parentRun.rootNodeId;
       const { target } = input;
+      // A non-light job is sized against that machine's reserve on both sides;
+      // an older build there admits it as light, so it must be refused here.
+      const jobClass = target.jobClass ?? jobClassForRole(input.role);
+      let jobClassOnWire: JobClass | undefined;
+      if (jobClass !== "light") {
+        const capabilities = yield* lookupCapabilities(scope, target.environmentId, {}).pipe(
+          Effect.timeoutOption(LINKED_MACHINE_ANSWER_TIMEOUT),
+        );
+        if (Option.isNone(capabilities)) {
+          return yield* new OrchestratorMcpFailure({
+            code: "provider_unavailable",
+            message: `The machine there did not answer, so Tess cannot confirm it holds a ${jobClass} job's reserve. Try again, or name a lighter task.`,
+          });
+        }
+        if (capabilities.value.machine?.enforcesJobClass !== true) {
+          return yield* new OrchestratorMcpFailure({
+            code: "provider_unavailable",
+            message: `The machine there runs a build that cannot hold reserves for ${jobClass} jobs. Update it, or run a lighter task there.`,
+          });
+        }
+        jobClassOnWire = jobClass;
+      }
       // A pinned instance and model are honored exactly. Driver-only
       // selections resolve advertised instances, with the parent's model
       // only on its own instance.
@@ -1208,6 +1256,27 @@ const make = Effect.gen(function* () {
       const key = input.clientRequestId ?? (yield* random.uuidV4());
       const task = taskPrompt(input);
       const title = input.title ?? parent.thread.title;
+      // Asked before the fork bundle uploads: a peer that cannot honor the
+      // bypass must not pay for bytes it will refuse to run under.
+      const bypassResourceQueue = yield* threadBypassesResourceQueue(
+        projections,
+        scope.thread.threadId,
+      );
+      if (bypassResourceQueue) {
+        const targetCapabilities = yield* forwarding
+          .call(scope, RemoteCapabilitiesTool, target.environmentId, {})
+          .pipe(Effect.timeout(LINKED_MACHINE_ANSWER_TIMEOUT), Effect.option);
+        if (
+          Option.isNone(targetCapabilities) ||
+          targetCapabilities.value.machine?.resourceBypass !== true
+        ) {
+          return yield* new OrchestratorMcpFailure({
+            code: "capability_denied",
+            message:
+              "The linked machine does not advertise support for bypassing the resource queue. Update it before delegating bypassed work there.",
+          });
+        }
+      }
       // Fork out: bundle the exact base commit there; no commit (or unwired
       // compute pieces) keeps the shared checkout, as before.
       let computeFork: ComputeFork | undefined;
@@ -1348,12 +1417,16 @@ const make = Effect.gen(function* () {
           ...(runtimeMode === undefined ? {} : { runtimeMode }),
           ...(interactionMode === undefined ? {} : { interactionMode }),
           message: task,
+          ...(jobClassOnWire === undefined ? {} : { jobClass: jobClassOnWire }),
           clientRequestId: `delegate:${scope.thread.threadId}:${key}`,
           // The thread there shows it is this thread's subagent, with a way back.
+          // Its bypass grant starts as this thread's effective state and is
+          // kept current by syncDelegatedBypass.
           delegatedFrom: {
             environmentId: hereId,
             threadId: parent.thread.id,
             title: parent.thread.title,
+            ...(bypassResourceQueue ? { resourceBypass: true } : {}),
           },
           ...(computeFork === undefined ? {} : { computeFork }),
         },
@@ -1466,6 +1539,14 @@ const make = Effect.gen(function* () {
         });
       }
       yield* followOne(scope.thread.threadId, taskId).pipe(Effect.forkIn(followers));
+      // The launch seeded the grant; this pushes it again in case another
+      // delegating parent of the same remote thread already widened it.
+      yield* syncDelegatedBypass().pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("remote-delegation.bypass-sync-failed", { cause }),
+        ),
+        Effect.forkIn(followers),
+      );
       return { taskId };
     },
   );
@@ -1554,6 +1635,14 @@ const make = Effect.gen(function* () {
             );
       if (taskId === undefined) return sent;
       yield* followOne(parentThreadId, taskId).pipe(Effect.forkIn(followers));
+      // A follow-up can put this thread under a new delegating parent, whose
+      // bypass joins the remote thread's grant.
+      yield* syncDelegatedBypass().pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("remote-delegation.bypass-sync-failed", { cause }),
+        ),
+        Effect.forkIn(followers),
+      );
       return { ...sent, taskId };
     },
   );
@@ -1618,6 +1707,91 @@ const make = Effect.gen(function* () {
     client: undefined,
     capabilities: new Set(["orchestration"]),
     issuedAt: 0,
+  });
+
+  // Republish on restart, then only when the union of the parents' grants changes.
+  const pushedBypass = new Map<string, boolean>();
+
+  const syncDelegatedBypass = Effect.fn("RemoteDelegation.syncDelegatedBypass")(function* () {
+    const open = yield* projections.getOpenRemoteDelegatedTasks.pipe(
+      Effect.orElseSucceed(() => []),
+    );
+    const groups = new Map<
+      string,
+      {
+        readonly environmentId: EnvironmentId;
+        readonly threadId: ThreadId;
+        readonly scope: ThreadScope;
+        readonly parents: Set<ThreadId>;
+      }
+    >();
+    for (const { parentThreadId, taskId } of open) {
+      const { thread, task } = yield* readTask(parentThreadId, taskId).pipe(
+        Effect.orElseSucceed(() => ({ thread: undefined, task: undefined })),
+      );
+      const remote = task?.remoteChild;
+      if (
+        thread === undefined ||
+        remote === undefined ||
+        remote.environmentId === CLOUD_ENVIRONMENT_ID
+      )
+        continue;
+      const key = `${remote.environmentId}${remote.threadId}`;
+      let group = groups.get(key);
+      if (group === undefined) {
+        group = {
+          environmentId: remote.environmentId,
+          threadId: remote.threadId,
+          scope: followScope(
+            { threadId: parentThreadId, providerInstanceId: thread.providerInstanceId },
+            remote,
+          ),
+          parents: new Set(),
+        };
+        groups.set(key, group);
+      }
+      group.parents.add(parentThreadId);
+    }
+    const effective = new Map<ThreadId, boolean>();
+    yield* Effect.forEach(
+      [...groups.entries()],
+      ([key, group]) =>
+        Effect.gen(function* () {
+          let enabled = false;
+          for (const parentThreadId of group.parents) {
+            let bypass = effective.get(parentThreadId);
+            if (bypass === undefined) {
+              bypass = yield* threadBypassesResourceQueue(projections, parentThreadId);
+              effective.set(parentThreadId, bypass);
+            }
+            enabled = enabled || bypass;
+          }
+          if (pushedBypass.get(key) === enabled) return;
+          yield* forwarding
+            .call(
+              group.scope,
+              ProjectToolkit.tools.t3_thread_delegated_bypass,
+              group.environmentId,
+              { threadId: group.threadId, enabled },
+            )
+            .pipe(
+              Effect.tap(() => Effect.sync(() => pushedBypass.set(key, enabled))),
+              Effect.catch((error) =>
+                Effect.logWarning("remote-delegation.bypass-sync-failed", {
+                  environmentId: group.environmentId,
+                  threadId: group.threadId,
+                  enabled,
+                  cause: error,
+                }),
+              ),
+            );
+        }),
+      { concurrency: 4, discard: true },
+    );
+    // A closed task's remote thread keeps no grant to update; forget it was told.
+    for (const key of pushedBypass.keys()) {
+      if (!groups.has(key)) pushedBypass.delete(key);
+    }
   });
 
   /**
@@ -3035,7 +3209,14 @@ const make = Effect.gen(function* () {
         yield* Stream.runForEach(threads.streamDomainEvents, (event) =>
           event.type === "subagent.updated" && event.payload.remoteChild?.stoppedThere === false
             ? followOne(event.threadId, event.payload.id).pipe(Effect.forkIn(followers))
-            : Effect.void,
+            : event.type === "thread.resource-bypass-set"
+              ? syncDelegatedBypass().pipe(
+                  Effect.catchCause((cause) =>
+                    Effect.logWarning("remote-delegation.bypass-sync-failed", { cause }),
+                  ),
+                  Effect.forkIn(followers),
+                )
+              : Effect.void,
         ).pipe(
           Effect.ignoreCause({ log: true }),
           Effect.forkIn(followers, { startImmediately: true }),
@@ -3082,6 +3263,14 @@ const make = Effect.gen(function* () {
             discard: true,
           },
         );
+        // A restart may have missed bypass changes; every open remote thread
+        // is told its grant again (unchanged values write nothing there).
+        yield* syncDelegatedBypass().pipe(
+          Effect.catchCause((cause) =>
+            Effect.logWarning("remote-delegation.bypass-sync-failed", { cause }),
+          ),
+          Effect.forkIn(followers),
+        );
       }).pipe(Effect.ignoreCause({ log: true })),
     );
 
@@ -3109,8 +3298,8 @@ const make = Effect.gen(function* () {
                 ? capabilitiesForSelection(scope, name.environmentId, requested)
                 : forwarding.call(scope, RemoteCapabilitiesTool, name.environmentId, {})
             ).pipe(
-              Effect.map((capabilities) =>
-                placementMachine(name.environmentId, name.label, capabilities),
+              Effect.zipWith(Clock.currentTimeMillis, (capabilities, receivedAtMs) =>
+                placementMachine(name.environmentId, name.label, capabilities, receivedAtMs),
               ),
             );
           }),

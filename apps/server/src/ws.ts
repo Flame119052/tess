@@ -3097,6 +3097,7 @@ export const layerWsRpc = (
                         modelSelection: input.modelSelection,
                         runtimeMode: input.runtimeMode,
                         interactionMode: input.interactionMode,
+                        ...(input.jobClass === undefined ? {} : { jobClass: input.jobClass }),
                         workspaceStrategy,
                         ...(input.group === undefined ? {} : { group: input.group }),
                         ...(input.initialMessage === undefined
@@ -3290,7 +3291,20 @@ export const layerWsRpc = (
             Effect.andThen(scheduledTasks.getWebhookDelivery(input)),
           ),
         [WS_METHODS.serverLoadGuardStartNow]: (input) =>
-          loadGuard.startNow(input.runId).pipe(Effect.map((released) => ({ released }))),
+          loadGuard
+            .startNow(
+              input.runId,
+              input.threadId === undefined
+                ? Effect.succeed(false)
+                : threadManagement.getThreadProjection(input.threadId).pipe(
+                    Effect.map((projection) => {
+                      const run = projection.runs.find((candidate) => candidate.id === input.runId);
+                      return run?.status === "queued" || run?.status === "starting";
+                    }),
+                    Effect.orElseSucceed(() => false),
+                  ),
+            )
+            .pipe(Effect.map((released) => ({ released }))),
         [WS_METHODS.serverProbe]: (_input) =>
           Effect.map(DateTime.now, (now) => ({ serverTime: DateTime.formatIso(now) })),
         [WS_METHODS.serverGetConfig]: (_input) =>

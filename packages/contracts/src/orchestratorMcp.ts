@@ -26,7 +26,13 @@ import {
   ScheduledTaskSchedule,
   ScheduledTaskUpsertSchedule,
 } from "./scheduledTask.ts";
-import { LoadGuardHelpersHere, LoadGuardLevel, LoadGuardReason } from "./loadGuard.ts";
+import {
+  JobClass,
+  LoadGuardHelpersHere,
+  LoadGuardLevel,
+  LoadGuardReason,
+  MachineReserve,
+} from "./loadGuard.ts";
 import { ProviderInteractionMode, ProviderRequestKind, RuntimeMode } from "./providerPolicy.ts";
 import { PullRequestState } from "./pullRequest.ts";
 import {
@@ -118,6 +124,18 @@ export const OrchestratorMcpModelSelection = Schema.Any.check(
   Schema.makeFilter(() => true, { toJsonSchema: () => OrchestratorMcpModelSelectionJsonSchema }),
 ).pipe(Schema.decodeTo(ModelSelection, SchemaTransformation.passthrough({ strict: false })));
 
+/** The size Tess assumes for a role when the caller does not name one. */
+export function jobClassForRole(role: OrchestratorMcpTaskRole | undefined): JobClass {
+  switch (role) {
+    case "implementation":
+      return "medium";
+    case "test":
+      return "heavy";
+    default:
+      return "light";
+  }
+}
+
 export const OrchestratorMcpTarget = Schema.Struct({
   providerInstanceId: Schema.optional(
     ProviderInstanceId.annotate({
@@ -152,6 +170,12 @@ export const OrchestratorMcpTarget = Schema.Struct({
     Schema.Literals(["auto", "cloud"]).annotate({
       description:
         "'auto': pick the linked machine by reachability, load-guard state, free CPU, RAM and disk, and signed-in providers, spreading work so none piles up; the iMac host gets the least. 'cloud': run a build/test profile on GitHub Actions at this checkout's exact commit instead of any machine. Omit `environmentId` with either.",
+    }),
+  ),
+  jobClass: Schema.optional(
+    JobClass.annotate({
+      description:
+        "Rough size of this job for automatic placement: 'light' chat/review/research, 'medium' implementation with targeted tests, 'heavy' whole-package typecheck, build or full test runs. Defaults from `role`; name it for a whole-package check or build.",
     }),
   ),
 });
@@ -976,6 +1000,28 @@ export const OrchestratorMcpCapabilitiesResult = Schema.Struct({
       /** Null when the owner set no limit. */
       maxHelpers: Schema.NullOr(NonNegativeInt),
       load: LoadGuardLevel,
+      /** True when this host honors per-thread resource queue bypass. */
+      resourceBypass: Schema.optional(Schema.Boolean),
+      /** Free resources when sampled; absent from older machines. */
+      resources: Schema.optionalKey(
+        Schema.Struct({
+          /** Milliseconds between sampling and this reply, on the sampling machine's own clock. */
+          sampleAgeMs: NonNegativeInt,
+          cpuCount: NonNegativeInt,
+          cpuUsedPercent: Schema.NullOr(Schema.Number),
+          memoryAvailableGb: Schema.Number,
+          memoryTotalGb: Schema.Number,
+          diskFreeGb: Schema.NullOr(Schema.Number),
+          /** This machine's own reserve, from its settings; absent keeps the coordinator default. */
+          reserve: Schema.optionalKey(MachineReserve),
+        }),
+      ),
+      /**
+       * True when this build holds each job's declared class against its own reserve at
+       * admission. Older machines omit it; a coordinator must not send them a non-light job
+       * class it cannot enforce.
+       */
+      enforcesJobClass: Schema.optionalKey(Schema.Boolean),
     }),
   ),
   features: Schema.Struct({

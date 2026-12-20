@@ -19,7 +19,11 @@ import { RowPressable } from "../../components/ui/RowPressable";
 import { CustomSnoozeSheet } from "./CustomSnoozeSheet";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { threadArrangementOpenAtom } from "../../state/thread-order";
-import { staleThreadRowEnvironmentIdsAtom, threadEnvironment } from "../../state/threads";
+import {
+  environmentThreadShells,
+  staleThreadRowEnvironmentIdsAtom,
+  threadEnvironment,
+} from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useVisibleSecondClock } from "./use-visible-second-clock";
 import type { ThreadMoveDestination } from "./threadOrder";
@@ -31,6 +35,8 @@ import type { EnvironmentThreadSearchMatch } from "@t3tools/client-runtime/state
 import {
   formatWorkingDurationLabel,
   resolveThreadWorkingStartedAt,
+  threadBypassesResourceQueue,
+  threadCanSetResourceBypass,
   workingDurationShownMs,
 } from "@t3tools/client-runtime/state/models";
 import {
@@ -1555,6 +1561,9 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
 
   const visitThread = useAtomCommand(threadEnvironment.visit, { reportFailure: false });
   const markThreadUnread = useAtomCommand(threadEnvironment.markUnread, { reportFailure: false });
+  const setResourceBypass = useAtomCommand(threadEnvironment.setResourceBypass, {
+    reportFailure: false,
+  });
   const handleAcknowledgeWoke = useCallback(() => {
     if (selectionMode) {
       onToggleMultiSelect?.(thread);
@@ -1740,6 +1749,37 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
         : [],
     [gt, props.autoSettleOptOutSupported, thread.autoSettleDisabledAt],
   );
+  const resourceBypassMenuItems = useMemo<MenuAction[]>(() => {
+    if (!(
+      canOperateThread &&
+      typeof thread.bypassResourceQueue === "boolean" &&
+      threadCanSetResourceBypass(thread)
+    ))
+      return [];
+    const bypassing = threadBypassesResourceQueue(
+      appAtomRegistry.get(environmentThreadShells.threadShellsAtom),
+      thread,
+    );
+    return [
+      {
+        id: "resource-bypass",
+        title: gt`Bypass resource queue`,
+        image: "bolt",
+        subactions: [
+          {
+            id: "resource-bypass:off",
+            title: gt`Off (normal queue)`,
+            state: bypassing ? "off" : "on",
+          },
+          {
+            id: "resource-bypass:on",
+            title: gt`On (bypass queue)`,
+            state: bypassing ? "on" : "off",
+          },
+        ],
+      } satisfies MenuAction,
+    ];
+  }, [canOperateThread, gt, thread]);
   const canTurnIntoProject = canTurnThreadIntoProject(thread);
   const groupMenuItems = useMemo<MenuAction[]>(() => {
     if (props.canGroupThreads !== true) return [];
@@ -1881,7 +1921,12 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
       secondary: groupsUnderMore ? [...secondaryMetaItems, ...groupMenuItems] : secondaryMetaItems,
       handOff: handOffActions,
     };
-    const trailingWithArchive = [...copyActions, ...autoSettleMenuItems, archiveAction];
+    const trailingWithArchive = [
+      ...copyActions,
+      ...autoSettleMenuItems,
+      ...resourceBypassMenuItems,
+      archiveAction,
+    ];
     if (snoozedRow) {
       return layoutThreadListV2RowMenuActions(
         {
@@ -1949,6 +1994,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
     );
   }, [
     autoSettleMenuItems,
+    resourceBypassMenuItems,
     canShareWithGuest,
     canContinueElsewhere,
     canMoveWorkspace,
@@ -1989,6 +2035,18 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
       if (nativeEvent.event === "unpin") handleUnpin();
       if (nativeEvent.event === "auto-settle:enabled") handleSetAutoSettle(true);
       if (nativeEvent.event === "auto-settle:disabled") handleSetAutoSettle(false);
+      if (nativeEvent.event === "resource-bypass:on") {
+        void setResourceBypass({
+          environmentId: thread.environmentId,
+          input: { threadId: thread.id, enabled: true },
+        });
+      }
+      if (nativeEvent.event === "resource-bypass:off") {
+        void setResourceBypass({
+          environmentId: thread.environmentId,
+          input: { threadId: thread.id, enabled: false },
+        });
+      }
       if (nativeEvent.event === "arrange") appAtomRegistry.set(threadArrangementOpenAtom, true);
       if (nativeEvent.event === "move-up") handleMoveUp();
       if (nativeEvent.event === "move-down") handleMoveDown();
@@ -2078,6 +2136,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
       handleUnsnooze,
       markThreadUnread,
       setCustomSnoozeOpen,
+      setResourceBypass,
       snoozePresets,
       props.snoozePresets,
       props.threadGroups,
