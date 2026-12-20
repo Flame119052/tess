@@ -2453,7 +2453,8 @@ export default function ChatView(props: ChatViewProps) {
   const subagentsSurfaceAvailable =
     isServerThread &&
     activeThreadId !== null &&
-    (pendingSubagentTasks.length > 0 ||
+    (canOperateThread ||
+      pendingSubagentTasks.length > 0 ||
       (activeThreadShell?.runningSubagentCount ?? 0) > 0 ||
       hasAnyThreadSubagents({
         currentThreadId: activeThreadId,
