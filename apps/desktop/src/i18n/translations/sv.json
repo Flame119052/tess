@@ -219,5 +219,9 @@
   "699e785bd8e7ccee": "Kopiera e-postadress",
   "7b82ecc522028dbb": "Kopiera bild",
   "a99041bf11de0677": "Skrivbordskonfiguration",
-  "4188ef53a7b02ef1": "Bilder"
+  "4188ef53a7b02ef1": "Bilder",
+  "eb0d01dcc24b4672": ["Din dev-ändring finns i Nightly ", ["version"], "; tillbaka på Nightly"],
+  "097fec5516bb56ea": "Detaljerade serverloggar",
+  "aa336813c9c6aa65": "Dev-frontend",
+  "a1cedfe7c51fc020": "Tillbaka till Nightly"
 }

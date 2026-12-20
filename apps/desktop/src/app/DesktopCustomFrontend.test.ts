@@ -92,4 +92,168 @@ describe("DesktopCustomFrontend", () => {
       }).pipe(Effect.provide(layer), Effect.provideService(Clock.Clock, clock));
     }).pipe(Effect.provide(NodeServices.layer)),
   );
+
+  const DEV_SHA = "a".repeat(40);
+  const BUILD_SHA = "b".repeat(40);
+
+  const makeCheckout = Effect.gen(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const root = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-lane-checkout-" });
+    const dist = path.join(root, "apps", "web", "dist");
+    yield* fileSystem.makeDirectory(dist, { recursive: true });
+    yield* fileSystem.writeFileString(path.join(dist, "index.html"), "<html>custom</html>");
+    yield* fileSystem.makeDirectory(path.join(root, ".git", "refs", "heads"), {
+      recursive: true,
+    });
+    yield* fileSystem.writeFileString(path.join(root, ".git", "HEAD"), "ref: refs/heads/main\n");
+    yield* fileSystem.writeFileString(
+      path.join(root, ".git", "refs", "heads", "main"),
+      `${DEV_SHA}\n`,
+    );
+    return { root: yield* fileSystem.realPath(root), dist: yield* fileSystem.realPath(dist) };
+  });
+
+  const laneLayer = (
+    messages: string[],
+    deps: DesktopCustomFrontend.DesktopCustomFrontendDeps,
+    initialCustomFrontend: DesktopAppSettings.CustomFrontend | null,
+  ) =>
+    DesktopCustomFrontend.layerTest(deps).pipe(
+      Layer.provideMerge(
+        Layer.mergeAll(
+          DesktopAppSettings.layerTest({
+            ...DesktopAppSettings.DEFAULT_DESKTOP_SETTINGS,
+            customFrontend: initialCustomFrontend,
+          }),
+          Layer.succeed(ElectronDialog.ElectronDialog, {
+            pickFolder: () => unused,
+            pickFiles: () => unused,
+            showMessageBox: (options) =>
+              Effect.sync(() => {
+                messages.push(String(options.message));
+                return { response: 0, checkboxChecked: false };
+              }),
+            showMessageBoxSync: () => unused,
+            showErrorBox: () => unused,
+          }),
+          Layer.succeed(DesktopWindow.DesktopWindow, {
+            runMainContentsCommand: () => Effect.void,
+          } as unknown as DesktopWindow.DesktopWindow["Service"]),
+        ),
+      ),
+      Layer.provide(NodeServices.layer),
+    );
+
+  it.effect("stamps the checkout commit on choose and carries it in the badge", () =>
+    Effect.gen(function* () {
+      const messages: string[] = [];
+      const { root, dist } = yield* makeCheckout;
+      yield* Effect.gen(function* () {
+        const frontend = yield* DesktopCustomFrontend.DesktopCustomFrontend;
+        const settings = yield* DesktopAppSettings.DesktopAppSettings;
+        const error = yield* frontend.choose({ directory: dist }, () => Effect.succeed(true));
+        assert.strictEqual(error, undefined);
+        assert.deepEqual((yield* settings.get).customFrontend, {
+          directory: dist,
+          checkout: root,
+          commitSha: DEV_SHA,
+        });
+        const path = yield* Path.Path;
+        assert.deepEqual(frontend.current()?.badge, {
+          label: path.basename(root),
+          title: root,
+          commitSha: DEV_SHA,
+        });
+      }).pipe(Effect.provide(laneLayer(messages, {}, null)));
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "auto-restores at startup when nightly contains the stamped commit, then pins on re-choose",
+    () =>
+      Effect.gen(function* () {
+        const messages: string[] = [];
+        const { root, dist } = yield* makeCheckout;
+        const layer = laneLayer(
+          messages,
+          {
+            buildCommitSha: Effect.succeedSome(BUILD_SHA),
+            containsCommit: () => Effect.succeed("contains"),
+          },
+          { directory: dist, checkout: root, commitSha: DEV_SHA },
+        );
+        yield* Effect.gen(function* () {
+          const frontend = yield* DesktopCustomFrontend.DesktopCustomFrontend;
+          const settings = yield* DesktopAppSettings.DesktopAppSettings;
+          yield* frontend.start;
+          assert.isUndefined(frontend.current());
+          assert.isNull((yield* settings.get).customFrontend);
+          assert.deepEqual(messages, [
+            `Your dev change is in nightly ${BUILD_SHA.slice(0, 7)}; back on nightly`,
+          ]);
+
+          // Reverse path: choosing the same frontend again in this session brings it back
+          // and pins the commit so the next launch keeps it without the notice.
+          const error = yield* frontend.choose({ directory: dist }, () => Effect.succeed(true));
+          assert.strictEqual(error, undefined);
+          assert.isDefined(frontend.current());
+          assert.deepEqual((yield* settings.get).customFrontend, {
+            directory: dist,
+            checkout: root,
+            commitSha: DEV_SHA,
+            pinned: true,
+          });
+        }).pipe(Effect.provide(layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("keeps the custom frontend at startup when containment is unknown", () =>
+    Effect.gen(function* () {
+      const messages: string[] = [];
+      const { root, dist } = yield* makeCheckout;
+      const layer = laneLayer(
+        messages,
+        {
+          buildCommitSha: Effect.succeedSome(BUILD_SHA),
+          containsCommit: () => Effect.succeed("unknown"),
+        },
+        { directory: dist, checkout: root, commitSha: DEV_SHA },
+      );
+      yield* Effect.gen(function* () {
+        const frontend = yield* DesktopCustomFrontend.DesktopCustomFrontend;
+        const settings = yield* DesktopAppSettings.DesktopAppSettings;
+        yield* frontend.start;
+        assert.isDefined(frontend.current());
+        assert.deepEqual((yield* settings.get).customFrontend, {
+          directory: dist,
+          checkout: root,
+          commitSha: DEV_SHA,
+        });
+        assert.deepEqual(messages, []);
+      }).pipe(Effect.provide(layer));
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("auto-restores without asking the network when the stamp is the build commit", () =>
+    Effect.gen(function* () {
+      const messages: string[] = [];
+      const { root, dist } = yield* makeCheckout;
+      const layer = laneLayer(
+        messages,
+        {
+          buildCommitSha: Effect.succeedSome(DEV_SHA),
+          containsCommit: () => Effect.die("containment must not be fetched for equal commits"),
+        },
+        { directory: dist, checkout: root, commitSha: DEV_SHA },
+      );
+      yield* Effect.gen(function* () {
+        const frontend = yield* DesktopCustomFrontend.DesktopCustomFrontend;
+        const settings = yield* DesktopAppSettings.DesktopAppSettings;
+        yield* frontend.start;
+        assert.isUndefined(frontend.current());
+        assert.isNull((yield* settings.get).customFrontend);
+      }).pipe(Effect.provide(layer));
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
 });

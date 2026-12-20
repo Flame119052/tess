@@ -206,9 +206,12 @@ export const make = Effect.gen(function* () {
   };
 
   const configure = Effect.gen(function* () {
-    const saved = (yield* settings.get).customFrontend;
+    const currentSettings = yield* settings.get;
+    const saved = currentSettings.customFrontend;
     const active = frontend.current() !== undefined;
     const source = saved && ("server" in saved ? saved.server : saved.directory);
+    const sourceLabel =
+      source && saved?.commitSha ? `${source} · ${saved.commitSha.slice(0, 7)}` : source;
     const chooseFrontend = pickCustomFrontend(
       settings.get.pipe(Effect.map((current) => current.customFrontend)),
       frontend.choose,
@@ -240,6 +243,18 @@ export const make = Effect.gen(function* () {
     };
     const mainContentsClick = (command: DesktopWindow.MainWindowContentsCommand) => () => {
       runMenuEffect(command, runMainContentsCommand(command));
+    };
+    const toggleVerboseServerLogsClick = () => {
+      runMenuEffect(
+        "toggle-verbose-server-logs",
+        Effect.gen(function* () {
+          const enabled = !(yield* settings.get).verboseServerLogs;
+          yield* settings.setVerboseServerLogs(enabled);
+          // Rebuild so the checkbox reflects the saved value. The level itself applies
+          // when the backend next starts.
+          yield* Effect.sync(() => runFork(configure));
+        }),
+      );
     };
     const template: Electron.MenuItemConstructorOptions[] = [];
 
@@ -364,9 +379,9 @@ export const make = Effect.gen(function* () {
             label: m(msg("Use Custom Frontend…")),
             click: () => runMenuEffect("use-custom-frontend", chooseFrontend),
           },
-          ...(source
+          ...(sourceLabel
             ? [
-                { label: source.replaceAll("&", "&&"), enabled: false },
+                { label: sourceLabel.replaceAll("&", "&&"), enabled: false },
                 ...(!active
                   ? [{ label: m(msg("Saved frontend unavailable")), enabled: false }]
                   : []),
@@ -378,6 +393,12 @@ export const make = Effect.gen(function* () {
                 },
               ]
             : []),
+          {
+            label: m(msg("Verbose server logs")),
+            type: "checkbox",
+            checked: currentSettings.verboseServerLogs,
+            click: toggleVerboseServerLogsClick,
+          },
           { type: "separator" },
           { label: m(msg("Actual Size")), accelerator: "CmdOrCtrl+0", click: zoomClick("reset") },
           { label: m(msg("Zoom In")), accelerator: "CmdOrCtrl+=", click: zoomClick("in") },

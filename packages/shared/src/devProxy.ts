@@ -4,6 +4,7 @@ export const DEV_PROXIED_PATH_PREFIXES = ["/api", "/oauth", "/.well-known", "/ws
 export const DESKTOP_FRONTEND_HEADER = "x-t3code-desktop-frontend";
 export const DESKTOP_FRONTEND_KEY = "x-t3code-frontend-key";
 export const DESKTOP_FRONTEND_PROOF = "x-t3code-frontend-proof";
+export const DESKTOP_FRONTEND_COMMIT = "x-t3code-frontend-commit";
 export const DESKTOP_FRONTEND_WATCH_PATH = "/@t3code/desktop-frontend";
 // Desktop treats a silent watch connection as gone after three missed heartbeats.
 export const DESKTOP_FRONTEND_HEARTBEAT_MS = 15_000;

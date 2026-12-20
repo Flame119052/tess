@@ -4,6 +4,7 @@ import {
   type DesktopServerExposureMode,
   type DesktopUpdateChannel,
 } from "@t3tools/contracts";
+import { normalizeFullCommitSha } from "@t3tools/shared/checkoutCommit";
 import { fromLenientJson } from "@t3tools/shared/schemaJson";
 import { resolveSymlinkTarget } from "@t3tools/shared/symlink";
 import * as Context from "effect/Context";
@@ -28,10 +29,41 @@ import { desktopUpdateChannelOf } from "@t3tools/shared/cliRelease";
 import { isValidDistroName } from "../wsl/wslPathParsing.ts";
 
 const CustomFrontend = Schema.Union([
-  Schema.Struct({ directory: Schema.NonEmptyString }),
-  Schema.Struct({ server: Schema.NonEmptyString, publicKey: Schema.NonEmptyString }),
+  Schema.Struct({
+    directory: Schema.NonEmptyString,
+    commitSha: Schema.optional(Schema.String),
+    checkout: Schema.optional(Schema.String),
+    pinned: Schema.optional(Schema.Boolean),
+  }),
+  Schema.Struct({
+    server: Schema.NonEmptyString,
+    publicKey: Schema.NonEmptyString,
+    commitSha: Schema.optional(Schema.String),
+    checkout: Schema.optional(Schema.String),
+    pinned: Schema.optional(Schema.Boolean),
+  }),
 ]);
 export type CustomFrontend = typeof CustomFrontend.Type;
+
+const MAX_CUSTOM_FRONTEND_CHECKOUT_LENGTH = 512;
+
+/** Drops stamp fields this build cannot trust, keeping the approved source itself. */
+export function normalizeCustomFrontend(frontend: CustomFrontend): CustomFrontend {
+  const commitSha = frontend.commitSha ? normalizeFullCommitSha(frontend.commitSha) : undefined;
+  const checkoutText = frontend.checkout?.trim();
+  const checkout =
+    checkoutText && checkoutText.length <= MAX_CUSTOM_FRONTEND_CHECKOUT_LENGTH
+      ? checkoutText
+      : undefined;
+  const stamped = {
+    ...(commitSha ? { commitSha } : {}),
+    ...(checkout ? { checkout } : {}),
+    ...(frontend.pinned === true ? { pinned: true } : {}),
+  };
+  return "server" in frontend
+    ? { server: frontend.server, publicKey: frontend.publicKey, ...stamped }
+    : { directory: frontend.directory, ...stamped };
+}
 
 export interface DesktopSettings {
   readonly customFrontend: CustomFrontend | null;
@@ -44,6 +76,7 @@ export interface DesktopSettings {
   readonly tailscaleServePort: number;
   readonly updateChannel: DesktopUpdateChannel;
   readonly updateChannelConfiguredByUser: boolean;
+  readonly verboseServerLogs: boolean;
   readonly wslBackendEnabled: boolean;
   readonly wslDistro: string | null;
   // Requires restart because the pool chooses its primary spec at layer initialization.
@@ -86,6 +119,7 @@ export const DEFAULT_DESKTOP_SETTINGS: DesktopSettings = {
   tailscaleServePort: DEFAULT_TAILSCALE_SERVE_PORT,
   updateChannel: "latest",
   updateChannelConfiguredByUser: false,
+  verboseServerLogs: false,
   wslBackendEnabled: false,
   wslDistro: null,
   wslOnly: false,
@@ -114,6 +148,7 @@ const DesktopSettingsDocument = Schema.Struct({
   tailscaleServePort: optionalReadableKey(Schema.Number),
   updateChannel: optionalReadableKey(DesktopUpdateChannelSchema),
   updateChannelConfiguredByUser: optionalReadableKey(Schema.Boolean),
+  verboseServerLogs: optionalReadableKey(Schema.Boolean),
   wslBackendEnabled: optionalReadableKey(Schema.Boolean),
   wslMode: optionalReadableKey(Schema.Literals(["local", "wsl"])),
   wslDistro: optionalReadableKey(Schema.NullOr(Schema.String)),
@@ -182,6 +217,9 @@ export class DesktopAppSettings extends Context.Service<
     readonly setUpdateChannel: (
       channel: DesktopUpdateChannel,
     ) => Effect.Effect<DesktopSettingsChange, DesktopSettingsWriteError>;
+    readonly setVerboseServerLogs: (
+      enabled: boolean,
+    ) => Effect.Effect<DesktopSettingsChange, DesktopSettingsWriteError>;
     readonly setWslBackendEnabled: (
       enabled: boolean,
     ) => Effect.Effect<DesktopSettingsChange, DesktopSettingsWriteError>;
@@ -237,7 +275,7 @@ function normalizeDesktopSettingsDocument(
     (parsed.wslBackendEnabled === undefined && parsed.wslMode === "wsl");
 
   return {
-    customFrontend: parsed.customFrontend ?? null,
+    customFrontend: parsed.customFrontend ? normalizeCustomFrontend(parsed.customFrontend) : null,
     localEnvironmentEnabled: parsed.localEnvironmentEnabled !== false,
     linuxPasswordStore: normalizeLinuxPasswordStorePreference(parsed.linuxPasswordStore),
     mainWindowBounds,
@@ -250,6 +288,7 @@ function normalizeDesktopSettingsDocument(
       ? Option.getOrElse(parsedUpdateChannel, () => defaultSettings.updateChannel)
       : defaultSettings.updateChannel,
     updateChannelConfiguredByUser,
+    verboseServerLogs: parsed.verboseServerLogs === true,
     wslBackendEnabled,
     wslDistro: normalizeWslDistro(parsed.wslDistro),
     wslOnly: parsed.wslOnly === true,
@@ -290,6 +329,9 @@ function toDesktopSettingsDocument(
   }
   if (settings.updateChannelConfiguredByUser !== defaults.updateChannelConfiguredByUser) {
     document.updateChannelConfiguredByUser = settings.updateChannelConfiguredByUser;
+  }
+  if (settings.verboseServerLogs !== defaults.verboseServerLogs) {
+    document.verboseServerLogs = settings.verboseServerLogs;
   }
   if (settings.wslBackendEnabled !== defaults.wslBackendEnabled) {
     document.wslBackendEnabled = settings.wslBackendEnabled;
@@ -388,6 +430,12 @@ function setWslOnly(settings: DesktopSettings, enabled: boolean): DesktopSetting
         ...settings,
         wslOnly: enabled,
       };
+}
+
+function setVerboseServerLogs(settings: DesktopSettings, enabled: boolean): DesktopSettings {
+  return settings.verboseServerLogs === enabled
+    ? settings
+    : { ...settings, verboseServerLogs: enabled };
 }
 
 function setLocalEnvironmentEnabled(settings: DesktopSettings, enabled: boolean): DesktopSettings {
@@ -591,6 +639,11 @@ export const make = Effect.gen(function* () {
 
       return yield* persist((settings) => setUpdateChannel(settings, channel));
     }),
+    setVerboseServerLogs: Effect.fn("desktop.settings.setVerboseServerLogs")(function* (enabled) {
+      yield* Effect.annotateCurrentSpan({ enabled });
+
+      return yield* persist((settings) => setVerboseServerLogs(settings, enabled));
+    }),
     setWslBackendEnabled: Effect.fn("desktop.settings.setWslBackendEnabled")(function* (enabled) {
       yield* Effect.annotateCurrentSpan({ enabled });
 
@@ -607,7 +660,10 @@ export const make = Effect.gen(function* () {
       return yield* persist((settings) => setWslOnly(settings, enabled));
     }),
     setCustomFrontend: Effect.fn("desktop.settings.setCustomFrontend")((customFrontend) =>
-      persist((settings) => ({ ...settings, customFrontend })),
+      persist((settings) => ({
+        ...settings,
+        customFrontend: customFrontend ? normalizeCustomFrontend(customFrontend) : null,
+      })),
     ),
     setLocalEnvironmentEnabled: Effect.fn("desktop.settings.setLocalEnvironmentEnabled")(
       function* (enabled) {
@@ -663,6 +719,11 @@ export const layerTest = (initialSettings: DesktopSettings = DEFAULT_DESKTOP_SET
         setUpdateChannel: Effect.fn("DesktopAppSettings.setUpdateChannel")(function (channel) {
           return update((settings) => setUpdateChannel(settings, channel));
         }),
+        setVerboseServerLogs: Effect.fn("DesktopAppSettings.setVerboseServerLogs")(
+          function (enabled) {
+            return update((settings) => setVerboseServerLogs(settings, enabled));
+          },
+        ),
         setWslBackendEnabled: Effect.fn("DesktopAppSettings.setWslBackendEnabled")(
           function (enabled) {
             return update((settings) => setWslBackendEnabled(settings, enabled));
@@ -675,7 +736,10 @@ export const layerTest = (initialSettings: DesktopSettings = DEFAULT_DESKTOP_SET
           return update((settings) => setWslOnly(settings, enabled));
         }),
         setCustomFrontend: Effect.fn("DesktopAppSettings.setCustomFrontend")((customFrontend) =>
-          update((settings) => ({ ...settings, customFrontend })),
+          update((settings) => ({
+            ...settings,
+            customFrontend: customFrontend ? normalizeCustomFrontend(customFrontend) : null,
+          })),
         ),
         setLocalEnvironmentEnabled: Effect.fn("DesktopAppSettings.setLocalEnvironmentEnabled")(
           function (enabled) {

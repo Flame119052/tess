@@ -12,7 +12,7 @@ import * as Scope from "effect/Scope";
 import * as Electron from "electron";
 
 import type { CustomFrontendSource } from "../app/DesktopCustomFrontend.ts";
-import { unavailableHtml } from "../window/DesktopFrontendPages.ts";
+import { injectCustomFrontendBadge, unavailableHtml } from "../window/DesktopFrontendPages.ts";
 import { proxyRequest } from "./FrontendServer.ts";
 
 const DESKTOP_HOST = "app";
@@ -234,6 +234,23 @@ export const make = Effect.gen(function* () {
                     "Cache-Control": "no-store",
                     "Content-Security-Policy": contentSecurityPolicy,
                   },
+                });
+              }
+              // The badge is main-process HTML stamped onto custom documents before they
+              // reach the renderer, so a broken custom UI cannot hide the way back.
+              if (
+                custom?.badge &&
+                response.ok &&
+                request.method === "GET" &&
+                isDocumentRequest(request) &&
+                (response.headers.get("content-type") ?? "").includes("text/html")
+              ) {
+                const html = await response.text();
+                const headers = new Headers(response.headers);
+                headers.set("Content-Security-Policy", contentSecurityPolicy);
+                return new Response(injectCustomFrontendBadge(html, custom.badge), {
+                  status: response.status,
+                  headers,
                 });
               }
               if ("assetDirectory" in source) {

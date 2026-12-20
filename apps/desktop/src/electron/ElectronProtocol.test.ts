@@ -4,6 +4,7 @@ import { assert, describe, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import {
+  DESKTOP_FRONTEND_COMMIT,
   DESKTOP_FRONTEND_HEADER,
   DESKTOP_FRONTEND_KEY,
   DESKTOP_FRONTEND_PROOF,
@@ -136,9 +137,15 @@ describe("ElectronProtocol", () => {
               }),
             ).then((response) => response.text()),
           );
-        assert.equal(yield* document(), "custom");
+        const customDocument = yield* document();
+        assert.isTrue(customDocument.startsWith("custom"));
+        assert.include(customDocument, 'id="tess-custom-frontend-badge"');
+        assert.include(customDocument, "Back to nightly");
         assert.isString(yield* frontend.choose({ directory }, () => Effect.succeed(true)));
-        assert.equal(yield* document(), "custom");
+        const customDocumentAfterFailedChoose = yield* document();
+        assert.isTrue(customDocumentAfterFailedChoose.startsWith("custom"));
+        assert.include(customDocumentAfterFailedChoose, 'id="tess-custom-frontend-badge"');
+        assert.include(customDocumentAfterFailedChoose, "Back to nightly");
         yield* fs.remove(`${custom}/index.html`);
         assert.include(yield* document(), "Use bundled frontend");
         const missing = yield* Effect.promise(() =>
@@ -210,6 +217,7 @@ describe("ElectronProtocol", () => {
             NodeCrypto.sign(null, proof, privateKey).toString("base64url"),
           );
           if (watch) {
+            headers.set(DESKTOP_FRONTEND_COMMIT, "c".repeat(40));
             const valid = url.startsWith("https://dev.example.ts.net/");
             return Promise.resolve(new Response(valid ? stream.readable : "other", { headers }));
           }
@@ -231,7 +239,12 @@ describe("ElectronProtocol", () => {
         yield* frontend.start;
         assert.isDefined(frontend.current());
         yield* frontend.choose({ server: "http://192.168.1.2:5733" }, () => Effect.succeed(false));
-        assert.deepEqual((yield* settings.get).customFrontend, { server, publicKey: pin });
+        assert.deepEqual((yield* settings.get).customFrontend, {
+          server,
+          publicKey: pin,
+          checkout: server,
+          commitSha: "c".repeat(40),
+        });
         for (const path of ["/@vite/client", "/bundledDevClient.mjs"]) {
           const client = yield* request(path);
           const code = yield* Effect.promise(() => client.text());
@@ -249,7 +262,12 @@ describe("ElectronProtocol", () => {
         changed = yield* Deferred.make<void>();
         yield* Effect.promise(() => closed.close());
         yield* Deferred.await(changed);
-        assert.deepEqual((yield* settings.get).customFrontend, { server, publicKey: pin });
+        assert.deepEqual((yield* settings.get).customFrontend, {
+          server,
+          publicKey: pin,
+          checkout: server,
+          commitSha: "c".repeat(40),
+        });
         const client = yield* request("/@vite/client");
         assert.include(yield* Effect.promise(() => client.text()), server + "/@vite/client");
       }).pipe(Effect.provide(frontendLayer())),

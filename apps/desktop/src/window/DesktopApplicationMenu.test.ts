@@ -334,6 +334,11 @@ describe("DesktopApplicationMenu", () => {
 
       zoomIn.click({} as Electron.MenuItem, {} as Electron.BrowserWindow, {} as KeyboardEvent);
       assert.equal(yield* Deferred.await(selectedAction), "zoom-in");
+
+      const verboseLogs = viewMenu.submenu.find((item) => item.label === "Verbose server logs");
+      assert.isDefined(verboseLogs);
+      assert.equal(verboseLogs?.type, "checkbox");
+      assert.isFalse(verboseLogs?.checked);
     }),
   );
 
