@@ -1,6 +1,6 @@
 ## Tess updates
 
-- **Codex health warnings** When your Mac is busy, Codex and Codex Hub now say they could not be checked instead of claiming they are missing or signed out. Press Refresh to check again. Your last known usage limits still apply.
+- **Codex checks** If Codex or Codex Hub cannot start on a busy Mac, press Refresh. Your last known usage limits still apply.
 
 ## When Codex says it could not be checked
 

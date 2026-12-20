@@ -1,6 +1,6 @@
 ## Tess updates
 
-- **Bypass resource queue** Open a thread's actions menu (or click Bypass queue for thread while waiting) to let that thread and its jobs skip the resource queue until you turn it off.
+- **Bypass resource queue** Turn on bypass for a thread and its jobs in the thread menu. The agent can also enable it with a reason. Turn it off from the header.
 
 ## How to use the new controls
 
