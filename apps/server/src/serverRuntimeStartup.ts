@@ -376,11 +376,39 @@ export const maybeOpenBrowser = Effect.fn("serverRuntimeStartup.maybeOpenBrowser
   );
 });
 
-const runStartupPhase = <A, E, R>(phase: string, effect: Effect.Effect<A, E, R>) =>
-  effect.pipe(
-    // Use span attributes; annotations would follow long-lived forked fibers for the server's lifetime.
+interface StartupPhaseTiming {
+  readonly phase: string;
+  readonly durationMs: number;
+}
+
+// Unset outside a startup run, so the same helpers stay untimed when tests call them directly.
+class StartupPhaseTimings extends Context.Reference<
+  Ref.Ref<ReadonlyArray<StartupPhaseTiming>> | undefined
+>("t3/serverRuntimeStartup/phaseTimings", { defaultValue: () => undefined }) {}
+
+const runStartupPhase = Effect.fn("serverRuntimeStartup.runStartupPhase")(function* <A, E, R>(
+  phase: string,
+  effect: Effect.Effect<A, E, R>,
+) {
+  const timings = yield* StartupPhaseTimings;
+  if (timings === undefined) {
+    return yield* effect.pipe(
+      // Use span attributes; annotations would follow long-lived forked fibers for the server's lifetime.
+      Effect.withSpan(`server.startup.${phase}`, { attributes: { "startup.phase": phase } }),
+    );
+  }
+  const startedAt = yield* Clock.currentTimeMillis;
+  return yield* effect.pipe(
     Effect.withSpan(`server.startup.${phase}`, { attributes: { "startup.phase": phase } }),
+    Effect.onExit(() =>
+      Clock.currentTimeMillis.pipe(
+        Effect.flatMap((endedAt) =>
+          Ref.update(timings, (all) => [...all, { phase, durationMs: endedAt - startedAt }]),
+        ),
+      ),
+    ),
   );
+});
 
 /**
  * Web mode prints the one-time pairing URL; the browser opens on the pairing page without it,
@@ -421,24 +449,20 @@ const runOrderedV2StartupPhases = Effect.fn("serverRuntimeStartup.runOrderedV2St
     Bootstrap,
     ImportError,
     RecoveryError,
-    DelegationError,
     WorkerError,
     BootstrapError,
     ImportContext,
     RecoveryContext,
-    DelegationContext,
     WorkerContext,
     BootstrapContext,
   >(input: {
     readonly importLegacyShells: Effect.Effect<Import, ImportError, ImportContext>;
     readonly recover: Effect.Effect<Recovery, RecoveryError, RecoveryContext>;
-    readonly recoverDelegatedTasks: Effect.Effect<void, DelegationError, DelegationContext>;
     readonly startEffectWorker: Effect.Effect<void, WorkerError, WorkerContext>;
     readonly autoBootstrap: Effect.Effect<Bootstrap, BootstrapError, BootstrapContext>;
   }) {
     yield* input.importLegacyShells;
     const recovery = yield* input.recover;
-    yield* input.recoverDelegatedTasks;
     yield* input.startEffectWorker;
     const bootstrap = yield* input.autoBootstrap;
     return { recovery, bootstrap } as const;
@@ -491,7 +515,10 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
     ),
   );
 
+  const phaseTimings = yield* Ref.make<ReadonlyArray<StartupPhaseTiming>>([]);
+
   const startup = Effect.gen(function* () {
+    const startupStartedAt = yield* Clock.currentTimeMillis;
     yield* Effect.logDebug("startup phase: starting keybindings and settings runtimes");
     yield* Effect.all(
       [
@@ -555,10 +582,6 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
         ),
       ),
       recover: runStartupPhase("orchestration-v2.recovery", providerRuntimeRecovery.recover),
-      recoverDelegatedTasks: runStartupPhase(
-        "orchestration-v2.delegated-tasks.recover",
-        orchestrator.recoverDelegatedTasks,
-      ),
       startEffectWorker: runStartupPhase(
         "orchestration-v2.effect-worker.start",
         startEffectWorker({
@@ -576,6 +599,12 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
         : Effect.succeed({})
       ).pipe(Effect.map((targets): AutoBootstrapWelcomeTargets => targets)),
     });
+    // Finalizing finished subagent results is recovery bookkeeping: the shell already lists the
+    // threads, so waiting on it here held command readiness behind every outstanding child.
+    yield* runStartupPhase(
+      "orchestration-v2.delegated-tasks.recover",
+      orchestrator.recoverDelegatedTasks,
+    ).pipe(forkParked);
     yield* Effect.logInfo("V2 orchestration recovery completed", recovery);
     // Runs after activation: the status check fetches every enabled project's
     // remote, and awaiting it here held command readiness for that long.
@@ -695,9 +724,18 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
         },
       }),
     );
+    const timings = yield* Ref.get(phaseTimings);
+    yield* Effect.logInfo("startup timing", {
+      totalMs: Math.round((yield* Clock.currentTimeMillis) - startupStartedAt),
+      slowestPhases: timings
+        .toSorted((left, right) => right.durationMs - left.durationMs)
+        .slice(0, 6)
+        .map((timing) => `${timing.phase}=${Math.round(timing.durationMs)}ms`),
+    });
     yield* Effect.logDebug("startup phase: complete");
     yield* flushCompileCache;
   }).pipe(
+    Effect.provideService(StartupPhaseTimings, phaseTimings),
     Effect.withSpan("server.startup", {
       kind: "server",
       root: true,

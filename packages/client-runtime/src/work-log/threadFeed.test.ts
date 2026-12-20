@@ -879,6 +879,30 @@ describe("buildThreadFeed", () => {
     });
   });
 
+  it.each([
+    [{ status: "failed" as const }, "Failed command"],
+    [{ status: "cancelled" as const, toolNonExecutionKind: "declined" }, "Declined command"],
+  ])("labels a finished command without command text by its status: %j", (fields, expected) => {
+    const item: OrchestrationV2TurnItem = {
+      ...base("commandless-finished", "2026-06-20T00:00:02.000Z", 1),
+      type: "command_execution",
+      title: "Ran command",
+      completedAt: null,
+      runId: null,
+      input: "",
+      ...fields,
+    };
+    const feed = buildThreadFeed([
+      projected({ ...userMessage(), runId: null }, 0),
+      projected(item, 1),
+    ]);
+    const activity = feed.flatMap((entry) =>
+      entry.type === "activity-group" ? entry.activities : [],
+    )[0]!;
+    expect(activity.summary).toBe(expected);
+    expect(workEntryRowLabel(activity.workEntry)).toBe(expected);
+  });
+
   it("anchors feedback before later committed turns", () => {
     const laterUser = {
       ...userMessage("2026-08-29T00:00:05.000Z"),

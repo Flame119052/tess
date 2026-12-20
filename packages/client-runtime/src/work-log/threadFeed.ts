@@ -25,8 +25,11 @@ import {
 } from "./itemDetail.ts";
 import { commandDisplayText, commandProgramName } from "./commandLabel.ts";
 import {
+  commandOutcome,
   commandlessCommandLabel,
   contextCompactionLabel,
+  genericCommandStatusLabel,
+  isGenericCommandTitle,
   liveThoughtLine,
   toolItemForDisplay,
   workEntryDisplayIndicatesToolFailure,
@@ -687,6 +690,13 @@ function itemSummary(
       : undefined) ?? item.title?.trim();
   if (item.type === "subagent")
     return formatSubagentDisplayTitle(title || resolve(msg("Subagent")));
+  if (item.type === "command_execution" && title && isGenericCommandTitle(title)) {
+    const outcome = commandOutcome({
+      toolLifecycleStatus: itemLifecycleStatus(item),
+      structuredPayload: item,
+    });
+    return genericCommandStatusLabel(outcome === "ran" ? "completed" : outcome, resolve);
+  }
   if (title) return toolPresentation?.displayName ?? capitalizePhrase(title);
   switch (item.type) {
     case "reasoning":

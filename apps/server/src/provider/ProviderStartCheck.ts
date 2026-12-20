@@ -1,5 +1,5 @@
 import type { ModelSelection, ServerProvider } from "@t3tools/contracts";
-import { exhaustedUsageWindow } from "@t3tools/shared/usageLimits";
+import { CURSOR_PREPAID_CREDIT_WINDOW_ID, exhaustedUsageWindow } from "@t3tools/shared/usageLimits";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -42,6 +42,9 @@ export function helperStartRefusal(
     exhaustedUsageWindow(provider, now, slug) ??
     (slug !== model ? exhaustedUsageWindow(provider, now, model) : undefined);
   if (window === undefined) return undefined;
+  if (window.id === CURSOR_PREPAID_CREDIT_WINDOW_ID) {
+    return `${name} won't start ${model}: Grok Build bills this model from prepaid credit. Pick a Grok, Composer, or Auto model, or another provider.`;
+  }
   return window.resetsAt === undefined
     ? `${name} has used up its ${window.label} limit for ${model}. Pick another provider or model.`
     : `${name} has used up its ${window.label} limit for ${model} until ${window.resetsAt}. Pick another provider or model, or start this after then.`;

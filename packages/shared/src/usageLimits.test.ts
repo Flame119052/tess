@@ -334,7 +334,7 @@ describe("new thread model fallback", () => {
     ).toBeDefined();
   });
   it.each([
-    ["cursor", ["autoPercentUsed"], "claude-opus-5-5", false, undefined, undefined],
+    ["cursor", ["autoPercentUsed"], "claude-opus-5-5", true, undefined, undefined],
     ["cursor", ["autoPercentUsed"], "composer-2.5", true, undefined, undefined],
     ["cursor", ["autoPercentUsed", "apiPercentUsed"], "composer-2.5", true, undefined, undefined],
     ["cursor", ["totalPercentUsed"], "composer-2.5", true, undefined, undefined],
@@ -351,6 +351,9 @@ describe("new thread model fallback", () => {
       undefined,
       undefined,
     ],
+    ["cursor", ["autoPercentUsed", "totalPercentUsed"], "grok-4.5", true, undefined, undefined],
+    ["cursor", ["autoPercentUsed", "totalPercentUsed"], "composer-2.5", true, undefined, undefined],
+    ["cursor", ["autoPercentUsed", "totalPercentUsed"], "auto", true, undefined, undefined],
     ["codex", ["individual"], "gpt-5.5", true, undefined, undefined],
     ["antigravity", ["3p-5h"], "gemini-4-carbon", false, undefined, undefined],
     ["antigravity", ["3p-5h"], "claude-opus-5-5", true, undefined, undefined],
@@ -409,6 +412,105 @@ describe("new thread model fallback", () => {
   );
 });
 
+describe("unified Grok Build plans", () => {
+  const cursorWindow = (id: string, usedPercent: number) => ({
+    ...window,
+    id,
+    kind: "weekly" as const,
+    label: id,
+    usedPercent,
+  });
+  const cursorProvider = (
+    windows: ReturnType<typeof cursorWindow>[],
+    plan?: string,
+  ): ServerProvider =>
+    provider({
+      instanceId: ProviderInstanceId.make("grok-build"),
+      driver: ProviderDriverKind.make("cursor"),
+      displayName: "Grok Build",
+      usageLimits: {
+        checkedAt: "2026-09-03T11:00:00.000Z",
+        ...(plan === undefined ? {} : { plan }),
+        windows,
+      },
+    });
+  // The owner's unified shape: the weekly pool reported as both windows, no apiPercentUsed.
+  const unified = (usedPercent: number) =>
+    cursorProvider([
+      cursorWindow("totalPercentUsed", usedPercent),
+      cursorWindow("autoPercentUsed", usedPercent),
+    ]);
+
+  it("blocks Grok, Composer, and Auto when the unified weekly pool is spent", () => {
+    const spent = unified(100);
+    for (const model of ["grok-4.5", "composer-2.5", "auto", "default"]) {
+      expect(exhaustedUsageWindow(spent, now, model)).toBeDefined();
+    }
+  });
+
+  it("always blocks third-party models on a unified account, even with pool room", () => {
+    const withRoom = unified(10);
+    for (const model of ["claude-opus-5-5", "gpt-5.5", "gemini-3-pro"]) {
+      expect(exhaustedUsageWindow(withRoom, now, model)?.id).toBe("prepaidCredit");
+    }
+    for (const model of ["grok-4.5", "composer-2.5", "auto"]) {
+      expect(exhaustedUsageWindow(withRoom, now, model)).toBeUndefined();
+    }
+  });
+
+  it("keeps legacy behavior when apiPercentUsed is present", () => {
+    const legacy = (apiUsed: number) =>
+      cursorProvider([
+        cursorWindow("totalPercentUsed", 10),
+        cursorWindow("autoPercentUsed", 10),
+        cursorWindow("apiPercentUsed", apiUsed),
+      ]);
+    expect(exhaustedUsageWindow(legacy(10), now, "claude-opus-5-5")).toBeUndefined();
+    expect(exhaustedUsageWindow(legacy(100), now, "claude-opus-5-5")?.id).toBe("apiPercentUsed");
+    expect(exhaustedUsageWindow(legacy(100), now, "grok-4.5")).toBeUndefined();
+  });
+
+  it("does not invent a block when no usage windows were reported", () => {
+    const unknown = cursorProvider([]);
+    expect(exhaustedUsageWindow(unknown, now, "claude-opus-5-5")).toBeUndefined();
+    expect(exhaustedUsageWindow(unknown, now, "grok-4.5")).toBeUndefined();
+  });
+
+  it("treats a plan that says unified or merged as prepaid for third-party models", () => {
+    for (const plan of ["Unified", "Merged account"]) {
+      const planned = cursorProvider(
+        [cursorWindow("autoPercentUsed", 10), cursorWindow("apiPercentUsed", 10)],
+        plan,
+      );
+      expect(exhaustedUsageWindow(planned, now, "claude-opus-5-5")?.id).toBe("prepaidCredit");
+      expect(exhaustedUsageWindow(planned, now, "grok-4.5")).toBeUndefined();
+    }
+  });
+
+  it("falls back a new thread off a unified third-party default even with pool room", () => {
+    const fallbackProvider = provider({
+      instanceId: ProviderInstanceId.make("claude"),
+      driver: ProviderDriverKind.make("claudeAgent"),
+    });
+    const fallbackSelection = {
+      instanceId: fallbackProvider.instanceId,
+      model: "claude-fable-5-1",
+    };
+    const resolve = (model: string) =>
+      resolveNewThreadModelSelection({
+        defaultSelection: { instanceId: ProviderInstanceId.make("grok-build"), model },
+        fallbackSelection,
+        providers: [unified(10), fallbackProvider],
+        now,
+      }).selection;
+    expect(resolve("claude-opus-5-5")).toEqual(fallbackSelection);
+    expect(resolve("grok-4.5")).toEqual({
+      instanceId: ProviderInstanceId.make("grok-build"),
+      model: "grok-4.5",
+    });
+  });
+});
+
 describe("model aliases in usage limits", () => {
   it("resolves a selected model name or alias before matching driver windows", () => {
     const cursor = provider({
@@ -425,7 +527,7 @@ describe("model aliases in usage limits", () => {
       usageLimits: {
         checkedAt: "2026-09-03T11:00:00.000Z",
         windows: [
-          { ...window, id: "autoPercentUsed", label: "Cursor Models", usedPercent: 20 },
+          { ...window, id: "autoPercentUsed", label: "Grok Build Models", usedPercent: 20 },
           { ...window, id: "apiPercentUsed", label: "Other Models", usedPercent: 100 },
         ],
       },
@@ -449,7 +551,7 @@ describe("model aliases in usage limits", () => {
         checkedAt: "2026-09-03T11:00:00.000Z",
         windows: [
           { ...window, id: "totalPercentUsed", label: "Overall", usedPercent: 100 },
-          { ...window, id: "autoPercentUsed", label: "Cursor Models", usedPercent: 20 },
+          { ...window, id: "autoPercentUsed", label: "Grok Build Models", usedPercent: 20 },
           { ...window, id: "apiPercentUsed", label: "Other Models", usedPercent: 20 },
         ],
       },

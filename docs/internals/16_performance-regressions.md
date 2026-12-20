@@ -7,6 +7,13 @@ A CI gate on wire size, plus a startup profiler:
 | Thread payload budgets | CI (`ci.yml`, job summary) | [`apps/server/integration`](../../apps/server/integration) `TransferBudget*` |
 | Cold start             | `vp run profile:startup`   | [`scripts/profile-startup.mjs`](../../scripts/profile-startup.mjs)           |
 
+## Reading a slow cold start
+
+Every startup logs one `startup timing` line with `totalMs` for the startup effect and the six
+slowest `server.startup.<phase>` spans. Phases inside `totalMs` are the ones the window waits on
+before it can list threads; recovery bookkeeping nothing on screen needs is parked after
+activation, so it shows up in traces but not in `totalMs`.
+
 ## Wire and payload budgets
 
 Payload budgets are enforced in

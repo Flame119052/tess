@@ -455,7 +455,7 @@ it.effect(
         accepted: false,
       });
       assert.deepEqual(launches, ["Run task"]);
-      assert.equal(row?.last_run_status, "succeeded");
+      assert.equal(row?.last_run_status, "running");
       assert.equal(row?.next_run_at, nextSlotIso);
       assert.equal(row?.run_count, 1);
     }),
@@ -634,7 +634,11 @@ it.effect.each([
         runtimeMode: "full-access",
         interactionMode: "default",
       });
-      yield* service.runNow({ id: task.id });
+      const dispatchedRun = yield* service.runNow({ id: task.id });
+      // Dispatch acceptance only starts the turn; the status stays running
+      // until the run reaches a terminal state.
+      assert.equal(dispatchedRun.task.lastRunStatus, "running");
+      assert.equal((yield* service.list()).tasks[0]?.lastRunStatus, "running");
       if (outcome.heldWarning) {
         const sql = yield* SqlClient.SqlClient;
         yield* sql`UPDATE scheduled_tasks SET last_run_status = 'failed',
@@ -707,7 +711,9 @@ it.effect("a one-time task is removed once its turn completes", () =>
       });
       const dispatched = service.subscribeList().pipe(
         Stream.map(({ tasks }) => tasks.find((candidate) => candidate.id === task.id)),
-        Stream.filter((current) => current?.lastRunStatus === "succeeded"),
+        Stream.filter(
+          (current) => current?.lastRunStatus === "running" && current.nextRunAt === null,
+        ),
         Stream.runHead,
       );
       const removed = service.subscribeList().pipe(

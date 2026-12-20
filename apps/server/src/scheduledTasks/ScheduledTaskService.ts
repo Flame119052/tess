@@ -3,6 +3,7 @@ import {
   MessageId,
   PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
   type ProjectId,
+  type RunId,
   ScheduledTask,
   ScheduledTaskError,
   ScheduledTaskId,
@@ -236,6 +237,8 @@ interface ScheduledTaskRow {
   readonly gate_script: string | null;
   readonly webhook_token: string | null;
   readonly webhook_secret: string | null;
+  readonly pending_outcome_thread_id?: string | null;
+  readonly pending_outcome_message_id?: string | null;
 }
 
 interface WebhookDeliveryRow {
@@ -466,7 +469,8 @@ export const listDueTasks = Effect.fn("ScheduledTaskService.listDueTasks")(funct
   const rows = yield* sql<ScheduledTaskRow>`
     SELECT * FROM scheduled_tasks
     WHERE enabled = 1 AND next_run_at IS NOT NULL
-      AND next_run_at <= ${iso(now)} AND last_run_status <> 'running'
+      AND next_run_at <= ${iso(now)}
+      AND (last_run_status <> 'running' OR (last_run_at IS NOT NULL AND next_run_at > last_run_at))
     ORDER BY next_run_at ASC, task_id ASC
   `.pipe(NodeSqliteClient.readOnly);
   const tasks: ScheduledTask[] = [];
@@ -585,7 +589,9 @@ export const layer = Layer.effect(
         run_count,
         gate_script,
         webhook_token,
-        webhook_secret
+        webhook_secret,
+        pending_outcome_thread_id,
+        pending_outcome_message_id
       FROM scheduled_tasks
       -- Not updated_at: toggles, runs and edits rewrite it, and clients render
       -- this order as-is, so rows would move under the pointer.
@@ -841,7 +847,7 @@ export const layer = Layer.effect(
       readonly id: ScheduledTaskId;
       readonly completedAtIso: string;
       readonly nextRunAtIso: string | null;
-      readonly status: "succeeded" | "failed";
+      readonly status: "running" | "succeeded" | "failed";
       readonly error: string | null;
       readonly startedAtIso: string;
       readonly disable: boolean;
@@ -987,10 +993,8 @@ export const layer = Layer.effect(
       ),
     );
 
-    // A dispatch is recorded once accepted; the turn can still fail, so follow it (from the
-    // pending_outcome columns again after a restart). A one-time task whose turn completed at
-    // or after its runAt is spent, so it is removed; its thread stays. A paused task always
-    // has a NULL next_run_at, so that alone proves nothing.
+    // The run stays 'running' until this watcher stamps its terminal state (resumed from
+    // pending_outcome after a restart). A spent one-time task is removed below; its thread stays.
     const recordRunOutcome = Effect.fn("ScheduledTaskService.recordRunOutcome")(function* (
       taskId: ScheduledTaskId,
       startedAtIso: string,
@@ -1002,32 +1006,71 @@ export const layer = Layer.effect(
         SET pending_outcome_thread_id = NULL, pending_outcome_message_id = NULL
         WHERE task_id = ${taskId} AND pending_outcome_message_id = ${messageId}
       `;
+      const failRun = Effect.fn("ScheduledTaskService.failRun")(function* (error: string) {
+        const updated = yield* sql`
+          UPDATE scheduled_tasks
+          SET last_run_status = 'failed', last_run_error = ${error}
+          WHERE task_id = ${taskId} AND last_run_at = ${startedAtIso}
+            AND (last_run_status = 'running'
+              OR last_run_status = 'succeeded'
+              OR (last_run_status = 'failed' AND last_run_error = ${HELD_OCCURRENCE_ERROR}))
+          RETURNING task_id
+        `;
+        if (updated.length > 0) yield* notifyChanged;
+        yield* finished;
+      });
       const shell = yield* threadManagement.getThreadShell(threadId);
-      if (shell === null) return yield* finished;
+      if (shell === null) return yield* failRun(UNSUCCESSFUL_RUN_ERRORS.cancelled);
       const thread = { projectId: shell.projectId, threadId };
       const {
         runs: [dispatched],
       } = yield* threadManagement.getProjectThreadRecords(thread, ["runs"], {
         scheduledRunMessageId: messageId,
       });
-      if (dispatched === undefined) return yield* finished;
-      const { run } = yield* threadManagement.waitForThread({
-        ...thread,
-        runId: dispatched.id,
-        timeoutMs: RUN_OUTCOME_WAIT_MS,
+      if (dispatched === undefined) return yield* failRun(UNSUCCESSFUL_RUN_ERRORS.failed);
+      // Each wait is bounded; a still-running run waits again in this watcher.
+      const waitForTerminalRun = Effect.fn("ScheduledTaskService.waitForTerminalRun")(function* (
+        runId: RunId,
+      ) {
+        while (true) {
+          const waited = yield* threadManagement.waitForThread({
+            ...thread,
+            runId,
+            timeoutMs: RUN_OUTCOME_WAIT_MS,
+          });
+          if (
+            waited.run !== null &&
+            ThreadManagementService.isTerminalRunStatus(waited.run.status)
+          ) {
+            return waited.run;
+          }
+          if (waited.run === null && !waited.timedOut) return null;
+        }
       });
-      if (run === null) return yield* finished;
-      if (!ThreadManagementService.isTerminalRunStatus(run.status)) return;
-      const clearHeldWarning = () =>
-        sql`
+      let run = yield* waitForTerminalRun(dispatched.id);
+      if (run === null) return yield* failRun(UNSUCCESSFUL_RUN_ERRORS.failed);
+      // A queued message promoted to a steer cancels its run and joins the active one;
+      // follow the joined run so the status tracks the work that actually ran.
+      if (run.status === "cancelled") {
+        const { messages } = yield* threadManagement.getProjectThreadRecords(thread, ["messages"], {
+          messageIds: [messageId],
+        });
+        const joinedRunId = messages.find((message) => message.id === messageId)?.runId;
+        if (joinedRunId != null && joinedRunId !== run.id) {
+          const joined = yield* waitForTerminalRun(joinedRunId);
+          if (joined === null) return yield* failRun(UNSUCCESSFUL_RUN_ERRORS.cancelled);
+          run = joined;
+        }
+      }
+      if (run.status === "completed") {
+        const stamped = yield* sql`
           UPDATE scheduled_tasks
           SET last_run_status = 'succeeded', last_run_error = NULL
           WHERE task_id = ${taskId} AND last_run_at = ${startedAtIso}
-            AND last_run_status = 'failed' AND last_run_error = ${HELD_OCCURRENCE_ERROR}
+            AND (last_run_status = 'running'
+              OR (last_run_status = 'failed' AND last_run_error = ${HELD_OCCURRENCE_ERROR}))
           RETURNING task_id
         `;
-      if (run.status === "completed") {
-        const cleared = yield* clearHeldWarning();
         const removed = yield* sql`
           DELETE FROM scheduled_tasks
           WHERE task_id = ${taskId} AND last_run_at = ${startedAtIso}
@@ -1036,42 +1079,23 @@ export const layer = Layer.effect(
             AND julianday(last_run_at) >= julianday(json_extract(schedule_json, '$.runAt'))
           RETURNING task_id
         `;
-        if (cleared.length > 0 || removed.length > 0) yield* notifyChanged;
+        if (stamped.length > 0 || removed.length > 0) yield* notifyChanged;
         return yield* finished;
       }
       // Only the run's failed errors feed latestRootProviderFailure; a long-lived task
       // thread holds tens of thousands of items.
-      const { turnItems, messages } = yield* threadManagement.getProjectThreadRecords(
-        thread,
-        ["turnItems", "messages"],
-        {
-          messageIds: [messageId],
-          turnItemRunId: run.id,
-          turnItemTypes: ["error"],
-          turnItemStatuses: ["failed"],
-        },
-      );
-      // A queued message promoted to a steer cancels its run and joins the active one.
-      const dispatchedMessage = messages.find((message) => message.id === messageId);
-      if (run.status === "cancelled" && dispatchedMessage?.runId !== run.id) {
-        if (dispatchedMessage?.runId != null) {
-          const cleared = yield* clearHeldWarning();
-          if (cleared.length > 0) yield* notifyChanged;
-        }
-        return yield* finished;
+      const { turnItems } = yield* threadManagement.getProjectThreadRecords(thread, ["turnItems"], {
+        messageIds: [messageId],
+        turnItemRunId: run.id,
+        turnItemTypes: ["error"],
+        turnItemStatuses: ["failed"],
+      });
+      if (!ThreadManagementService.isTerminalRunStatus(run.status)) {
+        return yield* failRun(UNSUCCESSFUL_RUN_ERRORS.failed);
       }
       const error =
         latestRootProviderFailure(run, turnItems)?.message ?? UNSUCCESSFUL_RUN_ERRORS[run.status];
-      const updated = yield* sql`
-        UPDATE scheduled_tasks
-        SET last_run_status = 'failed', last_run_error = ${error}
-        WHERE task_id = ${taskId} AND last_run_at = ${startedAtIso}
-          AND (last_run_status = 'succeeded'
-            OR (last_run_status = 'failed' AND last_run_error = ${HELD_OCCURRENCE_ERROR}))
-        RETURNING task_id
-      `;
-      if (updated.length > 0) yield* notifyChanged;
-      yield* finished;
+      return yield* failRun(error);
     });
 
     const watchRunOutcome = (
@@ -1368,7 +1392,9 @@ export const layer = Layer.effect(
         const runSucceeded = result._tag === "Success";
         if (webhook !== undefined && runSucceeded) yield* Ref.set(webhook.dispatched, true);
         const completedAt = yield* localNow;
-        const lastRunStatus = runSucceeded ? ("succeeded" as const) : ("failed" as const);
+        // Accepted dispatch only starts the turn; the outcome watcher stamps the
+        // terminal status when the run finishes.
+        const lastRunStatus = runSucceeded ? ("running" as const) : ("failed" as const);
         const lastRunError = runSucceeded ? null : dispatchErrorMessage(result.cause);
         const threadId = runSucceeded ? result.value : null;
         const moved = result._tag === "Failure" && threadMovedAway(result.cause);
@@ -1521,7 +1547,8 @@ export const layer = Layer.effect(
         const readVersion = yield* dueTasks.version;
         const [next] = yield* sql<{ next_run_at: string | null }>`
         SELECT MIN(next_run_at) AS next_run_at FROM scheduled_tasks
-        WHERE enabled = 1 AND next_run_at IS NOT NULL AND last_run_status <> 'running'
+        WHERE enabled = 1 AND next_run_at IS NOT NULL
+          AND (last_run_status <> 'running' OR (last_run_at IS NOT NULL AND next_run_at > last_run_at))
       `.pipe(
           NodeSqliteClient.readOnly,
           Effect.mapError((cause) => taskError("Could not list schedule tasks.", { cause })),
@@ -1576,7 +1603,11 @@ export const layer = Layer.effect(
     // Recover crash-left running rows that the due-task filter would otherwise skip forever.
     yield* Effect.gen(function* () {
       const rows = yield* selectAllRows();
-      const stuck = rows.filter((row) => row.last_run_status === "running");
+      // Dispatched runs stay 'running' for the outcome watches resumed below; only
+      // runs interrupted before their dispatch was recorded are recovered here.
+      const stuck = rows.filter(
+        (row) => row.last_run_status === "running" && row.pending_outcome_message_id == null,
+      );
       if (stuck.length === 0) return;
       const now = yield* localNow;
       yield* Effect.forEach(
