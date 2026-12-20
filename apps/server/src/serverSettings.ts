@@ -6,6 +6,8 @@ import {
   ProjectId,
   ProjectScript,
   PROVIDER_DISPLAY_NAMES,
+  FOLDED_PROVIDER_INSTANCE_ALIASES,
+  foldProviderInstanceId,
   keepUnknownOverrideKeys,
   ProjectSettingsOverrides,
   type ProviderInstanceConfig,
@@ -265,6 +267,255 @@ function migrateProviderUsageAccess(
   return { ...settings, providerInstances, providerUsageAccessMigrated: true };
 }
 
+const isPlainRecord = (value: unknown): value is Record<string, unknown> =>
+  value !== null && typeof value === "object" && !Array.isArray(value);
+
+/** Fills only the keys the target lacks, recursing into plain objects; the target always wins. */
+const mergeMissingConfig = (target: unknown, legacy: unknown): unknown => {
+  if (target === undefined) return legacy;
+  if (!isPlainRecord(target) || !isPlainRecord(legacy)) return target;
+  const merged: Record<string, unknown> = { ...target };
+  for (const [key, value] of Object.entries(legacy)) {
+    merged[key] = Object.hasOwn(merged, key) ? mergeMissingConfig(merged[key], value) : value;
+  }
+  return merged;
+};
+
+const environmentVariables = (value: unknown): ProviderInstanceConfig["environment"] | undefined =>
+  Array.isArray(value) ? (value as ProviderInstanceConfig["environment"]) : undefined;
+
+const mergeInstanceEnvironment = (
+  target: unknown,
+  legacy: unknown,
+): ProviderInstanceConfig["environment"] | undefined => {
+  const targetEnvironment = environmentVariables(target);
+  const legacyEnvironment = environmentVariables(legacy);
+  if (targetEnvironment === undefined) return legacyEnvironment;
+  if (legacyEnvironment === undefined) return targetEnvironment;
+  const targetNames = new Set(targetEnvironment.map((variable) => variable.name));
+  return [
+    ...targetEnvironment,
+    ...legacyEnvironment.filter((variable) => !targetNames.has(variable.name)),
+  ];
+};
+
+/** Combines a retired entry with the entry that replaced it; the target always wins a clash. */
+const mergeInstanceEntries = (legacy: unknown, target: unknown): unknown => {
+  if (!isPlainRecord(legacy)) return target;
+  if (!isPlainRecord(target)) return legacy;
+  const merged: Record<string, unknown> = { ...legacy, ...target };
+  merged.driver = target.driver ?? legacy.driver;
+  const config = mergeMissingConfig(target.config, legacy.config);
+  if (config === undefined) delete merged.config;
+  else merged.config = config;
+  const environment = mergeInstanceEnvironment(target.environment, legacy.environment);
+  if (environment === undefined) delete merged.environment;
+  else merged.environment = environment;
+  return merged;
+};
+
+/**
+ * Folds a retired registry entry into its native id before driver migration rewrites the entry's
+ * config, so the keys the legacy entry carried survive the rename. Stored references still move in
+ * the decoded pass.
+ */
+function foldProviderInstanceEntries<T>(settings: T): T {
+  if (!isSettingsRecord(settings)) return settings;
+  const providerInstances = settings.providerInstances;
+  if (!isSettingsRecord(providerInstances)) return settings;
+  if (
+    !FOLDED_PROVIDER_INSTANCE_ALIASES.some(([legacyId]) =>
+      Object.hasOwn(providerInstances, legacyId),
+    )
+  ) {
+    return settings;
+  }
+  const nextInstances: Record<string, unknown> = { ...providerInstances };
+  const legacyRemoved = Array.isArray(settings.removedProviderInstanceIds)
+    ? [...settings.removedProviderInstanceIds]
+    : [];
+  const removed = new Set(legacyRemoved);
+  for (const [legacyId, targetId] of FOLDED_PROVIDER_INSTANCE_ALIASES) {
+    if (!Object.hasOwn(nextInstances, legacyId)) continue;
+    const legacy = nextInstances[legacyId];
+    delete nextInstances[legacyId];
+    removed.add(legacyId);
+    if (removed.has(targetId)) continue;
+    nextInstances[targetId] = mergeInstanceEntries(legacy, nextInstances[targetId]);
+  }
+  return {
+    ...settings,
+    providerInstances: nextInstances,
+    removedProviderInstanceIds: [...removed],
+  };
+}
+
+function foldSelection<Value extends { readonly instanceId: ProviderInstanceId }>(
+  selection: Value,
+): Value;
+function foldSelection<Value extends { readonly instanceId: ProviderInstanceId }>(
+  selection: Value | null,
+): Value | null;
+function foldSelection<Value extends { readonly instanceId: ProviderInstanceId }>(
+  selection: Value | null | undefined,
+): Value | null | undefined;
+function foldSelection<Value extends { readonly instanceId: ProviderInstanceId }>(
+  selection: Value | null | undefined,
+): Value | null | undefined {
+  if (selection === null || selection === undefined) return selection;
+  const instanceId = foldProviderInstanceId(selection.instanceId);
+  return instanceId === selection.instanceId ? selection : { ...selection, instanceId };
+}
+
+function foldKeyedRecord<Value>(record: Record<string, Value>): Record<string, Value>;
+function foldKeyedRecord<Value>(record: Record<string, Value> | null): Record<string, Value> | null;
+function foldKeyedRecord<Value>(
+  record: Record<string, Value> | null | undefined,
+): Record<string, Value> | null | undefined;
+function foldKeyedRecord<Value>(
+  record: Record<string, Value> | null | undefined,
+): Record<string, Value> | null | undefined {
+  if (record === null || record === undefined) return record;
+  const folded: Record<string, Value> = {};
+  let changed = false;
+  // Keep real keys first so a target always wins over a legacy key, whatever the file order.
+  for (const [key, value] of Object.entries(record)) {
+    if (foldProviderInstanceId(key) !== key) {
+      changed = true;
+      continue;
+    }
+    folded[key] = value;
+  }
+  for (const [key, value] of Object.entries(record)) {
+    const nextKey = foldProviderInstanceId(key);
+    if (nextKey === key) continue;
+    changed = true;
+    if (Object.hasOwn(folded, nextKey)) continue;
+    folded[nextKey] = value;
+  }
+  return changed ? folded : record;
+}
+
+const foldSelectionRecord = (
+  record: ServerSettings["tessRuntime"]["roleModels"],
+): ServerSettings["tessRuntime"]["roleModels"] => {
+  let changed = false;
+  const folded = { ...record };
+  for (const key of Object.keys(folded) as Array<keyof typeof folded>) {
+    const value = folded[key];
+    const next = foldSelection(value);
+    if (next === value) continue;
+    folded[key] = next;
+    changed = true;
+  }
+  return changed ? folded : record;
+};
+
+/**
+ * Moves every stored reference from a retired instance id to the id it folded into, so model
+ * choices, per-project switches and preferences do not go dead with the rename.
+ */
+function migrateProviderInstanceReferences(settings: ServerSettings): ServerSettings {
+  const defaultModelSelection = foldSelection(settings.defaultModelSelection);
+  const fallbackModelSelection = foldSelection(settings.fallbackModelSelection);
+  const tessModelSelection = foldSelection(settings.tessModelSelection);
+  const textGenerationModelSelection = foldSelection(settings.textGenerationModelSelection);
+  const sharedSettingsTextGenerationSelection = foldSelection(
+    settings.sharedSettingsTextGenerationSelection,
+  );
+  const speechPostProcessingModelSelection = foldSelection(
+    settings.speechPostProcessingModelSelection,
+  );
+  const sourceControlWriterModelSelection = foldSelection(
+    settings.sourceControlWriterModelSelection,
+  );
+  const reviewGuideModelSelection = foldSelection(settings.reviewGuideModelSelection);
+  const providerModelPreferences = foldKeyedRecord(settings.providerModelPreferences);
+  const textGenerators = foldKeyedRecord(settings.textGenerators);
+  const roleModels = foldSelectionRecord(settings.tessRuntime.roleModels);
+  const subscriptionProviderInstanceId =
+    settings.tessRuntime.subscriptionProviderInstanceId.length === 0
+      ? settings.tessRuntime.subscriptionProviderInstanceId
+      : String(foldProviderInstanceId(settings.tessRuntime.subscriptionProviderInstanceId));
+
+  const projectSettingsOverrides = Object.fromEntries(
+    Object.entries(settings.projectSettingsOverrides).map(([projectId, entry]) => {
+      if (entry === undefined) return [projectId, entry] as const;
+      const providerInstances = foldKeyedRecord(entry.providerInstances);
+      const projectDefaultSelection = foldSelection(entry.defaultModelSelection);
+      const projectTextGeneration = foldSelection(entry.textGenerationModelSelection);
+      const projectSourceControlWriter = foldSelection(entry.sourceControlWriterModelSelection);
+      const projectReviewGuide = foldSelection(entry.reviewGuideModelSelection);
+      const next = {
+        ...entry,
+        ...(providerInstances !== entry.providerInstances ? { providerInstances } : {}),
+        ...(projectDefaultSelection !== entry.defaultModelSelection
+          ? { defaultModelSelection: projectDefaultSelection }
+          : {}),
+        ...(projectTextGeneration !== entry.textGenerationModelSelection
+          ? { textGenerationModelSelection: projectTextGeneration }
+          : {}),
+        ...(projectSourceControlWriter !== entry.sourceControlWriterModelSelection
+          ? { sourceControlWriterModelSelection: projectSourceControlWriter }
+          : {}),
+        ...(projectReviewGuide !== entry.reviewGuideModelSelection
+          ? { reviewGuideModelSelection: projectReviewGuide }
+          : {}),
+      };
+      return [projectId, next] as const;
+    }),
+  ) as ServerSettings["projectSettingsOverrides"];
+
+  return {
+    ...settings,
+    defaultModelSelection,
+    fallbackModelSelection,
+    tessModelSelection,
+    textGenerationModelSelection,
+    ...(sharedSettingsTextGenerationSelection === undefined ||
+    sharedSettingsTextGenerationSelection === null
+      ? {}
+      : { sharedSettingsTextGenerationSelection }),
+    speechPostProcessingModelSelection,
+    sourceControlWriterModelSelection,
+    reviewGuideModelSelection,
+    providerModelPreferences,
+    textGenerators,
+    projectSettingsOverrides,
+    tessRuntime: { ...settings.tessRuntime, roleModels, subscriptionProviderInstanceId },
+  };
+}
+
+// These registry ids became native drivers under a new id. Fold the instance and every reference
+// to it once, so old selections keep pointing at a live provider.
+function migrateProviderInstanceAliases(settings: ServerSettings): ServerSettings {
+  // References are folded on every load, even after the entry fold ran, so a hand-edited or
+  // partially migrated file cannot keep a retired id in a selection.
+  const referenced = migrateProviderInstanceReferences(settings);
+  if (settings.providerInstanceAliasesFolded) return referenced;
+  const providerInstances = { ...settings.providerInstances };
+  const removedProviderInstanceIds = new Set(settings.removedProviderInstanceIds);
+  for (const [legacyId, targetId] of FOLDED_PROVIDER_INSTANCE_ALIASES) {
+    const legacy = providerInstances[legacyId];
+    if (legacy === undefined) continue;
+    delete providerInstances[legacyId];
+    // A later settings sync must not recreate the retired id.
+    removedProviderInstanceIds.add(legacyId);
+    // The person deleted the target slot; the fold must not bring it back.
+    if (removedProviderInstanceIds.has(targetId)) continue;
+    providerInstances[targetId] = mergeInstanceEntries(
+      legacy,
+      providerInstances[targetId],
+    ) as ProviderInstanceConfig;
+  }
+  return migrateProviderInstanceReferences({
+    ...referenced,
+    providerInstances,
+    removedProviderInstanceIds: [...removedProviderInstanceIds],
+    providerInstanceAliasesFolded: true,
+  });
+}
+
 const normalizeServerSettings = (
   settings: ServerSettings,
 ): Effect.Effect<ServerSettings, ServerSettingsError> =>
@@ -376,27 +627,44 @@ export function applyProviderInstanceMutation(
   const removed = settings.removedProviderInstanceIds.includes(instanceId);
   if (mutation.operation === "remove") {
     const providerInstances = { ...settings.providerInstances };
-    const driver = providerInstances[instanceId]?.driver;
     delete providerInstances[instanceId];
+    // A deleted provider takes its project switches and model preferences with it.
     const projectSettingsOverrides = { ...settings.projectSettingsOverrides };
-    // Built-in defaults keep their per-project switches when reset.
-    if (driver !== undefined && instanceId !== defaultInstanceIdForDriver(driver)) {
-      for (const [projectId, entry] of Object.entries(projectSettingsOverrides)) {
-        if (entry?.providerInstances?.[instanceId] === undefined) continue;
-        const { [instanceId]: _removed, ...others } = entry.providerInstances;
-        projectSettingsOverrides[ProjectId.make(projectId)] = {
-          ...entry,
-          providerInstances: others,
-        };
-      }
+    for (const [projectId, entry] of Object.entries(projectSettingsOverrides)) {
+      if (entry?.providerInstances?.[instanceId] === undefined) continue;
+      const { [instanceId]: _removed, ...others } = entry.providerInstances;
+      projectSettingsOverrides[ProjectId.make(projectId)] = {
+        ...entry,
+        providerInstances: others,
+      };
     }
+    const providerModelPreferences = settings.providerModelPreferences;
+    const remainingPreferences =
+      providerModelPreferences === null || !Object.hasOwn(providerModelPreferences, instanceId)
+        ? providerModelPreferences
+        : Object.fromEntries(
+            Object.entries(providerModelPreferences).filter(([id]) => id !== instanceId),
+          );
     return {
       ...settings,
       providerInstances,
       projectSettingsOverrides,
+      providerModelPreferences: remainingPreferences,
       removedProviderInstanceIds: removed
         ? settings.removedProviderInstanceIds
         : [...settings.removedProviderInstanceIds, instanceId],
+    };
+  }
+  if (mutation.operation === "reset") {
+    // Reset only brings a built-in default back; project switches and model preferences stay.
+    const providerInstances = { ...settings.providerInstances };
+    delete providerInstances[instanceId];
+    return {
+      ...settings,
+      providerInstances,
+      removedProviderInstanceIds: settings.removedProviderInstanceIds.filter(
+        (id) => id !== instanceId,
+      ),
     };
   }
   const current = Object.hasOwn(settings.providerInstances, instanceId)
@@ -839,16 +1107,16 @@ function decodeSettingsFile(
   managed: ManagedPolicy.ManagedPolicy["Service"]["settings"],
 ) {
   const parsed = decodeSettingsFileJsonExit(raw);
-  const sanitized = Exit.isSuccess(parsed)
-    ? migrateRetiredProviderInstances(parsed.value)
-    : undefined;
-  const decoded = Exit.isFailure(parsed)
-    ? parsed
-    : decodePersistedServerSettingsExit(
-        migrateRetiredProviderInstances(
-          managed.withDefaults(readInstanceBinaryPaths(readMcpServerSnippets(sanitized))),
-        ),
-      );
+  const aliased = Exit.isSuccess(parsed) ? foldProviderInstanceEntries(parsed.value) : undefined;
+  const sanitized = aliased === undefined ? undefined : migrateRetiredProviderInstances(aliased);
+  const decoded =
+    parsed._tag === "Failure"
+      ? parsed
+      : decodePersistedServerSettingsExit(
+          migrateRetiredProviderInstances(
+            managed.withDefaults(readInstanceBinaryPaths(readMcpServerSnippets(sanitized))),
+          ),
+        );
   const legacy = decodeLegacyProviderSettingsJsonExit(raw);
   const failure = Exit.isFailure(decoded)
     ? decoded.cause
@@ -1395,11 +1663,13 @@ const make = Effect.gen(function* () {
             ),
           );
 
-    const loaded = migrateProviderDisplayNames(
-      normalizeProviderInstances(
-        legacyProviders === undefined
-          ? settings
-          : migrateLegacyProviderSettings(settings, legacyProviders, yield* readProviderHistory),
+    const loaded = migrateProviderInstanceAliases(
+      migrateProviderDisplayNames(
+        normalizeProviderInstances(
+          legacyProviders === undefined
+            ? settings
+            : migrateLegacyProviderSettings(settings, legacyProviders, yield* readProviderHistory),
+        ),
       ),
     );
     const folded = settingsFileTrusted

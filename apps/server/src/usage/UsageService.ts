@@ -994,7 +994,8 @@ export const make = Effect.gen(function* () {
     const defaultId = defaultInstanceIdForDriver(driver.driverKind);
     if (
       driver.metadata.hasDefaultInstance !== false &&
-      !Object.hasOwn(settings.providerInstances, defaultId)
+      !Object.hasOwn(settings.providerInstances, defaultId) &&
+      !settings.removedProviderInstanceIds.includes(defaultId)
     ) {
       entries.push([defaultId, { driver: driver.driverKind }]);
     }
@@ -1042,6 +1043,7 @@ export const make = Effect.gen(function* () {
     return (
       !sawDefault &&
       driver.metadata.hasDefaultInstance !== false &&
+      !settings.removedProviderInstanceIds.includes(defaultId) &&
       resolveProviderInstanceEnabled({ driver: driver.driverKind })
     );
   };
@@ -1396,6 +1398,7 @@ export const make = Effect.gen(function* () {
       if (driver.metadata.hasDefaultInstance === false) continue;
       const defaultId = defaultInstanceIdForDriver(driver.driverKind);
       if (Object.hasOwn(settings.providerInstances, defaultId)) continue;
+      if (settings.removedProviderInstanceIds.includes(defaultId)) continue;
       entries.push([defaultId, { driver: driver.driverKind }, false] as const);
     }
     return entries;

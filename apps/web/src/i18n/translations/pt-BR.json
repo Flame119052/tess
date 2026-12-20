@@ -18535,9 +18535,14 @@
   "42ac48c51a4858ff": "Pesquisar provedores",
   "0090d619504b62bc": ["Desativados (", ["count"], ")"],
   "33c6046b170b5be7": [["ready"], " de ", ["count"], " disponíveis"],
+  "e619aa959ca58f52": ["Only on ", ["machine"]],
+  "89b8d8bb147757ae": ["Only on ", ["total"], " machines"],
   "4abf0b2d05290920": ["Ready on ", ["total"], " machines"],
   "5c9245d765bca214": [["window"], " · Abrir limites de uso"],
   "b7d2b3e87fd73e81": [["remaining"], "% restante"],
+  "a8b5920212ce9093": "Add here",
+  "d0f61ca52b47e350": "Remove there",
+  "fa5b9a081dbb30b1": ["Remover ", ["account"]],
   "1de4de5947a025c6": [
     "Instale este provedor em ",
     ["machine"],
@@ -18580,6 +18585,40 @@
   "4a5df97d91f8e717": "Only your approved machines can update this sign-in.",
   "9fd41a07d5ee6c76": "Instalar e sincronizar",
   "442ac037be542898": ["Receive ", ["provider"], " sign-in"],
+  "505a2a9deaa8fa0e": "Sair",
+  "140a82cae33cc588": "Desinstalar a CLI",
+  "6e4a6e2e8102b208": "Remover as configurações",
+  "df0a9a2c2744babc": "Remover o agente baixado",
+  "bc3f4338a7066814": "Excluir os dados locais",
+  "a440ce6755e22ee9": "Não foi possível remover o provedor",
+  "425554f20ff1560d": "O provedor não pôde ser removido.",
+  "32b178839b0354a9": "Remoção incompleta",
+  "d2c0ca0b16439a0b": "As configurações do provedor não foram removidas, então ele ainda está configurado.",
+  "57b53493c5f61b8f": [["provider"], " removido de ", ["machine"], ", mas a saída da conta falhou"],
+  "2ba6d477575cedb2": "Saia da conta você mesmo no app ou na CLI do provedor.",
+  "0a4e727c686c8b15": [["provider"], " removido de ", ["machine"]],
+  "8fbce86e453f1830": "O histórico de conversas e de uso é mantido.",
+  "455dc2c4586e9a50": ["", ["provider"], " foi removido de ", ["machine"], ", com observações"],
+  "713f14d2e6f81317": "Sair também da conta salva",
+  "bad38e9df51684cd": "Sair também aqui e nas outras instâncias que usam este login",
+  "37132047eb18dcd0": "Também desinstalar a CLI e excluir aqui os dados locais deste provedor",
+  "bbb71f422a435387": ["Remover ", ["provider"], " de ", ["machine"], "?"],
+  "eb43942e6356cd99": "Isso exclui as configurações do provedor nesta máquina. O histórico de conversas e de uso é mantido.",
+  "5c86f90316732688": "As configurações do provedor ainda estão aqui, então ele ainda está configurado. Tente de novo depois de corrigir o problema abaixo.",
+  "70cb8d5b2f2b6c7d": ["Isso também desconecta ", ["instances"], " nesta máquina."],
+  "e2047e55e7e82baf": [
+    ["provider"],
+    " também é usado por: ",
+    ["instances"],
+    ". Desinstalar aqui quebraria as outras instâncias que o usam."
+  ],
+  "7471dec1deaa688e": "Remover provedor",
+  "6988349ceb3d66e7": "Etapas com falha",
+  "a910b051ae1b733f": "Não foi possível ler as opções de remoção do provedor. Tente novamente.",
+  "0e46a18e0b0dbed9": "Lendo o que a remoção deste provedor altera…",
+  "ceffe18a7e651723": "Dados locais excluídos não podem ser restaurados. A única forma de voltar é reinstalar e entrar novamente.",
+  "2a7568e7a026add4": "Máquinas vinculadas podem ser incluídas nesta remoção.",
+  "f490d5c878ab0296": "Remover em máquinas vinculadas ainda não está disponível. As instâncias de provedor, CLIs e logins delas permanecem como estão.",
   "85697da1df22eb98": [["machine"], ": ", ["problem"], " · ", ["count"], " a mais"],
   "1c55b477b4cf399a": [["machine"], ": ", ["problem"]],
   "6dd647ab5f06aad0": "Argumentos de inicialização",
@@ -18670,11 +18709,6 @@
   "f3d22b20bb1626fd": "Não foi possível iniciar o comando de atualização do provedor.",
   "bf8dc75bfb03ff52": "Não foi possível atualizar a instância do provedor",
   "60725c2b26f6f316": "Este ambiente não suporta esta configuração. Atualize o Tess nele.",
-  "bbb71f422a435387": ["Remover ", ["provider"], " de ", ["machine"], "?"],
-  "fd670300d436aa1a": "As outras máquinas e os arquivos de login do provedor não serão alterados.",
-  "c7cbf68c5346e288": "Não foi possível excluir a instância do provedor",
-  "e2b388715f77b641": "Provedor excluído, mas os arquivos gerenciados permanecem",
-  "07d441d36e89e44a": "A limpeza do binário gerenciado falhou.",
   "8816083c3d2ef14f": [
     "Remover o login de ",
     ["provider"],
@@ -21384,6 +21418,11 @@
     "i": 1,
     "c": "Choose where each background job runs. Cloud jobs use one of your signed-in providers. Local jobs use a model server on this machine and never fall back to the cloud. The choice belongs to Tess and follows her between machines; if a local model is missing, that job pauses instead of silently using the cloud."
   },
+  "617e778aef25ec40": {
+    "t": "p",
+    "i": 1,
+    "c": "O Judge usa o mesmo modelo das funções que avalia, então suas pontuações podem sair altas."
+  },
   "914d0a2b0cfc73e9": "Cloud",
   "88516c68e8bb86e0": "Local",
   "01bdbd3164798f49": {
@@ -23649,6 +23688,8 @@
   "9915572f1f5d2fac": [["timeLeft"], "% restante até agora"],
   "1c882890d60a10ff": "Restaura",
   "978ddc74c8ebe025": ["+", ["percent"], "% do total"],
+  "4f0277f854981165": "Hide this limit",
+  "38fcd942647cab5b": "Show this limit",
   "1d276746d73a51bd": "Usando crédito de redefinição…",
   "22306009751340fa": [["remaining"], " of ", ["total"], " credits left"],
   "c0ff8136cc11a08f": [["remaining"], " credits left"],
@@ -24597,5 +24638,39 @@
   "8a7fde7c3ead39fc": "Guia de revisão pronto",
   "6d7f7e9d1c304fbf": "O guia de revisão falhou",
   "3c0251c48f1b09b1": "Abrir guia",
-  "f105ebba00bd4f07": "Não foi possível iniciar um guia de revisão"
+  "f105ebba00bd4f07": "Não foi possível iniciar um guia de revisão",
+  "1f94a1b393ddd01f": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Recusados ", ["count"], " comando"],
+        "other": ["Recusados ", ["count"], " comandos"]
+      }
+    ]
+  ],
+  "bed26b237b83ee5a": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Com falha ", ["count"], " comando"],
+        "other": ["Com falha ", ["count"], " comandos"]
+      }
+    ]
+  ],
+  "91d36fe7583c01f2": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Interrompidos ", ["count"], " comando"],
+        "other": ["Interrompidos ", ["count"], " comandos"]
+      }
+    ]
+  ],
+  "be408b287c02ecf4": "a sessão da outra conta foi substituída",
+  "4b80658d17132e0c": "obtido deste dispositivo",
+  "223833e0dab26f27": "sem resposta no momento. Tentar novamente",
+  "38aaa96acb5714ed": "nenhuma sessão iniciada aqui para enviar"
 }

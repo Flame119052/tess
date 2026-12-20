@@ -191,6 +191,17 @@ export const DEFAULT_SNOOZE_PRESETS: ReadonlyArray<SnoozePresetSetting> = [
   { kind: "at", day: "monday", time: "09:00" },
 ];
 
+/**
+ * Per-provider overrides for which usage limit windows stay in view. Keys are provider
+ * drivers, then `kind:id` window keys; absent windows follow the kind's default.
+ */
+const UsageLimitWindowVisibility = Schema.Literals(["shown", "hidden"]);
+export const UsageLimitWindowVisibilityByDriver = Schema.Record(
+  Schema.String,
+  Schema.Record(Schema.String, UsageLimitWindowVisibility),
+);
+export type UsageLimitWindowVisibilityByDriver = typeof UsageLimitWindowVisibilityByDriver.Type;
+
 export const MIN_GLASS_OPACITY = 40;
 export const MAX_GLASS_OPACITY = 100;
 export const GlassOpacity = Schema.Int.check(
@@ -1943,6 +1954,11 @@ export const ServerSettings = Schema.Struct({
     Schema.withDecodingDefault(Effect.succeed(false)),
   ),
 
+  /** Fold retired registry ids into their native driver's default id once. */
+  providerInstanceAliasesFolded: Schema.Boolean.pipe(
+    Schema.withDecodingDefault(Effect.succeed(false)),
+  ),
+
   enableAgentDeviceAccess: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   /** Enabling the Device panel must not grant providers device control. */
   enableDeviceSupport: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
@@ -1964,6 +1980,10 @@ export const ServerSettings = Schema.Struct({
   autoResumeLimitedThreads: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   snoozePresets: SnoozePresetSettings.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_SNOOZE_PRESETS)),
+  ),
+  /** Which usage limit windows the user chose to show or hide, shared across linked machines. */
+  usageLimitWindowVisibility: UsageLimitWindowVisibilityByDriver.pipe(
+    Schema.withDecodingDefault(Effect.succeed({})),
   ),
   /** Clients hide threads with these tags while `hideTaggedThreads` is on. Bad entries drop alone, so a hand edit cannot reset settings. */
   hiddenThreadTags: Schema.Array(Schema.Unknown).pipe(
@@ -2811,6 +2831,7 @@ export const ServerSettingsPatch = Schema.Struct({
   autoResumeLimitedThreads: Schema.optionalKey(Schema.Boolean),
   snoozeLimitedThreads: Schema.optionalKey(Schema.Boolean),
   snoozePresets: Schema.optionalKey(SnoozePresetSettings),
+  usageLimitWindowVisibility: Schema.optionalKey(UsageLimitWindowVisibilityByDriver),
   hiddenThreadTags: Schema.optionalKey(Schema.Array(Schema.String)),
   hideTaggedThreads: Schema.optionalKey(Schema.Boolean),
   guestSharingEnabled: Schema.optionalKey(Schema.Boolean),

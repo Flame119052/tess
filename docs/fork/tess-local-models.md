@@ -1,6 +1,6 @@
 # Tess on local models
 
-What we learned running Tess's mind on small local models, measured on Krish's Mac (Apple M4, 16 GB) in December 2026. Today, local is the "cheap mode": the last-resort fallback for every mind role. The defaults are GPT-6.1 Terra and a SWE-2.1 judge.
+What we learned running Tess's mind on small local models, measured on Krish's Mac (Apple M4, 16 GB) in December 2026. Today, local is the "cheap mode": the last-resort fallback for every mind role. The working roles default to GPT-6.1 Terra and the judge to Muse Ember; Devin's SWE-2.1 stays available as an explicit pick.
 
 ## Setup
 
@@ -32,10 +32,10 @@ The reranker is optional in production. `TessMindService` loads it from `T3_TESS
 - **Order.** A role tries its subscription model first, then the brain, then the local OpenAI-compatible URL.
 - **Private data.** If the input must stay on the Mac (remote dreaming switched off), the role goes straight to local.
 - **Defaults.**
-  - The four working roles use Terra through the `codex` instance.
-  - The judge uses `swe-2-1-medium` through `acpRegistry_devin`.
+  - The working roles use Terra through the `codex` instance; the judge uses Muse Ember through the `muse` instance.
+  - Devin's `swe-2-1-medium` through `devin` stays available as an explicit judge pick.
   - The local fallback is `127.0.0.1:18431`, and `:18432` for the judge.
-- **Judge family.** `judgeFamilyConflict` refuses role settings where the judge uses the same instance and model as any other role. It compares exact models, not families, so keeping the family different is still up to whoever picks the models.
+- **Judge family.** `judgeFamilyConflict` refuses role settings where the judge uses the same instance and model as any other role. It compares exact models, not families, so keeping the family different is still up to whoever picks the models. An untouched built-in judge is exempt; a judge saved explicitly must differ from the roles it grades.
 
 **Known gap.** The server registers no subscription transport. `layerFromProviderInstanceRegistry` has no CLI transport yet, so every subscription role falls back to local on the server today. The evals call the CLIs directly through [`evals/tess-mind/lib/frontier.ts`](../../evals/tess-mind/lib/frontier.ts).
 
@@ -98,7 +98,7 @@ Each row compares two runs with the same subset and prompts, unless the "Notes" 
   - The strict rubric marked partial and abstaining answers wrong, which hit Terra's cautious answers hardest. The two judges never graded the same answers, so we can't say how far they agree.
   - Use one judge prompt across tiers. LoCoMo now uses Mem0's prompt in both.
 - **Persona.** Qwen rarely names her own state (.33 at best) even when it stops mirroring. Terra does it 89% of the time with the same prompt.
-- **The judge's family must differ from the answerer's.** A model that grades its own family's answers inflates the score. `judgeFamilyConflict` enforces this for the mind roles. The evals pair Qwen with Llama, and Terra with SWE-2.1 (or Gemini Neon or Haiku when SWE is rate-limited).
+- **The judge's family must differ from the answerer's.** A model that grades its own family's answers inflates the score. `judgeFamilyConflict` enforces this for the mind roles. The evals pair Qwen with Llama, and Terra with SWE-2.1 (or Gemini Neon or Haiku when SWE is rate-limited). Tess's built-in judge used SWE-2.1 until Devin's paid plans lapsed, then Terra; it now defaults to Muse Ember.
 
 ## Going fully local
 

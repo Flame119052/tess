@@ -1,4 +1,5 @@
 import {
+  defaultInstanceIdForDriver,
   EnvironmentId,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -74,12 +75,23 @@ function Harness({
   onSelect = () => {},
   onAddProvider = () => {},
   onSyncSignIn = () => {},
+  onRemoveOnMachine = () => {},
   overview: shownOverview = overview,
+  homeRemovedInstanceIds = [],
+  homeEnvironmentId = mac,
 }: {
-  readonly onAddProvider?: (driver?: ProviderDriverKind) => void;
+  readonly onAddProvider?: (driver?: ProviderDriverKind, environmentId?: EnvironmentId) => void;
   readonly onSelect?: (environmentId: EnvironmentId, instanceId: ProviderInstanceId) => void;
   readonly onSyncSignIn?: (account: ProviderOverviewAccount) => void;
+  readonly onRemoveOnMachine?: (
+    environmentId: EnvironmentId,
+    environmentLabel: string,
+    instanceId: ProviderInstanceId,
+    displayName: string,
+  ) => void;
   readonly overview?: ReturnType<typeof buildProviderOverview>;
+  readonly homeRemovedInstanceIds?: ReadonlyArray<ProviderInstanceId>;
+  readonly homeEnvironmentId?: EnvironmentId | null;
 }) {
   const state = useProviderOverviewState();
   return (
@@ -87,9 +99,12 @@ function Harness({
       state={state}
       overview={shownOverview}
       fallbackEnvironmentId={mac}
+      homeEnvironmentId={homeEnvironmentId ?? undefined}
+      homeRemovedInstanceIds={homeRemovedInstanceIds}
       selected={{ environmentId: mac, instanceId: codexId }}
       onSelect={onSelect}
       onAddProvider={onAddProvider}
+      onRemoveOnMachine={onRemoveOnMachine}
       canAddProvider
       showUsed={false}
       canSyncSignIn={(account) => account.state === "signedOut"}
@@ -133,6 +148,157 @@ describe("ProviderOverviewList", () => {
     expect(row.textContent).not.toContain("1 of 2 ready");
     await userEvent.click(row);
     await expect.element(screen.getByText("Paused", { exact: true })).toBeVisible();
+  });
+
+  it("names a provider only another machine has, then adds it here or removes it there", async () => {
+    const elsewhere = buildProviderOverview({
+      homeEnvironmentId: mac,
+      machines: [
+        { environmentId: mac, label: "Mac", connected: true, providers: [], instances: {} },
+        {
+          environmentId: dell,
+          label: "Dell",
+          connected: true,
+          providers: [provider({})],
+          instances: {},
+        },
+      ],
+    });
+    const onSelect = vi.fn();
+    const onRemoveOnMachine = vi.fn();
+    await using screen = await render(
+      <Harness overview={elsewhere} onSelect={onSelect} onRemoveOnMachine={onRemoveOnMachine} />,
+    );
+
+    expect(screen.container.textContent).toContain("Only on Dell");
+    await userEvent.click(screen.getByRole("button", { name: "Add here" }));
+    expect(onSelect).toHaveBeenCalledWith(
+      mac,
+      defaultInstanceIdForDriver(ProviderDriverKind.make("codex")),
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Remove there" }));
+    expect(onRemoveOnMachine).toHaveBeenCalledWith(dell, "Dell", codexId, "Codex");
+  });
+
+  it("adds here through Add provider when the home deleted the default slot", async () => {
+    const elsewhere = buildProviderOverview({
+      homeEnvironmentId: mac,
+      machines: [
+        {
+          environmentId: mac,
+          label: "Mac",
+          connected: true,
+          providers: [],
+          instances: {},
+          removedInstanceIds: [codexId],
+        },
+        {
+          environmentId: dell,
+          label: "Dell",
+          connected: true,
+          providers: [provider({})],
+          instances: {},
+        },
+      ],
+    });
+    const onSelect = vi.fn();
+    const onAddProvider = vi.fn();
+    await using screen = await render(
+      <Harness
+        overview={elsewhere}
+        homeRemovedInstanceIds={[codexId]}
+        onSelect={onSelect}
+        onAddProvider={onAddProvider}
+      />,
+    );
+
+    await userEvent.click(screen.getByRole("button", { name: "Add here" }));
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(onAddProvider).toHaveBeenCalledWith(ProviderDriverKind.make("codex"), mac);
+  });
+
+  it("does not guess the home machine while its settings are still loading", async () => {
+    const elsewhere = buildProviderOverview({
+      machines: [
+        { environmentId: mac, label: "Mac", connected: true, providers: [], instances: {} },
+        {
+          environmentId: dell,
+          label: "Dell",
+          connected: true,
+          providers: [provider({})],
+          instances: {},
+        },
+      ],
+    });
+    const onSelect = vi.fn();
+    const onAddProvider = vi.fn();
+    await using screen = await render(
+      <Harness
+        overview={elsewhere}
+        homeEnvironmentId={null}
+        onSelect={onSelect}
+        onAddProvider={onAddProvider}
+      />,
+    );
+
+    await userEvent.click(screen.getByRole("button", { name: "Add here" }));
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(onAddProvider).toHaveBeenCalledWith(ProviderDriverKind.make("codex"), undefined);
+  });
+
+  it("adds a provider without a default instance on the home machine", async () => {
+    const opencode = ProviderInstanceId.make("opendesign");
+    const opencodeDriver = ProviderDriverKind.make("opendesign");
+    const elsewhere = buildProviderOverview({
+      homeEnvironmentId: mac,
+      machines: [
+        { environmentId: mac, label: "Mac", connected: true, providers: [], instances: {} },
+        {
+          environmentId: dell,
+          label: "Dell",
+          connected: true,
+          providers: [provider({ instanceId: opencode, driver: opencodeDriver })],
+          instances: {},
+        },
+      ],
+    });
+    const onAddProvider = vi.fn();
+    await using screen = await render(
+      <Harness overview={elsewhere} onAddProvider={onAddProvider} />,
+    );
+
+    await userEvent.click(screen.getByRole("button", { name: "Add here" }));
+    expect(onAddProvider).toHaveBeenCalledWith(opencodeDriver, mac);
+  });
+
+  it("offers each account on the other machine when several could be removed", async () => {
+    const work = ProviderInstanceId.make("codex_work");
+    const personal = ProviderInstanceId.make("codex_personal");
+    const elsewhere = buildProviderOverview({
+      homeEnvironmentId: mac,
+      machines: [
+        { environmentId: mac, label: "Mac", connected: true, providers: [], instances: {} },
+        {
+          environmentId: dell,
+          label: "Dell",
+          connected: true,
+          providers: [
+            provider({}),
+            provider({ instanceId: work, displayName: "Work" }),
+            provider({ instanceId: personal, displayName: "Personal" }),
+          ],
+          instances: {},
+        },
+      ],
+    });
+    const onRemoveOnMachine = vi.fn();
+    await using screen = await render(
+      <Harness overview={elsewhere} onRemoveOnMachine={onRemoveOnMachine} />,
+    );
+
+    await userEvent.click(screen.getByRole("button", { name: "Remove there" }));
+    await userEvent.click(screen.getByRole("menuitem", { name: "Remove Personal" }));
+    expect(onRemoveOnMachine).toHaveBeenCalledWith(dell, "Dell", personal, "Personal");
   });
 
   it("shows the ready count and opens the usable account when its siblings need sign-in", async () => {
@@ -244,7 +410,7 @@ describe("ProviderOverviewList", () => {
     await using screen = await render(<Harness onAddProvider={onAddProvider} />);
     await userEvent.type(screen.getByRole("searchbox", { name: "Search providers" }), "OpenDesign");
     await userEvent.click(screen.getByRole("button", { name: /OpenDesign/ }));
-    expect(onAddProvider).toHaveBeenCalledExactlyOnceWith("opendesign");
+    expect(onAddProvider).toHaveBeenCalledExactlyOnceWith("opendesign", mac);
   });
 
   it("shows plain-English sharing status per machine and names which one needs action", async () => {
@@ -451,9 +617,11 @@ describe("ProviderOverviewList", () => {
           state={state}
           overview={overview}
           fallbackEnvironmentId={mac}
+          homeEnvironmentId={mac}
           selected={selected}
           onSelect={(environmentId, instanceId) => setSelected({ environmentId, instanceId })}
           onAddProvider={() => {}}
+          onRemoveOnMachine={() => {}}
           canAddProvider
           showUsed={false}
           canSyncSignIn={() => false}

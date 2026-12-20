@@ -8,6 +8,8 @@ import {
   DEFAULT_TESS_VOICE_RAM_CAP_MB,
   DEFAULT_TESS_VOICE_STORAGE_CAP_MB,
   TessMindErrorCode,
+  TESS_MIND_JUDGE_MODEL,
+  TESS_MIND_JUDGE_PROVIDER_INSTANCE_ID,
   voiceStorageBudget,
   type TessMindContextPreview,
   type TessMindDreamResult,
@@ -116,7 +118,8 @@ import { TessEmbedder } from "./TessEmbedder.ts";
 import { TessReranker } from "./TessReranker.ts";
 import {
   defaultRoles,
-  judgeFamilyConflict,
+  foldRoleProviderInstanceIds,
+  judgeFamilyConflictOnSave,
   makeRoleCaller,
   rolesFromRuntimeConfig,
 } from "./TessMindModels.ts";
@@ -739,7 +742,9 @@ export const layer = Layer.effect(
         const byRole = new Map(parsed.map((role) => [role.role, role]));
         return {
           revision: stored.revision,
-          roles: defaults.roles.map((role) => byRole.get(role.role) ?? role),
+          roles: foldRoleProviderInstanceIds(
+            defaults.roles.map((role) => byRole.get(role.role) ?? role),
+          ),
         };
       });
     });
@@ -1748,7 +1753,33 @@ export const layer = Layer.effect(
 
     const setRoles: TessMindService["Service"]["setRoles"] = Effect.fn("TessMindService.setRoles")(
       function* (list: ReadonlyArray<TessMindRoleConfig>, expectedRevision: number) {
-        const conflict = judgeFamilyConflict(list);
+        const current = yield* roles;
+        const storedJudge = yield* run((mind) => {
+          const stored = mind.kv.get(KV_ROLES);
+          if (!stored) return false;
+          const parsed = JSON.parse(stored.value) as TessMindRoles["roles"];
+          return parsed.some((role) => role.role === "judge");
+        });
+        const runtimeJudge = yield* Option.match(serverSettings, {
+          onNone: () => Effect.succeed(false),
+          onSome: (service) =>
+            service.getSettings.pipe(
+              Effect.map((settings) => {
+                const judge =
+                  resolveTessEnvironmentSettings(settings).tessRuntime.roleModels.evalJudge;
+                return (
+                  judge !== undefined &&
+                  judge !== null &&
+                  (String(judge.instanceId) !== TESS_MIND_JUDGE_PROVIDER_INSTANCE_ID ||
+                    judge.model !== TESS_MIND_JUDGE_MODEL)
+                );
+              }),
+              Effect.orElseSucceed(() => false),
+            ),
+        });
+        const conflict = judgeFamilyConflictOnSave(list, current.roles, {
+          judgeExplicitlySaved: storedJudge || runtimeJudge,
+        });
         if (conflict) return yield* new TessMindError({ code: "invalid", detail: conflict });
         const requiredRoles = new Set(defaultRoles().roles.map((role) => role.role));
         const seen = new Set<string>();

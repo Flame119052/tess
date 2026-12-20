@@ -236,6 +236,7 @@ import * as AcpRegistryRuntimeCoordinator from "@t3tools/provider-acp-registry/s
 import * as ProviderMaintenanceRunner from "./provider/providerMaintenanceRunner.ts";
 import * as ProviderAuthService from "./provider/ProviderAuthService.ts";
 import * as ProviderInstallation from "./provider/providerInstallation.ts";
+import * as ProviderLifecycleService from "./provider/ProviderLifecycleService.ts";
 import * as ProviderCredentialSyncService from "./provider/ProviderCredentialSyncService.ts";
 import * as ServerSelfUpdate from "./cloud/selfUpdate.ts";
 import * as NpmRelease from "./cloud/npmRelease.ts";
@@ -2065,6 +2066,7 @@ export const layerWsRpc = (
       const providerMaintenanceRunner = yield* ProviderMaintenanceRunner.ProviderMaintenanceRunner;
       const providerAuth = yield* ProviderAuthService.ProviderAuthService;
       const providerInstallation = yield* ProviderInstallation.ProviderInstallation;
+      const providerLifecycle = yield* ProviderLifecycleService.ProviderLifecycleService;
       const providerCredentialSync = yield* Effect.serviceOption(
         ProviderCredentialSyncService.ProviderCredentialSync,
       );
@@ -3674,6 +3676,8 @@ export const layerWsRpc = (
         [WS_METHODS.providerInstallCancel]: (input) => providerInstallation.cancel(input),
         [WS_METHODS.providerInstallSubscribe]: (input) => providerInstallation.subscribe(input),
         [WS_METHODS.providerInstallRemove]: (input) => providerInstallation.remove(input),
+        [WS_METHODS.providerLifecycleDescribe]: (input) => providerLifecycle.describe(input),
+        [WS_METHODS.providerLifecycleRemove]: (input) => providerLifecycle.remove(input),
         [WS_METHODS.serverUpdateServer]: (input) => serverSelfUpdate.update(input),
         [WS_METHODS.serverGetNpmRelease]: (input) => npmRelease.get(input),
         [WS_METHODS.serverUpdateServerWithProgress]: (input) =>
@@ -3735,12 +3739,12 @@ export const layerWsRpc = (
           ),
         [WS_METHODS.providerCredentialSyncStatus]: () =>
           Option.isSome(providerCredentialSync)
-            ? providerCredentialSync.value.status.pipe(Effect.map((providers) => ({ providers })))
-            : Effect.succeed({ providers: [] }),
+            ? providerCredentialSync.value.status
+            : Effect.succeed({ providers: [], machines: [] }),
         [WS_METHODS.providerCredentialSyncNow]: () =>
           Option.isSome(providerCredentialSync)
             ? providerCredentialSync.value.syncNow
-            : Effect.succeed({ providersSynced: 0 }),
+            : Effect.succeed({ providersSynced: 0, machines: [] }),
         [WS_METHODS.providerCredentialSyncToMachine]: Effect.fn(
           "ws.providerCredentialSyncToMachine",
         )(function* ({ environmentId, expectedLinkedAt }) {
@@ -3784,7 +3788,7 @@ export const layerWsRpc = (
         [WS_METHODS.providerCredentialSyncRemove]: (input) =>
           Option.isSome(providerCredentialSync)
             ? providerCredentialSync.value.removeFromLinkedMachines(input.instanceId)
-            : Effect.succeed({ removedFromMachines: 0 }),
+            : Effect.succeed({ removedFromMachines: 0, machines: [] }),
         [WS_METHODS.peerLinksSubscribeThread]: (input) => peerThreadRelay.subscribe(input),
         [WS_METHODS.peerLinksThreadHistoryPage]: (input) =>
           Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": input.threadId }).pipe(

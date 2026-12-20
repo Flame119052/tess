@@ -7287,3 +7287,205 @@ describe("OrchestratorMcpService thread stop", () => {
     }),
   );
 });
+
+describe("OrchestratorMcpService providerUsage", () => {
+  const parentThreadId = ThreadId.make("thread:mcp-usage-parent");
+  const codexInstanceId = ProviderInstanceId.make("codex");
+  const claudeInstanceId = ProviderInstanceId.make("claudeAgent");
+  const signedOutInstanceId = ProviderInstanceId.make("opencode");
+  const disabledInstanceId = ProviderInstanceId.make("pi");
+
+  const scope: McpInvocationScope = {
+    environmentId: EnvironmentId.make("environment:mcp-usage"),
+    requestNamespace: "provider-session:mcp-usage",
+    thread: {
+      threadId: parentThreadId,
+      providerSessionId: "provider-session:mcp-usage",
+      providerInstanceId: codexInstanceId,
+    },
+    client: undefined,
+    capabilities: new Set(["orchestration"]),
+    issuedAt: 1,
+  };
+
+  const snapshot = (input: {
+    readonly instanceId: ProviderInstanceId;
+    readonly driver: string;
+    readonly enabled?: boolean;
+    readonly displayName?: string;
+    readonly authStatus?: ServerProvider["auth"]["status"];
+    readonly usageLimits?: ServerProvider["usageLimits"];
+  }): ServerProvider =>
+    ({
+      instanceId: input.instanceId,
+      driver: ProviderDriverKind.make(input.driver),
+      ...(input.displayName === undefined ? {} : { displayName: input.displayName }),
+      enabled: input.enabled ?? true,
+      installed: input.enabled ?? true,
+      version: "test",
+      status: (input.enabled ?? true) ? "ready" : "disabled",
+      auth: { status: input.authStatus ?? "authenticated" },
+      checkedAt: "2026-09-13T00:00:00.000Z",
+      models: [],
+      slashCommands: [],
+      skills: [],
+      ...(input.usageLimits === undefined ? {} : { usageLimits: input.usageLimits }),
+    }) as ServerProvider;
+
+  const providers: ReadonlyArray<ServerProvider> = [
+    snapshot({
+      instanceId: codexInstanceId,
+      driver: "codex",
+      usageLimits: {
+        checkedAt: "2026-09-13T00:00:00.000Z",
+        plan: "Pro",
+        windows: [
+          {
+            id: "primary",
+            kind: "session",
+            label: "Session",
+            usedPercent: 100,
+            resetsAt: "2026-09-13T05:00:00.000Z",
+          },
+        ],
+      },
+    }),
+    snapshot({
+      instanceId: claudeInstanceId,
+      driver: "claudeAgent",
+      displayName: "Claude",
+      usageLimits: {
+        checkedAt: "2026-09-13T00:00:00.000Z",
+        plan: "Max",
+        resetCredits: { availableCount: 2, nextExpiresAt: "2026-09-20T00:00:00.000Z" },
+        windows: [
+          {
+            id: "session",
+            kind: "session",
+            label: "Session",
+            usedPercent: 25,
+            resetsAt: "2026-09-13T04:00:00.000Z",
+            credits: { total: 1000, used: 250, remaining: 750 },
+          },
+          { id: "weekly", kind: "weekly", label: "Weekly", usedPercent: 33.3 },
+        ],
+      },
+    }),
+    snapshot({
+      instanceId: signedOutInstanceId,
+      driver: "opencode",
+      authStatus: "unauthenticated",
+      usageLimits: {
+        checkedAt: "2026-09-13T00:00:00.000Z",
+        plan: "Go",
+        windows: [{ id: "session", kind: "session", label: "Session", usedPercent: 10 }],
+      },
+    }),
+    snapshot({
+      instanceId: disabledInstanceId,
+      driver: "pi",
+      enabled: false,
+      usageLimits: {
+        checkedAt: "2026-09-13T00:00:00.000Z",
+        windows: [{ id: "session", kind: "session", label: "Session", usedPercent: 5 }],
+      },
+    }),
+  ];
+
+  const usageWith = (provider?: string) =>
+    Effect.gen(function* () {
+      const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+      return yield* service.providerUsage(scope, provider === undefined ? {} : { provider });
+    }).pipe(
+      Effect.provide(
+        layerOrchestratorService.pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              NodeServices.layer,
+              NodeCrypto.layer,
+              Layer.mock(ThreadManagementService.ThreadManagementService)({}),
+              ServerSettings.layerTest({}),
+              Layer.mock(ProviderRegistry.ProviderRegistry)({
+                getProviders: Effect.succeed(providers),
+                refreshInstance: () => Effect.succeed(providers),
+                refreshWorkspaceSnapshot: () => Effect.succeed(providers),
+              }),
+              Layer.mock(ProjectService.ProjectService)({}),
+              Layer.succeed(
+                ProviderAdapterRegistry.ProviderAdapterRegistryV2,
+                ProviderAdapterRegistry.ProviderAdapterRegistryV2.of({
+                  list: () =>
+                    Effect.succeed([
+                      codexInstanceId,
+                      claudeInstanceId,
+                      signedOutInstanceId,
+                      disabledInstanceId,
+                    ]),
+                  get: (instanceId) =>
+                    Effect.succeed({
+                      instanceId,
+                    } as unknown as ProviderAdapter.ProviderAdapterV2["Service"]),
+                }),
+              ),
+              Layer.mock(SecretRequests.SecretRequests)({}),
+              Layer.mock(RemoteDelegation.RemoteDelegation)({
+                linkedMachines: () => Effect.succeed([]),
+              }),
+              Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
+            ),
+          ),
+        ),
+      ),
+    );
+
+  it.effect("reports percent left per enabled instance, clearing a signed-out one", () =>
+    Effect.gen(function* () {
+      const usage = yield* usageWith();
+      assert.deepEqual(
+        usage.providers.map((provider) => provider.instanceId),
+        [codexInstanceId, claudeInstanceId, signedOutInstanceId],
+      );
+      const [codex, claude, signedOut] = usage.providers;
+      assert.deepInclude(codex, {
+        displayName: "Codex",
+        signedIn: true,
+        plan: "Pro",
+        windows: [{ label: "Session", percentLeft: 0, resetsAt: "2026-09-13T05:00:00.000Z" }],
+      });
+      assert.deepInclude(claude, {
+        displayName: "Claude",
+        signedIn: true,
+        plan: "Max",
+        resetCredits: { availableCount: 2, nextExpiresAt: "2026-09-20T00:00:00.000Z" },
+        windows: [
+          {
+            label: "Session",
+            percentLeft: 75,
+            resetsAt: "2026-09-13T04:00:00.000Z",
+            credits: { total: 1000, used: 250, remaining: 750 },
+          },
+          { label: "Weekly", percentLeft: 66.7 },
+        ],
+      });
+      assert.deepInclude(signedOut, { displayName: "OpenCode", signedIn: false, windows: [] });
+      assert.isUndefined(signedOut!.plan);
+    }),
+  );
+
+  it.effect("filters by provider name, case-insensitively, and can match nothing", () =>
+    Effect.gen(function* () {
+      const claude = yield* usageWith("CLAUDE");
+      assert.deepEqual(
+        claude.providers.map((provider) => provider.instanceId),
+        [claudeInstanceId],
+      );
+      const codex = yield* usageWith("codex");
+      assert.deepEqual(
+        codex.providers.map((provider) => provider.instanceId),
+        [codexInstanceId],
+      );
+      const none = yield* usageWith("no-such-provider");
+      assert.deepEqual(none.providers, []);
+    }),
+  );
+});

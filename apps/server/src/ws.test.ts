@@ -126,6 +126,7 @@ import * as AgentSessionImporter from "./project/AgentSessionImporter.ts";
 import * as AgentSessionScanner from "./project/AgentSessionScanner.ts";
 import * as AntigravityInstallation from "./provider/AntigravityInstallation.ts";
 import * as ProviderInstallation from "./provider/providerInstallation.ts";
+import * as ProviderLifecycleService from "./provider/ProviderLifecycleService.ts";
 import * as BackgroundPolicy from "./background/BackgroundPolicy.ts";
 import * as CheckpointDiffQuery from "./checkpointing/CheckpointDiffQuery.ts";
 import * as NativeChildWorkQuery from "./orchestration-v2/NativeChildWorkQuery.ts";
@@ -1682,6 +1683,7 @@ const layerUnusedConfigRpcServices = Layer.mergeAll(
   Layer.mock(ProjectStore.ProjectStoreV2)({}),
   Layer.mock(ProviderAuthService.ProviderAuthService)({}),
   Layer.mock(ProviderInstallation.ProviderInstallation)({}),
+  Layer.mock(ProviderLifecycleService.ProviderLifecycleService)({}),
   Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({}),
   Layer.mock(ProviderLatestVersions.ProviderLatestVersions)({}),
   Layer.mock(ProviderMaintenanceRunner.ProviderMaintenanceRunner)({}),
@@ -1943,7 +1945,7 @@ const openTestSocket = Effect.fn("openTestSocket")(function* (subject: string, f
   const routes = Ws.layer.pipe(
     Layer.provide(
       Layer.mock(ProviderCredentialSyncService.ProviderCredentialSync)({
-        syncNow: Effect.succeed({ providersSynced: 3 }),
+        syncNow: Effect.succeed({ providersSynced: 3, machines: [] }),
       }),
     ),
   );
@@ -2007,7 +2009,7 @@ it.live("forwards sign-in sync over an upgraded WebSocket", () =>
     assert.deepEqual(result, {
       _tag: "Exit",
       requestId: "1",
-      exit: { _tag: "Success", value: { providersSynced: 3 } },
+      exit: { _tag: "Success", value: { providersSynced: 3, machines: [] } },
     });
   }).pipe(Effect.scoped),
 );
@@ -6771,7 +6773,12 @@ it.effect(
       );
       assert.isDefined(decodedCompactBootstrap.config.sparseSettings);
       assert.equal(decodedCompactBootstrap.config.sparseSettings?.idleCompaction, "onReturn");
-      assert.isAtMost(Object.keys(decodedCompactBootstrap.config.sparseSettings ?? {}).length, 3);
+      assert.deepEqual(Object.keys(decodedCompactBootstrap.config.sparseSettings ?? {}).sort(), [
+        "idleCompaction",
+        "providerDisplayNamesMigrated",
+        "providerInstanceAliasesFolded",
+        "providerUsageAccessMigrated",
+      ]);
 
       const expandedBootstrap = {
         ...expandCompactServerConfig(decodedCompactBootstrap.config),

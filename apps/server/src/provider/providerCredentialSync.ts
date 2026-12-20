@@ -13,6 +13,7 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeUtil from "node:util";
+import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -60,6 +61,15 @@ export interface ProviderCredentialFs {
   readonly setMtimeMs: (path: string, mtimeMs: number) => void;
   readonly removeFile: (path: string) => void;
 }
+
+/**
+ * The file and executable probes this machine uses. Replaced in tests so a CLI installed on the
+ * host running them never answers for the machine under test.
+ */
+export class ProviderCredentialFileSystem extends Context.Service<
+  ProviderCredentialFileSystem,
+  ProviderCredentialFs
+>()("t3/provider/providerCredentialSync/ProviderCredentialFileSystem") {}
 
 export const makeNodeProviderCredentialFs = (platform: string): ProviderCredentialFs => ({
   isExecutableFile: (path) => {
@@ -838,6 +848,8 @@ export interface ApplyCredentialsOutcome {
   readonly appliedKeychain: ReadonlyArray<string>;
   /** Keychain items the Keychain itself refused to read or write; also listed in `rejectedFiles`. */
   readonly rejectedKeychain: ReadonlyArray<string>;
+  /** Items overwritten although a newer local one existed, because it was another account. */
+  readonly replacedLocal: ReadonlyArray<string>;
   /** What was written, to record as coming from the sender. */
   readonly written: ReadonlyArray<SyncedCredentialRecord>;
 }
@@ -855,6 +867,12 @@ export const applyProviderCredentials = (input: {
   readonly keychain: KeychainAccess;
   readonly synced: ReadonlyArray<SyncedCredentialRecord> | undefined;
   readonly yieldSynced?: boolean;
+  /**
+   * The receiver is signed in as a different account than the sender. The
+   * sender's account wins, so a newer local credential is replaced rather than
+   * kept. Unusable incoming bytes are still refused.
+   */
+  readonly replaceLocal?: boolean;
 }): ApplyCredentialsOutcome => {
   const appliedFiles: Array<string> = [];
   const skippedNewerLocalFiles: Array<string> = [];
@@ -863,6 +881,7 @@ export const applyProviderCredentials = (input: {
   const unchangedRecords: Array<SyncedCredentialRecord> = [];
   const appliedKeychain: Array<string> = [];
   const rejectedKeychain: Array<string> = [];
+  const replacedLocal: Array<string> = [];
   const written: Array<SyncedCredentialRecord> = [];
 
   const specsByRelativePath = new Map<string, ProviderSyncCredentialFile>();
@@ -923,19 +942,21 @@ export const applyProviderCredentials = (input: {
         usable: isUsableCredential(input.entry.driver, name, incoming),
       },
     });
-    if (decision === "unusable") {
+    const applied = decision === "local-newer" && input.replaceLocal === true ? "apply" : decision;
+    if (applied === "unusable") {
       rejectedFiles.push(absolute);
       return;
     }
-    if (decision === "local-newer") {
+    if (applied === "local-newer") {
       skippedNewerLocalFiles.push(absolute);
       return;
     }
-    if (decision === "same") {
+    if (applied === "same") {
       unchanged.push(absolute);
       unchangedRecords.push({ location, digest, updatedAtMs });
       return;
     }
+    if (decision === "local-newer") replacedLocal.push(absolute);
     const contents = isMistral
       ? editMistralLogin(existing ?? new Uint8Array(), incoming)
       : incoming;
@@ -1000,13 +1021,15 @@ export const applyProviderCredentials = (input: {
         usable: isUsableCredential(input.entry.driver, spec.service, bytes),
       },
     });
-    if (decision === "unusable") rejectedFiles.push(key);
-    if (decision === "local-newer") skippedNewerLocalFiles.push(key);
-    if (decision === "same") {
+    const applied = decision === "local-newer" && input.replaceLocal === true ? "apply" : decision;
+    if (applied === "unusable") rejectedFiles.push(key);
+    if (applied === "local-newer") skippedNewerLocalFiles.push(key);
+    if (applied === "same") {
       unchanged.push(key);
       unchangedRecords.push({ location, digest, updatedAtMs });
     }
-    if (decision !== "apply") return;
+    if (applied !== "apply") return;
+    if (decision === "local-newer") replacedLocal.push(key);
     if (input.keychain.write(spec.service, account, Buffer.from(bytes).toString("utf8"))) {
       appliedKeychain.push(key);
       written.push({ location, digest, updatedAtMs });
@@ -1081,6 +1104,7 @@ export const applyProviderCredentials = (input: {
     unchangedRecords,
     appliedKeychain,
     rejectedKeychain,
+    replacedLocal,
     written,
   };
 };

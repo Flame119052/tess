@@ -196,13 +196,18 @@ const threadGroupsOn = McpInvocationContext.McpInvocationContext.pipe(
 export function authorizeResourceBypassChange(input: {
   readonly thread: {
     readonly lineage: { readonly parentThreadId: ThreadId | null };
+    readonly launchedByThreadId?: ThreadId | null | undefined;
     readonly delegatedFrom?: unknown;
     readonly workflowRun?: unknown;
     readonly creationSource: string;
   };
   readonly runs: ReadonlyArray<{ readonly status: string }>;
 }): OrchestratorMcpFailure | null {
-  if (input.thread.lineage.parentThreadId !== null || input.thread.delegatedFrom != null) {
+  if (
+    input.thread.lineage.parentThreadId !== null ||
+    input.thread.launchedByThreadId != null ||
+    input.thread.delegatedFrom != null
+  ) {
     return new OrchestratorMcpFailure({
       code: "capability_denied",
       message:

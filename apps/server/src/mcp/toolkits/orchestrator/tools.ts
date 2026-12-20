@@ -1,6 +1,8 @@
 import {
   OrchestratorMcpCapabilitiesInput,
   OrchestratorMcpCapabilitiesResult,
+  OrchestratorMcpProviderUsageInput,
+  OrchestratorMcpProviderUsageResult,
   OrchestrationV2StopWorkflowInput,
   OrchestratorMcpEnvironmentLinkInput,
   OrchestratorMcpEnvironmentLinkResult,
@@ -87,6 +89,20 @@ const OrchestratorCapabilitiesTool = Tool.make("orchestrator_capabilities", {
   dependencies,
 })
   .annotate(Tool.Title, "Get orchestration capabilities")
+  .annotate(Tool.Readonly, true)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, true);
+
+const ProviderUsageTool = Tool.make("provider_usage", {
+  description:
+    "Report quota headroom per enabled provider: `percentLeft` is the share LEFT in each window, with its reset time, plan, and any credits. Check this before picking a provider or model for a large or long job, and before `delegate_task` when the choice is yours: prefer the provider with the most headroom, and do not send a big job to a provider at 0% left. A signed-out provider reports `signedIn: false` and no windows. `provider` filters by instance id, driver, or display name; `environmentId` reads a linked machine.",
+  parameters: OrchestratorMcpProviderUsageInput,
+  success: OrchestratorMcpProviderUsageResult,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return",
+  dependencies,
+})
+  .annotate(Tool.Title, "Report provider quota usage")
   .annotate(Tool.Readonly, true)
   .annotate(Tool.Destructive, false)
   .annotate(Tool.Idempotent, true);
@@ -399,6 +415,7 @@ const EnvironmentUnlinkTool = Tool.make("t3_environment_unlink", {
 
 export const OrchestratorToolkit = Toolkit.make(
   OrchestratorCapabilitiesTool,
+  ProviderUsageTool,
   DelegateTaskTool,
   TaskStatusTool,
   TaskCancelTool,

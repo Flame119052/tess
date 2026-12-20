@@ -389,6 +389,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
       const service = yield* ServerSettingsModule.ServerSettingsService;
       const defaults = yield* service.getSettings;
       const desired = {
+        usageLimitWindowVisibility: { codex: { "session:a": "hidden" } },
         continueThreadsAfterServerUpdate: false,
         sidebarAutoSettleAfterDays: null,
         sidebarAutoSettleOnMerge: false,
@@ -1313,63 +1314,266 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
     }).pipe(Effect.provide(layerServerSettings())),
   );
 
-  it.effect("keeps saved registry Devin, Qoder and Vibe instance IDs on their native drivers", () =>
+  it.effect(
+    "folds a saved registry Devin instance into the default id and keeps other registry ids on native drivers",
+    () =>
+      Effect.gen(function* () {
+        const config = yield* ServerConfig.ServerConfig;
+        const fs = yield* FileSystem.FileSystem;
+        const service = yield* ServerSettingsModule.ServerSettingsService;
+        const legacyDevin = ProviderInstanceId.make("acpRegistry_devin");
+        const devin = ProviderInstanceId.make("devin");
+        const vibe = ProviderInstanceId.make("acpRegistry_mistral-vibe");
+        const qoder = ProviderInstanceId.make("acpRegistry_qoder");
+        yield* fs.writeFileString(
+          config.settingsPath,
+          JSON.stringify({
+            projectSettingsFolded: true,
+            providerInstances: {
+              [legacyDevin]: {
+                driver: "acpRegistry",
+                displayName: "Work Devin",
+                config: { agentId: "devin", customModels: ["my-model"] },
+              },
+              [qoder]: {
+                driver: "acpRegistry",
+                displayName: "My Qoder",
+                usageAccess: "denied",
+                config: { agentId: "qoder", commandPath: "/tools/qodercli" },
+              },
+              [vibe]: {
+                driver: "acpRegistry",
+                config: { agentId: "mistral-vibe", enabled: false, commandPath: "/opt/vibe-acp" },
+              },
+            },
+          }),
+        );
+        yield* service.start;
+        const settings = yield* service.getSettings;
+        assert.deepEqual(settings.providerInstances[devin], {
+          driver: ProviderDriverKind.make("devin"),
+          usageAccess: "allowed",
+          displayName: "Work Devin",
+          enabled: true,
+          config: { customModels: ["my-model"] },
+        });
+        assert.isUndefined(settings.providerInstances[legacyDevin]);
+        assert.include(settings.removedProviderInstanceIds, legacyDevin);
+        assert.deepEqual(settings.providerInstances[qoder], {
+          driver: ProviderDriverKind.make("qoder"),
+          displayName: "My Qoder",
+          enabled: true,
+          usageAccess: "denied",
+          config: { binaryPath: "/tools/qodercli" },
+        });
+        assert.deepEqual(settings.providerInstances[vibe], {
+          driver: ProviderDriverKind.make("mistral"),
+          usageAccess: "allowed",
+          enabled: false,
+          config: { binaryPath: "/opt/vibe-acp" },
+        });
+        const persisted = yield* decodeServerSettingsJson(
+          yield* fs.readFileString(config.settingsPath),
+        );
+        assert.deepEqual(persisted.providerInstances, settings.providerInstances);
+      }).pipe(Effect.provide(layerServerSettings())),
+  );
+
+  it.effect(
+    "fills a configured target's missing keys from the legacy Devin entry instead of dropping them",
+    () =>
+      Effect.gen(function* () {
+        const config = yield* ServerConfig.ServerConfig;
+        const fs = yield* FileSystem.FileSystem;
+        const service = yield* ServerSettingsModule.ServerSettingsService;
+        const legacyDevin = ProviderInstanceId.make("acpRegistry_devin");
+        const devin = ProviderInstanceId.make("devin");
+        yield* fs.writeFileString(
+          config.settingsPath,
+          JSON.stringify({
+            projectSettingsFolded: true,
+            providerInstances: {
+              [legacyDevin]: {
+                driver: "acpRegistry",
+                config: {
+                  customModels: ["legacy-model"],
+                  binaryPath: "/legacy/devin",
+                  agentId: "devin",
+                },
+                environment: [
+                  { name: "TOKEN", value: "legacy", sensitive: true },
+                  { name: "ONLY_LEGACY", value: "kept" },
+                ],
+              },
+              [devin]: {
+                driver: "devin",
+                enabled: false,
+                config: { customModels: ["target-model"] },
+                environment: [{ name: "TOKEN", value: "target" }],
+              },
+            },
+          }),
+        );
+        yield* service.start;
+        const settings = yield* service.getSettings;
+        assert.deepEqual(settings.providerInstances[devin]?.config, {
+          customModels: ["target-model"],
+          binaryPath: "/legacy/devin",
+          agentId: "devin",
+        });
+        assert.deepEqual(
+          settings.providerInstances[devin]?.environment?.map((variable) => [
+            variable.name,
+            variable.value,
+          ]),
+          [
+            ["TOKEN", "target"],
+            ["ONLY_LEGACY", "kept"],
+          ],
+        );
+        // Target-only fields (enabled) still win over the legacy entry.
+        assert.isFalse(settings.providerInstances[devin]?.enabled);
+      }).pipe(Effect.provide(layerServerSettings())),
+  );
+
+  it.effect("does not resurrect a tombstoned target while folding its legacy entry", () =>
     Effect.gen(function* () {
       const config = yield* ServerConfig.ServerConfig;
       const fs = yield* FileSystem.FileSystem;
       const service = yield* ServerSettingsModule.ServerSettingsService;
-      const devin = ProviderInstanceId.make("acpRegistry_devin");
-      const vibe = ProviderInstanceId.make("acpRegistry_mistral-vibe");
-      const qoder = ProviderInstanceId.make("acpRegistry_qoder");
+      const legacyDevin = ProviderInstanceId.make("acpRegistry_devin");
+      const devin = ProviderInstanceId.make("devin");
       yield* fs.writeFileString(
         config.settingsPath,
         JSON.stringify({
           projectSettingsFolded: true,
+          removedProviderInstanceIds: [devin],
           providerInstances: {
-            [devin]: {
+            [legacyDevin]: {
               driver: "acpRegistry",
-              displayName: "Work Devin",
-              config: { agentId: "devin", customModels: ["my-model"] },
-            },
-            [qoder]: {
-              driver: "acpRegistry",
-              displayName: "My Qoder",
-              usageAccess: "denied",
-              config: { agentId: "qoder", commandPath: "/tools/qodercli" },
-            },
-            [vibe]: {
-              driver: "acpRegistry",
-              config: { agentId: "mistral-vibe", enabled: false, commandPath: "/opt/vibe-acp" },
+              config: { agentId: "devin", customModels: ["legacy-model"] },
             },
           },
         }),
       );
       yield* service.start;
       const settings = yield* service.getSettings;
-      assert.deepEqual(settings.providerInstances[devin], {
-        driver: ProviderDriverKind.make("devin"),
-        usageAccess: "allowed",
-        displayName: "Work Devin",
-        enabled: true,
-        config: { customModels: ["my-model"] },
-      });
-      assert.deepEqual(settings.providerInstances[qoder], {
-        driver: ProviderDriverKind.make("qoder"),
-        displayName: "My Qoder",
-        enabled: true,
-        usageAccess: "denied",
-        config: { binaryPath: "/tools/qodercli" },
-      });
-      assert.deepEqual(settings.providerInstances[vibe], {
-        driver: ProviderDriverKind.make("mistral"),
-        usageAccess: "allowed",
-        enabled: false,
-        config: { binaryPath: "/opt/vibe-acp" },
-      });
-      const persisted = yield* decodeServerSettingsJson(
-        yield* fs.readFileString(config.settingsPath),
+      assert.isUndefined(settings.providerInstances[legacyDevin]);
+      assert.isUndefined(settings.providerInstances[devin]);
+      assert.include(settings.removedProviderInstanceIds, legacyDevin);
+      assert.include(settings.removedProviderInstanceIds, devin);
+    }).pipe(Effect.provide(layerServerSettings())),
+  );
+
+  it.effect("moves stored model choices, project switches and role pins off the retired id", () =>
+    Effect.gen(function* () {
+      const config = yield* ServerConfig.ServerConfig;
+      const fs = yield* FileSystem.FileSystem;
+      const service = yield* ServerSettingsModule.ServerSettingsService;
+      const legacyDevin = ProviderInstanceId.make("acpRegistry_devin");
+      const devin = ProviderInstanceId.make("devin");
+      const projectId = ProjectId.make("project:folded-references");
+      yield* fs.writeFileString(
+        config.settingsPath,
+        JSON.stringify({
+          projectSettingsFolded: true,
+          defaultModelSelection: { instanceId: legacyDevin, model: "swe-2-1-medium" },
+          providerModelPreferences: {
+            [legacyDevin]: { hiddenModels: ["hidden"], modelOrder: ["swe-2-1-medium"] },
+          },
+          textGenerators: {
+            [legacyDevin]: {
+              kind: "openaiCompatible",
+              baseUrl: "http://127.0.0.1:9000/v1",
+            },
+          },
+          sharedSettingsTextGenerationSelection: {
+            instanceId: legacyDevin,
+            model: "swe-2-1-medium",
+          },
+          projectSettingsOverrides: {
+            [projectId]: {
+              defaultModelSelection: { instanceId: legacyDevin, model: "swe-2-1-medium" },
+              providerInstances: { [legacyDevin]: { enabled: true } },
+            },
+          },
+          tessRuntime: {
+            subscriptionProviderInstanceId: legacyDevin,
+            roleModels: {
+              evalJudge: { instanceId: legacyDevin, model: "swe-2-1-medium" },
+            },
+          },
+        }),
       );
-      assert.deepEqual(persisted.providerInstances, settings.providerInstances);
+      yield* service.start;
+      const settings = yield* service.getSettings;
+      assert.equal(settings.defaultModelSelection?.instanceId, devin);
+      assert.deepEqual(settings.providerModelPreferences?.[devin]?.hiddenModels, ["hidden"]);
+      assert.isUndefined(settings.providerModelPreferences?.[legacyDevin]);
+      assert.isDefined(settings.textGenerators[devin]);
+      assert.isUndefined(settings.textGenerators[legacyDevin]);
+      assert.equal(settings.sharedSettingsTextGenerationSelection?.instanceId, devin);
+      assert.equal(
+        settings.projectSettingsOverrides[projectId]?.defaultModelSelection?.instanceId,
+        devin,
+      );
+      assert.deepEqual(settings.projectSettingsOverrides[projectId]?.providerInstances?.[devin], {
+        enabled: true,
+      });
+      assert.isUndefined(
+        settings.projectSettingsOverrides[projectId]?.providerInstances?.[legacyDevin],
+      );
+      assert.equal(settings.tessRuntime.roleModels.evalJudge?.instanceId, devin);
+      assert.equal(settings.tessRuntime.subscriptionProviderInstanceId, devin);
+    }).pipe(Effect.provide(layerServerSettings())),
+  );
+
+  it.effect("folds retired ids out of references even after the instance fold already ran", () =>
+    Effect.gen(function* () {
+      const config = yield* ServerConfig.ServerConfig;
+      const fs = yield* FileSystem.FileSystem;
+      const service = yield* ServerSettingsModule.ServerSettingsService;
+      const legacyDevin = ProviderInstanceId.make("acpRegistry_devin");
+      const devin = ProviderInstanceId.make("devin");
+      yield* fs.writeFileString(
+        config.settingsPath,
+        JSON.stringify({
+          projectSettingsFolded: true,
+          providerInstanceAliasesFolded: true,
+          defaultModelSelection: { instanceId: legacyDevin, model: "swe-2-1-medium" },
+          tessRuntime: {
+            roleModels: { evalJudge: { instanceId: legacyDevin, model: "swe-2-1-medium" } },
+          },
+        }),
+      );
+      yield* service.start;
+      const settings = yield* service.getSettings;
+      assert.equal(settings.defaultModelSelection?.instanceId, devin);
+      assert.equal(settings.tessRuntime.roleModels.evalJudge?.instanceId, devin);
+    }).pipe(Effect.provide(layerServerSettings())),
+  );
+
+  it.effect("lets the target's own preference win when the legacy key is listed first", () =>
+    Effect.gen(function* () {
+      const config = yield* ServerConfig.ServerConfig;
+      const fs = yield* FileSystem.FileSystem;
+      const service = yield* ServerSettingsModule.ServerSettingsService;
+      const legacyDevin = ProviderInstanceId.make("acpRegistry_devin");
+      const devin = ProviderInstanceId.make("devin");
+      yield* fs.writeFileString(
+        config.settingsPath,
+        JSON.stringify({
+          projectSettingsFolded: true,
+          providerModelPreferences: {
+            [legacyDevin]: { hiddenModels: ["legacy"] },
+            [devin]: { hiddenModels: ["target"] },
+          },
+        }),
+      );
+      yield* service.start;
+      const settings = yield* service.getSettings;
+      assert.deepEqual(settings.providerModelPreferences?.[devin]?.hiddenModels, ["target"]);
+      assert.isUndefined(settings.providerModelPreferences?.[legacyDevin]);
     }).pipe(Effect.provide(layerServerSettings())),
   );
 
@@ -1512,6 +1716,71 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
       });
       assert.deepEqual(added.providerInstances[instanceId], instance);
       assert.deepEqual(added.removedProviderInstanceIds, []);
+    }).pipe(Effect.provide(layerServerSettings())),
+  );
+
+  it.effect("removing a provider clears its project switches and model preferences", () =>
+    Effect.gen(function* () {
+      const service = yield* ServerSettingsModule.ServerSettingsService;
+      const projectId = ProjectId.make("project:provider-removal");
+      const builtIn = ProviderInstanceId.make("codex");
+      const other = ProviderInstanceId.make("claudeAgent");
+      yield* service.updateSettings({
+        providerInstances: {
+          [builtIn]: { driver: ProviderDriverKind.make("codex"), displayName: "Codex work" },
+          [other]: { driver: ProviderDriverKind.make("claudeAgent") },
+        },
+        projectSettingsOverrides: {
+          [projectId]: {
+            providerInstances: { [builtIn]: { enabled: true }, [other]: { enabled: false } },
+          },
+        },
+        providerModelPreferences: {
+          [builtIn]: { hiddenModels: ["one"], modelOrder: [] },
+          [other]: { hiddenModels: ["two"], modelOrder: [] },
+        },
+      });
+
+      const removed = yield* service.updateProviderInstance({
+        operation: "remove",
+        instanceId: builtIn,
+      });
+
+      assert.isUndefined(removed.providerInstances[builtIn]);
+      assert.isUndefined(removed.providerModelPreferences?.[builtIn]);
+      assert.deepEqual(removed.providerModelPreferences?.[other]?.hiddenModels, ["two"]);
+      assert.isUndefined(removed.projectSettingsOverrides[projectId]?.providerInstances?.[builtIn]);
+      assert.deepEqual(removed.projectSettingsOverrides[projectId]?.providerInstances?.[other], {
+        enabled: false,
+      });
+      assert.include(removed.removedProviderInstanceIds, builtIn);
+
+      const configuredAgain = yield* service.updateProviderInstance({
+        operation: "create",
+        instanceId: builtIn,
+        instance: { driver: ProviderDriverKind.make("codex") },
+      });
+      assert.isDefined(configuredAgain.providerInstances[builtIn]);
+      yield* service.updateSettings({
+        projectSettingsOverrides: {
+          [projectId]: { providerInstances: { [builtIn]: { enabled: true } } },
+        },
+        providerModelPreferences: {
+          [builtIn]: { hiddenModels: ["one"], modelOrder: [] },
+        },
+      });
+
+      const reset = yield* service.updateProviderInstance({
+        operation: "reset",
+        instanceId: builtIn,
+      });
+      assert.notInclude(reset.removedProviderInstanceIds, builtIn);
+      assert.isUndefined(reset.providerInstances[builtIn]);
+      // Reset brings the built-in back without forgetting its project switch or model choices.
+      assert.deepEqual(reset.providerModelPreferences?.[builtIn]?.hiddenModels, ["one"]);
+      assert.deepEqual(reset.projectSettingsOverrides[projectId]?.providerInstances?.[builtIn], {
+        enabled: true,
+      });
     }).pipe(Effect.provide(layerServerSettings())),
   );
 
@@ -4023,7 +4292,10 @@ it.effect(
       assert.deepEqual(firstUpgrade.providerSignInSource, { mode: "linked" });
       assert.equal(firstUpgrade.providerSignInsToWorkers, false);
       assert.equal(firstUpgrade.providerSignInBackups, false);
-      assert.deepEqual(firstUpgrade.removedProviderInstanceIds, [ProviderInstanceId.make("grok")]);
+      assert.deepEqual(firstUpgrade.removedProviderInstanceIds, [
+        ProviderInstanceId.make("grok"),
+        ProviderInstanceId.make("acpRegistry_qoder_cli"),
+      ]);
 
       const codexHub = firstUpgrade.providerInstances[ProviderInstanceId.make("codex_hub")];
       assert.equal(codexHub?.usageAccess, "denied");
@@ -4041,11 +4313,10 @@ it.effect(
       assert.isUndefined(qoder?.usageAccess);
       assert.equal(qoder?.enabled, true);
 
-      // Legacy ACP qoder_cli migrates cleanly to native qoder driver without silently granting usageAccess.
+      // The legacy ACP qoder_cli instance folds into the native qoder instance and tombstones its id.
       const migratedQoderCli =
         firstUpgrade.providerInstances[ProviderInstanceId.make("acpRegistry_qoder_cli")];
-      assert.equal(migratedQoderCli?.driver, ProviderDriverKind.make("qoder"));
-      assert.isUndefined(migratedQoderCli?.usageAccess);
+      assert.isUndefined(migratedQoderCli);
 
       // Running the upgrade pass a second time produces identical settings (idempotent).
       assert.deepEqual(secondUpgrade, firstUpgrade);

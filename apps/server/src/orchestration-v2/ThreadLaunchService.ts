@@ -1567,6 +1567,7 @@ const make = Effect.gen(function* () {
           runId,
           preparation: true,
           exempt: threadBypassesResourceQueue(projections, threadId),
+          bypass: threadBypassesResourceQueue(projections, threadId),
           origin: Effect.succeed(input.origin ?? "agent"),
         })
         .pipe(Effect.andThen(prepare));

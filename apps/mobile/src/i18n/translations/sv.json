@@ -12133,6 +12133,14 @@
   "c0ff8136cc11a08f": [["remaining"], " credits left"],
   "fb2fe827fc0ce688": "Inloggad",
   "689e6589f69aad05": "Källa",
+  "8e407b1d55d46b15": [
+    "Show all limits (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")"
+  ],
   "ef6f24ec951d5f6b": [
     {
       "i": 1,
@@ -12187,6 +12195,8 @@
     },
     " % av poolen"
   ],
+  "e695b17d72b19354": "Hide this limit",
+  "dc5e3992451ff342": "Show this limit",
   "427c46cf712e8cb6": "Återställningskrediter",
   "3511278d5dd9baa7": "före takten",
   "0917c826a5fdee5a": "i takt",
@@ -12932,5 +12942,35 @@
   "729aee320c60dae6": "Dölj alla",
   "85e05be6a9ae3c23": "Zen",
   "9ef3a733ac26bb62": "Verktygsanrop i chatten",
-  "8d545d54c0a9e950": "Dölj kommandon, redigeringar och sökningar som agenter kör. Dölj lyckade behåller misslyckanden. Zen visar bara slutliga svar. Godkännanden, frågor och fel visas alltid."
+  "8d545d54c0a9e950": "Dölj kommandon, redigeringar och sökningar som agenter kör. Dölj lyckade behåller misslyckanden. Zen visar bara slutliga svar. Godkännanden, frågor och fel visas alltid.",
+  "1f94a1b393ddd01f": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Nekade ", ["count"], " kommando"],
+        "other": ["Nekade ", ["count"], " kommandon"]
+      }
+    ]
+  ],
+  "bed26b237b83ee5a": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Misslyckade ", ["count"], " kommando"],
+        "other": ["Misslyckade ", ["count"], " kommandon"]
+      }
+    ]
+  ],
+  "91d36fe7583c01f2": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Stoppade ", ["count"], " kommando"],
+        "other": ["Stoppade ", ["count"], " kommandon"]
+      }
+    ]
+  ]
 }

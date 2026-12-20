@@ -630,6 +630,28 @@ describe("LoadGuard", () => {
     ),
   );
 
+  it.effect(
+    "queue bypass holds preparation and launch on a critical disk even with disk grading off",
+    () =>
+      withGuard({ loadGuard: { diskEnabled: false } }, (_p, guard, _l, _f, _m, diskFreeBytes) =>
+        Effect.gen(function* () {
+          yield* Ref.set(diskFreeBytes, 1024 ** 3);
+          yield* resample;
+          const bypass = Effect.succeed(true);
+          for (const preparation of [true, false]) {
+            assert.strictEqual(
+              yield* guard.request({ ...first, preparation, exempt: bypass, bypass }),
+              "hold",
+            );
+            assert.strictEqual((yield* guard.state).held[0]?.reason, "disk");
+          }
+          yield* Ref.set(diskFreeBytes, 3 * 1024 ** 3);
+          yield* resample;
+          assert.strictEqual(yield* guard.request({ ...first, exempt: bypass, bypass }), "admit");
+        }),
+      ),
+  );
+
   it.effect("holds while disk space is low, naming the space left", () =>
     withGuard({}, (_pressure, guard, _loadSample, _failReads, _memoryFreeShare, diskFreeBytes) =>
       Effect.gen(function* () {

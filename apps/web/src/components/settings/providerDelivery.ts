@@ -35,6 +35,10 @@ function deliveryReasonText(
       return gt`syncing is off there`;
     case "kept-newer-local":
       return gt`kept its newer sign-in`;
+    case "account-replaced":
+      return gt`replaced its other account’s sign-in`;
+    case "gathered-from":
+      return gt`gathered from this machine`;
     case "shared-sign-in":
       return gt`another account uses this sign-in. Choose the account on that machine`;
     case "custom-sign-in":
@@ -70,6 +74,10 @@ function deliveryReasonText(
       return gt`can’t confirm your main machine is down. Check this machine’s link to it`;
     case "other-account":
       return gt`a different account, or one it can’t confirm there`;
+    case "unreachable":
+      return gt`not answering right now. Retry`;
+    case "source-signed-out":
+      return gt`not signed in here, so there is nothing to send`;
     case undefined:
       return outcome === "declined" ? gt`declined there` : gt`no confirmation. Retry`;
   }

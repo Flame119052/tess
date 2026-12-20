@@ -6,6 +6,7 @@ import {
   type RunId,
   type LoadGuardState,
   idleCompactionOf,
+  PROVIDER_DISPLAY_NAMES,
   isProviderAvailable,
   PROVIDER_WORKSPACE_SNAPSHOT_TTL_MS,
   isProviderWorkspaceSnapshotCurrent,
@@ -26,6 +27,8 @@ import {
   OrchestratorMcpFailure,
   type OrchestratorMcpCapabilitiesInput,
   type OrchestratorMcpCapabilitiesResult,
+  type OrchestratorMcpProviderUsageInput,
+  type OrchestratorMcpProviderUsageResult,
   type OrchestratorMcpModelOption,
   type OrchestratorMcpCreateThreadsInput,
   type OrchestratorMcpCreateThreadsResult,
@@ -243,6 +246,10 @@ export interface OrchestratorMcpServiceShape {
     scope: McpInvocationScope,
     input?: OrchestratorMcpCapabilitiesInput,
   ) => Effect.Effect<OrchestratorMcpCapabilitiesResult, OrchestratorMcpFailure>;
+  readonly providerUsage: (
+    scope: McpInvocationScope,
+    input?: OrchestratorMcpProviderUsageInput,
+  ) => Effect.Effect<OrchestratorMcpProviderUsageResult, OrchestratorMcpFailure>;
   readonly delegateTask: (
     scope: McpInvocationScope,
     input: OrchestratorMcpDelegateTaskInput,
@@ -4019,6 +4026,84 @@ const make = Effect.gen(function* () {
           maxBatchThreads: 20,
         },
       };
+    }),
+    providerUsage: Effect.fn("OrchestratorMcpService.providerUsage")(function* (scope, input = {}) {
+      yield* requireCapability(scope);
+      const wanted = input.provider?.trim().toLowerCase();
+      const displayNameOf = (provider: ServerProvider) =>
+        provider.displayName ?? PROVIDER_DISPLAY_NAMES[provider.driver] ?? provider.instanceId;
+      const providers = (yield* loadProviders).filter((provider) => {
+        if (!provider.enabled) return false;
+        if (wanted === undefined) return true;
+        return [provider.instanceId, provider.driver, displayNameOf(provider)].some((value) =>
+          value.toLowerCase().includes(wanted),
+        );
+      });
+      return {
+        providers: providers.map((provider) => {
+          const signedIn = provider.auth.status === "authenticated";
+          const limits = provider.usageLimits;
+          const windowsById = new Map(
+            limits?.windows.map((window) => [window.id, window] as const) ?? [],
+          );
+          return {
+            instanceId: provider.instanceId,
+            driverKind: provider.driver,
+            displayName: displayNameOf(provider),
+            signedIn,
+            ...(signedIn && limits?.plan !== undefined ? { plan: limits.plan } : {}),
+            ...(limits?.checkedAt === undefined ? {} : { checkedAt: limits.checkedAt }),
+            windows: signedIn
+              ? [...windowsById.values()].map((window) => {
+                  const credits = window.credits;
+                  return {
+                    label: window.label,
+                    percentLeft: Math.round((100 - window.usedPercent) * 10) / 10,
+                    ...(window.resetsAt === undefined ? {} : { resetsAt: window.resetsAt }),
+                    ...(credits === undefined ||
+                    (credits.total === undefined &&
+                      credits.used === undefined &&
+                      credits.remaining === undefined)
+                      ? {}
+                      : {
+                          credits: {
+                            ...(credits.total === undefined ? {} : { total: credits.total }),
+                            ...(credits.used === undefined ? {} : { used: credits.used }),
+                            ...(credits.remaining === undefined
+                              ? {}
+                              : { remaining: credits.remaining }),
+                          },
+                        }),
+                  };
+                })
+              : [],
+            ...(signedIn && limits?.resetCredits !== undefined
+              ? {
+                  resetCredits: {
+                    availableCount: limits.resetCredits.availableCount,
+                    ...(limits.resetCredits.nextExpiresAt === undefined
+                      ? {}
+                      : { nextExpiresAt: limits.resetCredits.nextExpiresAt }),
+                  },
+                }
+              : {}),
+            ...(signedIn && limits?.zeroSpendCap === true ? { zeroSpendCap: true as const } : {}),
+            ...(signedIn && limits?.needsUsageAccess === true
+              ? { needsUsageAccess: true as const }
+              : {}),
+            ...(limits?.unavailable === undefined
+              ? {}
+              : {
+                  unavailable: {
+                    reason: limits.unavailable.reason,
+                    ...(limits.unavailable.message === undefined
+                      ? {}
+                      : { message: limits.unavailable.message }),
+                  },
+                }),
+          };
+        }),
+      } satisfies OrchestratorMcpProviderUsageResult;
     }),
     delegateTask: Effect.fn("OrchestratorMcpService.delegateTask")(function* (callerScope, input) {
       const title = firstLineTitle(input.title);

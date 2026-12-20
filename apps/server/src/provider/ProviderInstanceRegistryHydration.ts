@@ -57,11 +57,12 @@ export const deriveProviderInstanceConfigMap = (
   settings: ServerSettings,
 ): ProviderInstanceConfigMap => {
   const merged: Record<string, ProviderInstanceConfig> = { ...settings.providerInstances };
+  const removed = new Set<string>(settings.removedProviderInstanceIds);
 
   for (const driver of BUILT_IN_DRIVERS) {
     if (driver.metadata.hasDefaultInstance === false) continue;
     const instanceId = defaultInstanceIdForDriver(driver.driverKind);
-    if (instanceId in merged) continue;
+    if (instanceId in merged || removed.has(instanceId)) continue;
     merged[instanceId] = { driver: driver.driverKind };
   }
 
@@ -72,6 +73,7 @@ export const deriveProviderInstanceConfigMap = (
     )) {
       if (projectOverride.enabled !== true) continue;
       const instanceId = rawInstanceId as ProviderInstanceId;
+      if (removed.has(instanceId)) continue;
       const existing = merged[instanceId];
       if (existing === undefined || resolveProviderInstanceEnabled(existing)) continue;
       merged[instanceId] = {

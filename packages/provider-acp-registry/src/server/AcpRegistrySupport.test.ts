@@ -1632,6 +1632,28 @@ describe("AcpRegistrySupport", () => {
     ),
   );
 
+  it.effect("reports a managed agent's binary only when Tess downloaded one", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const cacheDir = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: "t3-acp-has-managed-binary-",
+      });
+      const resolver = yield* AcpRegistrySupport.makeAcpRegistryCatalog({
+        cacheDir,
+        toolsDir: `${cacheDir}/tools`,
+        registryUrl,
+      });
+      expect(yield* resolver.hasManagedBinary({ agentId: "example-agent" })).toBe(false);
+      yield* fileSystem.makeDirectory(`${cacheDir}/tools/example-agent/1.2.3/linux-x86_64`, {
+        recursive: true,
+      });
+      expect(yield* resolver.hasManagedBinary({ agentId: "example-agent" })).toBe(true);
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(layerResolver(() => Effect.die("unexpected HTTP request"))),
+    ),
+  );
+
   it.effect("keeps a binary prepared by another client while an uninstall is waiting", () => {
     const agent = makeAgent({
       binary: {

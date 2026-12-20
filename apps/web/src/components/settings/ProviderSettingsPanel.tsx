@@ -30,6 +30,7 @@ import {
   type ProviderCredentialSyncStatusItem,
   type ProviderInstanceConfig,
   type ProviderInstanceId,
+  type ProviderLifecycleDescribeResult,
   type ServerProvider,
   resolveEnvironmentMachineKind,
   resolveProjectProviderInstanceEnabled,
@@ -101,6 +102,7 @@ import {
 import { ScrollArea } from "../ui/scroll-area";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { AddProviderInstanceDialog } from "./AddProviderInstanceDialog";
+import { ProviderRemovalDialog } from "./ProviderRemovalDialog";
 import { useManagedPolicy } from "~/state/managedPolicy";
 import { ExpandableText } from "./ExpandableText";
 import { IntervalSecondsField } from "./IntervalSecondsField";
@@ -178,12 +180,6 @@ function modelListChanges(current: ReadonlyArray<string>, next: ReadonlyArray<st
   return [...new Set([...currentSet, ...nextSet])]
     .filter((model) => currentSet.has(model) !== nextSet.has(model))
     .map((model) => ({ model, selected: nextSet.has(model) }));
-}
-
-function providerConfigString(config: unknown, key: string): string | null {
-  if (config === null || typeof config !== "object") return null;
-  const value = (config as Record<string, unknown>)[key];
-  return typeof value === "string" && value.trim().length > 0 ? value.trim() : null;
 }
 
 const PROVIDER_SETTINGS = providerClients.definitions.map((definition) => ({
@@ -409,6 +405,50 @@ function ProviderSettingsPanelContent({
   const [selectedInstanceId, setSelectedInstanceId] = useState<ProviderInstanceId | null>(
     target.instanceId ?? null,
   );
+  // Removing a provider that lives only on another machine uses that machine's own
+  // removal flow, so the dialog reports the right machine and acts there.
+  const describeRemoteLifecycle = useAtomCommand(serverEnvironment.describeProviderLifecycle, {
+    reportFailure: false,
+  });
+  const [remoteRemoval, setRemoteRemoval] = useState<{
+    environmentId: EnvironmentId;
+    environmentLabel: string;
+    instanceId: ProviderInstanceId;
+    displayName: string;
+    describe: ProviderLifecycleDescribeResult | null;
+    describeFailed: boolean;
+  } | null>(null);
+  const [machineAdd, setMachineAdd] = useState<{
+    environmentId: EnvironmentId;
+    environmentLabel: string;
+    driver?: ProviderDriverKind;
+  } | null>(null);
+  const removeOnMachine = (
+    machine: EnvironmentId,
+    machineLabel: string,
+    instanceId: ProviderInstanceId,
+    displayName: string,
+  ) => {
+    setRemoteRemoval({
+      environmentId: machine,
+      environmentLabel: machineLabel,
+      instanceId,
+      displayName,
+      describe: null,
+      describeFailed: false,
+    });
+    void describeRemoteLifecycle({ environmentId: machine, input: { instanceId } }).then(
+      (result) => {
+        setRemoteRemoval((current) =>
+          current === null || current.environmentId !== machine || current.instanceId !== instanceId
+            ? current
+            : result._tag === "Success"
+              ? { ...current, describe: result.value }
+              : { ...current, describeFailed: true },
+        );
+      },
+    );
+  };
   const targetEnvironmentMissing =
     target.environmentId !== undefined &&
     selectedEnvironmentId === target.environmentId &&
@@ -484,7 +524,19 @@ function ProviderSettingsPanelContent({
                   }
             }
             onSelect={handleNavigatorSelect}
-            onAddProvider={view.openAddDialog}
+            onAddProvider={(driver, environmentId) => {
+              if (environmentId === undefined || environmentId === effectiveEnvironmentId) {
+                view.openAddDialog(driver);
+                return;
+              }
+              const environment = options.find((option) => option.environmentId === environmentId);
+              setMachineAdd({
+                environmentId,
+                environmentLabel: environment?.label ?? String(environmentId),
+                ...(driver ? { driver } : {}),
+              });
+            }}
+            onRemoveOnMachine={removeOnMachine}
             canAddProvider={view.canAddProvider}
           />
         );
@@ -546,6 +598,38 @@ function ProviderSettingsPanelContent({
           }
         />
       ) : null}
+      {remoteRemoval === null ? null : (
+        <ProviderRemovalDialog
+          open
+          environmentId={remoteRemoval.environmentId}
+          environmentLabel={remoteRemoval.environmentLabel}
+          instanceId={remoteRemoval.instanceId}
+          displayName={remoteRemoval.displayName}
+          describe={remoteRemoval.describe}
+          describeFailed={remoteRemoval.describeFailed}
+          onOpenChange={(open) => {
+            if (!open) setRemoteRemoval(null);
+          }}
+          onRemoved={() => setRemoteRemoval(null)}
+        />
+      )}
+      {machineAdd === null ? null : (
+        <AddProviderInstanceDialog
+          open
+          opensAccount
+          environmentId={machineAdd.environmentId}
+          environmentLabel={machineAdd.environmentLabel}
+          {...(machineAdd.driver ? { initialDriver: machineAdd.driver } : {})}
+          onOpenChange={(open) => {
+            if (!open) setMachineAdd(null);
+          }}
+          onCreated={(instanceId) => {
+            const environmentId = machineAdd.environmentId;
+            setMachineAdd(null);
+            handleNavigatorSelect(environmentId, instanceId);
+          }}
+        />
+      )}
     </>
   );
 }
@@ -740,17 +824,22 @@ export function EnvironmentProviderSettings({
   const updateProvider = useAtomCommand(serverEnvironment.updateProvider, {
     reportFailure: false,
   });
-  const uninstallAcpRegistryManagedBinary = useAtomCommand(
-    serverEnvironment.uninstallAcpRegistryManagedBinary,
-    { reportFailure: false },
-  );
   const acceptAcpRegistryUrlAuth = useAtomCommand(serverEnvironment.acceptAcpRegistryUrlAuth, {
+    reportFailure: false,
+  });
+  const describeProviderLifecycle = useAtomCommand(serverEnvironment.describeProviderLifecycle, {
     reportFailure: false,
   });
   const [isRefreshingProviders, setIsRefreshingProviders] = useState(false);
   const [addInstance, setAddInstance] = useState<{ initialDriver?: ProviderDriverKind } | null>(
     null,
   );
+  const [removalTarget, setRemovalTarget] = useState<{
+    instanceId: ProviderInstanceId;
+    displayName: string;
+    describe: ProviderLifecycleDescribeResult | null;
+    describeFailed: boolean;
+  } | null>(null);
   const [localSelectedInstanceId, setLocalSelectedInstanceId] = useState<ProviderInstanceId | null>(
     targetInstanceId ?? null,
   );
@@ -909,6 +998,7 @@ export function EnvironmentProviderSettings({
   }
 
   const rows: InstanceRow[] = [];
+  const removedInstanceIds = new Set<string>(settings.removedProviderInstanceIds ?? []);
   const visibleDriverKinds = new Set<ProviderDriverKind>(
     visibleProviderSettings.map((providerSettings) => providerSettings.provider),
   );
@@ -925,6 +1015,7 @@ export function EnvironmentProviderSettings({
     if (
       hasDefaultSlot &&
       !slotTakenByOtherDriver &&
+      !removedInstanceIds.has(defaultInstanceId) &&
       (driver === "codex" ||
         driver === "claudeAgent" ||
         isDirty ||
@@ -940,7 +1031,7 @@ export function EnvironmentProviderSettings({
       });
     }
     for (const [id, instance] of instancesByDriver.get(providerSettings.provider) ?? []) {
-      if (id === defaultInstanceId) continue;
+      if (id === defaultInstanceId || removedInstanceIds.has(id)) continue;
       rows.push({
         instanceId: id,
         explicitInstance: instance,
@@ -952,6 +1043,7 @@ export function EnvironmentProviderSettings({
   for (const [driver, list] of instancesByDriver) {
     if (visibleDriverKinds.has(driver)) continue;
     for (const [id, instance] of list) {
+      if (removedInstanceIds.has(id)) continue;
       rows.push({
         instanceId: id,
         explicitInstance: instance,
@@ -1049,50 +1141,20 @@ export function EnvironmentProviderSettings({
 
   const deleteInstance = useStableCallback(
     async (instanceId: ProviderInstanceId, instance: ProviderInstanceConfig) => {
-      const confirmed = await confirmProviderInstanceRemoval(
-        gt`Remove ${{ provider: providerInstanceName(instance) }} from ${{ machine: environmentLabel }}?`,
-        ` ${gt`Other machines and the provider’s own sign-in files are not changed.`}`,
-      );
-      if (!confirmed) return;
-      const updateResult = await persistProviderInstance({
-        operation: "remove",
+      setRemovalTarget({
         instanceId,
+        displayName: providerInstanceName(instance),
+        describe: null,
+        describeFailed: false,
       });
-      if (updateResult._tag === "Failure") {
-        const error = squashAtomCommandFailure(updateResult);
-        toastManager.add({
-          type: "error",
-          title: gt`Could not delete provider instance`,
-          description:
-            error instanceof Error
-              ? (thrownErrorMessage(error, resolveNow) ?? error.message)
-              : gt`The settings update failed.`,
-        });
-        return;
-      }
-
-      clearRemovedSelection(instanceId);
-      if (instance.driver !== ProviderDriverKind.make("acpRegistry")) return;
-      if (providerConfigString(instance.config, "source") === "local") return;
-      const agentId = providerConfigString(instance.config, "agentId");
-      if (agentId === null) return;
-
-      // Concurrent removals race client snapshots; let the server decide whether the agent remains in use.
-      const uninstallResult = await uninstallAcpRegistryManagedBinary({
-        environmentId,
-        input: { agentId },
-      });
-      if (uninstallResult._tag === "Failure" && !isAtomCommandInterrupted(uninstallResult)) {
-        const error = squashAtomCommandFailure(uninstallResult);
-        toastManager.add({
-          type: "warning",
-          title: gt`Provider deleted, but managed files remain`,
-          description:
-            error instanceof Error
-              ? (thrownErrorMessage(error, resolveNow) ?? error.message)
-              : gt`Managed binary cleanup failed.`,
-        });
-      }
+      const result = await describeProviderLifecycle({ environmentId, input: { instanceId } });
+      setRemovalTarget((current) =>
+        current === null || current.instanceId !== instanceId
+          ? current
+          : result._tag === "Success"
+            ? { ...current, describe: result.value }
+            : { ...current, describeFailed: true },
+      );
     },
   );
 
@@ -1145,7 +1207,7 @@ export function EnvironmentProviderSettings({
       turnsOff ? ` ${gt`It will also be turned off.`}` : "",
     );
     if (!confirmed) return;
-    const result = await persistProviderInstance({ operation: "remove", instanceId });
+    const result = await persistProviderInstance({ operation: "reset", instanceId });
     if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
       const error = squashAtomCommandFailure(result);
       toastManager.add({
@@ -1453,6 +1515,21 @@ export function EnvironmentProviderSettings({
           onCreated={selectInstance}
         />
       ) : null}
+      {removalTarget === null ? null : (
+        <ProviderRemovalDialog
+          open
+          environmentId={environmentId}
+          environmentLabel={environmentLabel}
+          instanceId={removalTarget.instanceId}
+          displayName={removalTarget.displayName}
+          describe={removalTarget.describe}
+          describeFailed={removalTarget.describeFailed}
+          onOpenChange={(open) => {
+            if (!open) setRemovalTarget(null);
+          }}
+          onRemoved={() => clearRemovedSelection(removalTarget.instanceId)}
+        />
+      )}
     </>
   );
 }
@@ -1706,11 +1783,7 @@ function ProviderInstanceRow({
         ) : null
       }
       onUpdate={(next) => actions.updateInstance(instanceId, instance, next)}
-      onDelete={
-        mode === "editor" && !isDefault
-          ? () => actions.deleteInstance(instanceId, instance)
-          : undefined
-      }
+      onDelete={mode === "editor" ? () => actions.deleteInstance(instanceId, instance) : undefined}
       headerAction={
         mode === "editor" && isDefault && isDirty ? (
           <SettingResetButton

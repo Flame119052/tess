@@ -12,8 +12,8 @@ import {
 import { ModelSelection } from "./modelSelection.ts";
 import { ProviderInstanceId } from "./providerInstance.ts";
 import {
-  TESS_MIND_SWE_MODEL,
-  TESS_MIND_SWE_PROVIDER_INSTANCE_ID,
+  TESS_MIND_JUDGE_MODEL,
+  TESS_MIND_JUDGE_PROVIDER_INSTANCE_ID,
   TESS_MIND_TERRA_MODEL,
   TESS_MIND_TERRA_PROVIDER_INSTANCE_ID,
 } from "./tessMind.ts";
@@ -651,17 +651,16 @@ const terraSelection = (): TessRuntimeRoleModelSelection => ({
   instanceId: ProviderInstanceId.make(TESS_MIND_TERRA_PROVIDER_INSTANCE_ID),
   model: TESS_MIND_TERRA_MODEL,
 });
-const sweSelection = (): TessRuntimeRoleModelSelection => ({
-  instanceId: ProviderInstanceId.make(TESS_MIND_SWE_PROVIDER_INSTANCE_ID),
-  model: TESS_MIND_SWE_MODEL,
+const judgeSelection = (): TessRuntimeRoleModelSelection => ({
+  instanceId: ProviderInstanceId.make(TESS_MIND_JUDGE_PROVIDER_INSTANCE_ID),
+  model: TESS_MIND_JUDGE_MODEL,
 });
-
 const DEFAULT_TESS_RUNTIME_ROLE_MODEL_OVERRIDES: TessRuntimeRoleModelOverrides = {
   dreaming: terraSelection(),
   selfImprovementScout: terraSelection(),
   selfImprovementResearcher: terraSelection(),
   selfImprovementReviewer: terraSelection(),
-  evalJudge: sweSelection(),
+  evalJudge: judgeSelection(),
 };
 
 /** A role-model patch. Null clears that role's override, so the role falls back to the brain. */

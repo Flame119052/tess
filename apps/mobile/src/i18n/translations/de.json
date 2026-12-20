@@ -12247,6 +12247,14 @@
   "c0ff8136cc11a08f": [["remaining"], " credits left"],
   "fb2fe827fc0ce688": "Angemeldet",
   "689e6589f69aad05": "Quelle",
+  "8e407b1d55d46b15": [
+    "Show all limits (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")"
+  ],
   "ef6f24ec951d5f6b": [
     {
       "i": 1,
@@ -12301,6 +12309,8 @@
     },
     " % des Kontingents wieder her"
   ],
+  "e695b17d72b19354": "Hide this limit",
+  "dc5e3992451ff342": "Show this limit",
   "427c46cf712e8cb6": "Reset-Guthaben",
   "3511278d5dd9baa7": "über dem Tempo",
   "0917c826a5fdee5a": "im Tempo",
@@ -13062,5 +13072,35 @@
   "729aee320c60dae6": "Alle ausblenden",
   "85e05be6a9ae3c23": "Zen",
   "9ef3a733ac26bb62": "Tool-Aufrufe im Chat",
-  "8d545d54c0a9e950": "Die Befehle, Bearbeitungen und Suchen ausblenden, die Agenten ausführen. „Erfolgreiche ausblenden“ behält Fehler. „Zen“ zeigt nur endgültige Antworten. Genehmigungen, Fragen und Fehler werden immer angezeigt."
+  "8d545d54c0a9e950": "Die Befehle, Bearbeitungen und Suchen ausblenden, die Agenten ausführen. „Erfolgreiche ausblenden“ behält Fehler. „Zen“ zeigt nur endgültige Antworten. Genehmigungen, Fragen und Fehler werden immer angezeigt.",
+  "1f94a1b393ddd01f": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Abgelehnt ", ["count"], " Befehl"],
+        "other": ["Abgelehnt ", ["count"], " Befehle"]
+      }
+    ]
+  ],
+  "bed26b237b83ee5a": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Fehlgeschlagen ", ["count"], " Befehl"],
+        "other": ["Fehlgeschlagen ", ["count"], " Befehle"]
+      }
+    ]
+  ],
+  "91d36fe7583c01f2": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Gestoppt ", ["count"], " Befehl"],
+        "other": ["Gestoppt ", ["count"], " Befehle"]
+      }
+    ]
+  ]
 }

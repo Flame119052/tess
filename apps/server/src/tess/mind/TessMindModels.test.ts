@@ -1,8 +1,8 @@
 import {
   DEFAULT_TESS_RUNTIME_CONFIG,
   ProviderInstanceId,
-  TESS_MIND_SWE_MODEL,
-  TESS_MIND_SWE_PROVIDER_INSTANCE_ID,
+  TESS_MIND_JUDGE_MODEL,
+  TESS_MIND_JUDGE_PROVIDER_INSTANCE_ID,
   TESS_MIND_TERRA_MODEL,
   TESS_MIND_TERRA_PROVIDER_INSTANCE_ID,
 } from "@t3tools/contracts";
@@ -18,6 +18,7 @@ import { TessSubscriptionAdapter } from "../TessSubscriptionAdapter.ts";
 import {
   defaultRoles,
   judgeFamilyConflict,
+  judgeFamilyConflictOnSave,
   makeRoleCaller,
   rolesFromRuntimeConfig,
 } from "./TessMindModels.ts";
@@ -54,18 +55,66 @@ function mockClients(input: {
 }
 
 describe("TessMindModels roles", () => {
-  it("defaults every role to a subscription model and keeps the judge a different family", () => {
+  it("defaults the working roles to Terra and the judge to Muse Ember", () => {
     const roles = defaultRoles().roles;
     expect(roles.every((r) => r.backend === "subscription")).toBe(true);
-    expect(roles.find((r) => r.role === "judge")?.model).toBe("swe-2-1-medium");
+    expect(roles.find((r) => r.role === "judge")).toMatchObject({
+      providerInstanceId: TESS_MIND_JUDGE_PROVIDER_INSTANCE_ID,
+      model: TESS_MIND_JUDGE_MODEL,
+    });
     expect(roles.find((r) => r.role === "dream")?.model).toBe("gpt-6.1-terra");
-    expect(judgeFamilyConflict(roles)).toBeNull();
+    expect(judgeFamilyConflictOnSave(roles, defaultRoles().roles)).toBeNull();
   });
 
-  it("refuses a judge that is the same model as a role it grades, in either tier", () => {
+  it("refuses a saved explicit Terra judge next to the Terra working roles", () => {
+    const terraJudge = {
+      providerInstanceId: TESS_MIND_TERRA_PROVIDER_INSTANCE_ID,
+      model: TESS_MIND_TERRA_MODEL,
+    };
+    const roles = defaultRoles().roles.map((r) =>
+      r.role === "judge" ? { ...r, ...terraJudge } : r,
+    );
+    expect(judgeFamilyConflictOnSave(roles, roles, { judgeExplicitlySaved: true })).toMatch(
+      /judge/,
+    );
+    // An untouched built-in judge keeps the exemption even when a working role matches it.
+    const sharedWithJudge = defaultRoles().roles.map((r) =>
+      r.role === "scout"
+        ? {
+            ...r,
+            providerInstanceId: TESS_MIND_JUDGE_PROVIDER_INSTANCE_ID,
+            model: TESS_MIND_JUDGE_MODEL,
+          }
+        : r,
+    );
+    expect(judgeFamilyConflictOnSave(sharedWithJudge, defaultRoles().roles)).toBeNull();
+    expect(
+      judgeFamilyConflictOnSave(sharedWithJudge, sharedWithJudge, {
+        judgeExplicitlySaved: true,
+      }),
+    ).toMatch(/judge/);
+  });
+
+  it("still refuses a judge the person points at a working role's model", () => {
+    const current = defaultRoles().roles;
+    const shared = {
+      providerInstanceId: "opencode-main",
+      model: "opencode/deepseek-v4.1-flash-free",
+    };
+    const next = current.map((r) =>
+      r.role === "judge" || r.role === "scout" ? { ...r, ...shared } : r,
+    );
+    expect(judgeFamilyConflictOnSave(next, current)).toMatch(/judge/);
+  });
+
+  it("refuses an explicit judge that is the same model as a role it grades, in either tier", () => {
     const roles = defaultRoles().roles;
+    const shared = {
+      providerInstanceId: "opencode-main",
+      model: "opencode/deepseek-v4.1-flash-free",
+    };
     const sameSub = roles.map((r) =>
-      r.role === "judge" ? { ...r, providerInstanceId: "codex", model: "gpt-6.1-terra" } : r,
+      r.role === "judge" || r.role === "scout" ? { ...r, ...shared } : r,
     );
     expect(judgeFamilyConflict(sameSub)).toMatch(/judge/);
     const local = roles.map((r) => ({
@@ -253,8 +302,8 @@ describe("Tess runtime role overrides", () => {
     });
     expect(projected.roles.find((role) => role.role === "judge")).toMatchObject({
       backend: "subscription",
-      providerInstanceId: TESS_MIND_SWE_PROVIDER_INSTANCE_ID,
-      model: TESS_MIND_SWE_MODEL,
+      providerInstanceId: TESS_MIND_JUDGE_PROVIDER_INSTANCE_ID,
+      model: TESS_MIND_JUDGE_MODEL,
     });
   });
 });

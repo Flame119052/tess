@@ -4,6 +4,7 @@ import {
   type McpServerVariable,
   OrchestratorMcpFailure,
   type ProjectId,
+  type ProviderSetupError,
   type SecretRef,
   type ServerSettings,
 } from "@t3tools/contracts";
@@ -16,6 +17,7 @@ import * as LoadGuard from "../../../loadGuard/LoadGuard.ts";
 import * as ThreadCommandExecutor from "../../../orchestration-v2/ThreadCommandExecutor.ts";
 import * as McpSignIn from "../../../mcpApps/McpSignIn.ts";
 import * as Project from "../../../project/ProjectService.ts";
+import * as ProviderLifecycleService from "../../../provider/ProviderLifecycleService.ts";
 import * as SecretRequests from "../../../secrets/SecretRequests.ts";
 import * as Settings from "../../../serverSettings.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
@@ -318,6 +320,9 @@ const access = Effect.gen(function* () {
     });
   return { ...context, descriptor, settings: yield* Settings.ServerSettingsService };
 });
+const providerFailure = (error: ProviderSetupError) =>
+  new OrchestratorMcpFailure({ code: "orchestration_error", message: error.detail });
+
 export const layer = McpToolAccess.toLayer(EnvironmentToolkit, {
   t3_environment_read: McpToolAccess.reads(() =>
     Effect.gen(function* () {
@@ -401,6 +406,19 @@ export const layer = McpToolAccess.toLayer(EnvironmentToolkit, {
       return yield* scope.thread === undefined
         ? update
         : executor.withLock(scope.thread.threadId, update);
+    }),
+  ),
+  t3_provider_removal_plan: McpToolAccess.reads((input) =>
+    Effect.gen(function* () {
+      const lifecycle = yield* ProviderLifecycleService.ProviderLifecycleService;
+      return yield* lifecycle.describe(input).pipe(Effect.mapError(providerFailure));
+    }),
+  ),
+  t3_provider_remove: McpToolAccess.writesEnvironment((input, check) =>
+    Effect.gen(function* () {
+      yield* check;
+      const lifecycle = yield* ProviderLifecycleService.ProviderLifecycleService;
+      return yield* lifecycle.remove(input).pipe(Effect.mapError(providerFailure));
     }),
   ),
 });

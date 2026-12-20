@@ -49,7 +49,7 @@ For Qoder personal credits, Tess can also recognize copies of the same personal 
 
 On web and desktop, **Settings → Usage limits** opens this view directly. Use **Back to settings** to return to the page you were editing.
 
-Each account shows one bar for the current limit with the least remaining. For example, a weekly limit with 10% left takes priority over a daily limit with 90% left. Use **Show all limits** to compare their reset times. A **Last reported** reading predates a reset. Refresh to check the current allowance.
+Each provider shows its plan limits and when they reset. Choose **Hide this limit** to simplify the view. Open **Show all limits** and choose **Show this limit** to bring it back. Hiding a limit does not change when Tess waits for the plan to reset. A **Last reported** reading predates a reset. Refresh to check the current allowance.
 
 Open **Provider setup** to see which machines still need attention. **Retry** checks a failed reading. **Sync sign-in** asks for the selected account on that machine. To change where it gets sign-ins, open [Provider sign-ins](./remote-access.md#get-sign-ins-from-a-home-machine).
 

@@ -410,13 +410,10 @@ const make = Effect.gen(function* () {
           (own !== undefined && waiters.get(input.runId)?.reason !== "helperLimit"),
         waitingSince: own?.since ?? null,
       });
-    if (reserveHold !== null || !decide()) {
-      // A bypassed run still waits out a critically full disk; every softer
-      // hold it skips. Other exemptions and manual starts are deliberate.
-      const bypassHeld =
-        input.bypass !== undefined &&
-        (yield* input.bypass) &&
-        criticalDiskHold(yield* Ref.get(signals));
+    const bypassHeld =
+      criticalDiskHold(currentSignals) &&
+      (bypassed.has(input.runId) || (input.bypass !== undefined && (yield* input.bypass)));
+    if (bypassHeld || reserveHold !== null || !decide()) {
       if (!bypassHeld && input.exempt !== undefined && (yield* input.exempt)) {
         return input.preparation === true ? yield* admitPreparation() : yield* admitNow();
       }
@@ -430,10 +427,12 @@ const make = Effect.gen(function* () {
         threadId: input.threadId,
         since: place.since,
         order: place.order,
-        reason: helperLimited
-          ? "helperLimit"
-          : (reserveHold?.reason ?? previous?.reason ?? lead?.reason ?? "memory"),
-        ...(helperLimited
+        reason: bypassHeld
+          ? "disk"
+          : helperLimited
+            ? "helperLimit"
+            : (reserveHold?.reason ?? previous?.reason ?? lead?.reason ?? "memory"),
+        ...(bypassHeld || helperLimited
           ? {}
           : reserveHold?.measure !== undefined
             ? { measure: reserveHold.measure }

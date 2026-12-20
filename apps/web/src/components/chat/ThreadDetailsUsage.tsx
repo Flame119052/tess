@@ -78,6 +78,7 @@ export function ThreadDetailsUsage({
   const presentations = useAtomValue(environmentPresentations.presentationsWithProvidersAtom);
   const nowMinute = useNowMinute();
   const now = Date.parse(`${nowMinute}:00Z`);
+  const visibility = usePrimarySettings((settings) => settings.usageLimitWindowVisibility);
   const resolved = resolveThreadDetailsLimits(
     providerInstanceId,
     model,
@@ -86,6 +87,7 @@ export function ThreadDetailsUsage({
     now,
     presentations,
     environmentId,
+    visibility,
   );
   const quotas = resolveThreadHttpQuotas(providerInstanceId, sources);
   if (!resolved && quotas.length === 0) return null;

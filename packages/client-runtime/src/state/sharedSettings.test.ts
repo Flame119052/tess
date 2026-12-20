@@ -48,6 +48,30 @@ it("does not replay a schema-decoded stale edit after a newer reset", () => {
   expect(planSharedSettingsReplay(snapshot(1, 14), snapshot(2, 7))).toEqual({});
 });
 
+it("shares a usage limit visibility choice with other environments", () => {
+  const value = { qoder: { "other:qoder-add-on-credits": "shown" as const } };
+  expect(splitSharedServerPatch({ usageLimitWindowVisibility: value })).toEqual({
+    sharedPatch: { usageLimitWindowVisibility: value },
+    localPatch: {},
+  });
+  const revision = {
+    origin: "home",
+    timestamp: 5,
+    home: true,
+    clock: { home: 5 },
+    editClock: { home: 5 },
+  };
+  expect(
+    planSharedSettingsReplay(
+      {
+        patch: { usageLimitWindowVisibility: value },
+        revisions: { usageLimitWindowVisibility: revision },
+      },
+      { patch: { usageLimitWindowVisibility: {} }, revisions: {} },
+    ),
+  ).toEqual({ usageLimitWindowVisibility: value });
+});
+
 it("replays an offline edit on reconnect without echoing it or copying local paths", () => {
   const { sharedPatch, localPatch } = splitSharedServerPatch({
     sidebarAutoSettleAfterDays: 7,

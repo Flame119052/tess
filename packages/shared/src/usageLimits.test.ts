@@ -5,6 +5,7 @@ import {
   ProviderInstanceId,
   type ServerProvider,
   type ServerProviderUsageLimits,
+  type ServerProviderUsageWindow,
   type UsageLimitSourceAccount,
   UsageLimitSourceId,
 } from "@t3tools/contracts";
@@ -23,7 +24,10 @@ import {
   exhaustedUsageWindow,
   paceOf,
   paceRemainingPercent,
+  setUsageLimitWindowShown,
+  shownUsageLimitWindowKeys,
   usageLimitDisplayPercent,
+  usageLimitWindowKey,
   resolveNewThreadModelSelection,
   unshownFailedHubAccounts,
   usesChatGptSharing,
@@ -4686,5 +4690,67 @@ describe("Two distinct Codex Hub accounts & cross-machine dedup", () => {
       ["five_hour", 22],
       ["seven_day", 44],
     ]);
+  });
+});
+
+describe("usage limit window visibility", () => {
+  const qoder = ProviderDriverKind.make("qoder");
+  const claudeAgent = ProviderDriverKind.make("claudeAgent");
+  const limit = (
+    id: string,
+    kind: ServerProviderUsageWindow["kind"],
+  ): Pick<ServerProviderUsageWindow, "id" | "kind"> => ({ id, kind });
+
+  it("keeps session, weekly, and plan windows in view and leaves bonus credits behind", () => {
+    const windows = [
+      limit("session", "session"),
+      limit("weekly", "weekly"),
+      limit("qoder-plan-credits", "monthly"),
+      limit("qoder-add-on-credits", "other"),
+    ];
+    const shown = shownUsageLimitWindowKeys(qoder, windows, undefined);
+    expect([...shown]).toEqual(["session:session", "weekly:weekly", "monthly:qoder-plan-credits"]);
+  });
+
+  it("keeps bonus-only providers visible because they have no plan window", () => {
+    const shown = shownUsageLimitWindowKeys(
+      qoder,
+      [limit("qoder-add-on-credits", "other")],
+      undefined,
+    );
+    expect(shown).toEqual(new Set(["other:qoder-add-on-credits"]));
+  });
+
+  it("honors a pinned bonus credit and a hidden plan window per provider", () => {
+    const windows = [
+      limit("qoder-plan-credits", "monthly"),
+      limit("qoder-add-on-credits", "other"),
+    ];
+    const shown = shownUsageLimitWindowKeys(qoder, windows, {
+      qoder: {
+        "monthly:qoder-plan-credits": "hidden",
+        "other:qoder-add-on-credits": "shown",
+      },
+    });
+    expect(shown).toEqual(new Set(["other:qoder-add-on-credits"]));
+  });
+
+  it("keys limits by kind and id so pooled windows stay distinct", () => {
+    expect(usageLimitWindowKey(limit("primary", "session"))).toBe("session:primary");
+    expect(usageLimitWindowKey(limit("session", "session"))).toBe("session:session");
+  });
+
+  it("records a toggle for one provider without disturbing another", () => {
+    expect(
+      setUsageLimitWindowShown(
+        { [claudeAgent]: { "session:five_hour": "hidden" } },
+        qoder,
+        limit("qoder-add-on-credits", "other"),
+        true,
+      ),
+    ).toEqual({
+      [claudeAgent]: { "session:five_hour": "hidden" },
+      qoder: { "other:qoder-add-on-credits": "shown" },
+    });
   });
 });

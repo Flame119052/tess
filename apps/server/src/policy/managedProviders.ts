@@ -402,6 +402,7 @@ export function makeManagedProviders(
     for (const driver of pins.keys()) {
       const instanceId = defaultInstanceIdForDriver(driver);
       if (KNOWN_DRIVERS.get(driver)?.hasDefaultInstance === false) continue;
+      if (settings.removedProviderInstanceIds.includes(instanceId)) continue;
       if (providerInstances[instanceId] === undefined) providerInstances[instanceId] = { driver };
     }
     for (const [instanceId, instance] of Object.entries(providerInstances)) {

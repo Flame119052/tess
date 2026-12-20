@@ -8,6 +8,8 @@ import {
 import {
   collectLimitAccounts,
   collectLimitPools,
+  visibleLimitWindows,
+  displayLimitWindows,
   usageLimitDisplayPercent,
 } from "@t3tools/shared/usageLimits";
 import { collectLimitNoticeEntries } from "@t3tools/shared/usageLimitsCopy";
@@ -16,9 +18,10 @@ import { ChevronRightIcon, PlusIcon, SearchIcon } from "lucide-react";
 import { T, part, plural, useGT, useMessages } from "gt-react";
 import { useRef, useState } from "react";
 
-import { useClientSettings } from "../../hooks/useSettings";
+import { useClientSettings, usePrimarySettings } from "../../hooks/useSettings";
 import { cn } from "../../lib/utils";
 import { environmentIdsKey } from "../../state/environmentAtomList";
+import { usePrimaryEnvironmentId } from "../../state/environments";
 import { providerSyncStatusListsAtom } from "../../state/peerLinks";
 import { environmentPresentations } from "../../state/presentation";
 import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
@@ -26,6 +29,7 @@ import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "../ui/input-group";
+import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import {
   useProviderSignInSync,
@@ -136,6 +140,7 @@ export function ProviderOverview({
   selected,
   onSelect,
   onAddProvider,
+  onRemoveOnMachine,
   canAddProvider,
 }: {
   readonly state: ProviderOverviewState;
@@ -143,11 +148,20 @@ export function ProviderOverview({
   readonly environmentIds: readonly EnvironmentId[];
   readonly selected: ProviderOverviewSelection | null;
   readonly onSelect: (environmentId: EnvironmentId, instanceId: ProviderInstanceId) => void;
-  readonly onAddProvider: (driver?: ProviderDriverKind) => void;
+  readonly onAddProvider: (driver?: ProviderDriverKind, environmentId?: EnvironmentId) => void;
+  /** Opens the removal flow on a machine other than the main home. */
+  readonly onRemoveOnMachine: (
+    environmentId: EnvironmentId,
+    environmentLabel: string,
+    instanceId: ProviderInstanceId,
+    displayName: string,
+  ) => void;
   readonly canAddProvider: boolean;
 }) {
   const m = useMessages();
+  const homeEnvironmentId = usePrimaryEnvironmentId() ?? undefined;
   const presentations = useAtomValue(environmentPresentations.presentationsWithProvidersAtom);
+  const visibility = usePrimarySettings((settings) => settings.usageLimitWindowVisibility);
   const showUsed = useClientSettings((settings) => settings.usageLimitsShowUsed);
   const syncStatusLists = useAtomValue(
     providerSyncStatusListsAtom(environmentIdsKey(environmentIds)),
@@ -174,7 +188,7 @@ export function ProviderOverview({
   for (const pool of collectLimitPools(collectLimitAccounts(shown), now)) {
     usage.set(
       pool.driver,
-      pool.windows.map((window) => ({
+      visibleLimitWindows(pool.driver, displayLimitWindows(pool), visibility).map((window) => ({
         label: window.label,
         remainingPercent: window.remainingPercent,
       })),
@@ -189,6 +203,7 @@ export function ProviderOverview({
     ),
   );
   const overview = buildProviderOverview({
+    ...(homeEnvironmentId ? { homeEnvironmentId } : {}),
     machines: [...shown].map(([environmentId, presentation]) => ({
       environmentId,
       label: presentation.entry.target.label,
@@ -196,18 +211,26 @@ export function ProviderOverview({
         presentation.connection.phase === "connected" && presentation.serverConfig !== null,
       providers: presentation.serverConfig?.providers ?? [],
       instances: presentation.serverConfig?.settings.providerInstances ?? {},
+      removedInstanceIds: presentation.serverConfig?.settings.removedProviderInstanceIds ?? [],
       credentialSync: syncStatusByEnvironment.get(environmentId) ?? [],
     })),
     usage,
   });
+  const homeRemovedInstanceIds =
+    (homeEnvironmentId === undefined
+      ? undefined
+      : shown.get(homeEnvironmentId)?.serverConfig?.settings.removedProviderInstanceIds) ?? [];
   return (
     <ProviderOverviewList
       state={state}
       overview={overview}
       fallbackEnvironmentId={environmentIds[0]}
+      homeEnvironmentId={homeEnvironmentId}
+      homeRemovedInstanceIds={homeRemovedInstanceIds}
       selected={selected}
       onSelect={onSelect}
       onAddProvider={onAddProvider}
+      onRemoveOnMachine={onRemoveOnMachine}
       canAddProvider={canAddProvider}
       showUsed={showUsed}
       canSyncSignIn={(account) => syncable.has(syncKey(account.environmentId, account.instanceId))}
@@ -227,9 +250,12 @@ export function ProviderOverviewList({
   state,
   overview,
   fallbackEnvironmentId,
+  homeEnvironmentId,
+  homeRemovedInstanceIds = [],
   selected,
   onSelect,
   onAddProvider,
+  onRemoveOnMachine,
   canAddProvider,
   showUsed,
   canSyncSignIn,
@@ -239,9 +265,19 @@ export function ProviderOverviewList({
   readonly overview: ReturnType<typeof buildProviderOverview>;
   /** Where an unused provider is added when nothing is selected. */
   readonly fallbackEnvironmentId: EnvironmentId | undefined;
+  /** The main home where "Add here" acts. */
+  readonly homeEnvironmentId: EnvironmentId | undefined;
+  /** Default ids the home deleted, so "Add here" opens Add provider instead of an empty slot. */
+  readonly homeRemovedInstanceIds?: ReadonlyArray<ProviderInstanceId>;
   readonly selected: ProviderOverviewSelection | null;
   readonly onSelect: (environmentId: EnvironmentId, instanceId: ProviderInstanceId) => void;
-  readonly onAddProvider: (driver?: ProviderDriverKind) => void;
+  readonly onAddProvider: (driver?: ProviderDriverKind, environmentId?: EnvironmentId) => void;
+  readonly onRemoveOnMachine: (
+    environmentId: EnvironmentId,
+    environmentLabel: string,
+    instanceId: ProviderInstanceId,
+    displayName: string,
+  ) => void;
   readonly canAddProvider: boolean;
   readonly showUsed: boolean;
   readonly canSyncSignIn: (account: ProviderOverviewAccount) => boolean;
@@ -286,6 +322,8 @@ export function ProviderOverviewList({
     <ProviderOverviewRow
       key={group.key}
       group={group}
+      homeEnvironmentId={homeEnvironmentId}
+      homeRemovedInstanceIds={homeRemovedInstanceIds}
       open={isExpanded(group.key)}
       onOpenChange={(open) => {
         setOpen(group.key, open);
@@ -304,6 +342,8 @@ export function ProviderOverviewList({
       onSelect={onSelect}
       onSyncSignIn={onSyncSignIn}
       onSetUp={(environmentId) => onSelect(environmentId, defaultInstanceIdForDriver(group.driver))}
+      onAddProvider={onAddProvider}
+      onRemoveOnMachine={onRemoveOnMachine}
     />
   );
 
@@ -313,7 +353,7 @@ export function ProviderOverviewList({
       onSelect(addEnvironmentId, defaultInstanceIdForDriver(entry.driver));
       return;
     }
-    onAddProvider(entry.driver);
+    onAddProvider(entry.driver, addEnvironmentId);
   };
 
   return (
@@ -398,6 +438,8 @@ export function ProviderOverviewList({
 
 function ProviderOverviewRow({
   group,
+  homeEnvironmentId,
+  homeRemovedInstanceIds,
   open,
   onOpenChange,
   isSelectedGroup,
@@ -408,8 +450,12 @@ function ProviderOverviewRow({
   onSelect,
   onSyncSignIn,
   onSetUp,
+  onAddProvider,
+  onRemoveOnMachine,
 }: {
   readonly group: ProviderOverviewGroup;
+  readonly homeEnvironmentId: EnvironmentId | undefined;
+  readonly homeRemovedInstanceIds: ReadonlyArray<ProviderInstanceId>;
   readonly showUsed: boolean;
   readonly canSyncSignIn: (account: ProviderOverviewAccount) => boolean;
   readonly open: boolean;
@@ -420,10 +466,32 @@ function ProviderOverviewRow({
   readonly onSelect: (environmentId: EnvironmentId, instanceId: ProviderInstanceId) => void;
   readonly onSyncSignIn: (account: ProviderOverviewAccount) => void;
   readonly onSetUp: (environmentId: EnvironmentId) => void;
+  readonly onAddProvider: (driver?: ProviderDriverKind, environmentId?: EnvironmentId) => void;
+  readonly onRemoveOnMachine: (
+    environmentId: EnvironmentId,
+    environmentLabel: string,
+    instanceId: ProviderInstanceId,
+    displayName: string,
+  ) => void;
 }) {
   const gt = useGT();
   const m = useMessages();
   const turnedOff = isTurnedOff(group);
+  const onlyOnMachine = group.onlyOn.length === 1 ? group.onlyOn[0] : undefined;
+  const onlyOnAccounts = onlyOnMachine?.accounts ?? [];
+  const addHere = () => {
+    const defaultId = defaultInstanceIdForDriver(group.driver);
+    const canRestoreDefault =
+      providerClients.get(group.driver)?.hasDefaultInstance !== false &&
+      homeEnvironmentId !== undefined &&
+      !homeRemovedInstanceIds.includes(defaultId);
+    if (canRestoreDefault) {
+      onSetUp(homeEnvironmentId);
+      return;
+    }
+    // A deleted default slot stays hidden until Add provider brings it back.
+    onAddProvider(group.driver, homeEnvironmentId);
+  };
   const machine = group.machines.length === 1 ? group.machines[0] : undefined;
   const account = machine?.accounts.length === 1 ? machine.accounts[0] : undefined;
   const count = machine?.accounts.length ?? 0;
@@ -463,6 +531,12 @@ function ProviderOverviewRow({
           <span>{gt`${{ ready }} of ${{ count: active.length }} ready`}</span>
         ) : count > 1 && open ? (
           <span>{gt`${plural({ count }, { one: part`${{ count }} account`, other: part`${{ count }} accounts` })}`}</span>
+        ) : group.onlyOn.length > 0 ? (
+          <span className="min-w-0 whitespace-normal">
+            {onlyOnMachine
+              ? gt`Only on ${{ machine: onlyOnMachine.label }}`
+              : gt`Only on ${{ total: group.onlyOn.length }} machines`}
+          </span>
         ) : group.problem ? (
           <ProviderProblemText
             machine={direct || group.machines.length === 1 ? null : group.problem.environmentLabel}
@@ -523,6 +597,55 @@ function ProviderOverviewRow({
         <Collapsible open={open} onOpenChange={onOpenChange}>
           <div className="flex min-w-0 items-center">
             {row}
+            {group.onlyOn.length > 0 ? (
+              <span className="flex shrink-0 items-center gap-1">
+                <Button type="button" size="xs" variant="ghost-muted" onClick={addHere}>
+                  {gt`Add here`}
+                </Button>
+                {onlyOnMachine && onlyOnAccounts.length === 1 ? (
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="ghost-muted"
+                    onClick={() => {
+                      const account = onlyOnAccounts[0];
+                      if (account === undefined) return;
+                      onRemoveOnMachine(
+                        onlyOnMachine.environmentId,
+                        onlyOnMachine.label,
+                        account.instanceId,
+                        account.label,
+                      );
+                    }}
+                  >
+                    {gt`Remove there`}
+                  </Button>
+                ) : onlyOnAccounts.length > 1 && onlyOnMachine ? (
+                  <Menu>
+                    <MenuTrigger render={<Button type="button" size="xs" variant="ghost-muted" />}>
+                      {gt`Remove there`}
+                    </MenuTrigger>
+                    <MenuPopup align="end">
+                      {onlyOnAccounts.map((account) => (
+                        <MenuItem
+                          key={account.instanceId}
+                          onClick={() =>
+                            onRemoveOnMachine(
+                              onlyOnMachine.environmentId,
+                              onlyOnMachine.label,
+                              account.instanceId,
+                              account.label,
+                            )
+                          }
+                        >
+                          {gt`Remove ${{ account: account.label }}`}
+                        </MenuItem>
+                      ))}
+                    </MenuPopup>
+                  </Menu>
+                ) : null}
+              </span>
+            ) : null}
             {usageLink ? <span className="pe-2 sm:pe-3">{usageLink}</span> : null}
           </div>
           <CollapsiblePanel animate={false}>

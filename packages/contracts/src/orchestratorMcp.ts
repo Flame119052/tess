@@ -1037,6 +1037,64 @@ export const OrchestratorMcpCapabilitiesResult = Schema.Struct({
 });
 export type OrchestratorMcpCapabilitiesResult = typeof OrchestratorMcpCapabilitiesResult.Type;
 
+export const OrchestratorMcpProviderUsageInput = Schema.Struct({
+  environmentId: OrchestratorMcpEnvironmentTarget,
+  provider: Schema.optional(
+    TrimmedNonEmptyString.check(Schema.isMaxLength(128)).annotate({
+      description:
+        "Only this provider, by instance id, driver, or display name (case-insensitive). Omit for every enabled provider.",
+    }),
+  ),
+});
+export type OrchestratorMcpProviderUsageInput = typeof OrchestratorMcpProviderUsageInput.Type;
+
+export const OrchestratorMcpProviderUsageWindow = Schema.Struct({
+  label: Schema.String,
+  /** Share of this window still left: 100 minus the provider's used percent. */
+  percentLeft: Schema.Number.check(Schema.isBetween({ minimum: 0, maximum: 100 })),
+  resetsAt: Schema.optional(IsoDateTime),
+  credits: Schema.optional(
+    Schema.Struct({
+      total: Schema.optional(Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0))),
+      used: Schema.optional(Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0))),
+      remaining: Schema.optional(Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0))),
+    }),
+  ),
+});
+export type OrchestratorMcpProviderUsageWindow = typeof OrchestratorMcpProviderUsageWindow.Type;
+
+export const OrchestratorMcpProviderUsage = Schema.Struct({
+  instanceId: ProviderInstanceId,
+  driverKind: ProviderDriverKind,
+  displayName: Schema.String,
+  signedIn: Schema.Boolean,
+  plan: Schema.optional(TrimmedNonEmptyString),
+  checkedAt: Schema.optional(IsoDateTime),
+  windows: Schema.Array(OrchestratorMcpProviderUsageWindow),
+  resetCredits: Schema.optional(
+    Schema.Struct({
+      availableCount: NonNegativeInt,
+      nextExpiresAt: Schema.optional(IsoDateTime),
+    }),
+  ),
+  /** A $0 monthly spend cap has no percentage window. */
+  zeroSpendCap: Schema.optional(Schema.Literal(true)),
+  /** Limits need Tess to read the provider's sign-in, and the user has not allowed that yet. */
+  needsUsageAccess: Schema.optional(Schema.Literal(true)),
+  unavailable: Schema.optional(
+    Schema.Struct({
+      reason: Schema.Literals(["unsupported", "probeFailed"]),
+      message: Schema.optional(TrimmedNonEmptyString),
+    }),
+  ),
+});
+export type OrchestratorMcpProviderUsage = typeof OrchestratorMcpProviderUsage.Type;
+
+export const OrchestratorMcpProviderUsageResult = Schema.Struct({
+  providers: Schema.Array(OrchestratorMcpProviderUsage),
+});
+export type OrchestratorMcpProviderUsageResult = typeof OrchestratorMcpProviderUsageResult.Type;
+
 export const OrchestratorMcpScheduleTaskInput = Schema.Struct({
   environmentId: OrchestratorMcpEnvironmentTarget,
   projectId: OrchestratorMcpProjectTarget,

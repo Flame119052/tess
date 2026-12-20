@@ -23,6 +23,7 @@ import * as ThreadCommandExecutor from "../../../orchestration-v2/ThreadCommandE
 import * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as McpSignIn from "../../../mcpApps/McpSignIn.ts";
 import * as Projects from "../../../project/ProjectService.ts";
+import * as ProviderLifecycleService from "../../../provider/ProviderLifecycleService.ts";
 import * as SecretRequests from "../../../secrets/SecretRequests.ts";
 import * as Settings from "../../../serverSettings.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
@@ -105,6 +106,7 @@ const layerEnvironment = (overrides: {
     Layer.mock(SecretRequests.SecretRequests)(
       overrides.consumeSecret === undefined ? {} : { consume: overrides.consumeSecret },
     ),
+    Layer.mock(ProviderLifecycleService.ProviderLifecycleService)({}),
     Layer.mock(HostResources.HostResources)({
       read: Effect.succeed({
         sampledAt: 0,

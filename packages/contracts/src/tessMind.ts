@@ -10,8 +10,10 @@ export const TessMindSubject = Schema.String.check(
 export type TessMindSubject = typeof TessMindSubject.Type;
 export const TESS_MIND_TERRA_PROVIDER_INSTANCE_ID = "codex";
 export const TESS_MIND_TERRA_MODEL = "gpt-6.1-terra";
-export const TESS_MIND_SWE_PROVIDER_INSTANCE_ID = "acpRegistry_devin";
-export const TESS_MIND_SWE_MODEL = "swe-2-1-medium";
+/** The judge defaults to Muse Ember; the working roles stay on Terra. */
+export const TESS_MIND_JUDGE_PROVIDER_INSTANCE_ID = "muse";
+export const TESS_MIND_JUDGE_MODEL = "muse-ember-1.1";
+/** Devin's SWE tier is no longer a default; it stays available as an explicit role pick. */
 
 export const TessMindRole = Schema.Literals(["dream", "scout", "researcher", "reviewer", "judge"]);
 export type TessMindRole = typeof TessMindRole.Type;

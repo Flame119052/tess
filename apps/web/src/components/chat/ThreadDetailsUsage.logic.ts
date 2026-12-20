@@ -4,6 +4,7 @@ import {
   type ServerProvider,
   type ServerProviderUsageLimits,
   type UsageLimitSourceSnapshots,
+  type UsageLimitWindowVisibilityByDriver,
 } from "@t3tools/contracts";
 import {
   collectLimitAccounts,
@@ -14,6 +15,7 @@ import {
   instanceHubs,
   newestNativeUsageLimitReading,
   sortUsageWindows,
+  visibleLimitWindows,
   type LimitPoolWindow,
   type LimitPresentations,
 } from "@t3tools/shared/usageLimits";
@@ -34,6 +36,7 @@ export function resolveThreadDetailsLimits(
   now: number,
   presentations?: LimitPresentations,
   environmentId?: EnvironmentId,
+  visibility?: UsageLimitWindowVisibilityByDriver,
 ): ThreadDetailsLimits | null {
   const activeProviders =
     presentations !== undefined && environmentId !== undefined
@@ -62,14 +65,30 @@ export function resolveThreadDetailsLimits(
     (fallbackOwn && fallbackWindows !== fallbackOwn.windows
       ? { ...fallbackOwn, windows: fallbackWindows! }
       : fallbackOwn);
+  const driver = provider.usageLimits?.usageDriver ?? provider.driver;
+  const showInstance = (limits: ServerProviderUsageLimits): ThreadDetailsLimits | null => {
+    const windows = visibleLimitWindows(driver, limits.windows, visibility);
+    if (
+      limits.windows.length &&
+      windows.length === 0 &&
+      !limits.needsUsageAccess &&
+      !limitsNotice(limits)
+    )
+      return null;
+    return {
+      kind: "instance",
+      limits: windows === limits.windows ? limits : { ...limits, windows },
+    };
+  };
   const hubs = instanceHubs(provider, sources);
   if (own && (limitsNotice(own) === null || hubs.length === 0)) {
-    return { kind: "instance", limits: own };
+    return showInstance(own);
   }
   // An instance sent to a hub reads no limits of its own; its hub pools the accounts it spends.
-  const driver = provider.usageLimits?.usageDriver ?? provider.driver;
   const pooled = hubs.length > 0 ? hubPool(driver, model, activeProviders, hubs, now) : null;
-  return pooled ?? (own ? { kind: "instance", limits: own } : null);
+  if (!pooled) return own ? showInstance(own) : null;
+  const windows = visibleLimitWindows(driver, pooled.windows, visibility);
+  return windows.length ? { ...pooled, windows } : null;
 }
 
 export function resolveThreadHttpQuotas(
@@ -105,7 +124,7 @@ function hubPool(
   providers: readonly ServerProvider[],
   sources: UsageLimitSourceSnapshots,
   now: number,
-): ThreadDetailsLimits | null {
+): Extract<ThreadDetailsLimits, { kind: "pool" }> | null {
   const routes = hubRoutes(sources, driver, model);
   const routed = sources.map((source) => ({
     ...source,

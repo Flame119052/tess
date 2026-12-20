@@ -25,6 +25,7 @@ export interface ProviderOverviewMachineInput {
   readonly connected: boolean;
   readonly providers: readonly ServerProvider[];
   readonly instances: Readonly<Record<string, ProviderInstanceConfig>>;
+  readonly removedInstanceIds?: ReadonlyArray<ProviderInstanceId>;
   readonly credentialSync?: ReadonlyArray<ProviderCredentialSyncStatusItem>;
 }
 
@@ -94,6 +95,8 @@ export interface ProviderOverviewGroup {
   readonly driver: ProviderDriverKind;
   readonly label: string;
   readonly machines: readonly ProviderOverviewMachine[];
+  /** Machines other than the home that hold this provider when the home does not. */
+  readonly onlyOn: readonly ProviderOverviewMachine[];
   /** Machines where at least one account is turned on. */
   readonly activeMachines: number;
   /** Active machines where an account is ready to run. */
@@ -246,6 +249,8 @@ function problemKind(state: ProviderAccountState): ProviderProblemKind | null {
 export function buildProviderOverview(input: {
   readonly machines: readonly ProviderOverviewMachineInput[];
   readonly usage?: ReadonlyMap<ProviderDriverKind, readonly ProviderUsageWindow[]>;
+  /** The main home, which own-here actions target. Defaults to the first machine in display order. */
+  readonly homeEnvironmentId?: EnvironmentId;
 }): {
   readonly groups: readonly ProviderOverviewGroup[];
   readonly unused: readonly UnusedProvider[];
@@ -290,6 +295,14 @@ export function buildProviderOverview(input: {
         accounts,
       };
     });
+    // The home is where "Add here" acts. Until it has the provider, name the
+    // machines that do, so the row can offer to add it here or remove it there.
+    const homeEnvironmentId = input.homeEnvironmentId ?? machines[0]?.environmentId;
+    const home = machines.find((machine) => machine.environmentId === homeEnvironmentId);
+    const onlyOn =
+      home === undefined || home.accounts.length > 0
+        ? []
+        : machines.filter((machine) => machine !== home && machine.accounts.length > 0);
     const problems: ProviderOverviewProblem[] = [];
     const sharing: {
       sources: string[];
@@ -357,6 +370,7 @@ export function buildProviderOverview(input: {
       driver: draft.driver,
       label: draft.label ?? driverLabel(draft.driver),
       machines,
+      onlyOn,
       activeMachines,
       readyMachines,
       problem: problems[0] ?? null,
@@ -373,6 +387,9 @@ export function buildProviderOverview(input: {
   );
 
   const usedDrivers = new Set(groups.map((group) => group.driver));
+  const removedDefaults = new Set(
+    input.machines.flatMap((machine) => (machine.removedInstanceIds ?? []).map(String)),
+  );
   const unused = providerClients.definitions
     .filter(
       (definition) =>
@@ -381,7 +398,9 @@ export function buildProviderOverview(input: {
     .map((definition) => ({
       driver: definition.driverKind,
       label: definition.label,
-      hasDefaultInstance: definition.hasDefaultInstance !== false,
+      hasDefaultInstance:
+        definition.hasDefaultInstance !== false &&
+        !removedDefaults.has(String(defaultInstanceIdForDriver(definition.driverKind))),
     }));
   return { groups, unused };
 }

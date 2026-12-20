@@ -18280,9 +18280,14 @@
   "42ac48c51a4858ff": "Search providers",
   "0090d619504b62bc": ["Turned off (", ["count"], ")"],
   "33c6046b170b5be7": [["ready"], " of ", ["count"], " ready"],
+  "e619aa959ca58f52": ["Only on ", ["machine"]],
+  "89b8d8bb147757ae": ["Only on ", ["total"], " machines"],
   "4abf0b2d05290920": ["Ready on ", ["total"], " machines"],
   "5c9245d765bca214": [["window"], " · Open usage limits"],
   "b7d2b3e87fd73e81": [["remaining"], "% left"],
+  "a8b5920212ce9093": "Add here",
+  "d0f61ca52b47e350": "Remove there",
+  "fa5b9a081dbb30b1": ["Remove ", ["account"]],
   "1de4de5947a025c6": [
     "Install this provider on ",
     ["machine"],
@@ -18324,6 +18329,40 @@
   "4a5df97d91f8e717": "Only your approved machines can update this sign-in.",
   "9fd41a07d5ee6c76": "Install and sync",
   "442ac037be542898": ["Receive ", ["provider"], " sign-in"],
+  "505a2a9deaa8fa0e": "Sign out",
+  "140a82cae33cc588": "Uninstall the CLI",
+  "6e4a6e2e8102b208": "Remove the settings",
+  "df0a9a2c2744babc": "Remove the downloaded agent",
+  "bc3f4338a7066814": "Delete local data",
+  "a440ce6755e22ee9": "Could not remove the provider",
+  "425554f20ff1560d": "The provider could not be removed.",
+  "32b178839b0354a9": "Removal incomplete",
+  "d2c0ca0b16439a0b": "The provider's settings were not removed, so it is still configured.",
+  "57b53493c5f61b8f": ["Removed ", ["provider"], " from ", ["machine"], ", but sign-out failed"],
+  "2ba6d477575cedb2": "Sign out from the provider's app or CLI yourself.",
+  "0a4e727c686c8b15": ["Removed ", ["provider"], " from ", ["machine"]],
+  "8fbce86e453f1830": "Thread and usage history stay.",
+  "455dc2c4586e9a50": ["Removed ", ["provider"], " from ", ["machine"], ", with notes"],
+  "713f14d2e6f81317": "Also sign out of the saved account",
+  "bad38e9df51684cd": "Also sign out here and in the other instances using this login",
+  "37132047eb18dcd0": "Also uninstall the CLI and delete this provider's local data here",
+  "bbb71f422a435387": ["Remove ", ["provider"], " from ", ["machine"], "?"],
+  "eb43942e6356cd99": "This deletes the provider's settings on this machine. Its threads and usage history stay.",
+  "5c86f90316732688": "The provider's settings are still here, so it is still configured. Retry after fixing the problem below.",
+  "70cb8d5b2f2b6c7d": ["This also signs out ", ["instances"], " on this machine."],
+  "e2047e55e7e82baf": [
+    ["provider"],
+    " is also used by: ",
+    ["instances"],
+    ". Uninstalling here would break the other instances that use it."
+  ],
+  "7471dec1deaa688e": "Remove provider",
+  "6988349ceb3d66e7": "Failed steps",
+  "a910b051ae1b733f": "The provider's removal options could not be read. Try again.",
+  "0e46a18e0b0dbed9": "Reading what removing this provider changes…",
+  "ceffe18a7e651723": "Deleted local data cannot be restored. Reinstalling and signing in again is the only way back.",
+  "2a7568e7a026add4": "Linked machines can be included in this removal.",
+  "f490d5c878ab0296": "Removing it on linked machines is not available yet. Their provider instances, CLIs and sign-ins stay as they are.",
   "85697da1df22eb98": [["machine"], ": ", ["problem"], " · ", ["count"], " more"],
   "1c55b477b4cf399a": [["machine"], ": ", ["problem"]],
   "6dd647ab5f06aad0": "Launch arguments",
@@ -18414,11 +18453,6 @@
   "f3d22b20bb1626fd": "The provider update command could not be started.",
   "bf8dc75bfb03ff52": "Could not update provider instance",
   "60725c2b26f6f316": "This environment does not support this setting. Update Tess on it.",
-  "bbb71f422a435387": ["Remove ", ["provider"], " from ", ["machine"], "?"],
-  "fd670300d436aa1a": "Other machines and the provider’s own sign-in files are not changed.",
-  "c7cbf68c5346e288": "Could not delete provider instance",
-  "e2b388715f77b641": "Provider deleted, but managed files remain",
-  "07d441d36e89e44a": "Managed binary cleanup failed.",
   "8816083c3d2ef14f": [
     "Remove the ",
     ["provider"],
@@ -21124,6 +21158,11 @@
     "i": 1,
     "c": "Choose where each background job runs. Cloud jobs use one of your signed-in providers. Local jobs use a model server on this machine and never fall back to the cloud. The choice belongs to Tess and follows her between machines; if a local model is missing, that job pauses instead of silently using the cloud."
   },
+  "617e778aef25ec40": {
+    "t": "p",
+    "i": 1,
+    "c": "The judge uses the same model as the roles it grades, so its scores may run high."
+  },
   "914d0a2b0cfc73e9": "Cloud",
   "88516c68e8bb86e0": "Local",
   "01bdbd3164798f49": {
@@ -23327,6 +23366,8 @@
   "9915572f1f5d2fac": [["timeLeft"], "% left by now"],
   "1c882890d60a10ff": "Restores",
   "978ddc74c8ebe025": ["+", ["percent"], "% of pool"],
+  "4f0277f854981165": "Hide this limit",
+  "38fcd942647cab5b": "Show this limit",
   "1d276746d73a51bd": "Using reset credit…",
   "22306009751340fa": [["remaining"], " of ", ["total"], " credits left"],
   "c0ff8136cc11a08f": [["remaining"], " credits left"],
@@ -24264,5 +24305,39 @@
   "8a7fde7c3ead39fc": "Review guide ready",
   "6d7f7e9d1c304fbf": "Review guide failed",
   "3c0251c48f1b09b1": "Open guide",
-  "f105ebba00bd4f07": "Could not start a review guide"
+  "f105ebba00bd4f07": "Could not start a review guide",
+  "1f94a1b393ddd01f": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Declined ", ["count"], " command"],
+        "other": ["Declined ", ["count"], " commands"]
+      }
+    ]
+  ],
+  "bed26b237b83ee5a": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Failed ", ["count"], " command"],
+        "other": ["Failed ", ["count"], " commands"]
+      }
+    ]
+  ],
+  "91d36fe7583c01f2": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Stopped ", ["count"], " command"],
+        "other": ["Stopped ", ["count"], " commands"]
+      }
+    ]
+  ],
+  "be408b287c02ecf4": "replaced its other account’s sign-in",
+  "4b80658d17132e0c": "gathered from this machine",
+  "223833e0dab26f27": "not answering right now. Retry",
+  "38aaa96acb5714ed": "not signed in here, so there is nothing to send"
 }
