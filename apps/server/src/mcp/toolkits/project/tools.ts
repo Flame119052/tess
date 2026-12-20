@@ -269,7 +269,7 @@ const ComputeOutboxPullTool = Tool.make("t3_compute_outbox_pull", {
   parameters: ComputeOutboxPullInput,
   success: ComputeOutboxPullResult,
 })
-  .annotate(Tool.Readonly, true)
+  .annotate(Tool.Readonly, false)
   .annotate(Tool.Destructive, false)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.linkedCallersOnly);
 
