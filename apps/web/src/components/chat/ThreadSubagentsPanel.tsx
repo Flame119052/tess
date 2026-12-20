@@ -8,10 +8,12 @@ import {
 import { threadKey } from "@t3tools/client-runtime/state/entities";
 import {
   formatSubagentDisplayTitle,
+  isSubagentResultNotDelivered,
   isSubagentStopPending,
   resolveSubagentMetadata,
   subagentCardDetail,
   subagentDetailPreview,
+  subagentResultNotDeliveredLabel,
   subagentStopPendingLabel,
   summarizeSubagentStatuses,
 } from "@t3tools/client-runtime/state/subagent-display";
@@ -191,13 +193,20 @@ function SubagentRowTrailing(props: {
   readonly attention?: string | null;
   readonly timing: ReturnType<typeof toSubagentElapsedInput>;
   readonly stopPending?: boolean;
+  readonly resultNotDelivered?: boolean;
 }) {
   const m = useMessages();
   const stopPending = props.stopPending === true;
+  const resultNotDelivered = props.resultNotDelivered === true && !stopPending;
   const failed = props.status === "failed" && !stopPending;
   const hasElapsed = deriveSubagentElapsedMs(props.timing, 0) !== null;
   const showLabel =
-    props.active || failed || Boolean(props.attention) || !hasElapsed || stopPending;
+    props.active ||
+    failed ||
+    Boolean(props.attention) ||
+    !hasElapsed ||
+    stopPending ||
+    resultNotDelivered;
   return (
     <span
       className={cn(
@@ -214,12 +223,14 @@ function SubagentRowTrailing(props: {
           {props.attention ??
             (stopPending
               ? subagentStopPendingLabel(m)
-              : threadRelationshipStatusLabel(props.status, m))}
+              : resultNotDelivered
+                ? subagentResultNotDeliveredLabel(m)
+                : threadRelationshipStatusLabel(props.status, m))}
         </span>
       ) : null}
       {hasElapsed ? (
         <>
-          {props.active || failed || props.attention || stopPending ? (
+          {props.active || failed || props.attention || stopPending || resultNotDelivered ? (
             <span aria-hidden>·</span>
           ) : null}
           <span className="text-muted-foreground">
@@ -356,6 +367,7 @@ function RemoteSubagentRow(props: {
   const { row, subagent } = props;
   const { remoteChild } = subagent;
   const stopPending = isSubagentStopPending(remoteChild, subagent.status);
+  const resultNotDelivered = isSubagentResultNotDelivered(remoteChild, subagent.status);
   const childRef = scopeThreadRef(remoteChild.environmentId, remoteChild.threadId);
   const childShell = useQuietThreadShell(childRef);
   const connected = useEnvironment(remoteChild.environmentId)?.connection.phase === "connected";
@@ -407,6 +419,7 @@ function RemoteSubagentRow(props: {
             active={row.active}
             timing={toSubagentElapsedInput(row)}
             stopPending={stopPending}
+            resultNotDelivered={resultNotDelivered}
           />
         }
         meta={

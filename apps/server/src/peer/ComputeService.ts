@@ -616,6 +616,28 @@ const make = Effect.fn("ComputeService.make")(function* (reader?: ComputeThreads
     }
   });
 
+  /** True when a packed result changed nothing: tip still the base commit, snapshot tree the base tree. */
+  const packedEmpty = Effect.fn("ComputeService.packedEmpty")(function* (
+    worktreePath: string,
+    baseCommit: string,
+    tip: string,
+    snapshot: string,
+  ) {
+    if (tip !== baseCommit) return undefined;
+    const treeOf = (commit: string) =>
+      gitText(worktreePath, ["rev-parse", `${commit}^{tree}`]).pipe(
+        Effect.map((tree) => tree.trim()),
+        Effect.option,
+      );
+    const snapshotTree = yield* treeOf(snapshot);
+    const baseTree = yield* treeOf(baseCommit);
+    return Option.isSome(snapshotTree) &&
+      Option.isSome(baseTree) &&
+      snapshotTree.value === baseTree.value
+      ? true
+      : undefined;
+  });
+
   const prepareResultLocked = Effect.fn("ComputeService.prepareResultInternal")(function* (
     record: ComputeForkRecord,
     status: ComputeResultStatus,
@@ -665,6 +687,12 @@ const make = Effect.fn("ComputeService.make")(function* (reader?: ComputeThreads
           .resolve(record.repoRoot)
           .pipe(Effect.orElseSucceed(() => null)))?.canonicalKey ?? null)
       : null;
+    const empty = yield* packedEmpty(
+      record.worktreePath,
+      record.baseCommit,
+      packed.tip,
+      packed.snapshot,
+    );
     const now = DateTime.formatIso(yield* DateTime.now);
     const stored: StoredEntry = {
       revision: 0,
@@ -683,6 +711,7 @@ const make = Effect.fn("ComputeService.make")(function* (reader?: ComputeThreads
       repositoryKey,
       attempts: 0,
       lastError: null,
+      ...(empty === undefined ? {} : { empty }),
       createdAt: now,
       updatedAt: now,
       bundlePath: packed.bundlePath,
@@ -1152,8 +1181,16 @@ const make = Effect.fn("ComputeService.make")(function* (reader?: ComputeThreads
       });
       return stored;
     }
+    const refreshedEmpty = yield* packedEmpty(
+      stored.worktreePath,
+      stored.baseCommit,
+      packed.value.tip,
+      packed.value.snapshot,
+    );
+    const { empty: _previousEmpty, ...storedWithoutEmpty } = stored;
     const refreshed: StoredEntry = {
-      ...stored,
+      ...storedWithoutEmpty,
+      ...(refreshedEmpty === undefined ? {} : { empty: refreshedEmpty }),
       revision,
       ...(stored.revision === undefined
         ? { firstPulledRevision: 0, offeredSnapshot: stored.snapshot }

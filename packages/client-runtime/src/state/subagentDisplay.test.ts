@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  isSubagentResultNotDelivered,
   isSubagentStopPending,
   subagentCardDetail,
   subagentCardPreview,
   subagentDetailPreview,
+  subagentResultNotDeliveredLabel,
   subagentStopPendingLabel,
 } from "./subagentDisplay.js";
 
@@ -20,6 +22,19 @@ describe("subagent stop pending", () => {
       expect(isSubagentStopPending(undefined, status)).toBe(false);
     }
     expect(subagentStopPendingLabel()).toBe("Stop pending");
+  });
+});
+
+describe("subagent result not delivered", () => {
+  it("marks only a completed run whose result could not be brought back", () => {
+    const undelivered = { resultNotDelivered: "No project here has this repository." };
+    expect(isSubagentResultNotDelivered(undelivered, "completed")).toBe(true);
+    expect(isSubagentResultNotDelivered(undelivered, "failed")).toBe(false);
+    expect(isSubagentResultNotDelivered(undelivered, "running")).toBe(false);
+    expect(isSubagentResultNotDelivered({}, "completed")).toBe(false);
+    expect(isSubagentResultNotDelivered(undefined, "completed")).toBe(false);
+    expect(isSubagentResultNotDelivered(null, "completed")).toBe(false);
+    expect(subagentResultNotDeliveredLabel()).toBe("Finished · result not brought back");
   });
 });
 

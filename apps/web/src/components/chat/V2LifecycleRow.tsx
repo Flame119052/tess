@@ -27,8 +27,10 @@ import {
 } from "@t3tools/client-runtime/handoff";
 import {
   formatSubagentDisplayTitle,
+  isSubagentResultNotDelivered,
   isSubagentStopPending,
   subagentCardDetail,
+  subagentResultNotDeliveredLabel,
   subagentStopPendingLabel,
 } from "@t3tools/client-runtime/state/subagent-display";
 import {
@@ -507,13 +509,16 @@ function SubagentTimelineLink(props: {
   const panel = threadId !== null || remoteOpener?.mode === "linked";
   const liveStatus = agent?.status ?? props.status;
   const stopPending = isSubagentStopPending(remote, liveStatus);
+  const resultNotDelivered = isSubagentResultNotDelivered(remote, liveStatus);
   const status = props.event ? props.event.status : liveStatus;
   const requests = use(TimelineRowCtx).subagentRequests;
   const request = !props.event && threadId ? requests?.get(threadId) : undefined;
   const attention = request === "approval" ? gt`Needs approval` : request ? gt`Needs input` : null;
   const statusLabel = stopPending
     ? subagentStopPendingLabel(m)
-    : (props.event?.label ?? attention ?? m(subagentStatusVisual(liveStatus).label));
+    : resultNotDelivered
+      ? subagentResultNotDeliveredLabel(m)
+      : (props.event?.label ?? attention ?? m(subagentStatusVisual(liveStatus).label));
   const result = (agent?.result ?? props.result)?.trim();
   const progress = (agent?.progress ?? props.progress)?.trim();
   const settled = SETTLED_SUBAGENT_STATUSES.has(status ?? liveStatus);
@@ -617,6 +622,7 @@ function SubagentTimelineLink(props: {
           {...props}
           remote={remote}
           stopPending={stopPending}
+          resultNotDelivered={resultNotDelivered}
           elapsed={agent ? <AgentElapsed agent={projectedSubagentsToRuntime([agent])[0]!} /> : null}
           model={agent?.model ?? null}
           modelSelection={agent?.modelSelection}
@@ -635,6 +641,7 @@ function SubagentTimelineTooltip(
     modelSelection: OrchestrationV2Subagent["modelSelection"];
     elapsed: ReactNode;
     stopPending: boolean;
+    resultNotDelivered: boolean;
   },
 ) {
   const environmentId = props.parentRef.environmentId;
@@ -669,6 +676,7 @@ function SubagentTimelineTooltip(
       elapsed={props.elapsed}
       status={props.status}
       stopPending={props.stopPending}
+      resultNotDelivered={props.resultNotDelivered}
       result={props.result}
       progress={props.progress}
       parentThread={parent}

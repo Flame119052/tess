@@ -3035,6 +3035,9 @@ const make = Effect.gen(function* () {
       executedModel: task.executedModel ?? null,
       options: task.modelSelection?.options ?? [],
       summary: task.result,
+      ...(task.remoteChild?.resultNotDelivered === undefined
+        ? {}
+        : { resultNotDelivered: task.remoteChild.resultNotDelivered }),
       resultContextTransferId: null,
       latestTerminalRunId: null,
       latestTerminalStatus: terminal
