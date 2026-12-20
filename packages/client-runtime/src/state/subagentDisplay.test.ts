@@ -26,15 +26,22 @@ describe("subagent stop pending", () => {
 });
 
 describe("subagent result not delivered", () => {
-  it("marks only a completed run whose result could not be brought back", () => {
+  it("marks a finished or stopped run whose result could not be brought back", () => {
     const undelivered = { resultNotDelivered: "No project here has this repository." };
     expect(isSubagentResultNotDelivered(undelivered, "completed")).toBe(true);
+    expect(isSubagentResultNotDelivered(undelivered, "cancelled")).toBe(true);
+    expect(isSubagentResultNotDelivered(undelivered, "interrupted")).toBe(true);
     expect(isSubagentResultNotDelivered(undelivered, "failed")).toBe(false);
     expect(isSubagentResultNotDelivered(undelivered, "running")).toBe(false);
     expect(isSubagentResultNotDelivered({}, "completed")).toBe(false);
     expect(isSubagentResultNotDelivered(undefined, "completed")).toBe(false);
     expect(isSubagentResultNotDelivered(null, "completed")).toBe(false);
-    expect(subagentResultNotDeliveredLabel()).toBe("Finished · result not brought back");
+    expect(subagentResultNotDeliveredLabel("completed")).toBe("Finished · result not brought back");
+    expect(subagentResultNotDeliveredLabel("cancelled")).toBe("Stopped · result not brought back");
+    expect(subagentResultNotDeliveredLabel("interrupted")).toBe(
+      "Stopped · result not brought back",
+    );
+    expect(subagentResultNotDeliveredLabel(undefined)).toBe("Finished · result not brought back");
   });
 });
 

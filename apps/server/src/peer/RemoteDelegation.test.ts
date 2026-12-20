@@ -4166,3 +4166,133 @@ it.effect(
       }),
     ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
+
+it.effect(
+  "an empty result whose acknowledgement is rejected as changed is re-pulled, not reported delivered",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const root = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "t3-remote-compute-empty-ack-",
+        });
+        const origin = path.join(root, "origin.git");
+        const seed = path.join(root, "seed");
+        const hostRepo = path.join(root, "host");
+        const boxRepo = path.join(root, "box");
+        const outDir = path.join(root, "out");
+        yield* fileSystem.makeDirectory(seed);
+        yield* fileSystem.makeDirectory(outDir);
+        const hostEnv = yield* makeComputeEnv(
+          "t3-laptop-compute-empty-ack-",
+          laptop.environmentId,
+          "Laptop",
+        );
+        const workerEnv = yield* makeComputeEnv(
+          "t3-box-compute-empty-ack-",
+          box.environmentId,
+          "Box",
+        );
+        yield* computeGit(hostEnv, root, [
+          "init",
+          "--quiet",
+          "--bare",
+          "--initial-branch=main",
+          origin,
+        ]);
+        yield* computeGit(hostEnv, seed, ["init", "--quiet", "--initial-branch=main"]);
+        yield* fileSystem.writeFileString(path.join(seed, "app.ts"), "export const v = 1;\n");
+        yield* computeGit(hostEnv, seed, ["add", "."]);
+        yield* computeGit(hostEnv, seed, ["commit", "--quiet", "-m", "base"]);
+        yield* computeGit(hostEnv, seed, ["remote", "add", "origin", origin]);
+        yield* computeGit(hostEnv, seed, ["push", "--quiet", "origin", "main"]);
+        yield* computeGit(hostEnv, root, ["clone", "--quiet", origin, hostRepo]);
+        yield* computeGit(hostEnv, root, ["clone", "--quiet", origin, boxRepo]);
+        const basePacked = yield* hostEnv.handoffGit.pack({
+          cwd: hostRepo,
+          handoffId: "compute-base-empty-ack",
+          outDir,
+        });
+        const computeId = "computed-empty-ack";
+        const resultBranch = "remote/box/computed-empty-ack";
+        const taskThreadId = ThreadId.make("thread:box-compute-empty-ack-task");
+        const worktreePath = path.join(root, "box-compute-empty-ack-worktree");
+        yield* workerEnv.handoffGit.applyCommit({
+          repoRoot: boxRepo,
+          worktreePath,
+          branch: `compute/${computeId}`,
+          bundlePath: basePacked.bundlePath,
+          tip: basePacked.tip,
+        });
+        yield* fileSystem.writeFileString(
+          path.join(worktreePath, ".tess-compute-worktree"),
+          `${computeId}\n`,
+        );
+        const record: ComputeService.ComputeForkRecord = {
+          computeId,
+          threadId: taskThreadId,
+          projectId: boxProject,
+          repoRoot: boxRepo,
+          worktreePath,
+          branch: `compute/${computeId}`,
+          baseCommit: basePacked.tip,
+          baseBranch: "main",
+          hostEnvironmentId: laptop.environmentId,
+          hostThreadId: parentThreadId,
+          resultBranch,
+          createdAt: "2026-01-01T00:00:00.000Z",
+        };
+        yield* workerEnv.compute.registerFork(record);
+        yield* workerEnv.compute.prepareResult(record, "completed", "advice only");
+        yield* hostEnv.compute.registerDelegation({
+          computeId,
+          environmentId: box.environmentId,
+          resultBranch,
+        });
+        const thread = yield* makeBoxThread;
+        // The first acknowledgement is rejected as if a newer revision had
+        // replaced the pulled one; the follower must pull again, not deliver.
+        const ackAttempts = yield* Ref.make(0);
+        const b = yield* serveBox(thread, "always", [boxClaude], {
+          ...workerEnv.compute,
+          ackOutboxEntry: (input) =>
+            Effect.gen(function* () {
+              const attempt = yield* Ref.updateAndGet(ackAttempts, (n) => n + 1);
+              if (attempt === 1)
+                return yield* Effect.fail(ComputeService.changedResultMessage(input.resultId));
+              return yield* workerEnv.compute.ackOutboxEntry(input);
+            }),
+        });
+        const offers = yield* SubscriptionRef.make<
+          ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+        >([]);
+        const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+        const a = yield* makeLaptop(database, offers, undefined, Effect.void, undefined, {
+          compute: hostEnv.compute,
+          handoffGit: hostEnv.handoffGit,
+          projectWorkspaceRoot: hostRepo,
+          repositoryKey: "github.com/acme/other",
+        }).pipe(Effect.provideService(RemoteDelegation.FollowRetrySchedule, Schedule.forever));
+        yield* linkTo(a.links, b, "full-access");
+        yield* seedParent(a);
+        yield* Ref.set(thread.launched, taskThreadId);
+        yield* Ref.set(thread.reply, "Advice given.");
+        yield* Ref.set(thread.status, "completed");
+        yield* Deferred.succeed(thread.finished, undefined);
+        const taskId = yield* seedRemoteComputeTask(a, {
+          threadId: taskThreadId,
+          commandId: "command:seed-compute-task-empty-ack",
+          computeId,
+          resultBranch,
+        });
+        yield* a.remote.start();
+        const task = yield* taskResult(a, taskId);
+        expect(task?.status).toBe("completed");
+        expect(task?.result).toContain("no changes to bring back");
+        expect(task?.remoteChild?.resultNotDelivered).toBeUndefined();
+        expect(yield* Ref.get(ackAttempts)).toBe(2);
+        expect(yield* workerEnv.compute.listOutbox()).toEqual([]);
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);

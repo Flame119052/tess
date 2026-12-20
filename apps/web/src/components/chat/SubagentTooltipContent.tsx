@@ -191,7 +191,7 @@ export function SubagentTooltipContent(props: {
           {stopPending
             ? subagentStopPendingLabel(messages)
             : resultNotDelivered
-              ? subagentResultNotDeliveredLabel(messages)
+              ? subagentResultNotDeliveredLabel(props.status, messages)
               : props.status === "idle"
                 ? gt({ context: "subagent status" })`idle`
                 : props.status === "pending"

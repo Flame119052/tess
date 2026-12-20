@@ -1980,11 +1980,11 @@ const make = Effect.gen(function* () {
                 : { revision: pulled.entry.revision, snapshot: pulled.entry.snapshot }),
             })
             .pipe(Effect.result);
+          // An ack refused as changed means a newer revision replaced this
+          // one, and the follower must re-pull it; any other ack failure is
+          // retried the same way rather than reported as delivered.
           if (Result.isFailure(acked)) {
-            yield* Effect.logWarning(
-              "compute outbox ack failed for a result with no changes to bring back",
-              { resultId, error: acked.failure.message },
-            );
+            return yield* retryableFailure(acked.failure);
           }
           return {
             text: `${text}\n\nThe result from ${remote.label} had no changes to bring back, so nothing was landed.`,

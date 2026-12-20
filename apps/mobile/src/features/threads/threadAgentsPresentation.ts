@@ -92,7 +92,7 @@ export function resolveSubagentRowPresentation(
     statusLabel: stopPending
       ? subagentStopPendingLabel(resolve)
       : resultNotDelivered
-        ? subagentResultNotDeliveredLabel(resolve)
+        ? subagentResultNotDeliveredLabel(subagent.status, resolve)
         : rowStatusLabel(subagent.status, resolve),
     tone: stopPending ? "working" : rowTone(subagent.status),
     live,

@@ -224,7 +224,7 @@ function SubagentRowTrailing(props: {
             (stopPending
               ? subagentStopPendingLabel(m)
               : resultNotDelivered
-                ? subagentResultNotDeliveredLabel(m)
+                ? subagentResultNotDeliveredLabel(props.status, m)
                 : threadRelationshipStatusLabel(props.status, m))}
         </span>
       ) : null}

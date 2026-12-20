@@ -399,7 +399,7 @@ function RemoteSubagentRow(props: {
               {stopPending ? (
                 subagentStopPendingLabel(m)
               ) : resultNotDelivered ? (
-                subagentResultNotDeliveredLabel(m)
+                subagentResultNotDeliveredLabel(status, m)
               ) : showElapsed ? (
                 <AgentElapsed agent={timing} compact />
               ) : (

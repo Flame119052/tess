@@ -517,7 +517,7 @@ function SubagentTimelineLink(props: {
   const statusLabel = stopPending
     ? subagentStopPendingLabel(m)
     : resultNotDelivered
-      ? subagentResultNotDeliveredLabel(m)
+      ? subagentResultNotDeliveredLabel(liveStatus, m)
       : (props.event?.label ?? attention ?? m(subagentStatusVisual(liveStatus).label));
   const result = (agent?.result ?? props.result)?.trim();
   const progress = (agent?.progress ?? props.progress)?.trim();
