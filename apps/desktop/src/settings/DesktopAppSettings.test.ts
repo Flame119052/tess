@@ -132,6 +132,50 @@ describe("DesktopSettings", () => {
     ),
   );
 
+  it.effect("persists the custom frontend stamp and drops unusable stamp fields", () =>
+    withSettings(
+      Effect.gen(function* () {
+        const settings = yield* DesktopAppSettings.DesktopAppSettings;
+        const environment = yield* DesktopEnvironment.DesktopEnvironment;
+        const fileSystem = yield* FileSystem.FileSystem;
+        const stamped = {
+          directory: "/path/with spaces",
+          commitSha: "A".repeat(40),
+          checkout: "/Users/krish/Developer/t3code",
+          pinned: true,
+        };
+        yield* settings.setCustomFrontend(stamped);
+        assert.deepEqual((yield* settings.load).customFrontend, {
+          ...stamped,
+          commitSha: "a".repeat(40),
+        });
+
+        yield* fileSystem.makeDirectory(environment.stateDir, { recursive: true });
+        yield* fileSystem.writeFileString(
+          environment.desktopSettingsPath,
+          `${JSON.stringify({
+            customFrontend: { directory: "/x", commitSha: "abc1234", checkout: "  " },
+          })}\n`,
+        );
+        assert.deepEqual((yield* settings.load).customFrontend, { directory: "/x" });
+      }),
+    ),
+  );
+
+  it.effect("persists the verbose server logs toggle", () =>
+    withSettings(
+      Effect.gen(function* () {
+        const settings = yield* DesktopAppSettings.DesktopAppSettings;
+        assert.isFalse((yield* settings.load).verboseServerLogs);
+        assert.isTrue((yield* settings.setVerboseServerLogs(true)).changed);
+        assert.isTrue((yield* settings.load).verboseServerLogs);
+        assert.isFalse((yield* settings.setVerboseServerLogs(true)).changed);
+        yield* settings.setVerboseServerLogs(false);
+        assert.isFalse((yield* settings.load).verboseServerLogs);
+      }),
+    ),
+  );
+
   it.effect("falls back to defaults when the settings file is malformed", () =>
     withSettings(
       Effect.gen(function* () {
@@ -260,6 +304,7 @@ describe("DesktopSettings", () => {
           tailscaleServePort: 443,
           updateChannel: "nightly",
           updateChannelConfiguredByUser: false,
+          verboseServerLogs: false,
           wslBackendEnabled: false,
           wslOnly: false,
           wslDistro: null,
@@ -290,6 +335,7 @@ describe("DesktopSettings", () => {
           tailscaleServePort: 443,
           updateChannel: "latest",
           updateChannelConfiguredByUser: true,
+          verboseServerLogs: false,
           wslBackendEnabled: false,
           wslOnly: false,
           wslDistro: null,

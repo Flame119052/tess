@@ -1,5 +1,6 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Tests use Node's glob matcher to verify electron-builder exclusions.
 import * as Layer from "effect/Layer";
+import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodePath from "node:path";
 
@@ -28,6 +29,7 @@ import {
   MacPasskeySigningConfigurationResolutionError,
   MissingMacPasskeyProvisioningProfileError,
   packWindowsServerAsar,
+  resolveGitCommitHash,
   renderMacPasskeyEntitlements,
   resolveMacFileExclusions,
   resolveMacWebAuthnEntitlements,
@@ -1229,3 +1231,26 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
     ),
   );
 });
+
+it.effect("stamps the full 40-character commit SHA", () =>
+  Effect.gen(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const root = yield* fileSystem.makeTempDirectoryScoped({
+      prefix: "t3-commit-stamp-",
+    });
+    const git = (args: string[]) =>
+      NodeChildProcess.execFileSync("git", ["-C", root, ...args], { encoding: "utf8" });
+    git(["init", "-q", "-b", "main"]);
+    git(["config", "user.email", "test@example.com"]);
+    git(["config", "user.name", "Test"]);
+    yield* fileSystem.writeFileString(path.join(root, "README.md"), "hi\n");
+    git(["add", "README.md"]);
+    git(["commit", "-q", "-m", "initial"]);
+    const head = git(["rev-parse", "HEAD"]).trim();
+
+    const hash = yield* resolveGitCommitHash(root);
+    assert.equal(hash, head);
+    assert.match(hash, /^[0-9a-f]{40}$/);
+  }).pipe(Effect.provide(NodeServices.layer)),
+);

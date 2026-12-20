@@ -212,4 +212,20 @@ export const make = ElectronDialog.of({
   }),
 });
 
+/**
+ * Fire-and-forget OS notification: the non-modal counterpart to `showMessageBox`, for
+ * background outcomes the user should hear about without losing their place. Unsupported
+ * platforms simply drop it.
+ */
+export const showNotification = Effect.fn("desktop.dialog.showNotification")(function* (input: {
+  readonly title: string;
+  readonly body: string;
+}) {
+  yield* Effect.sync(() => {
+    if (Electron.Notification.isSupported()) {
+      new Electron.Notification({ title: input.title, body: input.body }).show();
+    }
+  });
+});
+
 export const layer = Layer.succeed(ElectronDialog, make);

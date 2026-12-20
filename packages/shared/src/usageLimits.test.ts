@@ -335,8 +335,15 @@ describe("new thread model fallback", () => {
   });
   it.each([
     ["cursor", ["autoPercentUsed"], "claude-opus-5-5", false, undefined, undefined],
-    ["cursor", ["autoPercentUsed"], "composer-2.5", false, undefined, undefined],
+    ["cursor", ["autoPercentUsed"], "composer-2.5", true, undefined, undefined],
     ["cursor", ["autoPercentUsed", "apiPercentUsed"], "composer-2.5", true, undefined, undefined],
+    ["cursor", ["totalPercentUsed"], "composer-2.5", true, undefined, undefined],
+    ["cursor", ["totalPercentUsed"], "grok-4.5", true, undefined, undefined],
+    ["cursor", ["totalPercentUsed"], "claude-opus-5-5", true, undefined, undefined],
+    ["cursor", ["autoPercentUsed"], "auto", true, undefined, undefined],
+    ["cursor", ["apiPercentUsed"], "auto", false, undefined, undefined],
+    ["cursor", ["totalPercentUsed"], "auto", true, undefined, undefined],
+    ["cursor", ["autoPercentUsed", "totalPercentUsed"], "claude-opus-5-5", true, undefined, undefined],
     ["codex", ["individual"], "gpt-5.5", true, undefined, undefined],
     ["antigravity", ["3p-5h"], "gemini-4-carbon", false, undefined, undefined],
     ["antigravity", ["3p-5h"], "claude-opus-5-5", true, undefined, undefined],
@@ -416,8 +423,8 @@ describe("model aliases in usage limits", () => {
         ],
       },
     });
-    // Cursor Models spend both allowances, so only the API window being full leaves
-    // Grok untouched. The display name and alias must resolve to the same model.
+    // Grok spends the included (total) pool, so the API window being full leaves
+    // it untouched. The display name and alias must resolve to the same model.
     for (const model of ["grok-code", "Grok Code", "cursor-grok"]) {
       expect(exhaustedUsageWindow(cursor, now, model)).toBeUndefined();
     }
@@ -429,6 +436,19 @@ describe("model aliases in usage limits", () => {
       ],
     };
     expect(exhaustedUsageWindow(withClaude, now, "Claude Opus")?.id).toBe("apiPercentUsed");
+    const includedExhausted = {
+      ...withClaude,
+      usageLimits: {
+        checkedAt: "2026-09-03T11:00:00.000Z",
+        windows: [
+          { ...window, id: "totalPercentUsed", label: "Overall", usedPercent: 100 },
+          { ...window, id: "autoPercentUsed", label: "Cursor Models", usedPercent: 20 },
+          { ...window, id: "apiPercentUsed", label: "Other Models", usedPercent: 20 },
+        ],
+      },
+    };
+    expect(exhaustedUsageWindow(includedExhausted, now, "grok-code")?.id).toBe("totalPercentUsed");
+    expect(exhaustedUsageWindow(includedExhausted, now, "Claude Opus")).toBeUndefined();
     const selection = { instanceId: cursor.instanceId, model: "Grok Code", options: [] };
     const resolved = resolveNewThreadModelSelection({
       defaultSelection: selection,
@@ -539,6 +559,122 @@ describe("qoder add-on credits", () => {
     expect(exhaustedUsageWindow(qoderProvider(undefined, 100), now)?.id).toBe(
       "qoder-add-on-credits",
     );
+  });
+});
+
+describe("provider pool rules", () => {
+  const win = (id: string, usedPercent: number) => ({ ...window, id, usedPercent });
+  const usageProvider = (driver: ServerProvider["driver"], windows: ReturnType<typeof win>[]) =>
+    provider({
+      driver,
+      usageLimits: { checkedAt: "2026-09-03T11:00:00.000Z", windows },
+    });
+
+  it("does not block Codex on the individual credit cap while plan windows remain", () => {
+    const codex = usageProvider(ProviderDriverKind.make("codex"), [
+      win("primary", 40),
+      win("secondary", 40),
+      win("individual", 100),
+    ]);
+    expect(exhaustedUsageWindow(codex, now, "gpt-5.5")).toBeUndefined();
+    const planSpent = usageProvider(ProviderDriverKind.make("codex"), [
+      win("primary", 100),
+      win("secondary", 40),
+      win("individual", 100),
+    ]);
+    expect(exhaustedUsageWindow(planSpent, now, "gpt-5.5")?.id).toBe("primary");
+    const creditOnly = usageProvider(ProviderDriverKind.make("codex"), [win("individual", 100)]);
+    expect(exhaustedUsageWindow(creditOnly, now, "gpt-5.5")?.id).toBe("individual");
+  });
+
+  it("scopes Claude model windows and never spends paid extra usage past an exhausted plan", () => {
+    const claude = (windows: ReturnType<typeof win>[]) =>
+      usageProvider(ProviderDriverKind.make("claudeAgent"), windows);
+    expect(
+      exhaustedUsageWindow(
+        claude([win("five_hour", 20), win("seven_day_sonnet", 100)]),
+        now,
+        "claude-opus-5-5",
+      ),
+    ).toBeUndefined();
+    expect(
+      exhaustedUsageWindow(
+        claude([win("five_hour", 20), win("seven_day_sonnet", 100)]),
+        now,
+        "claude-sonnet-5-5",
+      )?.id,
+    ).toBe("seven_day_sonnet");
+    expect(
+      exhaustedUsageWindow(
+        claude([win("five_hour", 20), win("seven_day", 20), win("monthly_spend", 100)]),
+        now,
+        "claude-opus-5-5",
+      ),
+    ).toBeUndefined();
+    expect(
+      exhaustedUsageWindow(
+        claude([win("seven_day", 100), win("monthly_spend", 50)]),
+        now,
+        "claude-opus-5-5",
+      )?.id,
+    ).toBe("seven_day");
+    expect(
+      exhaustedUsageWindow(
+        claude([win("seven_day", 100), win("monthly_spend", 100)]),
+        now,
+        "claude-opus-5-5",
+      )?.id,
+    ).toBe("seven_day");
+    expect(
+      exhaustedUsageWindow(claude([win("monthly_spend", 100)]), now, "claude-opus-5-5")?.id,
+    ).toBe("monthly_spend");
+  });
+
+  it("matches Antigravity buckets to their own model families", () => {
+    const antigravity = (windows: ReturnType<typeof win>[]) =>
+      usageProvider(ProviderDriverKind.make("antigravity"), windows);
+    expect(
+      exhaustedUsageWindow(antigravity([win("gemini-carbon-5h", 100)]), now, "gemini-4-argon"),
+    ).toBeUndefined();
+    expect(
+      exhaustedUsageWindow(antigravity([win("gemini-carbon-5h", 100)]), now, "gemini-4-carbon")?.id,
+    ).toBe("gemini-carbon-5h");
+    expect(
+      exhaustedUsageWindow(antigravity([win("gemini-5h", 100)]), now, "gemini-4-carbon")?.id,
+    ).toBe("gemini-5h");
+    expect(
+      exhaustedUsageWindow(antigravity([win("gpt-6", 100)]), now, "claude-opus-5-5"),
+    ).toBeUndefined();
+    expect(exhaustedUsageWindow(antigravity([win("gpt-6", 100)]), now, "gpt-6")?.id).toBe("gpt-6");
+  });
+
+  it("scopes OpenCode Go windows to Go models", () => {
+    const opencode = usageProvider(ProviderDriverKind.make("opencode"), [
+      win("go_rolling", 100),
+      win("go_weekly", 100),
+      win("go_monthly", 100),
+    ]);
+    expect(exhaustedUsageWindow(opencode, now, "opencode/big-pickle")).toBeUndefined();
+    expect(exhaustedUsageWindow(opencode, now, "opencode-go/big-pickle")?.id).toBe("go_rolling");
+  });
+
+  it("blocks Muse on either account window", () => {
+    const muse = usageProvider(ProviderDriverKind.make("muse"), [
+      win("session", 100),
+      win("weekly", 20),
+    ]);
+    expect(exhaustedUsageWindow(muse, now, "muse-default")?.id).toBe("session");
+  });
+
+  it("blocks pooled Devin only when every account is exhausted", () => {
+    const oneLeft = devinPoolProvider(
+      devinPooledUsageLimits({ adaDaily: 100, adaWeekly: 100, bobDaily: 20, bobWeekly: 20 }),
+    );
+    expect(exhaustedUsageWindow(oneLeft, now, "devin-model")).toBeUndefined();
+    const noneLeft = devinPoolProvider(
+      devinPooledUsageLimits({ adaDaily: 100, adaWeekly: 100, bobDaily: 100, bobWeekly: 100 }),
+    );
+    expect(exhaustedUsageWindow(noneLeft, now, "devin-model")).toBeDefined();
   });
 });
 

@@ -110,7 +110,10 @@ function readSpendPercent(rateLimits: NonNullable<SDKControlGetUsageResponse["ra
 
   const extra = rateLimits.extra_usage;
   if (extra?.is_enabled !== true) return undefined;
-  const percent = percentFromAmounts(extra.used_credits, extra.monthly_limit) ?? extra.utilization;
+  // A $0 cap has no spend headroom to report as a percentage (zeroSpendCap flags it).
+  const percent =
+    percentFromAmounts(extra.used_credits, extra.monthly_limit) ??
+    (extra.monthly_limit === 0 ? undefined : extra.utilization);
   return typeof percent === "number" && Number.isFinite(percent) && percent >= 0
     ? clampPercent(percent)
     : undefined;
