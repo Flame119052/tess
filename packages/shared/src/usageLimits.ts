@@ -86,22 +86,48 @@ export function exhaustedUsageWindow(
   if (resolvedModel === undefined) return exhausted[0];
   switch (driver) {
     case "cursor": {
-      const api = exhausted.find((window) => window.id === "apiPercentUsed");
-      const auto = exhausted.find((window) => window.id === "autoPercentUsed");
-      return /^(auto|default|grok|composer)/.test(resolvedModel) ? auto && api : api;
+      // Cursor meters Auto, its own Grok/Composer models (the included pool reported
+      // as totalPercentUsed), and other models in separate pools; each model spends
+      // only its own pool, so another pool alone never blocks it.
+      const bucket = /^(auto|default)/.test(resolvedModel)
+        ? "autoPercentUsed"
+        : /^(composer|cursor-grok|grok)/.test(resolvedModel)
+          ? "totalPercentUsed"
+          : "apiPercentUsed";
+      return exhausted.find((window) => window.id === bucket);
     }
     case "antigravity": {
-      // `agy usage` meters Gemini and Claude/GPT ("3p-") models in separate buckets.
+      // `agy usage` meters shared Gemini and Claude/GPT ("3p-") pools separately,
+      // with Argon/Carbon sub-pools and per-model Claude/GPT buckets beneath them.
       // A saved default is an alias of the model the instance advertises as its default.
-      const family = resolvedModel.match(/^(gemini|claude|gpt)-/)?.[1];
-      return exhausted.find((window) => {
-        const pool = window.id.match(/^(gemini|3p)-/)?.[1];
-        return (
-          pool === undefined ||
-          family === undefined ||
-          (pool === "gemini") === (family === "gemini")
+      const family = antigravityModelFamily(resolvedModel);
+      return exhausted.find((window) =>
+        antigravityWindowLimitsModel(window.id, resolvedModel, family),
+      );
+    }
+    case "claudeAgent": {
+      // Scoped weekly windows ("seven_day_<model>") limit only their own model. The
+      // monthly spend cap is the paid overage budget: alone it blocks only accounts
+      // without plan windows (enterprise), and plan exhaustion with spend remaining
+      // still runs on overage. Both caps together block.
+      const planBlocker = exhausted.find(
+        (window) =>
+          window.id === "five_hour" ||
+          window.id === "seven_day" ||
+          claudeScopedLimitsModel(window.id, resolvedModel),
+      );
+      if (!planBlocker) {
+        const hasPlanWindows = windows.some(
+          (window) => window.id === "five_hour" || window.id.startsWith("seven_day"),
         );
-      });
+        return hasPlanWindows
+          ? undefined
+          : exhausted.find((window) => window.id === "monthly_spend");
+      }
+      const spendLeft = windows.some(
+        (window) => window.id === "monthly_spend" && !usageWindowExhausted(driver, window, now),
+      );
+      return spendLeft ? undefined : planBlocker;
     }
     case "codex": {
       // Seat-based plans spend credits only past their plan windows, so the credit cap blocks only plans without them.
@@ -117,6 +143,53 @@ export function exhaustedUsageWindow(
     default:
       return exhausted[0];
   }
+}
+
+function antigravityModelFamily(model: string): string | undefined {
+  if (/^gemini-(4-)?carbon/.test(model)) return "gemini-carbon";
+  if (/^gemini-(4-)?argon/.test(model)) return "gemini-argon";
+  if (/^gemini-/.test(model)) return "gemini";
+  if (/^(claude|gpt)-/.test(model)) return "3p";
+  return undefined;
+}
+
+function antigravityWindowLimitsModel(
+  windowId: string,
+  model: string,
+  family: string | undefined,
+): boolean {
+  // Per-model Claude/GPT buckets limit only their own model.
+  if (windowId.startsWith("claude-") || windowId.startsWith("gpt-")) {
+    return (
+      model === windowId || model.startsWith(`${windowId}-`) || model.startsWith(`${windowId}.`)
+    );
+  }
+  const pool = windowId.startsWith("gemini-carbon-")
+    ? "gemini-carbon"
+    : windowId.startsWith("gemini-argon-")
+      ? "gemini-argon"
+      : windowId.startsWith("gemini-")
+        ? "gemini"
+        : windowId.startsWith("3p-")
+          ? "3p"
+          : undefined;
+  // An unknown bucket or model shape cannot prove the bucket does not limit this model.
+  if (pool === undefined || family === undefined) return true;
+  // The shared Gemini pool limits every Gemini family; a sub-pool only its own.
+  return pool === "gemini" ? family.startsWith("gemini") : pool === family;
+}
+
+/** Mirrors Claude's model-scoped window matching: the slug token names its model. */
+function claudeScopedLimitsModel(windowId: string, model: string): boolean {
+  if (!windowId.startsWith("seven_day_")) return false;
+  const token = windowId.slice("seven_day_".length);
+  return (
+    token.length > 0 &&
+    model
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "_")
+      .includes(token)
+  );
 }
 
 /**
