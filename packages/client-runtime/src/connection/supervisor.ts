@@ -53,9 +53,10 @@ const RETRY_BASE_DELAY_MS = 1_000;
 const LEARNED_ROUTE_SAVE_RETRY_DELAY_MS = 1_000;
 const RETRY_MAX_DELAY_MS = 300_000;
 // A host that comes back should not wait out the retry ladder's ceiling. While
-// waiting, saved routes are asked directly this often, and the first answer
-// ends the wait at once.
-const RECOVERY_PROBE_INTERVAL = "5 seconds";
+// waiting, saved routes are asked directly, and the first answer ends the wait
+// at once. The interval grows with the rung, between these bounds.
+const RECOVERY_PROBE_MIN_INTERVAL_MS = 5_000;
+const RECOVERY_PROBE_MAX_INTERVAL_MS = 60_000;
 const SESSION_LOSS_RETRY_DELAY_MS = 250;
 // Someone is approving this device on the host; check back soon rather than climbing the ladder.
 const APPROVAL_PENDING_RETRY_DELAY_MS = 4_000;
@@ -204,6 +205,14 @@ type AttemptOutcome =
       readonly failure: TracedAttemptFailure;
     };
 
+// How a backoff wait ended. Only ResetLadder restarts the ladder from the
+// first rung; ProbeAnswered and Signal retry at once but keep the rung.
+type RetryWaitOutcome =
+  | { readonly _tag: "Elapsed" }
+  | { readonly _tag: "ResetLadder" }
+  | { readonly _tag: "ProbeAnswered" }
+  | { readonly _tag: "Signal" };
+
 interface EstablishedLease {
   readonly attemptSpan: Option.Option<Tracer.Span>;
   readonly lease: ConnectionDriver.EnvironmentConnectionLease;
@@ -242,6 +251,13 @@ export interface EnvironmentSupervisorOptions {
 function retryDelayMs(failureCount: number, random: number): number {
   const ceiling = Math.min(RETRY_MAX_DELAY_MS, RETRY_BASE_DELAY_MS * 2 ** (failureCount + 1));
   return Math.round(ceiling / 2 + (ceiling / 2) * random);
+}
+
+function recoveryProbeIntervalMs(delayMs: number): number {
+  return Math.min(
+    RECOVERY_PROBE_MAX_INTERVAL_MS,
+    Math.max(RECOVERY_PROBE_MIN_INTERVAL_MS, Math.round(delayMs / 8)),
+  );
 }
 
 interface SilentRoute {
@@ -1622,39 +1638,43 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
 
   // The ladder's next rung can be five minutes away, and a host that comes back
   // has no event to announce it. While waiting, ask the saved routes directly
-  // (a descriptor read, no session and no credential) and end the wait on the
-  // first answer.
-  const awaitRouteAnswer = Effect.gen(function* () {
+  // (a descriptor read, no session and no credential); an answer ends the wait
+  // without resetting the ladder.
+  const awaitRouteAnswer = Effect.fn("EnvironmentSupervisor.awaitRouteAnswer")(function* (
+    delayMs: number,
+  ) {
     for (;;) {
-      yield* Effect.sleep(RECOVERY_PROBE_INTERVAL);
+      yield* Effect.sleep(recoveryProbeIntervalMs(delayMs));
       const entry = yield* Ref.get(currentEntry);
       const answers = yield* Effect.forEach(
         usableRoutes(entry),
         (route) => driver.checkRoute(entry, route),
         { concurrency: "unbounded" },
       );
-      if (answers.includes("answered")) return true;
+      if (answers.includes("answered")) return { _tag: "ProbeAnswered" } as const;
     }
   });
 
   const waitForRetrySignal = Effect.fnUntraced(function* (delayMs: number) {
     yield* dropReplacement;
-    // oxlint-disable-next-line effecttsgo/race-first-with-sleep-to-timeout -- the sleep is the retry delay (false), not a timeout around the signal loop
+    // oxlint-disable-next-line effecttsgo/race-first-with-sleep-to-timeout -- the sleep is the retry delay, not a timeout around the signal loop
     return yield* Effect.raceFirst(
-      Effect.sleep(delayMs).pipe(Effect.as(false)),
+      Effect.sleep(delayMs).pipe(Effect.as<RetryWaitOutcome>({ _tag: "Elapsed" })),
       Effect.raceFirst(
-        awaitRouteAnswer,
+        awaitRouteAnswer(delayMs),
         Effect.gen(function* () {
           for (;;) {
             const next = yield* Queue.take(signals);
             switch (next._tag) {
               case "Wakeup":
-                return ConnectionWakeups.resetsRetryBackoff(next.reason);
+                return ConnectionWakeups.resetsRetryBackoff(next.reason)
+                  ? ({ _tag: "ResetLadder" } as const)
+                  : ({ _tag: "Signal" } as const);
               case "ConnectRequested":
               case "DisconnectRequested":
               case "RetryRequested":
               case "NetworkChanged":
-                return false;
+                return { _tag: "Signal" } as const;
               case "BetterRouteAvailable":
                 break;
             }
@@ -1847,8 +1867,8 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
         retryAt: (yield* Clock.currentTimeMillis) + delayMs,
         refusedRouteIds: NO_REFUSED_ROUTES,
       });
-      const applicationActivated = yield* waitForRetrySignal(delayMs);
-      if (applicationActivated) {
+      const retryWait = yield* waitForRetrySignal(delayMs);
+      if (retryWait._tag === "ResetLadder") {
         resetRetryLadder();
       }
     }
