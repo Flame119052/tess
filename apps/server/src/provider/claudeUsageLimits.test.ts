@@ -123,6 +123,30 @@ describe("claudeUsageResponseToLimits", () => {
       monthlyWindow,
     ]);
   });
+
+  it("reports no monthly window for a $0 cap even when utilization is filed", () => {
+    const response = {
+      rate_limits_available: true,
+      rate_limits: {
+        five_hour: { utilization: 12, resets_at: null },
+        seven_day: null,
+        extra_usage: { is_enabled: true, used_credits: 0, monthly_limit: 0, utilization: 0 },
+      },
+    };
+    expect(claudeUsageResponseToLimits({ checkedAt, response }).limits).toEqual({
+      checkedAt,
+      windows: [
+        {
+          id: "five_hour",
+          kind: "session",
+          label: "Session",
+          usedPercent: 12,
+          windowDurationMins: 300,
+        },
+      ],
+      zeroSpendCap: true,
+    });
+  });
 });
 
 describe("claudeRateLimitEventToUpdate", () => {
