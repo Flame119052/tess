@@ -10346,6 +10346,11 @@
     ]
   ],
   "95fcf13ff18f4fd5": "O seletor de modelos está desativado",
+  "242e415b647e5aca": [
+    "Não foi possível verificar ",
+    ["provider"],
+    " agora. A máquina pode estar ocupada. Atualize para tentar novamente."
+  ],
   "3c51037d13118ac9": [
     "Abra a configuração do provedor para instalar o ",
     ["provider"],

@@ -352,6 +352,10 @@ export const ServerProvider = Schema.Struct({
   auth: ServerProviderAuth,
   checkedAt: IsoDateTime,
   message: Schema.optional(TrimmedNonEmptyString),
+  // Set when the last check could not run (busy machine, timeout, spawn resource
+  // failure): `installed` and `auth` say nothing verified, so clients must not
+  // present the provider as missing or signed out.
+  checkIssue: Schema.optionalKey(Schema.Literals(["transient", "invalid"])),
   availability: Schema.optional(ServerProviderAvailability),
   unavailableReason: Schema.optional(TrimmedNonEmptyString),
   models: Schema.Array(ServerProviderModel),

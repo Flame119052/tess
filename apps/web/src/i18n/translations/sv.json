@@ -10276,6 +10276,11 @@
     ]
   ],
   "95fcf13ff18f4fd5": "Modellväljaren är inaktiverad",
+  "242e415b647e5aca": [
+    "Det gick inte att kontrollera ",
+    ["provider"],
+    " just nu. Datorn kan vara upptagen. Uppdatera för att försöka igen."
+  ],
   "3c51037d13118ac9": [
     "Öppna leverantörskonfigurationen för att installera ",
     ["provider"],

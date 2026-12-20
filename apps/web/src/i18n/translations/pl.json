@@ -11275,6 +11275,11 @@
     ]
   ],
   "95fcf13ff18f4fd5": "Wybór modeli jest wyłączony",
+  "242e415b647e5aca": [
+    "Nie można teraz sprawdzić ",
+    ["provider"],
+    ": komputer może być zajęty. Odśwież, aby spróbować ponownie."
+  ],
   "3c51037d13118ac9": [
     "Otwórz konfigurację dostawcy, aby zainstalować ",
     ["provider"],

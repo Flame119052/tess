@@ -269,6 +269,25 @@ it.effect("recognizes an installed Codex after a temporary local probe failure c
   }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
 
+it.effect("does not call a local Codex that cannot answer its version probe not installed", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const h = yield* makeHarness({ local: { version: "0.156.1", versionFails: true } });
+
+    const failure = yield* h.installation.resolve().pipe(Effect.flip);
+    expect(failure.detail).toContain("Couldn't verify the local Codex install");
+    expect(failure.detail).not.toContain("not installed in Tess");
+
+    // Once the binary answers again, the same resolve() finds it without any setup.
+    yield* fs.writeFileString(
+      h.localBinaryPath,
+      `#!/bin/sh\ncase "$1" in\n--version) printf '%s\\n' 'codex-cli 0.156.1';;\napp-server) exit 0;;\nesac\n`,
+      { mode: 0o755 },
+    );
+    expect((yield* h.installation.resolve()).source).toBe("local");
+  }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
 it.effect.each([{ layout: "npm bin symlink", persists: true }])(
   "re-probes a $layout Codex after a restart only when its payload can change",
   ({ layout, persists }) =>

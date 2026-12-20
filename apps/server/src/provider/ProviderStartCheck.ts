@@ -19,6 +19,8 @@ export function helperStartRefusal(
   const name = provider.displayName ?? provider.instanceId;
   if (!provider.enabled)
     return `${name} is turned off on this machine. Turn it on in Settings, or pick another provider.`;
+  if (provider.checkIssue === "invalid")
+    return provider.message ?? `${name} could not run on this machine.`;
   if (!provider.installed)
     return `${name} is not installed on this machine. Install it, or pick another provider.`;
   if (provider.auth.status === "unauthenticated") {

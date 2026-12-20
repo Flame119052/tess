@@ -10308,6 +10308,11 @@
     ]
   ],
   "95fcf13ff18f4fd5": "El selector de modelos está desactivado",
+  "242e415b647e5aca": [
+    "No se pudo comprobar ",
+    ["provider"],
+    ": el equipo puede estar ocupado. Actualiza para intentarlo de nuevo."
+  ],
   "3c51037d13118ac9": [
     "Abre la configuración del proveedor para instalar ",
     ["provider"],

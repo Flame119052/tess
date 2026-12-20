@@ -42,11 +42,13 @@ import {
 } from "./codexLaunchArgs.ts";
 import {
   buildServerProvider,
+  classifyProviderProbeFailure,
   COMPACT_SLASH_COMMAND,
   DEFAULT_TIMEOUT_MS,
   providerModelsFromSettings,
   providerProbeEnvironment,
   spawnAndCollect,
+  transientCheckMessage,
   type ServerProviderDraft,
 } from "@t3tools/provider-core/server/snapshotProbe";
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
@@ -1245,8 +1247,16 @@ export const checkCodexProviderStatus = Effect.fn("checkCodexProviderStatus")(fu
 
   if (Result.isFailure(probeResult)) {
     const error = probeResult.failure;
-    const installed = !isCodexAppServerSpawnError(error);
-    const version = installed
+    const spawn = isCodexAppServerSpawnError(error);
+    const failureKind = spawn ? classifyProviderProbeFailure(error.cause) : "other";
+    const missing = spawn && failureKind === "missing";
+    const permission = spawn && failureKind === "permission";
+    // A spawn failure is only "not installed" with positive evidence the binary is absent.
+    // Resource failures (busy machine, too many processes/files) say nothing about the CLI.
+    const transient = failureKind === "transient";
+    const invalid = spawn && !missing && !transient;
+    const installed = !missing;
+    const version = !spawn
       ? yield* probeCodexCliVersion({
           binaryPath: codexSettings.binaryPath,
           homePath: codexSettings.homePath,
@@ -1264,14 +1274,25 @@ export const checkCodexProviderStatus = Effect.fn("checkCodexProviderStatus")(fu
       probe: {
         installed,
         version,
-        status: "error",
+        status: transient ? "warning" : "error",
         auth: { status: "unknown" },
-        message: installed
-          ? `Codex app-server provider probe failed: ${error.message}.`
-          : `Could not start Codex CLI (\`${codexSettings.binaryPath}\`). Check Settings → Providers → Codex → Binary path on the server.` +
-            (codexSettings.binaryPath === "codex"
-              ? " Installing ChatGPT or Codex desktop may not add codex to PATH."
-              : " Make sure the configured executable exists and can be run."),
+        ...(transient
+          ? { checkIssue: "transient" as const }
+          : invalid
+            ? { checkIssue: "invalid" as const }
+            : {}),
+        message: transient
+          ? transientCheckMessage("Codex")
+          : permission
+            ? `Codex exists at \`${codexSettings.binaryPath}\` but could not be run (permission denied). Fix the executable's permissions or binary path on the server.`
+            : invalid
+              ? "Could not run the configured Codex executable. Check its format and binary path on the server."
+              : installed
+                ? `Codex app-server provider probe failed: ${error.message}.`
+                : `Could not start Codex CLI (\`${codexSettings.binaryPath}\`). Check Settings → Providers → Codex → Binary path on the server.` +
+                  (codexSettings.binaryPath === "codex"
+                    ? " Installing ChatGPT or Codex desktop may not add codex to PATH."
+                    : " Make sure the configured executable exists and can be run."),
       },
     });
   }
@@ -1287,9 +1308,11 @@ export const checkCodexProviderStatus = Effect.fn("checkCodexProviderStatus")(fu
       probe: {
         installed: true,
         version: null,
-        status: "error",
+        status: "warning",
         auth: { status: "unknown" },
-        message: "Timed out while checking Codex app-server provider status.",
+        checkIssue: "transient",
+        message:
+          "Timed out while checking Codex. The CLI may be busy or stuck. Refresh to try again.",
       },
     });
   }

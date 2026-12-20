@@ -186,6 +186,7 @@ export function ProviderAuthenticationSection({
     setDraft({ id: draftId, values: { ...values, [name]: value } });
   }
 
+  if (provider.checkIssue && !active) return null;
   return (
     <SettingsRow
       title={gt`Account`}

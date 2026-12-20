@@ -10369,6 +10369,11 @@
     ]
   ],
   "95fcf13ff18f4fd5": "Modellauswahl ist deaktiviert",
+  "242e415b647e5aca": [
+    "Der Rechner kann ",
+    ["provider"],
+    " gerade nicht geprüft. Er ist möglicherweise ausgelastet. Aktualisiere, um es erneut zu versuchen."
+  ],
   "3c51037d13118ac9": [
     "Öffne die Anbietereinrichtung, um ",
     ["provider"],
