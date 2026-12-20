@@ -48,7 +48,7 @@ export type CustomFrontend = typeof CustomFrontend.Type;
 const MAX_CUSTOM_FRONTEND_CHECKOUT_LENGTH = 512;
 
 /** Drops stamp fields this build cannot trust, keeping the approved source itself. */
-export function normalizeCustomFrontend(frontend: CustomFrontend): CustomFrontend {
+function normalizeCustomFrontend(frontend: CustomFrontend): CustomFrontend {
   const commitSha = frontend.commitSha ? normalizeFullCommitSha(frontend.commitSha) : undefined;
   const checkoutText = frontend.checkout?.trim();
   const checkout =
