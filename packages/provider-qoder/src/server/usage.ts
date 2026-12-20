@@ -122,10 +122,13 @@ function bucketWindow(
   if (bucket === undefined || bucket.available === false) return undefined;
   const total = bucket.total ?? bucket.cap;
   // used/total is unambiguous; `percentage` is the fallback (0-100 on the CLI's panel).
+  // A pool with no credits has nothing left, whatever percentage Qoder reports.
   const usedPercent =
     total !== undefined && total > 0 && bucket.used !== undefined
       ? (bucket.used / total) * 100
-      : bucket.percentage;
+      : total === 0
+        ? 100
+        : bucket.percentage;
   if (usedPercent === undefined || !Number.isFinite(usedPercent)) return undefined;
   const remaining =
     bucket.remaining !== undefined && bucket.remaining >= 0 ? bucket.remaining : undefined;

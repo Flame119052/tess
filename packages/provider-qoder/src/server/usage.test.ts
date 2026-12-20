@@ -158,7 +158,7 @@ describe("Qoder usage", () => {
           id: "qoder-add-on-credits",
           kind: "other",
           label: "Add-on credits",
-          usedPercent: 0,
+          usedPercent: 100,
           credits: { total: 0, used: 0, remaining: 0 },
         },
       ],

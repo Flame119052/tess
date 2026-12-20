@@ -73,6 +73,16 @@ export function exhaustedUsageWindow(
       );
     if (!everyAccountExhausted) return undefined;
   }
+  if (driver === "qoder" && windows.some((window) => window.id === "qoder-plan-credits")) {
+    // Qoder spends supplementary pools (add-on, organization) only after plan credits,
+    // so it is exhausted only when the plan pool and every supplementary pool are used up.
+    const plan = exhausted.find((window) => window.id === "qoder-plan-credits");
+    if (!plan) return undefined;
+    const supplementaryLeft = windows.some(
+      (window) => window.id !== "qoder-plan-credits" && !usageWindowExhausted(driver, window, now),
+    );
+    return supplementaryLeft ? undefined : plan;
+  }
   if (resolvedModel === undefined) return exhausted[0];
   switch (driver) {
     case "cursor": {
