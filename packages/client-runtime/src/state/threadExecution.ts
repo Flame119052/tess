@@ -16,6 +16,7 @@ import {
   type ProviderInstanceId,
   type OrchestrationV2NotificationSource,
   type OrchestrationV2RemoteTaskChild,
+  type OrchestrationV2Subagent,
   type OrchestrationV2PendingBackgroundTask,
   type OrchestrationV2ProviderGoal,
   type OrchestrationV2ProviderSession,
@@ -1135,6 +1136,43 @@ export function notificationChildThreadId(
       source satisfies never;
       return undefined;
   }
+}
+
+export interface NotificationChild {
+  readonly childThreadId?: ThreadId | undefined;
+  readonly remoteChild?: OrchestrationV2RemoteTaskChild | undefined;
+}
+
+/**
+ * The child a completion notice is about: the one it names, or the single task it covers when
+ * it names none. A notice covering several tasks resolves none, so callers keep their plain
+ * log row instead of guessing which task it meant.
+ */
+export function resolveNotificationChild(
+  source: OrchestrationV2NotificationSource,
+  subagents:
+    | ReadonlyArray<Pick<OrchestrationV2Subagent, "id" | "childThreadId" | "remoteChild">>
+    | null
+    | undefined,
+): NotificationChild {
+  const childThreadId = notificationChildThreadId(source);
+  const remoteChild = notificationRemoteChild(source);
+  if (childThreadId !== undefined || remoteChild !== undefined) {
+    return {
+      ...(childThreadId === undefined ? {} : { childThreadId }),
+      ...(remoteChild === undefined ? {} : { remoteChild }),
+    };
+  }
+  if (source.kind !== "delegated_task" || source.taskIds.length !== 1 || !subagents) {
+    return {};
+  }
+  const [taskId] = source.taskIds;
+  const task = subagents.find((candidate) => candidate.id === taskId);
+  if (task === undefined) return {};
+  return {
+    ...(task.childThreadId === null ? {} : { childThreadId: task.childThreadId }),
+    ...(task.remoteChild === undefined ? {} : { remoteChild: task.remoteChild }),
+  };
 }
 
 /** The linked-environment thread a remote delegated task finished on, when it ran there. */

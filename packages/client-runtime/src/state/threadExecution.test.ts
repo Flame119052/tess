@@ -28,6 +28,7 @@ import {
   isBackgroundWorkStopPending,
   notificationRemoteChild,
   presentRunStop,
+  resolveNotificationChild,
   threadRuntimeHasInterruptibleRun,
 } from "./threadExecution.ts";
 
@@ -491,6 +492,63 @@ describe("notificationRemoteChild", () => {
       }),
     ).toEqual(remoteChild);
     expect(notificationRemoteChild({ kind: "command" })).toBeUndefined();
+  });
+});
+
+describe("resolveNotificationChild", () => {
+  const remoteChild = {
+    environmentId: EnvironmentId.make("env-box"),
+    threadId: ThreadId.make("thread-remote"),
+    label: "Box",
+  };
+  const remoteTask = {
+    id: NodeId.make("task-1"),
+    childThreadId: null,
+    remoteChild,
+  };
+  const localTask = {
+    id: NodeId.make("task-2"),
+    childThreadId: ThreadId.make("thread-local"),
+    remoteChild: undefined,
+  };
+
+  it("resolves the scoped remote child from the one task a notice covers", () => {
+    expect(
+      resolveNotificationChild({ kind: "delegated_task", taskIds: [NodeId.make("task-1")] }, [
+        remoteTask,
+        localTask,
+      ]),
+    ).toEqual({ remoteChild });
+    expect(
+      resolveNotificationChild({ kind: "delegated_task", taskIds: [NodeId.make("task-2")] }, [
+        remoteTask,
+        localTask,
+      ]),
+    ).toEqual({ childThreadId: ThreadId.make("thread-local") });
+  });
+
+  it("keeps what the notice names, and falls back for several tasks or an unknown one", () => {
+    expect(
+      resolveNotificationChild(
+        { kind: "delegated_task", taskIds: [NodeId.make("task-2")], remoteChild },
+        [localTask],
+      ),
+    ).toEqual({ remoteChild });
+    expect(
+      resolveNotificationChild(
+        { kind: "delegated_task", taskIds: [NodeId.make("task-1"), NodeId.make("task-2")] },
+        [remoteTask, localTask],
+      ),
+    ).toEqual({});
+    expect(
+      resolveNotificationChild({ kind: "delegated_task", taskIds: [NodeId.make("task-x")] }, [
+        remoteTask,
+      ]),
+    ).toEqual({});
+    expect(resolveNotificationChild({ kind: "command" }, [remoteTask])).toEqual({});
+    expect(
+      resolveNotificationChild({ kind: "delegated_task", taskIds: [NodeId.make("task-1")] }, null),
+    ).toEqual({});
   });
 });
 

@@ -369,6 +369,11 @@ export type OverviewSubagentStopTarget =
       readonly kind: "workflow" | "subagent";
       readonly input: { readonly threadId: ThreadId; readonly subagentId: NodeId };
     }
+  /** A task on a linked environment, stopped by its scoped task id through the parent. */
+  | {
+      readonly kind: "task";
+      readonly input: { readonly threadId: ThreadId; readonly taskId: NodeId };
+    }
   | { readonly kind: "thread"; readonly input: { readonly threadId: ThreadId } };
 
 /**
@@ -385,6 +390,16 @@ export function resolveOverviewSubagentStopTarget(input: {
     const projectedTarget = resolveSubagentStopTarget(input.subagent);
     if (projectedTarget !== null) return projectedTarget;
     if (input.subagent.origin === "provider_native") return null;
+    if (
+      input.active &&
+      input.subagent.remoteChild !== undefined &&
+      isActiveSubagentStatus(input.subagent.status)
+    ) {
+      return {
+        kind: "task",
+        input: { threadId: input.subagent.threadId, taskId: input.subagent.id },
+      };
+    }
   }
   if (
     input.active &&

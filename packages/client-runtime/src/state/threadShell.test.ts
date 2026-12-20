@@ -24,7 +24,12 @@ import { canSnooze, effectiveSnoozed } from "./threadSettled.ts";
 import { isThreadWorking } from "./threadInbox.ts";
 import { filterVisibleThreadListThreads } from "./threadList.ts";
 import { resolveThreadListStatus } from "./threadStatus.ts";
-import { childThreadInputsTitle, createEnvironmentThreadShellAtoms } from "./threadShell.ts";
+import {
+  childThreadInputsTitle,
+  createEnvironmentThreadShellAtoms,
+  remoteChildPendingRequest,
+  remoteChildPendingRequests,
+} from "./threadShell.ts";
 
 const environmentId = EnvironmentId.make("environment-v2");
 const remoteEnvironmentId = EnvironmentId.make("remote-environment-v2");
@@ -86,6 +91,96 @@ function makeHarness(environmentIds: ReadonlyArray<EnvironmentId> = [environment
     }),
   };
 }
+
+describe("remoteChildPendingRequest", () => {
+  it("preserves both approval and async input across decoded and legacy linked tasks", () => {
+    const createdAt = DateTime.makeUnsafe("2026-12-20T00:00:00Z");
+    const approval = { id: "a1", kind: "command", createdAt };
+    const question = { id: "q1", kind: "user_input", createdAt, blocking: false };
+    expect(
+      remoteChildPendingRequests({
+        pendingRuntimeRequest: approval,
+        pendingRuntimeRequests: [approval, question],
+      }),
+    ).toEqual({
+      primary: "approval",
+      approval: true,
+      userInput: true,
+      blockingUserInput: false,
+    });
+    expect(remoteChildPendingRequests({ pendingRuntimeRequest: question })).toEqual({
+      primary: "user_input",
+      approval: false,
+      userInput: true,
+      blockingUserInput: false,
+    });
+    expect(
+      remoteChildPendingRequests({ pendingRuntimeRequests: [{ ...question, blocking: true }] })
+        .blockingUserInput,
+    ).toBe(true);
+  });
+  const remoteChild = (pendingRuntimeRequest: unknown) =>
+    JSON.parse(
+      JSON.stringify({
+        environmentId: "env-box",
+        threadId: "thread-remote",
+        label: "Box",
+        ...(pendingRuntimeRequest === undefined ? {} : { pendingRuntimeRequest }),
+      }),
+    ) as unknown;
+
+  it("reads a waiting question and approval off a linked task", () => {
+    expect(
+      remoteChildPendingRequest(
+        remoteChild({
+          id: "request-1",
+          kind: "user_input",
+          createdAt: "2026-12-20T00:00:00Z",
+          blocking: true,
+        }),
+      ),
+    ).toBe("user_input");
+    for (const kind of [
+      "command",
+      "file-read",
+      "file-change",
+      "mcp-elicitation",
+      "permission",
+      "dynamic_tool_call",
+    ]) {
+      expect(
+        remoteChildPendingRequest(
+          remoteChild({ id: "request-1", kind, createdAt: "2026-12-20T00:00:00Z" }),
+        ),
+      ).toBe("approval");
+    }
+  });
+
+  it("reads no wait for an older peer, a cleared wait, or a malformed one", () => {
+    // Older peers and cleared/terminal waits simply omit the field.
+    expect(remoteChildPendingRequest(remoteChild(undefined))).toBeNull();
+    expect(remoteChildPendingRequest(remoteChild(null))).toBeNull();
+    expect(remoteChildPendingRequest(undefined)).toBeNull();
+    expect(remoteChildPendingRequest("thread-remote")).toBeNull();
+    // auth_refresh never asks the parent for attention.
+    expect(
+      remoteChildPendingRequest(
+        remoteChild({ id: "request-1", kind: "auth_refresh", createdAt: "2026-12-20T00:00:00Z" }),
+      ),
+    ).toBeNull();
+    // Malformed waits fall back to no cue instead of a guessed one.
+    for (const pending of [
+      { kind: "user_input", createdAt: "2026-12-20T00:00:00Z" },
+      { id: "", kind: "user_input", createdAt: "2026-12-20T00:00:00Z" },
+      { id: "request-1", kind: "user_input" },
+      { id: "request-1", kind: "user_input", createdAt: "not-a-date" },
+      { id: "request-1", kind: "something-else", createdAt: "2026-12-20T00:00:00Z" },
+      "user_input",
+    ]) {
+      expect(remoteChildPendingRequest(remoteChild(pending))).toBeNull();
+    }
+  });
+});
 
 describe("v2 thread shell lists", () => {
   it("reads a machine's threads as ungrouped while its Thread groups setting is off", () => {

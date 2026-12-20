@@ -10,6 +10,7 @@ import {
   ProviderInstanceId,
   ProviderThreadId,
   RunId,
+  RuntimeRequestId,
   ThreadId,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
@@ -240,6 +241,209 @@ it.layer(layerTest)("a delegated task in a linked environment", (it) => {
       assert.equal(archived.runs[0]?.delegatedCompletion?.disposition, "disposed");
       assert.equal(archived.subagents[0]?.completionDelivery?.state, "disposed");
     }),
+  );
+
+  it.effect(
+    "clears stale pending summaries from subagent and turn item rows on completion and stops",
+    () =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const sink = yield* EventSink.EventSinkV2;
+        const parent = yield* seedLiveParent("pending-clears");
+        const now = yield* DateTime.now;
+        const recorded = yield* orchestrator.dispatch({
+          type: "delegated_task.remote.request",
+          commandId: CommandId.make("command:remote-delegate:pending-clears"),
+          parentThreadId: parent.threadId,
+          parentRunId: parent.runId,
+          parentNodeId: parent.rootNodeId,
+          task: "Run the suite there.",
+          driver: ProviderDriverKind.make("remote"),
+          modelSelection,
+          remoteChild,
+          completionWake: "settled_only",
+        });
+        const taskEvent = recorded.storedEvents.find(
+          (stored) => stored.event.type === "subagent.updated",
+        );
+        const taskId =
+          taskEvent?.event.type === "subagent.updated" ? taskEvent.event.payload.id : undefined;
+        assert.isDefined(taskId);
+        const question = {
+          id: RuntimeRequestId.make("request:pending-clears:question"),
+          kind: "user_input" as const,
+          createdAt: now,
+          blocking: true,
+          runId: parent.runId,
+        };
+        const approval = {
+          id: RuntimeRequestId.make("request:pending-clears:approval"),
+          kind: "command" as const,
+          createdAt: now,
+          runId: parent.runId,
+        };
+        yield* orchestrator.dispatch({
+          type: "delegated_task.remote.pending",
+          commandId: CommandId.make("command:remote-pending:both"),
+          parentThreadId: parent.threadId,
+          taskId: taskId!,
+          pendingRuntimeRequest: approval,
+          pendingRuntimeRequests: [question, approval],
+        });
+        const pending = yield* orchestrator.getThreadProjection(parent.threadId);
+        const pendingTask = pending.subagents.find((candidate) => candidate.id === taskId);
+        assert.equal(pendingTask?.remoteChild?.pendingRuntimeRequest?.id, approval.id);
+        assert.deepEqual(
+          pendingTask?.remoteChild?.pendingRuntimeRequests?.map((request) => request.id),
+          [approval.id, question.id],
+        );
+        const pendingItem = pending.turnItems.find(
+          (candidate) => candidate.type === "subagent" && candidate.subagentId === taskId,
+        );
+        assert.deepEqual(
+          pendingItem?.type === "subagent"
+            ? pendingItem.remoteChild?.pendingRuntimeRequests?.map((request) => request.id)
+            : undefined,
+          [approval.id, question.id],
+        );
+
+        yield* orchestrator.dispatch({
+          type: "delegated_task.remote.complete",
+          commandId: CommandId.make("command:remote-complete:pending-clears"),
+          parentThreadId: parent.threadId,
+          taskId: taskId!,
+          status: "completed",
+          result: "All green.",
+          stoppedThere: "ran-out",
+        });
+        const completed = yield* orchestrator.getThreadProjection(parent.threadId);
+        const completedTask = completed.subagents.find((candidate) => candidate.id === taskId);
+        assert.equal(completedTask?.status, "completed");
+        assert.isUndefined(completedTask?.remoteChild?.pendingRuntimeRequest);
+        assert.isUndefined(completedTask?.remoteChild?.pendingRuntimeRequests);
+        const completedItem = completed.turnItems.find(
+          (candidate) => candidate.type === "subagent" && candidate.subagentId === taskId,
+        );
+        assert.isUndefined(
+          completedItem?.type === "subagent"
+            ? completedItem.remoteChild?.pendingRuntimeRequest
+            : {},
+        );
+        assert.isUndefined(
+          completedItem?.type === "subagent"
+            ? completedItem.remoteChild?.pendingRuntimeRequests
+            : {},
+        );
+
+        const stoTaskRecorded = yield* orchestrator.dispatch({
+          type: "delegated_task.remote.request",
+          commandId: CommandId.make("command:remote-delegate:pending-stop"),
+          parentThreadId: parent.threadId,
+          parentRunId: parent.runId,
+          parentNodeId: parent.rootNodeId,
+          task: "Run the stop suite there.",
+          driver: ProviderDriverKind.make("remote"),
+          modelSelection,
+          remoteChild: {
+            ...remoteChild,
+            threadId: ThreadId.make("thread:on-the-box-stop"),
+          },
+          completionWake: "always",
+        });
+        const stopTaskEvent = stoTaskRecorded.storedEvents.find(
+          (stored) => stored.event.type === "subagent.updated",
+        );
+        const stopTaskId =
+          stopTaskEvent?.event.type === "subagent.updated"
+            ? stopTaskEvent.event.payload.id
+            : undefined;
+        assert.isDefined(stopTaskId);
+        yield* orchestrator.dispatch({
+          type: "delegated_task.remote.pending",
+          commandId: CommandId.make("command:remote-pending:stop"),
+          parentThreadId: parent.threadId,
+          taskId: stopTaskId!,
+          pendingRuntimeRequest: question,
+          pendingRuntimeRequests: [question],
+        });
+        const stale = yield* orchestrator.getThreadProjection(parent.threadId);
+        const staleTask = stale.subagents.find((candidate) => candidate.id === stopTaskId)!;
+        const staleItem = stale.turnItems.find(
+          (candidate) =>
+            candidate.type === "subagent" &&
+            candidate.subagentId === stopTaskId &&
+            candidate.id !== undefined,
+        );
+        assert.isDefined(staleItem);
+        yield* sink.write({
+          events: [
+            {
+              id: EventId.make("event:stale-pending-subagent"),
+              type: "subagent.updated",
+              threadId: parent.threadId,
+              ...(staleTask.runId === null ? {} : { runId: staleTask.runId }),
+              nodeId: staleTask.id,
+              driver: staleTask.driver,
+              occurredAt: now,
+              payload: {
+                ...staleTask,
+                status: "completed",
+                result: "Done there before stop.",
+                completedAt: now,
+                updatedAt: now,
+              },
+            },
+            {
+              id: EventId.make("event:stale-pending-turn-item"),
+              type: "turn-item.updated",
+              threadId: parent.threadId,
+              ...(staleItem!.type === "subagent" && staleItem!.runId !== null
+                ? { runId: staleItem!.runId }
+                : {}),
+              ...(staleItem!.type === "subagent" && staleItem!.nodeId !== null
+                ? { nodeId: staleItem!.nodeId }
+                : {}),
+              driver: staleTask.driver,
+              occurredAt: now,
+              payload: {
+                ...(staleItem as Extract<typeof staleItem, { type: "subagent" }>),
+                status: "completed",
+                result: "Done there before stop.",
+                completedAt: now,
+                updatedAt: now,
+              },
+            },
+          ],
+        });
+        const staleProjection = yield* orchestrator.getThreadProjection(parent.threadId);
+        const staleTaskRow = staleProjection.subagents.find(
+          (candidate) => candidate.id === stopTaskId,
+        );
+        assert.equal(staleTaskRow?.remoteChild?.pendingRuntimeRequest?.id, question.id);
+        assert.equal(staleTaskRow?.remoteChild?.pendingRuntimeRequests?.length, 1);
+
+        yield* orchestrator.dispatch({
+          type: "delegated_task.remote.stop",
+          commandId: CommandId.make("command:remote-stop:pending-clears"),
+          parentThreadId: parent.threadId,
+          taskId: stopTaskId!,
+        });
+        const stopped = yield* orchestrator.getThreadProjection(parent.threadId);
+        const stoppedTask = stopped.subagents.find((candidate) => candidate.id === stopTaskId);
+        assert.equal(stoppedTask?.result, "Done there before stop.");
+        assert.equal(stoppedTask?.remoteChild?.stoppedThere, false);
+        assert.isUndefined(stoppedTask?.remoteChild?.pendingRuntimeRequest);
+        assert.isUndefined(stoppedTask?.remoteChild?.pendingRuntimeRequests);
+        const stoppedItem = stopped.turnItems.find(
+          (candidate) => candidate.type === "subagent" && candidate.subagentId === stopTaskId,
+        );
+        assert.isUndefined(
+          stoppedItem?.type === "subagent" ? stoppedItem.remoteChild?.pendingRuntimeRequest : {},
+        );
+        assert.isUndefined(
+          stoppedItem?.type === "subagent" ? stoppedItem.remoteChild?.pendingRuntimeRequests : {},
+        );
+      }),
   );
 
   it.effect("wakes its parent with the result when it completes there", () =>

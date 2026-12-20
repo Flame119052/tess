@@ -204,6 +204,20 @@ export function createOrchestrationEnvironmentAtoms<R, E>(
       label: "environment-data:orchestration:stop-workflow",
       tag: ORCHESTRATION_V2_WS_METHODS.stopWorkflow,
     }),
+    cancelTask: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:orchestration:cancel-task",
+      tag: ORCHESTRATION_V2_WS_METHODS.cancelTask,
+    }),
+    delegateTask: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:orchestration:delegate-task",
+      tag: ORCHESTRATION_V2_WS_METHODS.delegateTask,
+    }),
+    listDelegationTargets: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:orchestration:list-delegation-targets",
+      tag: ORCHESTRATION_V2_WS_METHODS.listDelegationTargets,
+      staleTimeMs: 0,
+      idleTtlMs: 0,
+    }),
     forceStopThread: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:orchestration:force-stop-thread",
       tag: ORCHESTRATION_V2_WS_METHODS.forceStopThread,

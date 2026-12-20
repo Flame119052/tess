@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 import {
+  EnvironmentId,
   NodeId,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -11,6 +12,7 @@ import * as DateTime from "effect/DateTime";
 
 import {
   deriveThreadTurnSubagents,
+  resolveOverviewSubagentStopTarget,
   resolveSubagentPillSegment,
   resolveSubagentStopTarget,
 } from "./threadSubagents.ts";
@@ -298,6 +300,52 @@ describe("resolveSubagentStopTarget", () => {
         ...native,
         workflow,
         nativeTaskRef: { ...native.nativeTaskRef, nativeId: "" },
+      }),
+    ).toBeNull();
+  });
+});
+
+describe("resolveOverviewSubagentStopTarget remote tasks", () => {
+  const remote = subagent({
+    id: "agent-remote",
+    childThreadId: null,
+    remoteChild: {
+      environmentId: EnvironmentId.make("env-there"),
+      threadId: ThreadId.make("thread-there"),
+      label: "There",
+    },
+  });
+
+  it("stops an active remote task by its scoped task id, never the parent run", () => {
+    expect(
+      resolveOverviewSubagentStopTarget({
+        subagent: remote,
+        childThreadId: null,
+        childShell: null,
+        active: true,
+      }),
+    ).toEqual({
+      kind: "task",
+      input: { threadId: remote.threadId, taskId: remote.id },
+    });
+    expect(resolveSubagentStopTarget(remote)).toBeNull();
+  });
+
+  it("offers no Stop for a settled remote task or an inactive row", () => {
+    expect(
+      resolveOverviewSubagentStopTarget({
+        subagent: { ...remote, status: "completed" as const },
+        childThreadId: null,
+        childShell: null,
+        active: true,
+      }),
+    ).toBeNull();
+    expect(
+      resolveOverviewSubagentStopTarget({
+        subagent: remote,
+        childThreadId: null,
+        childShell: null,
+        active: false,
       }),
     ).toBeNull();
   });

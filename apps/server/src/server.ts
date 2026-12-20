@@ -975,6 +975,17 @@ const layerTessPeerServices = Layer.mergeAll(
   Layer.provide(layerRuntimeCoreDependencies),
 );
 
+// One RemoteDelegation for the whole server: the followers started here own every linked
+// task's lifecycle (launch, follow, cancel, restart recovery), whichever surface started
+// it. A second instance would follow, cancel and restart-track on its own state instead.
+const layerRemoteDelegation = RemoteDelegation.layer.pipe(
+  Layer.provide(ProjectionStoreV2.layer),
+  Layer.provide(layerTessPeerServices),
+  Layer.provideMerge(ComputeService.layer),
+  Layer.provideMerge(CloudBuildService.layer),
+  Layer.provideMerge(HandoffGit.layer),
+);
+
 const layerTessOrchestrator = OrchestratorMcpService.layer.pipe(
   Layer.provide(layerRuntimeCoreDependencies),
   Layer.provide(
@@ -982,15 +993,7 @@ const layerTessOrchestrator = OrchestratorMcpService.layer.pipe(
       Layer.provide(layerRuntimeCoreDependencies),
     ),
   ),
-  Layer.provide(
-    RemoteDelegation.layer.pipe(
-      Layer.provide(ProjectionStoreV2.layer),
-      Layer.provide(layerTessPeerServices),
-      Layer.provideMerge(ComputeService.layer),
-      Layer.provideMerge(CloudBuildService.layer),
-      Layer.provideMerge(HandoffGit.layer),
-    ),
-  ),
+  Layer.provide(layerRemoteDelegation),
 );
 
 const layerTessWorker = TessWorkerService.layer.pipe(
@@ -1318,15 +1321,9 @@ const layerMakeRoutes = Layer.mergeAll(
     Layer.provide(
       PullRequestReviewGuideService.layer.pipe(Layer.provide(PullRequestReviewGuides.layer)),
     ),
-    // delegate_task to a linked environment, from /mcp and the follower above.
-    Layer.provide(
-      RemoteDelegation.layer.pipe(
-        Layer.provide(ProjectionStoreV2.layer),
-        Layer.provideMerge(ComputeService.layer),
-        Layer.provideMerge(CloudBuildService.layer),
-        Layer.provideMerge(HandoffGit.layer),
-      ),
-    ),
+    // delegate_task to a linked environment, from /mcp and the follower above: the same
+    // instance the app's own task actions use (see layerRemoteDelegation).
+    Layer.provide(layerRemoteDelegation),
     // Links agents ask for: shown in a thread from /mcp, answered over WebSocket.
     Layer.provide(PeerLinkRequests.layer),
     Layer.provide(
@@ -1531,6 +1528,8 @@ const layerMakeServer = Layer.unwrap(
       // MCP tools share these service instances, while the ordinary runtime services below satisfy
       // the Tess layer's project, thread, provider, and orchestration inputs.
       Layer.provideMerge(layerTessRuntime),
+      // The app's own task actions (stop, start) act through this service over the socket layer.
+      Layer.provideMerge(layerTessOrchestrator),
       Layer.provideMerge(layerSpeechServices),
       Layer.provideMerge(layerRuntimeServices),
       // One gateway for the sessions that route through it and the /mcp/up route that serves them.

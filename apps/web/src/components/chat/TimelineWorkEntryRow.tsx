@@ -18,6 +18,7 @@ import { Link } from "@tanstack/react-router";
 import {
   notificationChildThreadId,
   notificationRemoteChild,
+  resolveNotificationChild,
 } from "@t3tools/client-runtime/state/thread-execution";
 import {
   resolveViewedImageAsset,
@@ -67,6 +68,7 @@ import { orchestrationEnvironment } from "../../state/orchestration";
 import { useLinkedEnvironments } from "../../state/peerLinks";
 import { useEnvironmentQuerySelector } from "../../state/query";
 import { useTurnItemDetail } from "../../state/queries";
+import { environmentThreadDetails } from "../../state/threads";
 import { workEntryDisplayLabel, workEntryReadOutput } from "./MessagesTimeline.logic";
 import { cn } from "~/lib/utils";
 import type { MessageResolver } from "~/i18n/messages";
@@ -350,14 +352,30 @@ type WorkEntryRowProps = {
 
 export const SimpleWorkEntryRow = memo(function SimpleWorkEntryRow(props: WorkEntryRowProps) {
   const item = props.workEntry.projectedItem?.item;
+  const ctx = use(TimelineRowCtx);
+  const parentRef =
+    item !== undefined
+      ? scopeThreadRef(ctx.activeThreadEnvironmentId, item.threadId)
+      : ctx.threadRef;
+  const subagents = useAtomValue(
+    item?.type === "notification" && parentRef !== null
+      ? environmentThreadDetails.threadAtom(parentRef)
+      : NO_TARGET_ENVIRONMENT,
+    (thread) => thread?.projection.subagents ?? null,
+  );
+  const resolved =
+    item?.type === "notification" ? resolveNotificationChild(item.source, subagents) : {};
   const childThreadId =
-    item?.type === "notification" ? notificationChildThreadId(item.source) : undefined;
+    item?.type === "notification"
+      ? (notificationChildThreadId(item.source) ?? resolved.childThreadId)
+      : undefined;
   const remoteChild =
-    item?.type === "notification" ? notificationRemoteChild(item.source) : undefined;
+    item?.type === "notification"
+      ? (notificationRemoteChild(item.source) ?? resolved.remoteChild)
+      : undefined;
   if (item?.type !== "notification" || (childThreadId === undefined && remoteChild === undefined)) {
     return <WorkEntryLogRow {...props} />;
   }
-  const ctx = use(TimelineRowCtx);
   return (
     <SubagentNotificationLink
       parentRef={scopeThreadRef(ctx.activeThreadEnvironmentId, item.threadId)}
@@ -422,13 +440,28 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
     workEntry.projectedItem?.item.type === "thread_created"
       ? workEntry.projectedItem.item
       : undefined;
-  const notifiedSubagentThreadId =
+  const notificationItem =
     workEntry.projectedItem?.item.type === "notification"
-      ? notificationChildThreadId(workEntry.projectedItem.item.source)
+      ? workEntry.projectedItem.item
+      : undefined;
+  const notificationSubagents = useAtomValue(
+    notificationItem !== undefined && threadRef !== null
+      ? environmentThreadDetails.threadAtom(threadRef)
+      : NO_TARGET_ENVIRONMENT,
+    (thread) => thread?.projection.subagents ?? null,
+  );
+  const resolvedNotificationChild =
+    notificationItem !== undefined
+      ? resolveNotificationChild(notificationItem.source, notificationSubagents)
+      : {};
+  const notifiedSubagentThreadId =
+    notificationItem !== undefined
+      ? (notificationChildThreadId(notificationItem.source) ??
+        resolvedNotificationChild.childThreadId)
       : undefined;
   const notifiedRemoteChild =
-    workEntry.projectedItem?.item.type === "notification"
-      ? notificationRemoteChild(workEntry.projectedItem.item.source)
+    notificationItem !== undefined
+      ? (notificationRemoteChild(notificationItem.source) ?? resolvedNotificationChild.remoteChild)
       : undefined;
   const notifiedThreadId = notifiedSubagentThreadId ?? notifiedRemoteChild?.threadId;
   const groupView = use(WorkGroupViewCtx);

@@ -21,6 +21,7 @@ import { AppText as Text } from "../../components/ui/AppText";
 import { ScreenContent } from "../../components/ui/ScreenContent";
 import { useLinkedThreadReach } from "../../state/linkedThread";
 import { environmentThreadDetails, environmentThreadShells } from "../../state/threads";
+import { useOpenThreadInspector } from "./thread-inspector-navigation";
 import { useOpenLinkedThreadRead } from "./useOpenLinkedThread";
 
 const KIND_LABELS = {
@@ -35,6 +36,7 @@ type BackgroundWorkTarget = { readonly environmentId: EnvironmentId; readonly th
 export function ThreadBackgroundWorkSheet({ route }: StaticScreenProps<BackgroundWorkTarget>) {
   const navigation = useNavigation();
   const openLinkedRead = useOpenLinkedThreadRead();
+  const openInspector = useOpenThreadInspector();
   const insets = useSafeAreaInsets();
   const gt = useGT();
   const m = useMessages();
@@ -64,6 +66,15 @@ export function ThreadBackgroundWorkSheet({ route }: StaticScreenProps<Backgroun
       openLinkedRead(child, child.linked, title, { source: target, replace: true });
       return;
     }
+    // Beside its parent in the inspector where the layout has one, as in the agents list.
+    if (
+      openInspector(target, {
+        type: "thread",
+        environmentId: child.environmentId,
+        threadId: child.threadId,
+      })
+    )
+      return;
     // A thread replaces the leaf sheet so workspace back navigation still works.
     navigation.dispatch(
       StackActions.replace("Thread", {

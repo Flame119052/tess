@@ -43,6 +43,7 @@ import {
   OrchestrationV2CreationSource,
   OrchestrationV2DelegatedFrom,
   OrchestrationV2RunStatus,
+  OrchestrationV2RuntimeRequestKind,
   OrchestrationV2TurnItemStatus,
   isProviderNativeSubagentThread,
 } from "./orchestrationV2.ts";
@@ -723,7 +724,22 @@ export const OrchestratorMcpThreadWaitInput = Schema.Struct({
 });
 export type OrchestratorMcpThreadWaitInput = typeof OrchestratorMcpThreadWaitInput.Type;
 
+export const OrchestratorMcpPendingRequest = Schema.Struct({
+  id: RuntimeRequestId,
+  kind: OrchestrationV2RuntimeRequestKind,
+  createdAt: IsoDateTime,
+  blocking: Schema.optional(Schema.Boolean),
+  userOnly: Schema.optional(Schema.Boolean),
+  runId: Schema.optional(RunId),
+});
+export type OrchestratorMcpPendingRequest = typeof OrchestratorMcpPendingRequest.Type;
+
 export const OrchestratorMcpThreadWaitResult = Schema.Struct({
+  pendingQuestionRequestIds: Schema.optional(Schema.Array(RuntimeRequestId)),
+  /** Safe summaries of the questions or approvals the waiting runs are blocked on or working past. */
+  pendingRequests: Schema.optional(Schema.Array(OrchestratorMcpPendingRequest)),
+  /** Digest of the pending requests and their safe metadata; absent from older servers. */
+  pendingRequestsCursor: Schema.optional(Schema.String),
   threadId: ThreadId,
   runId: Schema.NullOr(RunId),
   status: OrchestratorMcpThreadStatus,

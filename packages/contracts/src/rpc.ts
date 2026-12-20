@@ -385,6 +385,9 @@ import {
   ORCHESTRATION_V2_WS_METHODS,
   OrchestrationGetWorkflowScriptError,
   OrchestrationV2GetNativeChildWorkError,
+  OrchestrationV2CancelTaskError,
+  OrchestrationV2DelegateTaskError,
+  OrchestrationV2ListDelegationTargetsError,
   OrchestrationV2StopWorkflowError,
   OrchestrationV2ForceStopThreadError,
   OrchestrationV2DispatchCommandError,
@@ -2847,6 +2850,27 @@ const WsOrchestrationV2StopWorkflowRpc = Rpc.make(ORCHESTRATION_V2_WS_METHODS.st
   error: Schema.Union([OrchestrationV2StopWorkflowError, EnvironmentAuthorizationError]),
 });
 
+const WsOrchestrationV2CancelTaskRpc = Rpc.make(ORCHESTRATION_V2_WS_METHODS.cancelTask, {
+  payload: OrchestrationV2RpcSchemas.cancelTask.input,
+  success: OrchestrationV2RpcSchemas.cancelTask.output,
+  error: Schema.Union([OrchestrationV2CancelTaskError, EnvironmentAuthorizationError]),
+});
+
+const WsOrchestrationV2DelegateTaskRpc = Rpc.make(ORCHESTRATION_V2_WS_METHODS.delegateTask, {
+  payload: OrchestrationV2RpcSchemas.delegateTask.input,
+  success: OrchestrationV2RpcSchemas.delegateTask.output,
+  error: Schema.Union([OrchestrationV2DelegateTaskError, EnvironmentAuthorizationError]),
+});
+
+const WsOrchestrationV2ListDelegationTargetsRpc = Rpc.make(
+  ORCHESTRATION_V2_WS_METHODS.listDelegationTargets,
+  {
+    payload: OrchestrationV2RpcSchemas.listDelegationTargets.input,
+    success: OrchestrationV2RpcSchemas.listDelegationTargets.output,
+    error: Schema.Union([OrchestrationV2ListDelegationTargetsError, EnvironmentAuthorizationError]),
+  },
+);
+
 const WsOrchestrationV2ForceStopThreadRpc = Rpc.make(ORCHESTRATION_V2_WS_METHODS.forceStopThread, {
   payload: OrchestrationV2RpcSchemas.forceStopThread.input,
   success: OrchestrationV2RpcSchemas.forceStopThread.output,
@@ -3424,6 +3448,9 @@ export const WsRpcGroup = RpcGroup.make(
   WsOrchestrationV2DispatchCommandRpc,
   WsOrchestrationV2GetWorkflowScriptRpc,
   WsOrchestrationV2GetNativeChildWorkRpc,
+  WsOrchestrationV2CancelTaskRpc,
+  WsOrchestrationV2DelegateTaskRpc,
+  WsOrchestrationV2ListDelegationTargetsRpc,
   WsOrchestrationV2StopWorkflowRpc,
   WsOrchestrationV2ForceStopThreadRpc,
   WsOrchestrationV2GetTurnItemRpc,

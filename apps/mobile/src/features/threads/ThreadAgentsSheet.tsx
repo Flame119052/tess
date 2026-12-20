@@ -14,6 +14,7 @@ import {
   type OrchestrationV2Subagent,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2ThreadShell,
+  type ProjectId,
   type ThreadId,
 } from "@t3tools/contracts";
 import { deriveSubagentElapsedMs } from "@t3tools/shared/orchestrationTiming";
@@ -23,8 +24,8 @@ import * as DateTime from "effect/DateTime";
 import { Atom } from "effect/reactivity";
 import * as Haptics from "expo-haptics";
 import { part, plural, T, useGT, useMessages, Var } from "gt-react-native";
-import { use } from "react";
-import { ScrollView, StyleSheet, View } from "react-native";
+import { use, useState } from "react";
+import { Pressable, ScrollView, StyleSheet, TextInput, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { AppBar } from "../../components/ui/AppBar";
@@ -49,6 +50,13 @@ import { useSubagentStop } from "./useSubagentStop";
 import { MetaSeparator, ThreadWorkflowGroup } from "./ThreadWorkflowGroup";
 import { ScreenContent } from "../../components/ui/ScreenContent";
 import { useLinkedThreadReach } from "../../state/linkedThread";
+import * as Dialog from "../../components/ui/Dialog";
+import { orchestrationEnvironment } from "../../state/orchestration";
+import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
+import { delegateTaskErrorMessage } from "@t3tools/client-runtime/state/subagent-display";
+import { useEnvironmentQuery } from "../../state/query";
+import { resolveLaunchAttempt, type LaunchAttempt } from "./launchRequestId";
+import { useAtomCommand } from "../../state/use-atom-command";
 
 import { useOpenThreadInspector } from "./thread-inspector-navigation";
 import { useOpenLinkedThreadRead } from "./useOpenLinkedThread";
@@ -165,6 +173,149 @@ export function ThreadAgentsSheet(props: ThreadAgentsSheetProps) {
   const reach = useLinkedThreadReach(target.environmentId, reachSubagents);
   const hasLiveAgent = overview.liveCount > 0;
 
+  const [startOpen, setStartOpen] = useState(false);
+  const [startTask, setStartTask] = useState("");
+  const [startDestination, setStartDestination] = useState("auto");
+  const [startProjectId, setStartProjectId] = useState<ProjectId | null>(null);
+  const [startProviderId, setStartProviderId] = useState<string | null>(null);
+  const [startModelId, setStartModelId] = useState<string | null>(null);
+  const [startBusy, setStartBusy] = useState(false);
+  const [launchAttempt, setLaunchAttempt] = useState<LaunchAttempt | null>(null);
+  const canStart = useAtomValue(
+    orchestrationEnvironment.delegateTask.permissionAtom(target.environmentId),
+  );
+  const parentShell = useAtomValue(environmentThreadShells.threadShellAtom(target));
+  const hasParentRun = (parentShell?.source.latestRunId ?? null) !== null;
+  // The parent server lists its linked machines itself, so linked-only machines appear
+  // here even when this app never connects to them directly.
+  const targetsQuery = useEnvironmentQuery(
+    orchestrationEnvironment.listDelegationTargets({
+      environmentId: target.environmentId,
+      input: { threadId: target.threadId },
+    }),
+  );
+  const allTargets = targetsQuery.data?.targets ?? [];
+  const localTarget = allTargets.find((entry) => entry.isLocal);
+  const linkedTargets = allTargets.filter((entry) => !entry.isLocal);
+  const effectiveDestination =
+    startDestination === "auto" ||
+    startDestination === "local" ||
+    linkedTargets.some((entry) => entry.environmentId === startDestination)
+      ? startDestination
+      : "auto";
+  const chosenTarget =
+    effectiveDestination === "local"
+      ? localTarget
+      : effectiveDestination === "auto"
+        ? undefined
+        : linkedTargets.find((entry) => entry.environmentId === effectiveDestination);
+  const anyLinkedAvailable = linkedTargets.some((entry) => entry.reason === null);
+  const targetsLoading = targetsQuery.data === null && targetsQuery.error === null;
+  const startProviders = chosenTarget?.providers ?? [];
+  const resolvedProvider =
+    startProviderId === "default"
+      ? undefined
+      : (startProviders.find((entry) => entry.providerInstanceId === startProviderId) ??
+        startProviders[0]);
+  const startModels = resolvedProvider?.models ?? [];
+  const resolvedModel =
+    startModelId === "default"
+      ? undefined
+      : (startModels.find((entry) => entry.id === startModelId) ?? startModels[0]);
+  const chosenProjectId =
+    chosenTarget?.isLocal === false
+      ? (startProjectId ?? chosenTarget.matchedProjectId ?? undefined)
+      : undefined;
+  const isLinkedDestination = effectiveDestination !== "auto" && effectiveDestination !== "local";
+  const startDisabledReason = !hasParentRun
+    ? gt`Send a message in this thread first, then start an agent from it.`
+    : startTask.trim() === ""
+      ? gt`Describe the task first.`
+      : targetsLoading
+        ? gt`Looking up machines…`
+        : targetsQuery.error !== null && effectiveDestination !== "local"
+          ? gt`Machines could not be listed just now.`
+          : effectiveDestination === "auto" && !anyLinkedAvailable
+            ? gt`No linked machine can take this task right now.`
+            : isLinkedDestination && chosenTarget?.reason
+              ? chosenTarget.reason
+              : isLinkedDestination && chosenProjectId === undefined
+                ? gt`Choose a project on ${{ machine: chosenTarget?.label ?? "" }}.`
+                : effectiveDestination !== "auto" &&
+                    targetsQuery.data !== null &&
+                    startProviders.length === 0 &&
+                    chosenTarget?.reason === null
+                  ? gt`No usable provider on ${{ machine: chosenTarget.label }}.`
+                  : null;
+  const delegateTask = useAtomCommand(orchestrationEnvironment.delegateTask, {
+    reportFailure: false,
+  });
+  const start = () => {
+    const task = startTask.trim();
+    if (task === "" || startBusy || !hasParentRun || startDisabledReason !== null) return;
+    const launchTarget = isLinkedDestination ? chosenTarget : undefined;
+    if (isLinkedDestination && launchTarget === undefined) return;
+    const launchKey = JSON.stringify([
+      task,
+      effectiveDestination,
+      chosenProjectId ?? null,
+      startProviderId,
+      startModelId,
+    ]);
+    const attempt = resolveLaunchAttempt(
+      launchAttempt,
+      launchKey,
+      () => `ui-launch:${target.threadId}:${Date.now()}:${Math.random().toString(36).slice(2, 8)}`,
+    );
+    setLaunchAttempt(attempt);
+    setStartBusy(true);
+    const providerTarget =
+      startProviderId === "default" || resolvedProvider === undefined
+        ? {}
+        : {
+            providerInstanceId: resolvedProvider.providerInstanceId,
+            ...(startModelId === "default" || resolvedModel === undefined
+              ? {}
+              : { model: resolvedModel.id }),
+          };
+    void delegateTask({
+      environmentId: target.environmentId,
+      input: {
+        threadId: target.threadId,
+        task,
+        clientRequestId: attempt.id,
+        target:
+          effectiveDestination === "auto"
+            ? { placement: "auto" as const }
+            : effectiveDestination === "local"
+              ? { environmentId: target.environmentId, ...providerTarget }
+              : {
+                  environmentId: launchTarget!.environmentId,
+                  ...(chosenProjectId === undefined ? {} : { projectId: chosenProjectId }),
+                  ...providerTarget,
+                },
+      },
+    }).then((result) => {
+      setStartBusy(false);
+      if (result._tag === "Failure") {
+        Dialog.alert(
+          gt`Could not start the agent`,
+          delegateTaskErrorMessage(squashAtomCommandFailure(result), messages),
+        );
+        return;
+      }
+      setLaunchAttempt(null);
+      setStartOpen(false);
+      setStartTask("");
+    });
+  };
+  const changeStartDestination = (destinationId: string) => {
+    setStartDestination(destinationId);
+    setStartProjectId(null);
+    setStartProviderId(null);
+    setStartModelId(null);
+  };
+
   const openChildThread = (child: SubagentThreadTarget, title: string | null = null) => {
     void Haptics.selectionAsync();
     if (child.linked !== undefined) {
@@ -254,6 +405,193 @@ export function ThreadAgentsSheet(props: ThreadAgentsSheetProps) {
       contentContainerClassName="gap-4 px-5 pt-2 pb-6"
       contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 16) + 8 }}
     >
+      {canStart ? (
+        startOpen ? (
+          <View className="gap-2">
+            <TextInput
+              value={startTask}
+              onChangeText={setStartTask}
+              multiline
+              placeholder={gt`What should this agent do?`}
+              placeholderTextColorClassName="text-foreground-muted"
+              className="rounded-xl border border-border bg-card px-3 py-2 text-sm text-foreground"
+            />
+            <View className="flex-row flex-wrap gap-1.5">
+              {[
+                {
+                  id: "auto",
+                  label: gt`Automatic`,
+                  disabled: targetsLoading || !anyLinkedAvailable,
+                },
+                { id: "local", label: gt`This machine`, disabled: false },
+                ...linkedTargets.map((entry) => ({
+                  id: entry.environmentId as string,
+                  label: entry.label,
+                  disabled: entry.reason !== null,
+                })),
+              ].map((destination) => (
+                <Pressable
+                  key={destination.id}
+                  disabled={destination.disabled}
+                  onPress={() => changeStartDestination(destination.id)}
+                  className={`rounded-full border px-2.5 py-1 ${
+                    effectiveDestination === destination.id
+                      ? "border-primary bg-primary/10"
+                      : "border-border"
+                  } ${destination.disabled ? "opacity-40" : ""}`}
+                >
+                  <Text className="text-xs text-foreground">{destination.label}</Text>
+                </Pressable>
+              ))}
+            </View>
+            {chosenTarget?.reason ? (
+              <Text className="text-xs text-foreground-muted">{chosenTarget.reason}</Text>
+            ) : chosenTarget?.busy ? (
+              <Text className="text-xs text-foreground-muted">
+                <T>Busy, so this task will queue there until it frees up.</T>
+              </Text>
+            ) : null}
+            {isLinkedDestination && chosenTarget !== undefined ? (
+              <View className="gap-1.5">
+                <Text className="text-xs text-foreground-muted">
+                  <T>Project</T>
+                </Text>
+                <View className="flex-row flex-wrap gap-1.5">
+                  {chosenTarget.projects.map((project) => (
+                    <Pressable
+                      key={project.projectId}
+                      onPress={() => setStartProjectId(project.projectId)}
+                      className={`rounded-full border px-2.5 py-1 ${
+                        chosenProjectId === project.projectId
+                          ? "border-primary bg-primary/10"
+                          : "border-border"
+                      }`}
+                    >
+                      <Text className="text-xs text-foreground">
+                        {project.title}
+                        {project.matchesParentRepo ? ` (${gt`same project`})` : ""}
+                      </Text>
+                    </Pressable>
+                  ))}
+                </View>
+              </View>
+            ) : null}
+            {effectiveDestination !== "auto" ? (
+              <View className="gap-1.5">
+                <Text className="text-xs text-foreground-muted">
+                  <T>Provider</T>
+                </Text>
+                <View className="flex-row flex-wrap gap-1.5">
+                  <Pressable
+                    onPress={() => {
+                      setStartProviderId("default");
+                      setStartModelId(null);
+                    }}
+                    className={`rounded-full border px-2.5 py-1 ${
+                      startProviderId === "default"
+                        ? "border-primary bg-primary/10"
+                        : "border-border"
+                    }`}
+                  >
+                    <Text className="text-xs text-foreground">
+                      <T>Server default</T>
+                    </Text>
+                  </Pressable>
+                  {startProviders.map((provider) => (
+                    <Pressable
+                      key={provider.providerInstanceId}
+                      onPress={() => {
+                        setStartProviderId(provider.providerInstanceId);
+                        setStartModelId(null);
+                      }}
+                      className={`rounded-full border px-2.5 py-1 ${
+                        resolvedProvider?.providerInstanceId === provider.providerInstanceId &&
+                        startProviderId !== "default"
+                          ? "border-primary bg-primary/10"
+                          : "border-border"
+                      }`}
+                    >
+                      <Text className="text-xs text-foreground">
+                        {provider.displayName ?? provider.providerInstanceId}
+                      </Text>
+                    </Pressable>
+                  ))}
+                </View>
+              </View>
+            ) : null}
+            {effectiveDestination !== "auto" && startProviderId !== "default" ? (
+              <View className="gap-1.5">
+                <Text className="text-xs text-foreground-muted">
+                  <T>Model</T>
+                </Text>
+                <View className="flex-row flex-wrap gap-1.5">
+                  <Pressable
+                    onPress={() => setStartModelId("default")}
+                    className={`rounded-full border px-2.5 py-1 ${
+                      startModelId === "default" ? "border-primary bg-primary/10" : "border-border"
+                    }`}
+                  >
+                    <Text className="text-xs text-foreground">
+                      <T>Server default</T>
+                    </Text>
+                  </Pressable>
+                  {startModels.map((model) => (
+                    <Pressable
+                      key={model.id}
+                      onPress={() => setStartModelId(model.id)}
+                      className={`rounded-full border px-2.5 py-1 ${
+                        resolvedModel?.id === model.id && startModelId !== "default"
+                          ? "border-primary bg-primary/10"
+                          : "border-border"
+                      }`}
+                    >
+                      <Text className="text-xs text-foreground">{model.name}</Text>
+                    </Pressable>
+                  ))}
+                </View>
+              </View>
+            ) : null}
+            <Text className="text-xs text-foreground-muted">
+              {startDisabledReason ?? (
+                <T>
+                  Runs as a subagent of this thread. Its result comes back here when it finishes.
+                </T>
+              )}
+            </Text>
+            <View className="flex-row gap-2">
+              <Pressable
+                onPress={() => setStartOpen(false)}
+                disabled={startBusy}
+                className="rounded-full border border-border px-3 py-1.5"
+              >
+                <Text className="text-sm text-foreground">
+                  <T>Cancel</T>
+                </Text>
+              </Pressable>
+              <Pressable
+                onPress={start}
+                disabled={startBusy || startDisabledReason !== null}
+                className={`rounded-full bg-primary px-3 py-1.5 ${
+                  startBusy || startDisabledReason !== null ? "opacity-50" : ""
+                }`}
+              >
+                <Text className="text-sm text-primary-foreground">
+                  <T>Start agent</T>
+                </Text>
+              </Pressable>
+            </View>
+          </View>
+        ) : (
+          <Pressable
+            onPress={() => setStartOpen(true)}
+            className="self-start rounded-full border border-border px-3 py-1.5"
+          >
+            <Text className="text-sm text-foreground">
+              <T>Start agent</T>
+            </Text>
+          </Pressable>
+        )
+      ) : null}
       {sections.length === 0 ? (
         <Text className="pt-6 text-center text-sm text-foreground-muted">
           <T>No agents yet</T>

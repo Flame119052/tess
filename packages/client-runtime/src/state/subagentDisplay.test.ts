@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  cancelTaskErrorMessage,
+  delegateTaskErrorMessage,
   isSubagentResultNotDelivered,
   isSubagentStopPending,
   subagentCardDetail,
@@ -22,6 +24,37 @@ describe("subagent stop pending", () => {
       expect(isSubagentStopPending(undefined, status)).toBe(false);
     }
     expect(subagentStopPendingLabel()).toBe("Stop pending");
+  });
+});
+
+describe("launch and stop error messages", () => {
+  const launchError = (reason: string) => ({
+    _tag: "OrchestrationV2DelegateTaskError",
+    reason,
+    cause: new Error("raw internal cause with secrets"),
+  });
+
+  it("maps contract reasons to actionable text without the raw cause", () => {
+    expect(delegateTaskErrorMessage(launchError("invalid-request"))).toContain(
+      "cannot start there",
+    );
+    expect(delegateTaskErrorMessage(launchError("unavailable"))).toContain("No machine can take");
+    expect(delegateTaskErrorMessage(launchError("launch-failed"))).toContain("Failed to start");
+    expect(delegateTaskErrorMessage(new Error("boom"))).toContain("Failed to start");
+    expect(delegateTaskErrorMessage(launchError("unavailable"))).not.toContain("secrets");
+  });
+
+  it("maps stop reasons without the raw cause", () => {
+    const stopError = (reason: string) => ({
+      _tag: "OrchestrationV2CancelTaskError",
+      reason,
+      cause: new Error("raw internal cause with secrets"),
+    });
+    expect(cancelTaskErrorMessage(stopError("not-running"))).toContain("already stopped");
+    expect(cancelTaskErrorMessage(stopError("unavailable"))).toContain("cannot be stopped");
+    expect(cancelTaskErrorMessage(stopError("stop-failed"))).toContain("Could not stop");
+    expect(cancelTaskErrorMessage(stopError("stop-failed"))).not.toContain("secrets");
+    expect(cancelTaskErrorMessage(undefined)).toContain("Could not stop");
   });
 });
 

@@ -9,8 +9,10 @@ import { PullRequestGlyph } from "../pullRequest/pullRequestIcons";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
   deriveWorkflowGroups,
+  isActiveSubagentStatus,
   projectedSubagentsToRuntime,
 } from "@t3tools/client-runtime/state/subagentRuntime";
+import { remoteChildPendingRequests } from "@t3tools/client-runtime/state/threads";
 import {
   formatSubagentDisplayTitle,
   isSubagentResultNotDelivered,
@@ -30,7 +32,10 @@ import {
   type ThreadRelationshipEdge,
   type ThreadRelationshipWalkRow,
 } from "@t3tools/client-runtime/state/thread-relationships";
-import { partitionProjectionSubagents } from "@t3tools/client-runtime/state/thread-subagents";
+import {
+  normalizeSubagentStatus,
+  partitionProjectionSubagents,
+} from "@t3tools/client-runtime/state/thread-subagents";
 import {
   canDetachThreadProviderSession,
   resolveLatestMergeBackRun,
@@ -89,6 +94,8 @@ import {
   hasInstanceBadge,
 } from "../../providerInstances";
 import { threadEnvironment } from "../../state/threads";
+import { useEnvironmentScope } from "../../state/session";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts";
 import { orchestrationEnvironment, threadTitlesRead } from "../../state/orchestration";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useEnvironmentQuery } from "../../state/query";
@@ -326,7 +333,13 @@ function RemoteSubagentRow(props: {
   /** The thread that delegated the task; its environment holds the link and its panel shows the read. */
   readonly parentRef: ScopedThreadRef;
   readonly provider: ServerProvider | undefined;
+  readonly providers: ReadonlyArray<ServerProvider> | undefined;
+  readonly parentThread: Pick<OrchestrationV2ThreadShell, "projectId" | "worktreePath"> | undefined;
+  readonly parentProject: { readonly workspaceRoot: string } | undefined;
   readonly anyInstanceBadge: boolean;
+  readonly canStop: boolean;
+  readonly stopping: boolean;
+  readonly onStop: () => void;
 }) {
   const gt = useGT();
   const m = useMessages();
@@ -343,6 +356,11 @@ function RemoteSubagentRow(props: {
       : null,
   );
   const status = props.agent.status;
+  // Without the child's own shell, its wait rides on this task's projection.
+  const pending =
+    child === null && isActiveSubagentStatus(status)
+      ? remoteChildPendingRequests(remoteChild)
+      : null;
   const stopPending = isSubagentStopPending(remoteChild, status);
   const resultNotDelivered = isSubagentResultNotDelivered(remoteChild, status);
   const failed = status === "failed" && !stopPending;
@@ -368,7 +386,7 @@ function RemoteSubagentRow(props: {
               size="sm"
               variant="ghost"
               part="row"
-              {...(opener ? trigger(opener.open, { panel: opener.mode === "linked" }) : {})}
+              {...(opener ? trigger(opener.open, { panel: opener.panel }) : {})}
             />
           }
         >
@@ -400,6 +418,14 @@ function RemoteSubagentRow(props: {
                 subagentStopPendingLabel(m)
               ) : resultNotDelivered ? (
                 subagentResultNotDeliveredLabel(status, m)
+              ) : pending?.approval && pending.userInput ? (
+                <>
+                  {gt`Needs approval`} · {gt`Needs input`}
+                </>
+              ) : pending?.approval ? (
+                gt`Needs approval`
+              ) : pending?.userInput ? (
+                gt`Needs input`
               ) : showElapsed ? (
                 <AgentElapsed agent={timing} compact />
               ) : (
@@ -408,17 +434,51 @@ function RemoteSubagentRow(props: {
             </span>
           </span>
         </TooltipTrigger>
-        <TooltipPopup side="left">
-          <LineageTooltipContent
+        <ThreadHoverCardPopup side="left">
+          <LineageSubagentTooltip
+            childRef={childRef}
             title={title}
-            hint={
-              opener?.mode === "linked"
-                ? gt`Read the thread on ${{ label: remoteChild.label }}`
-                : gt`Open on ${{ label: remoteChild.label }}`
-            }
+            model={props.agent.model}
+            providerInstanceId={props.agent.providerInstanceId}
+            origin={props.agent.origin}
+            modelSelection={props.agent.modelSelection}
+            providers={props.providers}
+            driver={props.provider?.driver}
+            elapsed={<AgentElapsed agent={timing} />}
+            status={status}
+            result={props.agent.result}
+            progress={props.agent.progress}
+            parentThread={props.parentThread}
+            childThread={child ?? undefined}
+            parentProject={props.parentProject}
           />
-        </TooltipPopup>
+        </ThreadHoverCardPopup>
       </Tooltip>
+      {props.canStop ? (
+        <div className="pointer-events-none absolute right-1 top-1/2 -translate-y-1/2 opacity-0 group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100 pointer-coarse:pointer-events-auto pointer-coarse:opacity-100 [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:opacity-100">
+          <SharedTooltipTrigger
+            render={
+              <ThreadDetailsControl
+                size="icon-xs"
+                variant="ghost"
+                part="icon"
+                tone="destructive"
+                aria-label={gt`Stop subagent ${{ threadTitle: title }}`}
+                disabled={props.stopping}
+                onClick={props.onStop}
+              />
+            }
+            label={<T>Stop subagent</T>}
+            side="left"
+          >
+            {props.stopping ? (
+              <Spinner aria-hidden size="xs" />
+            ) : (
+              <SquareIcon aria-hidden className="size-3 fill-current" />
+            )}
+          </SharedTooltipTrigger>
+        </div>
+      ) : null}
     </li>
   );
 }
@@ -568,6 +628,8 @@ export function ThreadRelationshipsPanel(props: {
   const stopSession = useAtomCommand(threadEnvironment.stopSession);
   const interruptTurn = useAtomCommand(threadEnvironment.interruptTurn);
   const stopWorkflowCommand = useAtomCommand(orchestrationEnvironment.stopWorkflow);
+  const cancelTask = useAtomCommand(orchestrationEnvironment.cancelTask);
+  const canOperate = useEnvironmentScope(props.environmentId, AuthOrchestrationOperateScope);
   const canOperateWorkflow = useAtomValue(
     orchestrationEnvironment.stopWorkflow.permissionAtom(props.environmentId),
   );
@@ -745,9 +807,10 @@ export function ThreadRelationshipsPanel(props: {
   ];
   const runningCount =
     (projection?.subagents.filter(
-      (agent) => agent.childThreadId === null && agent.status === "running",
+      (agent) => agent.childThreadId === null && isActiveSubagentStatus(agent.status),
     ).length ?? 0) +
-    active.filter(({ edge }) => edge.status === "running").length +
+    active.filter(({ edge }) => isActiveSubagentStatus(normalizeSubagentStatus(edge.status)))
+      .length +
     reopened.size;
 
   // A linked environment's agent may have delegated this thread from there.
@@ -767,7 +830,9 @@ export function ThreadRelationshipsPanel(props: {
       // Disconnect lives in this heading, so a thread with only side chats still shows it.
       (canDetach && sideChats.length > 0));
   const sideChatsVisible = props.showSideChats && sideChats.length > 0;
-  const runningSideChats = sideChats.filter(({ edge }) => edge.status === "running").length;
+  const runningSideChats = sideChats.filter(({ edge }) =>
+    isActiveSubagentStatus(normalizeSubagentStatus(edge.status)),
+  ).length;
 
   if (!lineageVisible && !sideChatsVisible) {
     return null;
@@ -856,6 +921,19 @@ export function ThreadRelationshipsPanel(props: {
     const result = await interruptTurn({
       environmentId: props.environmentId,
       input: { threadId: agent.threadId, subagentId: agent.id },
+    });
+    setStoppingId(null);
+    if (result._tag === "Failure") {
+      toastManager.add({ type: "error", title: gt`Could not stop subagent` });
+    }
+  };
+
+  const stopRemoteTask = async (agent: RemoteSubagent) => {
+    if (stoppingId !== null) return;
+    setStoppingId(agent.id);
+    const result = await cancelTask({
+      environmentId: props.environmentId,
+      input: { threadId: agent.threadId, taskId: agent.id },
     });
     setStoppingId(null);
     if (result._tag === "Failure") {
@@ -1252,7 +1330,15 @@ export function ThreadRelationshipsPanel(props: {
                       provider={providersByEnvironment
                         .get(row.remote.remoteChild.environmentId)
                         ?.find((entry) => entry.instanceId === row.remote.providerInstanceId)}
+                      providers={providersByEnvironment.get(row.remote.remoteChild.environmentId)}
+                      parentThread={currentThread ?? undefined}
+                      parentProject={currentProject}
                       anyInstanceBadge={hasInstanceBadge(providerEntries)}
+                      canStop={
+                        canOperate && ["pending", "running", "waiting"].includes(row.remote.status)
+                      }
+                      stopping={stoppingId === row.remote.id}
+                      onStop={() => void stopRemoteTask(row.remote)}
                     />
                   ) : (
                     renderRelationshipRow(row)

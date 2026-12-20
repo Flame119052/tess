@@ -17,6 +17,7 @@ import {
   TurnItemId,
   type OrchestrationV2ForceStopThreadResult,
   type OrchestrationV2Run,
+  type OrchestrationV2DelegationTarget,
   type OrchestrationV2Subagent,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2ThreadShell,
@@ -128,6 +129,7 @@ import {
   runOutcome,
 } from "../orchestration-v2/RestartBackgroundNote.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import { pendingRequestsOf } from "../orchestration-v2/remotePending.ts";
 import { placeholderThreadTitle } from "../orchestration-v2/placeholderThreadTitle.ts";
 import { firstLineTitle } from "./firstLineTitle.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
@@ -150,6 +152,7 @@ import {
 import { modelFamily, reviewerChoices } from "./modelFamily.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import {
   clientModeCeiling,
@@ -249,6 +252,20 @@ export interface OrchestratorMcpServiceShape {
     scope: McpInvocationScope,
     input: OrchestratorMcpTaskCancelInput,
   ) => Effect.Effect<OrchestratorMcpTaskCancelResult, OrchestratorMcpFailure>;
+  /** Starts one task for the user from the app, on this machine, a linked one, or placed. */
+  readonly delegateTaskForUser: (
+    parentThreadId: ThreadId,
+    input: OrchestratorMcpDelegateTaskInput,
+  ) => Effect.Effect<OrchestratorMcpDelegateTaskResult, OrchestratorMcpFailure>;
+  /** Stops one of the thread's tasks on a linked environment, as the app's Stop button does. */
+  readonly cancelTaskForUser: (
+    parentThreadId: ThreadId,
+    input: OrchestratorMcpTaskCancelInput,
+  ) => Effect.Effect<OrchestratorMcpTaskCancelResult, OrchestratorMcpFailure>;
+  /** The machines a task started from this thread may run on, this one included. */
+  readonly listDelegationTargetsForUser: (
+    parentThreadId: ThreadId,
+  ) => Effect.Effect<ReadonlyArray<OrchestrationV2DelegationTarget>, OrchestratorMcpFailure>;
   readonly createThreads: (
     scope: McpInvocationScope,
     input: OrchestratorMcpCreateThreadsInput,
@@ -1678,6 +1695,7 @@ const make = Effect.gen(function* () {
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const remoteDelegation = yield* RemoteDelegation.RemoteDelegation;
   const loadGuard = yield* LoadGuard.LoadGuard;
+  const serverEnvironmentOption = yield* Effect.serviceOption(ServerEnvironment.ServerEnvironment);
 
   /** Only a run recorded as held can be waiting for the machine. */
   const machineBusyFor = (
@@ -1758,6 +1776,37 @@ const make = Effect.gen(function* () {
         failure("orchestration_error", `Unable to read thread ${threadId}: ${errorMessage(error)}`),
       ),
     );
+
+  /**
+   * The caller scope for work the user starts or stops from the app on `threadId`: the thread
+   * itself, approved at full access by the app connection that asked. The app's own
+   * authorization gates the RPC before this runs; no agent session is behind it.
+   */
+  const userThreadScope = Effect.fn("OrchestratorMcpService.userThreadScope")(function* (
+    threadId: ThreadId,
+  ) {
+    const parent = yield* threadManagement
+      .getThreadRecords(threadId, [])
+      .pipe(Effect.mapError(threadManagementFailure));
+    if (Option.isNone(serverEnvironmentOption)) {
+      return yield* failure("orchestration_error", "This server's environment is unavailable.");
+    }
+    const environmentId = yield* serverEnvironmentOption.value.getEnvironmentId;
+    const scope: McpThreadInvocationScope = {
+      environmentId,
+      capabilities: new Set(["orchestration", "worktree", "background-wait"]),
+      issuedAt: yield* Clock.currentTimeMillis,
+      requestNamespace: `ui:${threadId}`,
+      thread: {
+        threadId,
+        providerSessionId: `ui:${threadId}`,
+        providerInstanceId: parent.thread.modelSelection.instanceId,
+      },
+      client: { sessionId: `ui:${threadId}`, label: "Tess UI", access: "full-access" },
+      userInitiated: true,
+    };
+    return scope;
+  });
 
   const loadCaller = Effect.fn("OrchestratorMcpService.loadCaller")(function* <K extends "runs">(
     scope: McpInvocationScope,
@@ -1900,6 +1949,24 @@ const make = Effect.gen(function* () {
       return runs[0];
     },
   );
+
+  // The thread's latest run by shell id, whatever its status: one targeted read, so a user
+  // starting a task on an idle thread never needs the thread's whole run history.
+  const latestRunByShell = Effect.fn("OrchestratorMcpService.latestRunByShell")(function* (
+    threadId: ThreadId,
+  ) {
+    const shell = yield* threadManagement
+      .getThreadShell(threadId)
+      .pipe(Effect.mapError(threadManagementFailure));
+    if (shell === null || shell.deletedAt !== null || shell.latestRunId === null) {
+      return undefined;
+    }
+    const { runs } = yield* loadThreadRecords(threadId, ["runs"], {
+      runIds: [shell.latestRunId],
+    });
+    const run = runs[0];
+    return run !== undefined && run.status !== "rolled_back" ? run : undefined;
+  });
 
   const loadReadableThread = Effect.fn("OrchestratorMcpService.loadReadableThread")(function* (
     scope: McpInvocationScope,
@@ -2982,6 +3049,21 @@ const make = Effect.gen(function* () {
             ? task.status
             : "completed";
     const terminal = isTerminalTaskStatus(status);
+    const pending =
+      terminal || task.completionDelivery?.state === "disposed"
+        ? []
+        : pendingRequestsOf(task.remoteChild);
+    const hasPendingQuestion = pending.some((request) => request.kind === "user_input");
+    const approval = pending
+      .toSorted(
+        (left, right) =>
+          DateTime.toEpochMillis(left.createdAt) - DateTime.toEpochMillis(right.createdAt) ||
+          (left.id < right.id ? -1 : left.id > right.id ? 1 : 0),
+      )
+      .find((request) => isApprovalRequestKind(request.kind));
+    const approvalKind =
+      approval !== undefined && isApprovalRequestKind(approval.kind) ? approval.kind : undefined;
+    const pendingRunId = approval?.runId ?? task.remoteChild?.runId;
     if (
       acknowledgeTerminal &&
       terminal &&
@@ -3045,9 +3127,11 @@ const make = Effect.gen(function* () {
         : null,
       latestTerminalSummary: null,
       latestTerminalResultContextTransferId: null,
-      // Its questions and approvals are answered in the environment it runs in.
-      hasPendingQuestion: false,
-      pendingApproval: null,
+      hasPendingQuestion,
+      pendingApproval:
+        approval !== undefined && approvalKind !== undefined && pendingRunId !== undefined
+          ? { requestId: approval.id, kind: approvalKind, runId: pendingRunId }
+          : null,
       waitTimedOut,
     } satisfies OrchestratorMcpDelegateTaskResult;
   });
@@ -3964,11 +4048,16 @@ const make = Effect.gen(function* () {
       }
       const parentRun =
         ThreadManagementService.latestActiveRun(parent) ??
-        (yield* backgroundSubagentRun(scope, parent.thread.id));
+        (yield* backgroundSubagentRun(scope, parent.thread.id)) ??
+        // A task the user starts from the app attaches to the thread's latest run when idle.
+        // `parent.runs` holds only active runs, so the latest settled run is read on its own;
+        // its provider is history, not the caller's: the composer's current provider may differ.
+        (scope.userInitiated === true ? yield* latestRunByShell(parent.thread.id) : undefined);
       if (
         parentRun === undefined ||
         parentRun.rootNodeId === null ||
-        parentRun.providerInstanceId !== scope.thread.providerInstanceId
+        (scope.userInitiated !== true &&
+          parentRun.providerInstanceId !== scope.thread.providerInstanceId)
       ) {
         return yield* failure(
           "parent_not_active",
@@ -4134,8 +4223,8 @@ const make = Effect.gen(function* () {
           const result = yield* threadManagement
             .dispatch({
               type: "delegated_task.request",
-              createdBy: "agent",
-              creationSource: "mcp",
+              createdBy: scope.userInitiated === true ? "user" : "agent",
+              creationSource: scope.userInitiated === true ? "web" : "mcp",
               commandId,
               parentThreadId: scope.thread.threadId,
               parentRunId: parentRun.id,
@@ -4420,6 +4509,94 @@ const make = Effect.gen(function* () {
         status: "cancel_requested",
       };
     }),
+    delegateTaskForUser: Effect.fn("OrchestratorMcpService.delegateTaskForUser")(function* (
+      parentThreadId: ThreadId,
+      input: OrchestratorMcpDelegateTaskInput,
+    ) {
+      // An explicit target stays pinned, this machine included: refuse combinations whose
+      // meaning normalization would silently change (this machine's id reads as "no machine").
+      if (input.target?.placement === "auto" && input.target.environmentId !== undefined) {
+        return yield* failure(
+          "invalid_request",
+          'Pass either placement "auto" or target.environmentId, not both.',
+        );
+      }
+      if (input.target?.projectId !== undefined && input.target.environmentId === undefined) {
+        return yield* failure(
+          "invalid_request",
+          "Pass target.projectId only with target.environmentId, to run in that environment's project.",
+        );
+      }
+      const scope = yield* userThreadScope(parentThreadId);
+      return yield* service.delegateTask(scope, input);
+    }),
+    cancelTaskForUser: Effect.fn("OrchestratorMcpService.cancelTaskForUser")(function* (
+      parentThreadId: ThreadId,
+      input: OrchestratorMcpTaskCancelInput,
+    ) {
+      const scope = yield* userThreadScope(parentThreadId);
+      const subagents = yield* loadTasks(parentThreadId, [input.taskId]);
+      const task = subagents.find(
+        (candidate) => candidate.id === input.taskId && candidate.origin === "app_owned",
+      );
+      if (task === undefined) {
+        return yield* taskNotFound(scope, input.taskId);
+      }
+      if (task.remoteChild === undefined) {
+        return yield* failure(
+          "invalid_request",
+          "Only a task on a linked environment can be stopped this way; stop a task here from its own thread.",
+        );
+      }
+      return yield* remoteDelegation.cancel(scope, task, input);
+    }),
+    listDelegationTargetsForUser: Effect.fn("OrchestratorMcpService.listDelegationTargetsForUser")(
+      function* (parentThreadId: ThreadId) {
+        const scope = yield* userThreadScope(parentThreadId);
+        const parent = yield* threadManagement
+          .getThreadRecords(parentThreadId, [])
+          .pipe(Effect.mapError(threadManagementFailure));
+        const parentProject = yield* projects
+          .getById(parent.thread.projectId)
+          .pipe(Effect.orElseSucceed(() => Option.none()));
+        const capabilities = yield* service
+          .capabilities(scope, placementModelQuery(undefined))
+          .pipe(Effect.orElseSucceed(() => undefined));
+        const localProviders =
+          capabilities?.providers
+            .filter((provider) => provider.canRunChildTask)
+            .map((provider) => ({
+              providerInstanceId: provider.providerInstanceId,
+              displayName: provider.displayName,
+              driverKind: provider.driverKind,
+              models: provider.models
+                .filter((model) => model.outOfQuotaUntil === undefined)
+                .map((model) => ({ id: model.id, name: model.label ?? model.id })),
+            })) ?? [];
+        const local: OrchestrationV2DelegationTarget = {
+          environmentId: scope.environmentId,
+          label: "This machine",
+          isLocal: true,
+          reason: localProviders.length === 0 ? "No provider here can run a task right now." : null,
+          busy:
+            capabilities?.machine !== undefined &&
+            (capabilities.machine.load !== "calm" ||
+              (capabilities.machine.maxHelpers !== null &&
+                capabilities.machine.runningHelpers >= capabilities.machine.maxHelpers)),
+          providers: localProviders,
+          projects: [
+            {
+              projectId: parent.thread.projectId,
+              title: Option.getOrUndefined(parentProject)?.title ?? "This project",
+              matchesParentRepo: true,
+            },
+          ],
+          matchedProjectId: parent.thread.projectId,
+        };
+        const linked = yield* remoteDelegation.delegationTargets(scope, parent.thread.projectId);
+        return [local, ...linked];
+      },
+    ),
     createThreads: Effect.fn("OrchestratorMcpService.createThreads")(
       function* (callerScope, input) {
         const { scope, parent } = yield* loadThreadCaller(callerScope, "create_threads");
@@ -4965,6 +5142,7 @@ const make = Effect.gen(function* () {
           projectId: target.thread.projectId,
           threadId: input.threadId,
           ...(input.runId === undefined ? {} : { runId: input.runId }),
+          ...(scope.questionCursor === undefined ? {} : { questionCursor: scope.questionCursor }),
           timeoutMs,
           ...(input.untilDelegatedWorkSettled === true ? { untilDelegatedWorkSettled: true } : {}),
           ...(input.untilOutput === true ? { untilOutput: true } : {}),
@@ -5005,6 +5183,24 @@ const make = Effect.gen(function* () {
         threadId: input.threadId,
         runId: result.run?.id ?? null,
         status,
+        ...(result.pendingQuestionRequestIds === undefined
+          ? {}
+          : { pendingQuestionRequestIds: result.pendingQuestionRequestIds }),
+        ...(result.pendingRequests === undefined
+          ? {}
+          : {
+              pendingRequests: result.pendingRequests.map((request) => ({
+                id: request.id,
+                kind: request.kind,
+                createdAt: DateTime.formatIso(request.createdAt),
+                ...(request.blocking === undefined ? {} : { blocking: request.blocking }),
+                ...(request.userOnly === undefined ? {} : { userOnly: request.userOnly }),
+                ...(request.runId === undefined ? {} : { runId: request.runId }),
+              })),
+            }),
+        ...(result.pendingRequestsCursor === undefined
+          ? {}
+          : { pendingRequestsCursor: result.pendingRequestsCursor }),
         ...(result.run?.foldedIntoRunId === undefined
           ? {}
           : { foldedIntoRunId: result.run.foldedIntoRunId }),

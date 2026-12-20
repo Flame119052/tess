@@ -107,6 +107,7 @@ import {
 import {
   notificationChildThreadId,
   notificationRemoteChild,
+  resolveNotificationChild,
 } from "@t3tools/client-runtime/state/thread-execution";
 import type { MarkdownImageRenderer } from "../../native/SelectableMarkdownText";
 import type { FilePreviewSource } from "../../components/ui/FilePreviewModal";
@@ -125,6 +126,8 @@ import Animated, {
 import { useAssetUrl } from "../../state/assets";
 import { PullRequestGlyph } from "../pull-requests/pullRequestGlyphs";
 import { useOpenLinkedThread, useOpenLinkedThreadRead } from "./useOpenLinkedThread";
+import { resolveNotificationOpenTarget } from "./threadAgentsPresentation";
+import { useLinkedThreadReach } from "../../state/linkedThread";
 import { useThreadShell } from "../../state/entities";
 import { environmentPresentations } from "../../state/presentation";
 import { orchestrationEnvironment } from "../../state/orchestration";
@@ -1019,6 +1022,7 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
   const messages = useMessages();
   const serverIcon = useMcpServerIcon(row.workEntry.toolSource?.key);
   const openLinkedThread = useOpenLinkedThread();
+  const openLinkedThreadRead = useOpenLinkedThreadRead();
   const readTarget = threadReadTarget(row.projectedItem.item, props.environmentId);
   const readRef = readTarget?.ref ?? null;
   const remoteRead = readRef !== null && readRef.environmentId !== props.environmentId;
@@ -1043,6 +1047,17 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
     readShell?.title.trim() ||
     (typeof lookedUpTitle === "string" ? lookedUpTitle.trim() : "") ||
     readTarget?.title;
+  const notificationForChild =
+    row.projectedItem.item.type === "notification" ? row.projectedItem.item : undefined;
+  const notificationSubagents = useAtomValue(
+    notificationForChild !== undefined
+      ? environmentThreadDetails.threadAtom(
+          scopeThreadRef(props.environmentId, notificationForChild.threadId),
+        )
+      : NO_TARGET_ENVIRONMENT,
+    (thread) => thread?.projection.subagents ?? null,
+  );
+  const linkedReach = useLinkedThreadReach(props.environmentId, notificationSubagents ?? []);
 
   const canSignInToMcp = useAtomValue(
     threadEnvironment.mcpSignInStart.permissionAtom(props.environmentId),
@@ -1173,20 +1188,21 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
       </View>
     );
   }
+  const resolvedNotificationChild =
+    row.projectedItem.item.type === "notification"
+      ? resolveNotificationChild(row.projectedItem.item.source, notificationSubagents)
+      : {};
   const notifiedRemoteChild =
     row.projectedItem.item.type === "notification"
-      ? notificationRemoteChild(row.projectedItem.item.source)
+      ? (notificationRemoteChild(row.projectedItem.item.source) ??
+        resolvedNotificationChild.remoteChild)
       : undefined;
   const notifiedSubagentThreadId =
     row.projectedItem.item.type === "notification"
-      ? (notificationChildThreadId(row.projectedItem.item.source) ?? notifiedRemoteChild?.threadId)
+      ? (notificationChildThreadId(row.projectedItem.item.source) ??
+        resolvedNotificationChild.childThreadId ??
+        notifiedRemoteChild?.threadId)
       : undefined;
-  const notifiedSubagentEnvironmentId =
-    notifiedRemoteChild !== undefined &&
-    row.projectedItem.item.type === "notification" &&
-    notificationChildThreadId(row.projectedItem.item.source) === undefined
-      ? notifiedRemoteChild.environmentId
-      : props.environmentId;
   const notice = row.projectedItem.item;
   const mcpSignInTarget: McpSignInTarget | null =
     canSignInToMcp &&
@@ -1352,10 +1368,30 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
         accessibilityState={canExpand ? { expanded } : undefined}
         onPress={() => {
           if (notifiedSubagentThreadId !== undefined) {
-            openLinkedThread({
-              environmentId: String(notifiedSubagentEnvironmentId),
-              threadId: String(notifiedSubagentThreadId),
+            // Open like every other child row: in place when this app is connected to
+            // the child's machine, otherwise read through the parent that links to it.
+            const target = resolveNotificationOpenTarget({
+              childThreadId:
+                (notificationForChild === undefined
+                  ? undefined
+                  : notificationChildThreadId(notificationForChild.source)) ??
+                resolvedNotificationChild.childThreadId ??
+                null,
+              remoteChild: notifiedRemoteChild,
+              parentEnvironmentId: props.environmentId,
+              ownConnection: linkedReach.ownConnection,
+              isLinked: linkedReach.isLinked,
             });
+            if (target?.linked !== undefined) {
+              openLinkedThreadRead(target, target.linked, readTitle || null, {
+                source: { environmentId: props.environmentId, threadId: notice.threadId },
+              });
+            } else if (target !== null) {
+              openLinkedThread({
+                environmentId: String(target.environmentId),
+                threadId: String(target.threadId),
+              });
+            }
             return;
           }
           if (opensMcpSignIn) {

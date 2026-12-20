@@ -29,6 +29,7 @@ import {
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2CreationSource,
   type OrchestrationV2LinkedSender,
+  type OrchestrationV2PendingRuntimeRequestSummary,
   type OrchestrationV2Run,
   type OrchestrationV2ThreadShellSnapshot,
   type OrchestrationV2ThreadProjection,
@@ -37,9 +38,11 @@ import {
   ProjectId,
   PROVIDER_SEND_TURN_MAX_FILE_BYTES,
   ProviderInstanceId,
+  ProviderRequestKind,
   type ProviderSessionId,
   resolveProjectProviderInstanceEnabled,
   RunId,
+  type RuntimeRequestId,
   type ScheduledTaskId,
   ThreadId,
   type TurnItemId,
@@ -67,6 +70,12 @@ import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import { projectedRowEncodedBytes } from "./threadHistoryPaging.ts";
+import {
+  pendingQuestionRequestIdsOf,
+  pendingRequestsCursorOf,
+  pendingRequestsMatchCursor,
+  validQuestionCursor,
+} from "./remotePending.ts";
 import { threadPullRequestsOf } from "../sourceControl/threadPullRequests.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
@@ -145,6 +154,7 @@ function existingThreadIdsForCommand(
     case "delegated_task.remote.complete":
     case "delegated_task.remote.start":
     case "delegated_task.remote.stop":
+    case "delegated_task.remote.pending":
       return [command.parentThreadId];
     case "thread.created.record":
       return command.parentThreadId === command.targetThreadId
@@ -191,6 +201,8 @@ export interface ThreadManagementSendResult {
 }
 
 export interface ThreadManagementWaitInput {
+  /** Digest of the pending requests the caller already knows; changes return early. */
+  readonly questionCursor?: string;
   readonly projectId: ProjectId;
   readonly threadId: ThreadId;
   readonly runId?: RunId;
@@ -209,6 +221,9 @@ export interface ThreadManagementWaitInput {
 }
 
 export interface ThreadManagementWaitResult {
+  readonly pendingRequests?: ReadonlyArray<OrchestrationV2PendingRuntimeRequestSummary>;
+  readonly pendingRequestsCursor?: string;
+  readonly pendingQuestionRequestIds?: ReadonlyArray<RuntimeRequestId>;
   readonly threadId: ThreadId;
   readonly run: OrchestrationV2Run | null;
   readonly timedOut: boolean;
@@ -1143,6 +1158,7 @@ const make = Effect.gen(function* () {
   const waitForThread: ThreadManagementServiceShape["waitForThread"] = Effect.fn(
     "ThreadManagementService.waitForThread",
   )(function* (input) {
+    const questionCursor = validQuestionCursor(input.questionCursor);
     const loadError = (cause: unknown) =>
       new ThreadManagementProjectionLoadError({
         projectId: input.projectId,
@@ -1226,7 +1242,9 @@ const make = Effect.gen(function* () {
       return { run, pending, settled: isTerminalRunStatus(run.status) && !pending && !owesOutput };
     });
     const untilDelegatedWorkSettled = input.untilDelegatedWorkSettled === true;
-    const delegatedWorkResult = Effect.gen(function* () {
+    const delegatedWorkResult = Effect.fnUntraced(function* (run: OrchestrationV2Run) {
+      // A named run removed before it started has no work; another run's reply is not its answer.
+      if (input.runId !== undefined && neverStarted(run)) return { resultRun: run, runs: [] };
       const all = yield* getProjectThreadRecords(
         input,
         ["runs", "messages", "subagents", "providerThreads"],
@@ -1297,10 +1315,10 @@ const make = Effect.gen(function* () {
         progress.resultRun === undefined &&
         records.runs.every((run) => isTerminalRunStatus(run.status))
       ) {
-        return latestRun(records);
+        return { resultRun: latestRun(records), runs: records.runs };
       }
       if (progress.state !== "result_available" || progress.resultRun === undefined)
-        return undefined;
+        return { resultRun: undefined, runs: records.runs };
       // The thread-wide check would count the runs left out above, so check the kept runs from
       // the result on, as that check does.
       const resultRun = progress.resultRun;
@@ -1313,26 +1331,97 @@ const make = Effect.gen(function* () {
               records.runs.filter((run) => run.id === resultRun.id || runRanAfter(run, resultRun)),
               orchestrator.restartContinuationPending,
             )).includes(true);
-      return pending ? undefined : resultRun;
+      return { resultRun: pending ? undefined : resultRun, runs: records.runs };
+    });
+    const approvalRequestKind = Schema.is(ProviderRequestKind);
+    const blockingRequests = Effect.fnUntraced(function* (runs: ReadonlyArray<OrchestrationV2Run>) {
+      const active = runs.filter(
+        (run) => !isTerminalRunStatus(run.status) && run.status !== "queued",
+      );
+      if (active.length === 0) return [];
+      const { runtimeRequests } = yield* getProjectThreadRecords(input, ["runtimeRequests"], {
+        runtimeRequestStatuses: ["pending"],
+      });
+      const candidates = runtimeRequests.filter(
+        (request) =>
+          (request.kind === "user_input" &&
+            (request.responseCapability.type === "live" ||
+              request.responseCapability.type === "message")) ||
+          (approvalRequestKind(request.kind) && request.responseCapability.type === "live"),
+      );
+      if (candidates.length === 0) return [];
+      const { nodes } = yield* getProjectThreadRecords(input, ["nodes"], {
+        nodeIds: candidates.map((request) => request.nodeId),
+      });
+      const nodesById = new Map(nodes.map((node) => [node.id, node]));
+      const activeRunIds = new Set(active.map((run) => run.id));
+      const pending: OrchestrationV2PendingRuntimeRequestSummary[] = [];
+      for (const request of candidates) {
+        const runId = nodesById.get(request.nodeId)?.runId;
+        if (runId == null || !activeRunIds.has(runId)) continue;
+        pending.push({
+          id: request.id,
+          kind: request.kind,
+          createdAt: request.createdAt,
+          blocking: request.responseCapability.type !== "message",
+          runId,
+        });
+      }
+      return pending.toSorted((left, right) =>
+        left.id < right.id ? -1 : left.id > right.id ? 1 : 0,
+      );
     });
     const evaluate = Effect.fn("orchestrationV2.threadManagement.evaluate")(function* (
       runs: ReadonlyArray<OrchestrationV2Run>,
     ) {
       const current = yield* outcome(runs);
-      if (!current.settled || !untilDelegatedWorkSettled) {
-        return { ...current, resultRun: undefined };
+      // Only the runs whose work holds this wait open can ask its caller a question.
+      const delegated =
+        current.settled && untilDelegatedWorkSettled
+          ? yield* delegatedWorkResult(current.run)
+          : undefined;
+      let pendingRequestsCursor: string | undefined;
+      if (questionCursor !== undefined) {
+        const pendingRequests = yield* blockingRequests(delegated?.runs ?? [current.run]);
+        pendingRequestsCursor = pendingRequestsCursorOf(pendingRequests);
+        if (!pendingRequestsMatchCursor(pendingRequests, questionCursor)) {
+          return {
+            ...current,
+            settled: true,
+            resultRun: undefined,
+            pendingRequests,
+            pendingRequestsCursor,
+          };
+        }
       }
-      // A named run removed before it started has no work; another run's reply is not its answer.
-      if (input.runId !== undefined && neverStarted(current.run)) {
-        return { ...current, resultRun: current.run };
-      }
-      const resultRun = yield* delegatedWorkResult;
-      return { ...current, settled: resultRun !== undefined, resultRun };
+      if (!delegated)
+        return {
+          ...current,
+          resultRun: undefined,
+          pendingRequests: undefined,
+          ...(pendingRequestsCursor === undefined ? {} : { pendingRequestsCursor }),
+        };
+      return {
+        ...current,
+        settled: delegated.resultRun !== undefined,
+        resultRun: delegated.resultRun,
+        pendingRequests: undefined,
+        ...(pendingRequestsCursor === undefined ? {} : { pendingRequestsCursor }),
+      };
     });
     const settledResult = (current: Effect.Success<ReturnType<typeof evaluate>>) => ({
       threadId: input.threadId,
       run: current.run,
       timedOut: !current.settled,
+      ...(current.pendingRequests === undefined
+        ? {}
+        : {
+            pendingRequests: current.pendingRequests,
+            pendingQuestionRequestIds: pendingQuestionRequestIdsOf(current.pendingRequests),
+          }),
+      ...(current.pendingRequestsCursor === undefined
+        ? {}
+        : { pendingRequestsCursor: current.pendingRequestsCursor }),
       ...(current.resultRun === undefined ? {} : { resultRun: current.resultRun }),
     });
     const initial = yield* evaluate(runs);
@@ -1346,6 +1435,7 @@ const make = Effect.gen(function* () {
           [
             "run.updated",
             "thread.deleted",
+            ...(questionCursor === undefined ? [] : (["runtime-request.updated"] as const)),
             ...(input.untilOutput === true ? (["run.output-submitted"] as const) : []),
             // What delegated work reads besides runs: tasks and their
             // deliveries, and a provider thread's background tasks.

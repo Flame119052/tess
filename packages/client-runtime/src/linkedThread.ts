@@ -14,6 +14,8 @@ import * as Stream from "effect/Stream";
 import { mFallback, msg } from "gt-i18n";
 import type { M } from "gt-i18n";
 
+import { resolveSideThreadOpenTarget, type SideThreadOpenIntent } from "./sideThread.ts";
+import type { SideThreadOpenTarget } from "@t3tools/contracts";
 import {
   deriveRunlessWorkStartedAt,
   deriveThreadStructureRuntime,
@@ -44,6 +46,57 @@ export interface LinkedThreadTarget {
 }
 
 export type LinkedThreadOpen = "direct" | "linked" | "unavailable";
+
+export interface ChildThreadOpen {
+  /** How the thread is read: its own environment, or through the linking one. */
+  readonly transport: "direct" | "linked";
+  /** Where it opens for this click. */
+  readonly place: SideThreadOpenTarget;
+  /** Whether the panel beside the parent can show it. */
+  readonly panelAvailable: boolean;
+}
+
+/**
+ * Where a child thread opens from its parent, the same for a child here and one on a linked
+ * environment: beside the parent where the click asks, on the main screen otherwise. A child on
+ * another environment opens in the panel read through the parent environment's link when one
+ * exists, and directly on the main screen when this client is connected there.
+ */
+export function resolveChildThreadOpen(input: {
+  readonly environmentId: EnvironmentId;
+  readonly viaEnvironmentId: EnvironmentId;
+  readonly own: { readonly connected: boolean } | undefined;
+  readonly linked: boolean;
+  readonly threadId: ThreadId;
+  /** The thread whose right panel would show the child, or null for no panel. */
+  readonly panelHost: { readonly environmentId: EnvironmentId; readonly threadId: ThreadId } | null;
+  readonly panelHostPoppedOut: boolean;
+  readonly preference: SideThreadOpenTarget;
+  readonly intent: SideThreadOpenIntent;
+}): ChildThreadOpen {
+  const { panelHost } = input;
+  const panelAvailable =
+    panelHost !== null &&
+    !input.panelHostPoppedOut &&
+    panelHost.threadId !== input.threadId &&
+    (panelHost.environmentId === input.environmentId || input.linked);
+  const place = resolveSideThreadOpenTarget({
+    preference: input.preference,
+    intent: input.intent,
+    panelAvailable,
+  });
+  const open = resolveLinkedThreadOpen({
+    environmentId: input.environmentId,
+    viaEnvironmentId: input.viaEnvironmentId,
+    own: input.own,
+    linked: input.linked,
+  });
+  const transport =
+    open !== "direct" || (place === "panel" && panelHost?.environmentId !== input.environmentId)
+      ? "linked"
+      : "direct";
+  return { transport, place, panelAvailable };
+}
 
 /**
  * How a client opens a thread on `environmentId` that a thread or link in `viaEnvironmentId`
