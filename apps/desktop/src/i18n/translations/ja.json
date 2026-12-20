@@ -231,7 +231,7 @@
     ["version"],
     " に含まれています。Nightly に戻りました"
   ],
-  "097fec5516bb56ea": "詳細なサーバーログ",
   "aa336813c9c6aa65": "開発用フロントエンド",
-  "a1cedfe7c51fc020": "Nightlyに戻す"
+  "a1cedfe7c51fc020": "Nightlyに戻す",
+  "492ffceb73be0ddc": "詳細なサーバーログ（再起動時に適用）"
 }

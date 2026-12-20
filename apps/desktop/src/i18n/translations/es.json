@@ -225,7 +225,7 @@
     ["version"],
     "; de vuelta en Nightly"
   ],
-  "097fec5516bb56ea": "Registros detallados del servidor",
   "aa336813c9c6aa65": "Frontend de desarrollo",
-  "a1cedfe7c51fc020": "Volver a Nightly"
+  "a1cedfe7c51fc020": "Volver a Nightly",
+  "492ffceb73be0ddc": "Registros detallados del servidor (se aplica al reiniciar)"
 }

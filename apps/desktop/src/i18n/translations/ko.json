@@ -225,7 +225,7 @@
     ["version"],
     "에 포함되어 있습니다. Nightly로 돌아왔습니다"
   ],
-  "097fec5516bb56ea": "자세한 서버 로그",
   "aa336813c9c6aa65": "개발 프런트엔드",
-  "a1cedfe7c51fc020": "Nightly로 돌아가기"
+  "a1cedfe7c51fc020": "Nightly로 돌아가기",
+  "492ffceb73be0ddc": "자세한 서버 로그 (재시작 시 적용)"
 }

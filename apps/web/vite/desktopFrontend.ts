@@ -6,7 +6,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import type { Plugin } from "vite-plus";
 
-import { findCheckoutCommitSha } from "@t3tools/shared/checkoutCommit";
+import { checkoutTreeState, findCheckoutCommitSha } from "@t3tools/shared/checkoutCommit";
 import {
   DESKTOP_FRONTEND_COMMIT,
   DESKTOP_FRONTEND_HEADER,
@@ -15,6 +15,7 @@ import {
   DESKTOP_FRONTEND_KEY_TYPE,
   DESKTOP_FRONTEND_MAX_BYTES,
   DESKTOP_FRONTEND_PROOF,
+  DESKTOP_FRONTEND_TREE,
   DESKTOP_FRONTEND_WATCH_PATH,
   frontendFingerprint,
   frontendProof,
@@ -56,10 +57,6 @@ export function desktopFrontendPlugin(
     configureServer(server) {
       let identity: ReturnType<typeof worktreeKey> | undefined;
       const instance = NodeCrypto.randomUUID();
-      // Advisory stamp for the desktop badge and nightly auto-restore; the pairing
-      // proof below stays the trust decision. A checkout moved by a later commit
-      // is picked up when the desktop reconnects to this server.
-      const checkout = findCheckoutCommitSha(server.config.root);
       server.middlewares.use((req, res, next) => {
         const challenge = req.headers[DESKTOP_FRONTEND_HEADER];
         if (typeof challenge !== "string" || !/^[a-f0-9]{32}$/.test(challenge)) return next();
@@ -77,7 +74,13 @@ export function desktopFrontendPlugin(
         if (url === DESKTOP_FRONTEND_WATCH_PATH) {
           server.config.logger.info(`[Tess] Frontend fingerprint ${fingerprint}`);
           res.setHeader(DESKTOP_FRONTEND_KEY, publicKey);
+          // Advisory stamp for the desktop badge and nightly auto-restore, read fresh on
+          // every handshake so commits and edits since the server started are reflected.
+          // The pairing proof above stays the trust decision.
+          const checkout = findCheckoutCommitSha(server.config.root);
           if (checkout.commitSha) res.setHeader(DESKTOP_FRONTEND_COMMIT, checkout.commitSha);
+          const treeState = checkoutTreeState(checkout.checkoutRoot);
+          if (treeState !== "unknown") res.setHeader(DESKTOP_FRONTEND_TREE, treeState);
           res.setHeader(
             DESKTOP_FRONTEND_PROOF,
             NodeCrypto.sign(null, frontendProof(challenge, instance), key).toString("base64url"),

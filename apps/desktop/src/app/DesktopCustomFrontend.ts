@@ -8,7 +8,13 @@ import * as Path from "effect/Path";
 import type * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
-import { findCheckoutCommitSha, normalizeFullCommitSha } from "@t3tools/shared/checkoutCommit";
+import {
+  checkoutHeadCommitTimeSeconds,
+  checkoutTreeState,
+  findCheckoutCommitSha,
+  normalizeFullCommitSha,
+  type CheckoutTreeState,
+} from "@t3tools/shared/checkoutCommit";
 import { msg } from "gt-i18n";
 
 import * as ElectronDialog from "../electron/ElectronDialog.ts";
@@ -43,6 +49,7 @@ export interface DesktopCustomFrontendDeps {
     devCommitSha: string,
     buildCommitSha: string,
   ) => Effect.Effect<CommitContainment>;
+  readonly showNotice?: (message: string) => Effect.Effect<void>;
 }
 
 function lastPathSegment(value: string): string {
@@ -108,12 +115,19 @@ const makeWith = Effect.fn("desktop.customFrontend.makeWith")(function* (
       : Effect.succeedNone);
   const appVersion = Option.isSome(environment) ? environment.value.appVersion : undefined;
   const containsCommit = deps.containsCommit ?? fetchCommitContainment;
+  const showNotice =
+    deps.showNotice ??
+    ((message: string) => ElectronDialog.showNotification({ title: "Tess", body: message }));
   const reload = window.runMainContentsCommand("forceReload");
   const watcher = yield* FiberHandle.make<void>();
+  const autoCheckWatcher = yield* FiberHandle.make<void>();
   const switches = yield* Semaphore.make(1);
   const listeners = new Set<() => void>();
   let current: CustomFrontendSource | undefined;
   let activeSelection: Selection | undefined;
+  // Working-tree state reported by the serving side at connect time. Folder frontends are
+  // re-proven against git in the background check instead, so they stay "unknown" here.
+  let activeServedState: CheckoutTreeState = "unknown";
   // Set when startup auto-restores a stamped selection. Re-choosing that same commit in this
   // session pins it, so the one-line notice does not repeat on the next launch.
   let autoRestoredCommitSha: string | undefined;
@@ -139,13 +153,14 @@ const makeWith = Effect.fn("desktop.customFrontend.makeWith")(function* (
         )
       : Effect.succeed(selection);
 
+  // The fresh stamp wins outright for commit and checkout: a checkout whose HEAD can no
+  // longer be read must lose its old SHA rather than keep claiming it. `pinned` is the
+  // user's recorded choice, so it survives a fresh stamp that does not mention it.
   const mergeStamp = (previous: Selection | undefined, fresh: Selection): Selection => {
     if (!previous) return fresh;
-    const commitSha = fresh.commitSha ?? previous.commitSha;
-    const checkout = fresh.checkout ?? previous.checkout;
     const stamped = {
-      ...(commitSha ? { commitSha } : {}),
-      ...(checkout ? { checkout } : {}),
+      ...(fresh.commitSha ? { commitSha: fresh.commitSha } : {}),
+      ...(fresh.checkout ? { checkout: fresh.checkout } : {}),
       ...((fresh.pinned ?? previous.pinned) === true ? { pinned: true } : {}),
     };
     return "server" in fresh
@@ -179,6 +194,7 @@ const makeWith = Effect.fn("desktop.customFrontend.makeWith")(function* (
         .pipe(Stream.catch(() => Stream.empty));
       return {
         source: { assetDirectory },
+        servedState: "unknown" as const,
         selection: { directory: assetDirectory },
         cancel: Effect.void,
         watch: Stream.make(null).pipe(
@@ -226,6 +242,7 @@ const makeWith = Effect.fn("desktop.customFrontend.makeWith")(function* (
       const selection = mergeStamp(activeSelection, yield* stampSelection(next.selection));
       yield* Effect.sync(() => {
         activeSelection = selection;
+        activeServedState = next.servedState;
         current = { ...next.source, badge: customFrontendBadgeForSelection(selection) };
       }).pipe(
         Effect.andThen(notify),
@@ -242,40 +259,107 @@ const makeWith = Effect.fn("desktop.customFrontend.makeWith")(function* (
     selection?: Selection,
   ) {
     activeSelection = selection ?? opened.selection;
+    activeServedState = opened.servedState;
     current = { ...opened.source, badge: customFrontendBadgeForSelection(activeSelection) };
     yield* FiberHandle.run(watcher, follow(opened));
   });
 
-  const autoRestoreAtStart = Effect.fn("desktop.customFrontend.autoRestoreAtStart")(function* (
+  // Served content may differ from HEAD (uncommitted edits, or a folder built from an older
+  // commit), in which case nightly containing the SHA proves nothing about what is on screen.
+  const servedMatchesHead = Effect.fn("desktop.customFrontend.servedMatchesHead")(function* (
     selection: Selection,
-    buildCommitSha: string,
-  ) {
-    autoRestoredCommitSha = selection.commitSha;
-    yield* Effect.logInfo(
-      "Saved custom frontend is included in this build; restoring the bundled frontend.",
-      { commitSha: selection.commitSha ?? null, buildCommitSha },
-    );
-    yield* dialog
-      .showMessageBox({
-        type: "info",
-        message: m(
-          msg`Your dev change is in nightly ${{ version: appVersion ?? buildCommitSha.slice(0, 7) }}; back on nightly`,
-        ),
-        buttons: [m(msg("OK"))],
-      })
-      .pipe(Effect.ignore);
-    const saved = yield* settings.setCustomFrontend(null).pipe(Effect.isSuccess);
-    yield* notify;
-    if (!saved) {
-      yield* dialog
-        .showMessageBox({
-          type: "warning",
-          message: m(msg("Could not save the frontend preference")),
-          buttons: [m(msg("OK"))],
-        })
-        .pipe(Effect.ignore);
-    }
+  ): Effect.fn.Return<CheckoutTreeState> {
+    if ("server" in selection) return activeServedState;
+    const current = findCheckoutCommitSha(selection.directory);
+    if (!current.commitSha || current.commitSha !== selection.commitSha) return "unknown";
+    const treeState = checkoutTreeState(current.checkoutRoot);
+    if (treeState !== "clean") return treeState;
+    const headTimeSeconds = checkoutHeadCommitTimeSeconds(current.checkoutRoot);
+    if (headTimeSeconds === undefined) return "unknown";
+    const indexStat = yield* fileSystem
+      .stat(path.join(selection.directory, "index.html"))
+      .pipe(Effect.option);
+    const mtime = Option.flatMap(indexStat, (info) => info.mtime);
+    if (Option.isNone(mtime)) return "unknown";
+    // Every build rewrites index.html, so a build from HEAD cannot predate the commit.
+    return mtime.value.getTime() >= headTimeSeconds * 1000 - 2000 ? "clean" : "unknown";
   });
+
+  const sameSource = (a: Selection, b: Selection): boolean =>
+    ("server" in a && "server" in b && a.server === b.server) ||
+    ("directory" in a && "directory" in b && a.directory === b.directory);
+
+  // Runs after the window is already up: containment (network) and cleanliness (git) must
+  // never delay startup, and the notice must not block the UI. One deadline bounds the
+  // whole check, including the compare response body read inside containsCommit.
+  const autoRestoreCheck = Effect.fn("desktop.customFrontend.autoRestoreCheck")(function* (
+    selection: Selection,
+  ) {
+    const pinned = selection.pinned === true;
+    if (pinned) return;
+    const buildCommitSha = Option.getOrUndefined(yield* buildCommitShaEffect);
+    if (!buildCommitSha || !selection.commitSha) return;
+    const containment =
+      selection.commitSha === buildCommitSha
+        ? "contains"
+        : yield* containsCommit(selection.commitSha, buildCommitSha);
+    if (
+      !shouldAutoRestore({
+        commitSha: selection.commitSha,
+        pinned,
+        buildCommitSha,
+        containment,
+      })
+    )
+      return;
+    if ((yield* servedMatchesHead(selection)) !== "clean") {
+      yield* Effect.logInfo(
+        "Saved custom frontend is not proven to match its commit; keeping it.",
+        { commitSha: selection.commitSha },
+      );
+      return;
+    }
+    yield* switches.withPermits(1)(
+      Effect.gen(function* () {
+        const saved = (yield* settings.get).customFrontend;
+        if (!saved || saved.commitSha !== selection.commitSha || !sameSource(saved, selection)) {
+          return;
+        }
+        const cleared = yield* settings.setCustomFrontend(null).pipe(Effect.isSuccess);
+        if (!cleared) {
+          yield* Effect.logWarning(
+            "Could not clear the saved custom frontend; keeping it in use.",
+            { commitSha: selection.commitSha },
+          );
+          return;
+        }
+        autoRestoredCommitSha = selection.commitSha;
+        current = undefined;
+        activeSelection = undefined;
+        activeServedState = "unknown";
+        yield* FiberHandle.clear(watcher);
+        yield* reload;
+        yield* showNotice(
+          m(
+            msg`Your dev change is in nightly ${{ version: appVersion ?? buildCommitSha.slice(0, 7) }}; back on nightly`,
+          ),
+        ).pipe(Effect.ignore);
+        yield* Effect.logInfo("Restored the bundled frontend; nightly contains the dev commit.", {
+          commitSha: selection.commitSha,
+          buildCommitSha,
+        });
+        yield* notify;
+      }),
+    );
+  });
+
+  const runAutoRestoreCheck = (selection: Selection) =>
+    autoRestoreCheck(selection).pipe(
+      Effect.timeout("30 seconds"),
+      Effect.catchCause((cause) =>
+        Effect.logWarning("Custom frontend auto-restore check did not complete.", { cause }),
+      ),
+    );
 
   const start = Effect.gen(function* () {
     const saved = (yield* settings.get).customFrontend;
@@ -304,28 +388,12 @@ const makeWith = Effect.fn("desktop.customFrontend.makeWith")(function* (
     if (stampChanged) {
       yield* settings.setCustomFrontend(selection).pipe(Effect.ignore);
     }
-    const buildCommitSha = Option.getOrUndefined(yield* buildCommitShaEffect);
-    const containment =
-      selection.commitSha && buildCommitSha
-        ? selection.commitSha === buildCommitSha
-          ? "contains"
-          : yield* containsCommit(selection.commitSha, buildCommitSha)
-        : "unknown";
-    if (
-      buildCommitSha &&
-      shouldAutoRestore({
-        commitSha: selection.commitSha,
-        pinned: selection.pinned === true,
-        buildCommitSha,
-        containment,
-      })
-    ) {
-      yield* autoRestoreAtStart(selection, buildCommitSha);
-      return;
-    }
     yield* activate(next, selection);
     // The window may already have loaded the bundle while the saved server answered.
     yield* reload;
+    // Startup never waits on the network or git: the containment check runs beside the
+    // window it may shortly replace.
+    yield* FiberHandle.run(autoCheckWatcher, runAutoRestoreCheck(selection));
   }).pipe(switches.withPermits(1));
 
   const choose = Effect.fn("desktop.customFrontend.choose")(
@@ -369,6 +437,7 @@ const makeWith = Effect.fn("desktop.customFrontend.makeWith")(function* (
     if (current) {
       current = undefined;
       activeSelection = undefined;
+      activeServedState = "unknown";
       yield* FiberHandle.clear(watcher);
       yield* reload;
     }

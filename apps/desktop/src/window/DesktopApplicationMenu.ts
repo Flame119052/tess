@@ -394,7 +394,7 @@ export const make = Effect.gen(function* () {
               ]
             : []),
           {
-            label: m(msg("Verbose server logs")),
+            label: m(msg("Verbose server logs (applies on restart)")),
             type: "checkbox",
             checked: currentSettings.verboseServerLogs,
             click: toggleVerboseServerLogsClick,

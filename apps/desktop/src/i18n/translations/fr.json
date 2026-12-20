@@ -228,7 +228,7 @@
     ["version"],
     "; retour à Nightly"
   ],
-  "097fec5516bb56ea": "Journaux serveur détaillés",
   "aa336813c9c6aa65": "Frontend de développement",
-  "a1cedfe7c51fc020": "Revenir à Nightly"
+  "a1cedfe7c51fc020": "Revenir à Nightly",
+  "492ffceb73be0ddc": "Journaux serveur détaillés (appliqués au redémarrage)"
 }

@@ -1,10 +1,13 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Tests drive the synchronous reader against real temporary directories.
+import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 
 import {
+  checkoutHeadCommitTimeSeconds,
+  checkoutTreeState,
   findCheckoutCommitSha,
   lookupPackedRef,
   normalizeFullCommitSha,
@@ -95,5 +98,33 @@ describe("findCheckoutCommitSha", () => {
   it("returns the start directory without a commit outside any checkout", () => {
     const root = makeTempDir();
     expect(findCheckoutCommitSha(root)).toEqual({ checkoutRoot: root, commitSha: undefined });
+  });
+});
+
+describe("checkoutTreeState", () => {
+  const git = (root: string, args: string[]) =>
+    NodeChildProcess.execFileSync("git", ["-C", root, ...args], { encoding: "utf8" });
+
+  const makeRepo = () => {
+    const root = makeTempDir();
+    git(root, ["init", "-q", "-b", "main"]);
+    git(root, ["config", "user.email", "test@example.com"]);
+    git(root, ["config", "user.name", "Test"]);
+    writeFile(NodePath.join(root, "README.md"), "hi\n");
+    git(root, ["add", "README.md"]);
+    git(root, ["commit", "-q", "-m", "initial"]);
+    return root;
+  };
+
+  it("reports clean after a commit and dirty for edits or untracked files", () => {
+    const root = makeRepo();
+    expect(checkoutTreeState(root)).toBe("clean");
+    expect(checkoutHeadCommitTimeSeconds(root)).toBeGreaterThan(0);
+
+    writeFile(NodePath.join(root, "README.md"), "changed\n");
+    expect(checkoutTreeState(root)).toBe("dirty");
+
+    expect(checkoutTreeState(makeTempDir())).toBe("unknown");
+    expect(checkoutHeadCommitTimeSeconds(makeTempDir())).toBeUndefined();
   });
 });

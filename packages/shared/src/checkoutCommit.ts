@@ -1,4 +1,5 @@
-// oxlint-disable effecttsgo/node-builtin-import -- The synchronous reader runs inside Vite's plugin process and at desktop startup, outside an Effect runtime.
+// oxlint-disable effecttsgo/node-builtin-import -- The synchronous readers run inside Vite's plugin process and in the desktop's background checks, outside an Effect runtime.
+import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
@@ -116,4 +117,41 @@ export function findCheckoutCommitSha(startDirectory: string): CheckoutCommit {
     directory = parent;
   }
   return { checkoutRoot: NodePath.resolve(startDirectory), commitSha: undefined };
+}
+
+export type CheckoutTreeState = "clean" | "dirty" | "unknown";
+
+const GIT_TIMEOUT_MS = 10_000;
+
+/**
+ * Whether the checkout's working tree matches HEAD (untracked files count as differing).
+ * Anything git cannot answer — no git binary, not a repository, timeout — is "unknown", so
+ * callers that need proof of cleanliness must treat it as "not clean".
+ */
+export function checkoutTreeState(checkoutRoot: string): CheckoutTreeState {
+  try {
+    const output = NodeChildProcess.execFileSync(
+      "git",
+      ["-C", checkoutRoot, "status", "--porcelain"],
+      { encoding: "utf8", timeout: GIT_TIMEOUT_MS },
+    );
+    return output.trim().length === 0 ? "clean" : "dirty";
+  } catch {
+    return "unknown";
+  }
+}
+
+/** Commit time (seconds since epoch) of HEAD, or undefined when git cannot answer. */
+export function checkoutHeadCommitTimeSeconds(checkoutRoot: string): number | undefined {
+  try {
+    const output = NodeChildProcess.execFileSync(
+      "git",
+      ["-C", checkoutRoot, "log", "-1", "--format=%ct", "HEAD"],
+      { encoding: "utf8", timeout: GIT_TIMEOUT_MS },
+    );
+    const parsed = Number.parseInt(output.trim(), 10);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
+  } catch {
+    return undefined;
+  }
 }

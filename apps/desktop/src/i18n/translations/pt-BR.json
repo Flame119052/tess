@@ -224,7 +224,7 @@
     ["version"],
     "; de volta ao Nightly"
   ],
-  "097fec5516bb56ea": "Logs detalhados do servidor",
   "aa336813c9c6aa65": "Frontend de desenvolvimento",
-  "a1cedfe7c51fc020": "Voltar para o Nightly"
+  "a1cedfe7c51fc020": "Voltar para o Nightly",
+  "492ffceb73be0ddc": "Logs detalhados do servidor (vale na reinicialização)"
 }

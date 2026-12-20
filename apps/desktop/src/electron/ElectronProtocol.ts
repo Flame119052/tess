@@ -238,12 +238,16 @@ export const make = Effect.gen(function* () {
               }
               // The badge is main-process HTML stamped onto custom documents before they
               // reach the renderer, so a broken custom UI cannot hide the way back.
+              const responseContentType = (
+                response.headers.get("content-type") ?? ""
+              ).toLowerCase();
               if (
                 custom?.badge &&
                 response.ok &&
                 request.method === "GET" &&
                 isDocumentRequest(request) &&
-                (response.headers.get("content-type") ?? "").includes("text/html")
+                (responseContentType.includes("text/html") ||
+                  responseContentType.includes("application/xhtml+xml"))
               ) {
                 const html = await response.text();
                 const headers = new Headers(response.headers);

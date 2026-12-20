@@ -1,7 +1,7 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Electron verifies signed Vite responses with Node's ML-DSA implementation.
 import * as NodeCrypto from "node:crypto";
 
-import { normalizeFullCommitSha } from "@t3tools/shared/checkoutCommit";
+import { normalizeFullCommitSha, type CheckoutTreeState } from "@t3tools/shared/checkoutCommit";
 import {
   DESKTOP_FRONTEND_COMMIT,
   DESKTOP_FRONTEND_HEADER,
@@ -10,6 +10,7 @@ import {
   DESKTOP_FRONTEND_KEY_TYPE,
   DESKTOP_FRONTEND_MAX_BYTES,
   DESKTOP_FRONTEND_PROOF,
+  DESKTOP_FRONTEND_TREE,
   DESKTOP_FRONTEND_WATCH_PATH,
   desktopViteClient,
   frontendFingerprint,
@@ -118,10 +119,14 @@ function verifyServer(headers: Headers, challenge: string) {
     ) {
       const commitHeader = headers.get(DESKTOP_FRONTEND_COMMIT);
       const commitSha = commitHeader ? normalizeFullCommitSha(commitHeader) : undefined;
+      const treeHeader = headers.get(DESKTOP_FRONTEND_TREE);
+      const treeState: "clean" | "dirty" | undefined =
+        treeHeader === "clean" || treeHeader === "dirty" ? treeHeader : undefined;
       return {
         publicKey,
         identity: { key, instance },
         ...(commitSha ? { commitSha } : {}),
+        ...(treeState ? { treeState } : {}),
       };
     }
   } catch {
@@ -161,6 +166,7 @@ export const openDevFrontend = Effect.fn("desktop.protocol.openDevFrontend")(fun
   }
   return {
     source: { targetOrigin, identity: verified.identity },
+    servedState: (verified.treeState ?? "unknown") as CheckoutTreeState,
     selection: {
       server: targetOrigin.origin,
       publicKey: verified.publicKey,
@@ -295,21 +301,26 @@ export const proxyRequest = Effect.fn("desktop.protocol.proxyRequest")(function*
 export const fetchCommitContainment = Effect.fn("desktop.protocol.fetchCommitContainment")(
   function* (devCommitSha: string, buildCommitSha: string): Effect.fn.Return<CommitContainment> {
     if (resolveContainment({ devCommitSha, buildCommitSha }) === "contains") return "contains";
-    const response = yield* netFetch(
-      compareUrl({ repository: NIGHTLY_REPOSITORY, devCommitSha, buildCommitSha }),
-      { headers: { accept: "application/vnd.github+json" } },
-    ).pipe(
+    // One deadline covers the response and reading its body: a server that answers headers
+    // and then stalls must not hold the check open.
+    const read = Effect.gen(function* () {
+      const response = yield* netFetch(
+        compareUrl({ repository: NIGHTLY_REPOSITORY, devCommitSha, buildCommitSha }),
+        { headers: { accept: "application/vnd.github+json" } },
+      ).pipe(Effect.orElseSucceed(() => null));
+      if (!response?.ok) return "unknown" as CommitContainment;
+      const payload: unknown = yield* Effect.promise(() => response.json()).pipe(
+        Effect.orElseSucceed(() => undefined),
+      );
+      const status =
+        typeof payload === "object" && payload !== null && "status" in payload
+          ? (payload as { status?: unknown }).status
+          : undefined;
+      return resolveContainment({ devCommitSha, buildCommitSha, compareStatus: status });
+    });
+    return yield* read.pipe(
       Effect.timeout("4 seconds"),
-      Effect.orElseSucceed(() => null),
+      Effect.orElseSucceed(() => "unknown" as CommitContainment),
     );
-    if (!response?.ok) return "unknown";
-    const payload: unknown = yield* Effect.promise(() => response.json()).pipe(
-      Effect.orElseSucceed(() => undefined),
-    );
-    const status =
-      typeof payload === "object" && payload !== null && "status" in payload
-        ? (payload as { status?: unknown }).status
-        : undefined;
-    return resolveContainment({ devCommitSha, buildCommitSha, compareStatus: status });
   },
 );
