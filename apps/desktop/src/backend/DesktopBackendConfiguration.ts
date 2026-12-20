@@ -133,6 +133,21 @@ const nodeBinDirOf = (nodePath: string): string => {
 const backendChildEnvPatch = (): Record<string, string | undefined> =>
   Object.fromEntries(DESKTOP_BACKEND_ENV_NAMES.map((name) => [name, undefined]));
 
+/**
+ * Env fragment for verbose server logs. The toggle asks the server for Debug logs, but an
+ * explicit launch-time `T3CODE_LOG_LEVEL`/`TESS_LOG_LEVEL` still wins over the toggle.
+ */
+export const verboseServerLogLevelEnv = (input: {
+  readonly verboseServerLogs: boolean;
+  readonly parentEnv: Readonly<Record<string, string | undefined>>;
+}): Record<string, string> => {
+  if (!input.verboseServerLogs) return {};
+  const explicit = [input.parentEnv.T3CODE_LOG_LEVEL, input.parentEnv.TESS_LOG_LEVEL].some(
+    (value) => value !== undefined && value.trim().length > 0,
+  );
+  return explicit ? {} : { T3CODE_LOG_LEVEL: "Debug" };
+};
+
 const getWslEnvEntryName = (entry: string): string => {
   const slashIndex = entry.indexOf("/");
   return slashIndex === -1 ? entry : entry.slice(0, slashIndex);
@@ -250,6 +265,7 @@ interface SharedBootstrapInput {
   readonly bootstrapSecret: string;
   readonly observabilitySettings: BackendObservabilitySettings;
   readonly hostScope: string;
+  readonly serverLogLevelEnv: Record<string, string>;
 }
 
 // Matches the server's DESKTOP_HOST_SCOPE_ENV.
@@ -594,6 +610,7 @@ const resolvePrimaryStartConfig = Effect.fn("desktop.backendConfiguration.resolv
           ? environment.path.join(environment.resourcesPath, "tess-workspace", "tess-workspace")
           : undefined,
         [DESKTOP_HOST_SCOPE_ENV]: input.hostScope,
+        ...input.serverLogLevelEnv,
       },
       extendEnv: true,
       bootstrap,
@@ -706,6 +723,10 @@ const resolveWslStartConfig = Effect.fn("desktop.backendConfiguration.resolveWsl
       forwardedEnv[name] = value;
       forwardedEnvNames.push(name);
     }
+  }
+  for (const [name, value] of Object.entries(input.serverLogLevelEnv)) {
+    forwardedEnv[name] = value;
+    forwardedEnvNames.push(name);
   }
 
   const parentEnvWithoutT3Home: Record<string, string | undefined> = {};
@@ -859,6 +880,10 @@ export const make = Effect.gen(function* () {
       bootstrapSecret,
       observabilitySettings,
       hostScope: yield* hostScope,
+      serverLogLevelEnv: verboseServerLogLevelEnv({
+        verboseServerLogs: (yield* settings.get).verboseServerLogs,
+        parentEnv: yield* HostProcess.Environment,
+      }),
     } satisfies SharedBootstrapInput;
   });
 

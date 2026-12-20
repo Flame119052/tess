@@ -6,13 +6,16 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import type { Plugin } from "vite-plus";
 
+import { checkoutTreeState, findCheckoutCommitSha } from "@t3tools/shared/checkoutCommit";
 import {
+  DESKTOP_FRONTEND_COMMIT,
   DESKTOP_FRONTEND_HEADER,
   DESKTOP_FRONTEND_HEARTBEAT_MS,
   DESKTOP_FRONTEND_KEY,
   DESKTOP_FRONTEND_KEY_TYPE,
   DESKTOP_FRONTEND_MAX_BYTES,
   DESKTOP_FRONTEND_PROOF,
+  DESKTOP_FRONTEND_TREE,
   DESKTOP_FRONTEND_WATCH_PATH,
   frontendFingerprint,
   frontendProof,
@@ -71,6 +74,13 @@ export function desktopFrontendPlugin(
         if (url === DESKTOP_FRONTEND_WATCH_PATH) {
           server.config.logger.info(`[Tess] Frontend fingerprint ${fingerprint}`);
           res.setHeader(DESKTOP_FRONTEND_KEY, publicKey);
+          // Advisory stamp for the desktop badge and nightly auto-restore, read fresh on
+          // every handshake so commits and edits since the server started are reflected.
+          // The pairing proof above stays the trust decision.
+          const checkout = findCheckoutCommitSha(server.config.root);
+          if (checkout.commitSha) res.setHeader(DESKTOP_FRONTEND_COMMIT, checkout.commitSha);
+          const treeState = checkoutTreeState(checkout.checkoutRoot);
+          if (treeState !== "unknown") res.setHeader(DESKTOP_FRONTEND_TREE, treeState);
           res.setHeader(
             DESKTOP_FRONTEND_PROOF,
             NodeCrypto.sign(null, frontendProof(challenge, instance), key).toString("base64url"),
