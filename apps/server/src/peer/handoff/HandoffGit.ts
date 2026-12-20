@@ -1,3 +1,4 @@
+import { NON_INTERACTIVE_GIT_ENV } from "@t3tools/shared/localGit";
 import {
   MAX_HANDOFF_SUBAGENT_BRANCHES,
   T3_PROJECT_FILE_NAME,
@@ -32,12 +33,8 @@ const LFS_POINTER_MAX_BYTES = 1024;
 const LFS_GREP_BATCH = 250;
 
 const NON_INTERACTIVE_ENV: NodeJS.ProcessEnv = {
-  GCM_INTERACTIVE: "never",
-  GIT_ASKPASS: "",
+  ...NON_INTERACTIVE_GIT_ENV,
   GIT_LFS_SKIP_SMUDGE: "1",
-  GIT_TERMINAL_PROMPT: "0",
-  SSH_ASKPASS: "",
-  SSH_ASKPASS_REQUIRE: "never",
 };
 
 const isTimeoutError = Schema.is(VcsProcessTimeoutError);
@@ -483,7 +480,7 @@ const make = Effect.gen(function* () {
         cwd,
         args,
         timeoutMs: options.timeoutMs ?? 120_000,
-        ...(options.env === undefined ? {} : { env: options.env }),
+        env: { ...options.env, ...NON_INTERACTIVE_GIT_ENV },
         ...(options.stdin === undefined ? {} : { stdin: options.stdin }),
         ...(options.onStdoutChunk === undefined ? {} : { onStdoutChunk: options.onStdoutChunk }),
         ...(options.outputMode === undefined ? {} : { outputMode: options.outputMode }),
@@ -2498,7 +2495,6 @@ const make = Effect.gen(function* () {
       {
         separator: "\n",
         stdin: `${[...advertised].join("\n")}\n`,
-        env: { GIT_NO_LAZY_FETCH: "1" },
         allowNonZeroExit: true,
       },
     ).pipe(Effect.option);

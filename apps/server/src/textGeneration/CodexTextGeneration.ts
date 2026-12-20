@@ -13,9 +13,11 @@ import {
   type ServerProvider,
   TextGenerationError,
 } from "@t3tools/contracts";
+import { LOCAL_GIT_ENV } from "@t3tools/shared/localGit";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
 import { compareSemverVersions, parseSemver } from "@t3tools/shared/semver";
 
+import * as ProcessRunner from "../processRunner.ts";
 import { resolveAttachmentPath } from "../attachmentStore.ts";
 import * as ServerConfig from "../config.ts";
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
@@ -36,6 +38,12 @@ import {
   getCodexServiceTierOptionValue,
 } from "../codexModelOptions.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+
+// Codex can rebuild a tool shell's environment independently of the CLI process.
+const CODEX_LOCAL_GIT_ARGS = Object.entries(LOCAL_GIT_ENV).flatMap(([key, value]) => [
+  "--config",
+  `shell_environment_policy.set.${key}=${JSON.stringify(value)}`,
+]);
 
 const CODEX_TIMEOUT_MS = 180_000;
 const CODEX_MCP_LIST_TIMEOUT_MS = 10_000;
@@ -247,8 +255,7 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
       );
       return { stdout, exitCode };
     }).pipe(
-      Effect.scoped,
-      Effect.timeoutOption(CODEX_MCP_LIST_TIMEOUT_MS),
+      ProcessRunner.withProcessTimeout(CODEX_MCP_LIST_TIMEOUT_MS),
       Effect.catch((cause) => failed("spawn", cause)),
     );
     if (Option.isNone(listed)) return yield* failed("timeout");
@@ -328,6 +335,7 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
       const binary = effectiveConfig.binaryPath || "codex";
       const env = {
         ...codexAppServerEnvironment(effectiveEnvironment),
+        ...LOCAL_GIT_ENV,
         ...(effectiveConfig.homePath
           ? {
               CODEX_HOME: expandHomePath(
@@ -372,6 +380,7 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
           ...(mcpServersOff && launchArgsSetMcpTable ? ["--config", mcpServersOff] : []),
           // After launch args, so a launch arg's enabled=true cannot turn a server back on.
           ...codexMcpServerOffFlags(enabledMcpServers),
+          ...CODEX_LOCAL_GIT_ARGS,
           "--ephemeral",
           ...codexThreadSourceArgs(snapshot, operation),
           "--skip-git-repo-check",
@@ -447,8 +456,7 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
 
     return yield* Effect.gen(function* () {
       yield* runCodexCommand().pipe(
-        Effect.scoped,
-        Effect.timeoutOption(investigate?.timeoutMs ?? CODEX_TIMEOUT_MS),
+        ProcessRunner.withProcessTimeout(investigate?.timeoutMs ?? CODEX_TIMEOUT_MS),
         Effect.flatMap(
           Option.match({
             onNone: () =>

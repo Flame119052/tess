@@ -29,6 +29,7 @@ type ChildProcessCommand = {
   readonly args: ReadonlyArray<string>;
   readonly options: {
     readonly shell?: boolean | string;
+    readonly env?: NodeJS.ProcessEnv;
   };
 };
 
@@ -223,6 +224,58 @@ describe("runProcess", () => {
     }),
   );
 
+  it.effect("guards automatic Git probes and bundles while allowing explicit transfers", () =>
+    Effect.gen(function* () {
+      const env = { GIT_ALLOW_PROTOCOL: "file", GIT_ASKPASS: "configured-helper" };
+      const seen: Array<NodeJS.ProcessEnv | undefined> = [];
+      const run = runWith(
+        makeSpawner((command) => {
+          seen.push(command.options.env);
+          return Effect.succeed(makeHandle({}));
+        }),
+      );
+      yield* run({
+        command: "git",
+        args: ["-C", "fetch", "-c", "core.preloadIndex=false", "status"],
+        env,
+      });
+      yield* run({ command: "git", args: ["bundle", "create", "return.bundle", "HEAD"], env });
+      yield* run({ command: "git", args: ["fetch", "origin", "status"], env });
+      yield* run({ command: "other", args: ["status"], env });
+      const local = expect.objectContaining({
+        GIT_NO_LAZY_FETCH: "1",
+        GIT_TERMINAL_PROMPT: "0",
+        GIT_ALLOW_PROTOCOL: "",
+        GIT_ASKPASS: "",
+      });
+      expect(seen).toEqual([local, local, env, env]);
+    }),
+  );
+
+  it.effect("bounds cancellation even when the child cannot be reaped", () =>
+    Effect.gen(function* () {
+      const started = yield* Deferred.make<void>();
+      const released = yield* Deferred.make<void>();
+      const spawner = ChildProcessSpawner.make(() =>
+        Effect.acquireRelease(
+          Deferred.succeed(started, undefined).pipe(
+            Effect.as(makeHandle({ exitCode: Effect.never })),
+          ),
+          () => Deferred.await(released),
+        ),
+      );
+      const run = yield* runWith(spawner)({ command: "git", args: ["status"] }).pipe(
+        Effect.forkChild,
+      );
+      yield* Deferred.await(started);
+      const stop = yield* Fiber.interrupt(run).pipe(Effect.forkChild);
+      yield* TestClock.adjust("10 seconds");
+      const settled = stop.pollUnsafe();
+      yield* Deferred.succeed(released, undefined);
+      expect(settled).toBeDefined();
+    }),
+  );
+
   // macOS `U` and Linux `D` states survive SIGKILL, so the spawner's release never sees an exit.
   it.effect("times out on time even when the child never exits after being killed", () =>
     Effect.gen(function* () {
@@ -257,6 +310,17 @@ const expectHelperPid = (stdout: string) => {
   expect(pid, "the command's parent process is the server process itself").not.toBe(process.pid);
   return pid;
 };
+
+const expectDescendantStopped = Effect.fnUntraced(function* (descendant: number) {
+  const fs = yield* FileSystem.FileSystem;
+  // A killed process stays a zombie until reaped, and a PID namespace's init may never reap it.
+  const state = yield* fs.readFileString(`/proc/${descendant}/stat`).pipe(
+    Effect.map((stat) => stat.slice(stat.lastIndexOf(")") + 2).split(" ")[0]),
+    Effect.orElseSucceed(() => "gone"),
+  );
+
+  expect(["gone", "Z"]).toContain(state);
+});
 
 describe("ProcessRunner.layer", () => {
   // Forking the server for every git call stalls its event loop in proportion to its RSS.
@@ -320,13 +384,30 @@ describe("ProcessRunner.layer", () => {
           "the descendant ignores SIGTERM",
         ).not.toBe(0n);
         yield* Fiber.interrupt(run);
-        // A killed process stays a zombie until reaped, and a PID namespace's init may never reap it.
-        const state = yield* fs.readFileString(`/proc/${descendant}/stat`).pipe(
-          Effect.map((stat) => stat.slice(stat.lastIndexOf(")") + 2).split(" ")[0]),
-          Effect.orElseSucceed(() => "gone"),
-        );
+        yield* expectDescendantStopped(descendant);
+      }).pipe(Effect.provide(layerLaunched.pipe(Layer.provideMerge(NodeServices.layer)))),
+  );
 
-        expect(["gone", "Z"]).toContain(state);
+  it.live.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
+    "kills a helper holding the output pipe after its leader exits on timeout",
+    () =>
+      Effect.gen(function* () {
+        const runner = yield* ProcessRunner.ProcessRunner;
+        let output = "";
+        const error = yield* runner
+          .run({
+            command: "sh",
+            // A successful leader can leave a helper holding both pipes open.
+            args: ["-c", `sh -c 'trap "" TERM; echo $$; exec sleep 15' & exit 0`],
+            timeout: "1 second",
+            onStdoutChunk: (chunk) => {
+              output += new TextDecoder().decode(chunk);
+            },
+          })
+          .pipe(Effect.flip);
+        expect(error._tag).toBe("ProcessTimeoutError");
+        expect(output.trim()).toMatch(/^[1-9]\d*$/);
+        yield* expectDescendantStopped(Number(output));
       }).pipe(Effect.provide(layerLaunched.pipe(Layer.provideMerge(NodeServices.layer)))),
   );
 

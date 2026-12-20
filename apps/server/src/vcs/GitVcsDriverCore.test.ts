@@ -148,6 +148,44 @@ describe("isNonRepositoryGitStderr", () => {
   });
 });
 
+it.effect("keeps review reads local without blocking an explicit fetch", () =>
+  Effect.gen(function* () {
+    const spawner = ChildProcessSpawner.make((command) => {
+      assert.isTrue(ChildProcess.isStandardCommand(command));
+      if (!ChildProcess.isStandardCommand(command)) return Effect.die("expected git");
+      const env = command.options.env;
+      if (command.args.includes("fetch")) {
+        assert.equal(env?.GIT_ALLOW_PROTOCOL, "file");
+        assert.equal(env?.GIT_ASKPASS, "configured-helper");
+      } else {
+        assert.equal(env?.GIT_NO_LAZY_FETCH, "1");
+        assert.equal(env?.GIT_ALLOW_PROTOCOL, "");
+        assert.equal(env?.GIT_TERMINAL_PROMPT, "0");
+        assert.equal(env?.GIT_ASKPASS, "");
+        assert.equal(env?.SSH_ASKPASS_REQUIRE, "never");
+      }
+      return Effect.succeed(makeSuccessfulHandle(""));
+    });
+    const driver = yield* makeGitVcsDriverCore().pipe(
+      Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+      Effect.provide(layerServerConfig),
+    );
+    const run = (args: string[]) =>
+      driver.execute({
+        operation: "test.partialClone",
+        cwd: "/repo",
+        args,
+        env: { GIT_ALLOW_PROTOCOL: "file", GIT_ASKPASS: "configured-helper" },
+      });
+    yield* run(["-c", "core.quotePath=false", "diff", "HEAD", "--", "push"]);
+    yield* run(["--git-dir", "/repo/.git", "show", "HEAD:README.md"]);
+    yield* run(["-c", "core.hooksPath=/dev/null", "fetch", "origin", "diff"]);
+  }).pipe(
+    Effect.provideService(HostProcess.Environment, {}),
+    Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+  ),
+);
+
 it.effect("runs background Git in its own lane so user commands never queue behind it", () =>
   Effect.gen(function* () {
     const gate = yield* Deferred.make<void>();
@@ -2351,6 +2389,28 @@ describe("rejected git refs", () => {
 });
 
 it.layer(layerTest)("GitVcsDriver core integration", (it) => {
+  it.effect("does not hydrate a missing review blob in a partial clone", () =>
+    Effect.gen(function* () {
+      const origin = yield* makeTmpDir();
+      const cwd = yield* makeTmpDir();
+      yield* initRepoWithCommit(origin);
+      yield* git(origin, ["config", "uploadpack.allowFilter", "true"]);
+      yield* git(cwd, ["clone", "--no-local", "--no-checkout", "--filter=blob:none", origin, "."]);
+      const missing = () => git(cwd, ["rev-list", "--objects", "--missing=print", "HEAD"]);
+      assert.match(yield* missing(), /^\?/m);
+      const driver = yield* GitVcsDriver.GitVcsDriver;
+      const read = driver.getReviewDiffFileContents(
+        makeReviewDiffFileContentsInput(cwd, {
+          changeType: "deleted",
+        }),
+      );
+      yield* read.pipe(Effect.flip);
+      assert.match(yield* missing(), /^\?/m);
+      yield* git(cwd, ["fetch", "--no-filter", "--refetch", "origin"]);
+      assert.equal((yield* read).oldContents, "# test\n");
+    }).pipe(withGitFileProtocol),
+  );
+
   // regression: #26577 a timed-out git that outlives its timeout holds a process permit
   it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
     "kills a timed-out git command that ignores SIGTERM",

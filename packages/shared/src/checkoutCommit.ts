@@ -2,6 +2,7 @@
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
+import { LOCAL_GIT_ENV } from "./localGit.ts";
 
 const FULL_COMMIT_SHA_PATTERN = /^[0-9a-f]{40}$/i;
 const MAX_PARENT_WALK = 64;
@@ -121,7 +122,18 @@ export function findCheckoutCommitSha(startDirectory: string): CheckoutCommit {
 
 export type CheckoutTreeState = "clean" | "dirty" | "unknown";
 
-const GIT_TIMEOUT_MS = 10_000;
+function readCheckoutGit(checkoutRoot: string, args: ReadonlyArray<string>) {
+  return NodeChildProcess.execFileSync(
+    "git",
+    ["-C", checkoutRoot, "--no-optional-locks", "-c", "core.fsmonitor=false", ...args],
+    {
+      encoding: "utf8",
+      env: { ...process.env, ...LOCAL_GIT_ENV },
+      timeout: 10_000,
+      killSignal: "SIGKILL",
+    },
+  );
+}
 
 /**
  * Whether the checkout's working tree matches HEAD (untracked files count as differing).
@@ -130,11 +142,7 @@ const GIT_TIMEOUT_MS = 10_000;
  */
 export function checkoutTreeState(checkoutRoot: string): CheckoutTreeState {
   try {
-    const output = NodeChildProcess.execFileSync(
-      "git",
-      ["-C", checkoutRoot, "status", "--porcelain"],
-      { encoding: "utf8", timeout: GIT_TIMEOUT_MS },
-    );
+    const output = readCheckoutGit(checkoutRoot, ["status", "--porcelain"]);
     return output.trim().length === 0 ? "clean" : "dirty";
   } catch {
     return "unknown";
@@ -144,11 +152,7 @@ export function checkoutTreeState(checkoutRoot: string): CheckoutTreeState {
 /** Commit time (seconds since epoch) of HEAD, or undefined when git cannot answer. */
 export function checkoutHeadCommitTimeSeconds(checkoutRoot: string): number | undefined {
   try {
-    const output = NodeChildProcess.execFileSync(
-      "git",
-      ["-C", checkoutRoot, "log", "-1", "--format=%ct", "HEAD"],
-      { encoding: "utf8", timeout: GIT_TIMEOUT_MS },
-    );
+    const output = readCheckoutGit(checkoutRoot, ["log", "-1", "--format=%ct", "HEAD"]);
     const parsed = Number.parseInt(output.trim(), 10);
     return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
   } catch {
