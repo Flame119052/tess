@@ -28,6 +28,7 @@ import {
   type RefObject,
 } from "react";
 import { ChevronRightIcon } from "lucide-react";
+import { CodexPickerAccount } from "./CodexPickerAccount";
 import { ModelListRow } from "./ModelListRow";
 import { ModelPickerSidebar } from "./ModelPickerSidebar";
 import { useProviderWorkspaceSnapshotRefresh } from "./useProviderWorkspaceSnapshotRefresh";
@@ -1252,6 +1253,12 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
                     }
                     favoriteStarOnHover={selectedInstanceId === "favorites" && !isSearching}
                     showInstanceBadge={badgedInstanceIds.has(model.instanceId)}
+                    showInstanceName={
+                      model.driverKind === "codex" &&
+                      (isSearching || selectedInstanceId === "favorites") &&
+                      badgedInstanceIds.has(model.instanceId) &&
+                      !model.instanceDisplayName.includes("@")
+                    }
                     showNewBadge={model.badge === "new"}
                     creditRate={model.creditRate}
                     unavailable={model.isUnavailable === true}
@@ -1278,6 +1285,13 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
             {selectedEntry?.driverKind === "qoder" ? (
               <QoderCreditHours
                 models={flatModels.filter((m) => m.instanceId === selectedInstanceId)}
+              />
+            ) : null}
+            {!isSearching && selectedEntry?.driverKind === "codex" ? (
+              <CodexPickerAccount
+                key={selectedEntry.instanceId}
+                entry={selectedEntry}
+                environmentId={props.environmentId}
               />
             ) : null}
             {props.listFooter}

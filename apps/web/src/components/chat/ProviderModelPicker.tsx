@@ -284,7 +284,16 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
   const allModelNames = selectedEntries
     ? selectedEntries.map((selection) => selection.fullLabel).join(", ") || gt`Choose models`
     : undefined;
+  const routeLabel =
+    activeEntry?.driverKind === "codex" &&
+    !selectedEntries &&
+    props.triggerLabel === undefined &&
+    (showInstanceBadge || activeEntry.snapshot.auth.endpoint) &&
+    !activeEntry.displayName.includes("@")
+      ? activeEntry.displayName
+      : null;
   const triggerTooltipContent = [
+    routeLabel,
     props.triggerLabel ?? allModelNames ?? triggerLabel,
     props.triggerDetail,
     shortcutLabel,
@@ -372,6 +381,7 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
           <ComposerControl
             ref={triggerRef}
             aria-label={[
+              routeLabel,
               props.triggerAriaLabel ?? props.triggerLabel ?? allModelNames ?? triggerLabel,
               props.triggerDetail,
             ]
@@ -451,6 +461,9 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
                 )}
               />
             </span>
+          ) : null}
+          {routeLabel ? (
+            <span className="max-w-24 truncate text-muted-foreground">{routeLabel}</span>
           ) : null}
           {props.isComposerOwned ? (
             <span {...triggerTextProps}>{triggerText}</span>

@@ -174,5 +174,27 @@ describe("resolveThreadDetailsLimits", () => {
     if (resolved?.kind !== "instance") return;
     expect(resolved.limits.checkedAt).toBe("2026-10-30T11:59:00.000Z");
     expect(resolved.limits.windows[0]?.usedPercent).toBe(20);
+
+    const direct = { ...local, driver: codex, instanceId: ProviderInstanceId.make("codex") };
+    const sibling = { ...remote, driver: codex, instanceId: ProviderInstanceId.make("work") };
+    const accounts = new Map([
+      [
+        macId,
+        {
+          entry: { target: { label: "Mac" } },
+          serverConfig: { providers: [direct, sibling] },
+        },
+      ],
+    ]);
+    const own = resolveThreadDetailsLimits(
+      direct.instanceId,
+      null,
+      [direct, sibling],
+      [],
+      now,
+      accounts,
+      macId,
+    );
+    expect(own).toMatchObject({ kind: "instance", limits: { windows: [{ usedPercent: 80 }] } });
   });
 });

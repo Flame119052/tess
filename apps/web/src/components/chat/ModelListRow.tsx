@@ -34,6 +34,7 @@ export const ModelListRow = memo(function ModelListRow(props: {
   isSelected: boolean;
   /** Marks this instance apart from another of the same provider. */
   showInstanceBadge: boolean;
+  showInstanceName?: boolean;
   showNewBadge?: boolean;
   creditRate?: ProviderCreditRate | undefined;
   unavailable?: boolean;
@@ -47,6 +48,10 @@ export const ModelListRow = memo(function ModelListRow(props: {
     name: props.name,
     subProvider: props.subProvider,
   };
+  const accessibleProviderName =
+    props.driverKind === "codex" && props.providerDisplayName.includes("@")
+      ? "Codex"
+      : props.providerDisplayName;
 
   const row = (
     <ComboboxItem
@@ -84,9 +89,15 @@ export const ModelListRow = memo(function ModelListRow(props: {
           }}
         >
           {getDisplayModelName(model)}
-          {/* The logo is decorative, so name the provider for screen readers. */}
-          <span className="sr-only">, {props.providerDisplayName}</span>
+          {!props.showInstanceName ? (
+            <span className="sr-only">, {accessibleProviderName}</span>
+          ) : null}
         </div>
+        {props.showInstanceName ? (
+          <span className="max-w-24 truncate text-xs text-muted-foreground">
+            {props.providerDisplayName}
+          </span>
+        ) : null}
         {props.isSelected ? <CheckIcon className="size-3.5 shrink-0" aria-hidden="true" /> : null}
         {props.subProvider ? (
           <span className="min-w-0 shrink truncate text-xs text-muted-foreground/70">

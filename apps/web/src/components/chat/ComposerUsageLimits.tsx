@@ -43,6 +43,19 @@ function AccountSummary({ account }: { readonly account: UsageLimitsReport["acco
         label
       )}
       {account.plan ? ` · ${account.plan}` : null}
+      {account.driver === "codex" && account.email && !label.includes("@") ? (
+        <>
+          {" · "}
+          <RedactedSensitiveText
+            key={account.email}
+            value={account.email}
+            ariaLabel={gt`Toggle account email visibility`}
+            revealTooltip={gt`Click to reveal email`}
+            hideTooltip={gt`Click to hide email`}
+            className="max-w-full truncate align-bottom"
+          />
+        </>
+      ) : null}
     </>
   );
 }

@@ -41,9 +41,15 @@ export function resolveThreadDetailsLimits(
       : providers;
   const provider = activeProviders.find((entry) => entry.instanceId === providerInstanceId);
   if (!provider) return null;
-  const report = collectProviderUsageLimits(provider.instanceId, providers, sources, now, model);
+  const report = collectProviderUsageLimits(
+    provider.instanceId,
+    activeProviders,
+    sources,
+    now,
+    model,
+  );
   const newestAccountReading =
-    presentations === undefined
+    presentations === undefined || provider.driver === "codex"
       ? undefined
       : newestNativeUsageLimitReading(provider, presentations);
   const fallbackOwn = provider.usageLimits;
@@ -62,7 +68,7 @@ export function resolveThreadDetailsLimits(
   }
   // An instance sent to a hub reads no limits of its own; its hub pools the accounts it spends.
   const driver = provider.usageLimits?.usageDriver ?? provider.driver;
-  const pooled = hubs.length > 0 ? hubPool(driver, model, providers, hubs, now) : null;
+  const pooled = hubs.length > 0 ? hubPool(driver, model, activeProviders, hubs, now) : null;
   return pooled ?? (own ? { kind: "instance", limits: own } : null);
 }
 
