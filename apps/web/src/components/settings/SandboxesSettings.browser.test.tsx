@@ -109,6 +109,7 @@ function setup(
     canProvision?: boolean;
     canRemove?: boolean;
     canAdopt?: boolean;
+    isRefreshing?: boolean;
   } = {},
 ): SandboxesBoundary {
   const provision = makeProvision();
@@ -122,6 +123,7 @@ function setup(
       links: overrides.links ?? [],
       error: overrides.error ?? null,
       isPending: false,
+      isRefreshing: overrides.isRefreshing ?? false,
       refresh,
       canProvision: overrides.canProvision ?? true,
       canRemove: overrides.canRemove ?? true,
@@ -201,6 +203,15 @@ describe("SandboxesSettings", () => {
     await expect
       .element(page.getByRole("button", { name: "Remove", exact: true }).nth(1))
       .toBeDisabled();
+  });
+
+  it("shows cached sandboxes and a refreshing label instead of an empty loading state", async () => {
+    const boundary = setup({ isRefreshing: true });
+    await using _screen = await render(<SandboxesHarness boundary={boundary} />);
+    await userEvent.click(page.getByRole("button", { name: "Show sandboxes" }));
+    await expect.element(page.getByText("alpha")).toBeVisible();
+    await expect.element(page.getByRole("button", { name: "Refreshing…" })).toBeVisible();
+    await expect.element(page.getByText("Loading sandboxes…")).not.toBeInTheDocument();
   });
 
   it("requires the cost acknowledgement to create, and a second click while creating starts no second box", async () => {

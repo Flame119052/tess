@@ -3,6 +3,7 @@ import {
   AuthAccessWriteScope,
   AuthTerminalOperateScope,
   EnvironmentId,
+  SandboxOperationError,
   WS_METHODS,
   type AuthEnvironmentScope,
   type AuthSessionState,
@@ -11,7 +12,10 @@ import {
 import { describe, expect, it } from "@effect/vitest";
 import { vi } from "vite-plus/test";
 import * as Clock from "effect/Clock";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
@@ -211,6 +215,10 @@ it.effect("lists, provisions and removes through the typed commands, gated by pe
     let boxes: ReadonlyArray<SandboxBox> = [box()];
     const agentLink = { environmentId: EnvironmentId.make("worker"), label: created.name };
     let retired = false;
+    // A removal can be held open to observe the optimistic row before it settles.
+    let holdRemove = false;
+    const removeStarted = yield* Deferred.make<void, never>();
+    const removeGate = yield* Deferred.make<void, never>();
     const readLinks = () => Effect.sync(() => ({ links: retired ? [] : [agentLink] }));
     const client = {
       [WS_METHODS.peerLinksList]: vi.fn(readLinks),
@@ -225,7 +233,16 @@ it.effect("lists, provisions and removes through the typed commands, gated by pe
       ),
       [WS_METHODS.sandboxesRemove]: vi.fn(
         ({ boxId }: { accountId: string; boxId: string; confirmedName: string }) =>
-          Effect.sync(() => {
+          Effect.gen(function* () {
+            if (holdRemove) {
+              yield* Deferred.succeed(removeStarted, undefined);
+              yield* Deferred.await(removeGate);
+              return yield* new SandboxOperationError({
+                operation: "remove",
+                stage: "process-failed",
+                boxId,
+              });
+            }
             const removed = boxes.find((candidate) => candidate.boxId === boxId)!;
             boxes = boxes.filter((candidate) => candidate.boxId !== boxId);
             return { box: removed };
@@ -403,5 +420,20 @@ it.effect("lists, provisions and removes through the typed commands, gated by pe
     expect((yield* readNames).links).toEqual([]);
     expect(client[WS_METHODS.peerLinksList]).toHaveBeenCalledTimes(2);
     expect(client[WS_METHODS.peerLinksNames]).toHaveBeenCalledTimes(2);
+
+    // A failed removal hides its row at once, then restores it when the request fails.
+    holdRemove = true;
+    const beforeRemoval = yield* readList;
+    const attempt = yield* sandboxes.remove
+      .run(registry, {
+        environmentId: env,
+        input: { accountId: "123", boxId: "box-1", confirmedName: "alpha" },
+      })
+      .pipe(Effect.exit, Effect.forkChild);
+    yield* Deferred.await(removeStarted);
+    expect((yield* readList).boxes).toEqual([]);
+    yield* Deferred.succeed(removeGate, undefined);
+    expect(Exit.isFailure(yield* Fiber.join(attempt))).toBe(true);
+    expect(yield* readList).toEqual(beforeRemoval);
   }),
 );

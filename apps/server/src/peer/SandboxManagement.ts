@@ -180,7 +180,7 @@ export const make = Effect.fn("SandboxManagement.make")(function* (openTasks: Op
           ),
         );
       },
-      { discard: true },
+      { discard: true, concurrency: "unbounded" },
     );
   });
 

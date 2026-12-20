@@ -13,7 +13,9 @@ import {
 import { describe, it } from "@effect/vitest";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
@@ -52,6 +54,39 @@ const forgetInputForBox = () => ({
 });
 const request = { name: box.name, requestId: "d14b23e9-5607-4a3f-be03-ff9ed0805d91" };
 const address = "https://3774-0123456789abcdefghijklmnop.instabox.tech";
+const retiredAt = DateTime.formatIso(DateTime.makeUnsafe("2026-12-13T09:18:00Z"));
+const retiredBox = (index: number): SandboxBox => ({
+  ...box,
+  boxId: `m_0123456789abcdefghijklmno${["a", "b", "c"][index]}`,
+  name: `retired-${index}`,
+});
+const retiredEnvironment = (index: number) => EnvironmentId.make(`worker-${index}`);
+const retiredAddress = (current: SandboxBox) =>
+  `https://3774-${current.boxId.replace(/^m_/, "")}.instabox.tech`;
+const seedRetired = (index: number) => (lifecycle: SandboxLifecycle.SandboxLifecycle["Service"]) =>
+  Effect.gen(function* () {
+    const current = retiredBox(index);
+    yield* lifecycle.recordProvisioned({
+      box: current,
+      managerEnvironmentId: manager,
+      requestId: `retired-${index}`,
+      now: retiredAt,
+    });
+    yield* lifecycle.adopt({
+      box: current,
+      managerEnvironmentId: manager,
+      targetEnvironmentId: retiredEnvironment(index),
+      targetLinkedAt: retiredAt,
+      now: retiredAt,
+    });
+    yield* lifecycle.confirmForget({
+      accountId: current.accountId,
+      boxId: current.boxId,
+      managerEnvironmentId: manager,
+      activeBoxIds: [],
+      now: retiredAt,
+    });
+  });
 const publication = {
   id: "port-1",
   machineId: box.boxId,
@@ -103,6 +138,14 @@ const fixture = () => {
     unlinks: [] as Array<string>,
     unlinkRequests: [] as Array<{ environmentId: string; expectedLinkedAt: string | null }>,
     unlinkFailures: 0,
+    // Every started unlink parks here so a test can prove the batch ran together.
+    unlinkBarrier: null as null | {
+      readonly expected: number;
+      readonly reached: Deferred.Deferred<void, never>;
+      readonly release: Deferred.Deferred<void, never>;
+    },
+    unlinkWaiting: 0,
+    offlineTargets: new Set<string>(),
     replacement: null as PeerLink | null,
     raceAfterRead: null as PeerLink | null,
     alreadyLinked: false,
@@ -254,9 +297,15 @@ const fixture = () => {
       })),
     ]),
     get: (environmentId) =>
-      Effect.sync(() => {
-        if (environmentId !== target)
+      Effect.gen(function* () {
+        if (environmentId !== target) {
+          if (state.offlineTargets.has(environmentId))
+            return yield* new PeerLinkError({
+              reason: "unreachable",
+              message: "PRIVATE-PEER-ERROR",
+            });
           return Option.fromNullishOr(state.extraLinks.get(environmentId));
+        }
         const held = heldLink();
         // A pairing that lands right after this read is the race the delete re-checks.
         if (state.raceAfterRead !== null) {
@@ -270,39 +319,45 @@ const fixture = () => {
       ...state.extraLinks.values(),
     ]),
     unlink: (environmentId, options) =>
-      state.failUnlink
-        ? Effect.sync(() => {
-            state.unlinkFailures++;
-          }).pipe(
-            Effect.andThen(
-              Effect.fail(new PeerLinkError({ reason: "storage", message: "PRIVATE-PEER-ERROR" })),
-            ),
-          )
-        : Effect.sync(() => {
-            state.unlinkRequests.push({
-              environmentId,
-              expectedLinkedAt:
-                options?.expectedLinkedAt === undefined
-                  ? null
-                  : DateTime.formatIso(options.expectedLinkedAt),
-            });
-            if (environmentId === target) {
-              if (!state.linked) return { removed: false, endedThere: false };
-              const held = state.replacement ?? state.cardLink;
-              if (
-                options?.expectedLinkedAt !== undefined &&
-                DateTime.formatIso(held.linkedAt) !== DateTime.formatIso(options.expectedLinkedAt)
-              ) {
-                return { removed: false, endedThere: false };
-              }
-              state.unlinks.push(environmentId);
-              state.linked = false;
-              return { removed: true, endedThere: false };
-            }
-            const removed = state.extraLinks.delete(environmentId);
-            if (removed) state.unlinks.push(environmentId);
-            return { removed, endedThere: false };
-          }),
+      Effect.gen(function* () {
+        if (state.failUnlink) {
+          state.unlinkFailures++;
+          return yield* new PeerLinkError({
+            reason: "storage",
+            message: "PRIVATE-PEER-ERROR",
+          });
+        }
+        if (state.unlinkBarrier !== null) {
+          state.unlinkWaiting++;
+          const barrier = state.unlinkBarrier;
+          if (state.unlinkWaiting === barrier.expected)
+            yield* Deferred.succeed(barrier.reached, undefined);
+          yield* Deferred.await(barrier.release);
+        }
+        state.unlinkRequests.push({
+          environmentId,
+          expectedLinkedAt:
+            options?.expectedLinkedAt === undefined
+              ? null
+              : DateTime.formatIso(options.expectedLinkedAt),
+        });
+        if (environmentId === target) {
+          if (!state.linked) return { removed: false, endedThere: false };
+          const held = state.replacement ?? state.cardLink;
+          if (
+            options?.expectedLinkedAt !== undefined &&
+            DateTime.formatIso(held.linkedAt) !== DateTime.formatIso(options.expectedLinkedAt)
+          ) {
+            return { removed: false, endedThere: false };
+          }
+          state.unlinks.push(environmentId);
+          state.linked = false;
+          return { removed: true, endedThere: false };
+        }
+        const removed = state.extraLinks.delete(environmentId);
+        if (removed) state.unlinks.push(environmentId);
+        return { removed, endedThere: false };
+      }),
     link: (input) =>
       Effect.gen(function* () {
         if (state.unreachable) {
@@ -881,6 +936,72 @@ describe("sandbox setup and management", () => {
         expect(state.linked).toBe(false);
         expect((yield* service.list).links).toEqual([]);
       }),
+  );
+  it.live("starts every retired link's unlink before waiting for any one to finish", () =>
+    Effect.gen(function* () {
+      const { state, openWith } = fixture();
+      const reached = yield* Deferred.make<void, never>();
+      const release = yield* Deferred.make<void, never>();
+      const service = yield* openWith((lifecycle) =>
+        Effect.forEach([0, 1, 2], (index) => seedRetired(index)(lifecycle), { discard: true }),
+      );
+      const targets = [0, 1, 2].map((index) => {
+        const current = retiredBox(index);
+        const environment = retiredEnvironment(index);
+        state.extraLinks.set(environment, {
+          environmentId: environment,
+          label: current.name,
+          urls: [retiredAddress(current)],
+          access: "auto",
+          linkedAt: DateTime.makeUnsafe(retiredAt),
+          expiresAt: DateTime.makeUnsafe(1_900_000_000_000),
+          lastReachedAt: null,
+          lastError: null,
+        });
+        return environment;
+      });
+      state.unlinkBarrier = { expected: targets.length, reached, release };
+      const cleanup = yield* service.retryLinkCleanup.pipe(Effect.forkChild);
+      yield* Effect.addFinalizer(() => Deferred.succeed(release, undefined).pipe(Effect.ignore));
+      // A serial batch never reaches this milestone, so the timeout fails the test.
+      const allStarted = yield* Deferred.await(reached).pipe(Effect.timeoutOption("2 seconds"));
+      expect(Option.isSome(allStarted)).toBe(true);
+      yield* Deferred.succeed(release, undefined);
+      yield* Fiber.join(cleanup);
+      expect(state.unlinks.toSorted()).toEqual([...targets].map(String).sort());
+      expect(state.unlinkRequests).toHaveLength(targets.length);
+    }),
+  );
+  it.effect("unlinks a reachable retired link while another linked machine is offline", () =>
+    Effect.gen(function* () {
+      const { state, openWith } = fixture();
+      const service = yield* openWith((lifecycle) =>
+        Effect.forEach([0, 1], (index) => seedRetired(index)(lifecycle), { discard: true }),
+      );
+      const targets = [0, 1].map((index) => {
+        const current = retiredBox(index);
+        const environment = retiredEnvironment(index);
+        state.extraLinks.set(environment, {
+          environmentId: environment,
+          label: current.name,
+          urls: [retiredAddress(current)],
+          access: "auto",
+          linkedAt: DateTime.makeUnsafe(retiredAt),
+          expiresAt: DateTime.makeUnsafe(1_900_000_000_000),
+          lastReachedAt: null,
+          lastError: null,
+        });
+        return environment;
+      });
+      const [offline, online] = targets;
+      state.offlineTargets.add(offline!);
+      yield* service.retryLinkCleanup;
+      expect(state.unlinks).toEqual([online]);
+      // The offline record stays queued, so a later retry still removes it.
+      state.offlineTargets.delete(offline!);
+      yield* service.retryLinkCleanup;
+      expect(state.unlinks.toSorted()).toEqual(targets.map(String).sort());
+    }),
   );
   it.effect(
     "requires repeated absence and a fresh exact provider confirmation before cleanup",

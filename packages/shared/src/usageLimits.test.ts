@@ -489,6 +489,59 @@ describe("model aliases in usage limits", () => {
   });
 });
 
+describe("qoder add-on credits", () => {
+  const qoderProvider = (planUsedPercent: number | undefined, addOnUsedPercent: number) =>
+    provider({
+      instanceId: ProviderInstanceId.make("qoder"),
+      driver: ProviderDriverKind.make("qoder"),
+      usageLimits: {
+        checkedAt: "2026-09-03T11:00:00.000Z",
+        windows: [
+          ...(planUsedPercent === undefined
+            ? []
+            : [
+                {
+                  id: "qoder-plan-credits",
+                  kind: "monthly" as const,
+                  label: "Plan credits",
+                  usedPercent: planUsedPercent,
+                },
+              ]),
+          {
+            id: "qoder-add-on-credits",
+            kind: "other" as const,
+            label: "Add-on credits",
+            usedPercent: addOnUsedPercent,
+          },
+        ],
+      },
+    });
+
+  it("does not block on an exhausted add-on pool while plan credits remain", () => {
+    const qoder = qoderProvider(60, 100);
+    expect(exhaustedUsageWindow(qoder, now, "auto")).toBeUndefined();
+    expect(exhaustedUsageWindow(qoder, now)).toBeUndefined();
+  });
+
+  it("blocks on plan credits only once every supplementary pool is also exhausted", () => {
+    expect(exhaustedUsageWindow(qoderProvider(100, 100), now)?.id).toBe("qoder-plan-credits");
+    expect(exhaustedUsageWindow(qoderProvider(100, 100), now, "auto")?.id).toBe(
+      "qoder-plan-credits",
+    );
+  });
+
+  it("keeps working on add-on credits after the plan pool is used up", () => {
+    expect(exhaustedUsageWindow(qoderProvider(100, 50), now)).toBeUndefined();
+    expect(exhaustedUsageWindow(qoderProvider(100, 50), now, "auto")).toBeUndefined();
+  });
+
+  it("keeps blocking on an exhausted add-on pool when no plan window is reported", () => {
+    expect(exhaustedUsageWindow(qoderProvider(undefined, 100), now)?.id).toBe(
+      "qoder-add-on-credits",
+    );
+  });
+});
+
 function availableProvider() {
   return provider({
     instanceId: ProviderInstanceId.make("opencode"),
