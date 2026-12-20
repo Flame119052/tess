@@ -775,6 +775,10 @@
     "./turnFoldReplies": {
       "types": "./src/turnFoldReplies.ts",
       "import": "./src/turnFoldReplies.ts"
+    },
+    "./checkoutCommit": {
+      "types": "./src/checkoutCommit.ts",
+      "import": "./src/checkoutCommit.ts"
     }
   },
   "scripts": {

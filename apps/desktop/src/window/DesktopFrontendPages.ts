@@ -1,6 +1,6 @@
 import { getLocale, msg } from "gt-i18n";
 
-import type { CustomFrontendSource } from "../app/DesktopCustomFrontend.ts";
+import type { CustomFrontendBadge, CustomFrontendSource } from "../app/DesktopCustomFrontend.ts";
 import { m } from "../i18n/messages.ts";
 
 export const PICKER_ORIGIN = "https://frontend-picker.invalid";
@@ -113,6 +113,51 @@ ${escapeHtml(m(msg("Custom frontend guide")))}
 </footer></form>
 <form hidden id="browse" action="${PICKER_ORIGIN}/browse"></form>
 <form hidden id="cancel" action="${PICKER_ORIGIN}/cancel"></form></body></html>`;
+}
+
+export const CUSTOM_FRONTEND_BADGE_ID = "tess-custom-frontend-badge";
+
+const badgeStyles = `
+#${CUSTOM_FRONTEND_BADGE_ID} {
+  color-scheme: light dark;
+  --text: light-dark(#18181b, #f5f5f5);
+  --muted: light-dark(#62626b, #a3a3a3);
+  --border: light-dark(#d4d4d8, #393939);
+  --accent: light-dark(oklch(0.488 0.217 264), oklch(0.571 0.21 264));
+  position: fixed; top: 10px; right: 12px; z-index: 2147483647;
+  display: flex; align-items: center; gap: 8px;
+  padding: 4px 4px 4px 11px; border: 1px solid var(--border); border-radius: 999px;
+  background: light-dark(#ffffffeb, #1c1c1ceb); color: var(--muted);
+  box-shadow: 0 1px 6px #00000014;
+  font: 12px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  pointer-events: none;
+}
+#${CUSTOM_FRONTEND_BADGE_ID} span { white-space: nowrap; }
+#${CUSTOM_FRONTEND_BADGE_ID} button {
+  pointer-events: auto; height: 24px; padding: 0 9px; border-radius: 999px;
+  border: 1px solid var(--border); background: light-dark(#f4f4f5, #292929); color: var(--text);
+  font: inherit; font-weight: 500; cursor: pointer; white-space: nowrap;
+}
+#${CUSTOM_FRONTEND_BADGE_ID} button:hover { background: light-dark(#e4e4e7, #3f3f46); }
+#${CUSTOM_FRONTEND_BADGE_ID} button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+`;
+
+/**
+ * Calm pill the desktop protocol adds to custom-frontend documents. It is static HTML owned by
+ * the main process, so it stays visible and clickable even when the custom UI renders blank.
+ */
+export function customFrontendBadgeHtml(badge: CustomFrontendBadge): string {
+  const title = [badge.title, badge.commitSha].filter((part) => part).join(" · ");
+  const detail = [badge.label, badge.commitSha?.slice(0, 7)].filter((part) => part).join(" · ");
+  return `<style>${badgeStyles}</style><div id="${CUSTOM_FRONTEND_BADGE_ID}"${title ? ` title="${escapeHtml(title)}"` : ""}><span>${escapeHtml(`${m(msg("Dev frontend"))} · ${detail}`)}</span><button type="button" onclick="window.desktopBridge&#38;&#38;window.desktopBridge.restoreBundledFrontend()">${escapeHtml(m(msg("Back to nightly")))}</button></div>`;
+}
+
+export function injectCustomFrontendBadge(html: string, badge: CustomFrontendBadge): string {
+  if (html.includes(`id="${CUSTOM_FRONTEND_BADGE_ID}"`)) return html;
+  const snippet = customFrontendBadgeHtml(badge);
+  return /<\/body\s*>/i.test(html)
+    ? html.replace(/<\/body\s*>/i, `${snippet}</body>`)
+    : `${html}${snippet}`;
 }
 
 /** Shown instead of a blank window, so a stopped dev server or missing build always has a way out. */

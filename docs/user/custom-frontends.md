@@ -59,9 +59,15 @@ On the other machine, run `vp run dev:web --share` for Tailscale and use the HTT
 
 Paste the server’s root URL, without a path, pairing code or query string. Compare the fingerprint shown by Tess with the one printed in the development server’s terminal. Cancel if they differ. A new identity at a saved address needs your approval again.
 
+While a custom frontend is active, a small badge in the top-right of the window names its checkout and commit, with a **Back to nightly** button. The badge is added by the desktop app itself, so it stays visible even if the custom page renders blank. **View → Restore Bundled Frontend** does the same thing.
+
+When a nightly update lands that already contains your dev commit, Tess clears the saved custom frontend on its own and shows a one-line notice. Choosing the same frontend again afterwards keeps it, so you can carry on working from that checkout.
+
 ## Switch back or recover
 
 **View → Restore Bundled Frontend** clears your saved choice. The desktop app owns this menu, so you can use it even if the custom page is blank or stuck.
+
+For debugging the server behind the frontend, turn on **View → Verbose server logs** and restart Tess. The backend then writes Debug-level logs until you turn it off. A `T3CODE_LOG_LEVEL` set when launching Tess still takes precedence over this toggle.
 
 If the current build disappears, the window reloads when `index.html` returns. You can also choose **Try again** after fixing a failed load. Both the load error page and the app’s crash screen offer **Use bundled frontend** to switch back.
 
