@@ -318,6 +318,16 @@ export const OrchestratorMcpDelegateTaskResult = Schema.Struct({
   executedModel: Schema.optional(OrchestratorMcpExecutedModel),
   options: Schema.optional(Schema.Array(ProviderOptionSelection)),
   summary: Schema.NullOr(Schema.String),
+  /**
+   * Why a finished remote task's result could not be brought back here, and
+   * where it remains. `status` stays the run's; absent when it landed.
+   */
+  resultNotDelivered: Schema.optional(
+    Schema.String.annotate({
+      description:
+        "Why this remote task's finished run result could not be brought back to this machine (for example, no project here matches its repository), and where it remains. The status stays the run's; absent when the result landed or there was nothing to land.",
+    }),
+  ),
   resultContextTransferId: Schema.NullOr(ContextTransferId),
   hasPendingQuestion: Schema.Boolean.annotate({
     description:

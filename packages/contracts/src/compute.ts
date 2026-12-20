@@ -90,6 +90,12 @@ export const ComputeOutboxEntry = Schema.Struct({
   repositoryKey: Schema.NullOr(Schema.String),
   attempts: NonNegativeInt,
   lastError: Schema.NullOr(Schema.String),
+  /**
+   * The packed result changed nothing: its tip is still the base commit and
+   * its snapshot tree is the base tree, so there is no code to land. Set by
+   * the packing machine; absent on entries packed before it was recorded.
+   */
+  empty: Schema.optional(Schema.Boolean),
   createdAt: Schema.String,
   updatedAt: Schema.String,
 });

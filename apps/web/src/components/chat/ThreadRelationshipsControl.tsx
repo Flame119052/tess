@@ -13,7 +13,9 @@ import {
 } from "@t3tools/client-runtime/state/subagentRuntime";
 import {
   formatSubagentDisplayTitle,
+  isSubagentResultNotDelivered,
   isSubagentStopPending,
+  subagentResultNotDeliveredLabel,
   subagentStopPendingLabel,
 } from "@t3tools/client-runtime/state/subagent-display";
 import { deriveProviderSubagentStatus } from "@t3tools/client-runtime/state/thread-execution";
@@ -342,6 +344,7 @@ function RemoteSubagentRow(props: {
   );
   const status = props.agent.status;
   const stopPending = isSubagentStopPending(remoteChild, status);
+  const resultNotDelivered = isSubagentResultNotDelivered(remoteChild, status);
   const failed = status === "failed" && !stopPending;
   const timing = {
     status,
@@ -395,6 +398,8 @@ function RemoteSubagentRow(props: {
               ·{" "}
               {stopPending ? (
                 subagentStopPendingLabel(m)
+              ) : resultNotDelivered ? (
+                subagentResultNotDeliveredLabel(status, m)
               ) : showElapsed ? (
                 <AgentElapsed agent={timing} compact />
               ) : (

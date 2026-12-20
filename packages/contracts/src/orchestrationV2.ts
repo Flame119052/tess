@@ -1154,6 +1154,11 @@ export const OrchestrationV2RemoteTaskChild = Schema.Struct({
   computeId: Schema.optional(Schema.String),
   /** The branch the result lands on here, when the task was forked. */
   resultBranch: Schema.optional(Schema.String),
+  /**
+   * Why the finished result could not be brought back here, and where it
+   * remains. The task keeps its run's status; absent once it landed.
+   */
+  resultNotDelivered: Schema.optional(Schema.String),
 });
 export type OrchestrationV2RemoteTaskChild = typeof OrchestrationV2RemoteTaskChild.Type;
 
@@ -4208,6 +4213,12 @@ const OrchestrationV2InternalCommand = Schema.Union([
     stoppedThere: Schema.optional(Schema.Literals(["ran-out", "stopped"])),
     /** The stop generation this report acknowledges; absent for the original unnumbered stop. */
     stopCount: Schema.optional(NonNegativeInt),
+    /**
+     * The run there finished but its compute result could not be brought back
+     * here: recorded on the task's `remoteChild` as its delivery state. The
+     * `status` stays the run's; a delivery failure must not fail a finished run.
+     */
+    resultNotDelivered: Schema.optional(Schema.String),
   }),
   /**
    * Owes a stop to the thread there of a remote task that already has its result, as Stop on

@@ -27,6 +27,30 @@ export function subagentStopPendingLabel(resolve: M = mFallback): string {
   return resolve(msg`Stop pending`);
 }
 
+/**
+ * The run on the linked machine ended, but its compute result could not be
+ * brought back here, so commits may be stranded in that machine's outbox.
+ * The result text names where it remains and the next step.
+ */
+export function isSubagentResultNotDelivered(
+  remoteChild: Pick<OrchestrationV2RemoteTaskChild, "resultNotDelivered"> | null | undefined,
+  status?: OrchestrationV2TurnItemStatus,
+): boolean {
+  return (
+    (status === "completed" || status === "cancelled" || status === "interrupted") &&
+    remoteChild?.resultNotDelivered !== undefined
+  );
+}
+
+export function subagentResultNotDeliveredLabel(
+  status: OrchestrationV2TurnItemStatus | undefined,
+  resolve: M = mFallback,
+): string {
+  return status === "cancelled" || status === "interrupted"
+    ? resolve(msg`Stopped · result not brought back`)
+    : resolve(msg`Finished · result not brought back`);
+}
+
 export function subagentGroupSummary(
   members: ReadonlyArray<{ readonly status: OrchestrationV2TurnItemStatus }>,
   resolve: M = mFallback,
