@@ -91,3 +91,41 @@ it("keeps composition keys out of model selection and dismissal", async () => {
   await userEvent.keyboard("{Escape}");
   await expect.element(search).not.toBeInTheDocument();
 });
+
+it("masks email-like Codex display names in screen-reader model labels", async () => {
+  const email = "owner@example.com";
+  await using _screen = await render(
+    <ProviderModelPicker
+      environmentId={null}
+      activeInstanceId={instanceId}
+      model="original"
+      lockedProvider={null}
+      instanceEntries={deriveProviderInstanceEntries([
+        {
+          instanceId,
+          driver: ProviderDriverKind.make("codex"),
+          displayName: email,
+          enabled: true,
+          installed: true,
+          version: null,
+          status: "ready",
+          auth: { status: "authenticated" },
+          checkedAt: "2026-01-01T00:00:00.000Z",
+          models: [],
+          slashCommands: [],
+          skills: [],
+        },
+      ])}
+      keybindings={[]}
+      modelOptionsByInstance={
+        new Map([[instanceId, [{ slug: "original", name: "Original model" }]]])
+      }
+      triggerAriaLabel="Choose model"
+      onInstanceModelChange={() => {}}
+    />,
+  );
+  await page.getByRole("button", { name: "Choose model" }).click();
+  const option = page.getByRole("option", { name: /Original model, Codex/ });
+  await expect.element(option).toBeVisible();
+  await expect.element(option).not.toHaveAccessibleName(new RegExp(email));
+});

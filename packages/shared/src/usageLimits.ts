@@ -1576,16 +1576,19 @@ export function hubRoutes(
 
 export function collectProviderUsageLimits(
   instanceId: ProviderInstanceId,
-  providers: readonly ServerProvider[],
-  sources: UsageLimitSourceSnapshots,
+  allProviders: readonly ServerProvider[],
+  allSources: UsageLimitSourceSnapshots,
   now: number,
   model: string | null = null,
 ): UsageLimitsReport | null {
-  const selected = providers.find((provider) => provider.instanceId === instanceId);
+  const selected = allProviders.find((provider) => provider.instanceId === instanceId);
   if (!selected) return null;
-  // Only an instance sent to a hub is known to reach the accounts that hub routes its model to.
-  const hubs = instanceHubs(selected, sources);
+  const hubs = instanceHubs(selected, allSources);
   const selectedUsageDriver = usageLimitDriver(selected);
+  // Only a matched hub can spend another Codex sign-in's quota or reset credits.
+  const directCodex = selectedUsageDriver === "codex" && hubs.length === 0;
+  const providers = directCodex ? [selected] : allProviders;
+  const sources = directCodex ? [] : allSources;
   const routes =
     hubs.length > 0
       ? hubRoutes(hubs, selectedUsageDriver, model)

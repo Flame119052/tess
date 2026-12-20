@@ -343,7 +343,14 @@ describe("new thread model fallback", () => {
     ["cursor", ["autoPercentUsed"], "auto", true, undefined, undefined],
     ["cursor", ["apiPercentUsed"], "auto", false, undefined, undefined],
     ["cursor", ["totalPercentUsed"], "auto", true, undefined, undefined],
-    ["cursor", ["autoPercentUsed", "totalPercentUsed"], "claude-opus-5-5", true, undefined, undefined],
+    [
+      "cursor",
+      ["autoPercentUsed", "totalPercentUsed"],
+      "claude-opus-5-5",
+      true,
+      undefined,
+      undefined,
+    ],
     ["codex", ["individual"], "gpt-5.5", true, undefined, undefined],
     ["antigravity", ["3p-5h"], "gemini-4-carbon", false, undefined, undefined],
     ["antigravity", ["3p-5h"], "claude-opus-5-5", true, undefined, undefined],
@@ -1865,11 +1872,13 @@ describe("pools", () => {
 
   it("keeps the last usable allowance through a newer failed or unsupported provider check", () => {
     const active = provider({
+      driver: ProviderDriverKind.make("claudeAgent"),
       auth: { status: "authenticated", email: "account@example.com" },
       usageLimits: { checkedAt, windows: [{ ...window, usedPercent: 32 }] },
     });
     for (const reason of ["unsupported", "probeFailed"] as const) {
       const unavailable = provider({
+        driver: ProviderDriverKind.make("claudeAgent"),
         instanceId: ProviderInstanceId.make("other"),
         auth: active.auth,
         usageLimits: {
@@ -2965,7 +2974,7 @@ describe("pools", () => {
     }
   });
 
-  it("merges duplicate native reports for /usage-limits with freshest windows, credits and stable labels", () => {
+  it("keeps direct Codex instances apart in /usage-limits while Settings merges duplicate reports", () => {
     const older = provider({
       driver: ProviderDriverKind.make("codex"),
       instanceId: ProviderInstanceId.make("codex-a"),
@@ -3030,30 +3039,74 @@ describe("pools", () => {
       [older, newer],
       [newer, older],
     ]) {
-      const report = collectProviderUsageLimits(older.instanceId, providers, [], now);
-      expect(report?.accounts).toHaveLength(1);
-      expect(report?.accounts[0]).toMatchObject({
+      const olderReport = collectProviderUsageLimits(older.instanceId, providers, [], now);
+      expect(olderReport?.accounts).toHaveLength(1);
+      expect(olderReport?.accounts[0]).toMatchObject({
         displayName: "Work",
-        label: "Work [codex-b]",
+        label: "Work [codex-a]",
         plan: "ChatGPT Plus Subscription",
         email: "same@example.com",
         resetCreditInput: { instanceId: "codex-a" },
         limits: {
-          checkedAt: "2026-09-03T11:30:00.000Z",
+          checkedAt,
           resetCredits: { availableCount: 2 },
         },
       });
       expect(
-        report?.accounts[0]?.limits.windows.map((candidate) => [
+        olderReport?.accounts[0]?.limits.windows.map((candidate) => [
+          candidate.id,
+          candidate.usedPercent,
+          candidate.resetsAt,
+        ]),
+      ).toEqual([
+        ["primary", 40, "2026-09-03T13:00:00.000Z"],
+        ["secondary", 77, "2026-09-03T17:00:00.000Z"],
+      ]);
+      const newerReport = collectProviderUsageLimits(newer.instanceId, providers, [], now);
+      expect(newerReport?.accounts).toHaveLength(1);
+      expect(newerReport?.accounts[0]).toMatchObject({
+        displayName: "Codex",
+        label: "Codex [codex-b]",
+        resetCreditInput: { instanceId: "codex-b" },
+        limits: { checkedAt: "2026-09-03T11:30:00.000Z" },
+      });
+      expect(newerReport?.accounts[0]?.plan).toBeUndefined();
+      expect(newerReport?.accounts[0]?.limits.resetCredits).toBeUndefined();
+      expect(
+        newerReport?.accounts[0]?.limits.windows.map((candidate) => [
           candidate.id,
           candidate.usedPercent,
           candidate.resetsAt,
         ]),
       ).toEqual([
         ["primary", 10, "2026-09-03T15:00:00.000Z"],
-        ["secondary", 77, "2026-09-03T17:00:00.000Z"],
+        ["secondary", 20, "2026-09-07T12:00:00.000Z"],
       ]);
     }
+    // Settings still merges the same account's duplicate readings across environments.
+    const merged = collectLimitAccounts(
+      new Map([
+        [EnvironmentId.make("env-a"), { ...laptop, serverConfig: { providers: [older] } }],
+        [
+          EnvironmentId.make("env-b"),
+          { entry: { target: { label: "VPS" } }, serverConfig: { providers: [newer] } },
+        ],
+      ]),
+    );
+    expect(merged).toHaveLength(1);
+    expect(merged[0]?.displayName).toBe("Work");
+    expect(merged[0]?.limits.checkedAt).toBe("2026-09-03T11:30:00.000Z");
+    expect(merged[0]?.limits.resetCredits).toEqual({ availableCount: 2 });
+    expect(
+      merged[0]?.limits.windows.map((candidate) => [
+        candidate.id,
+        candidate.usedPercent,
+        candidate.resetsAt,
+      ]),
+    ).toEqual([
+      ["primary", 10, "2026-09-03T15:00:00.000Z"],
+      ["secondary", 77, "2026-09-03T17:00:00.000Z"],
+    ]);
   });
 
   it("keeps separate services and ambiguous credential owners apart despite matching windows, plans and labels", () => {
@@ -3338,7 +3391,8 @@ describe("/usage-limits", () => {
         },
       })),
     }));
-    const report = collectProviderUsageLimits(selected.instanceId, [selected], hubs, now);
+    const hubSelected = { ...selected, auth: { ...selected.auth, endpoint: sources[0]!.origin } };
+    const report = collectProviderUsageLimits(hubSelected.instanceId, [hubSelected], hubs, now);
     expect(report?.accounts[0]?.limits.resetCredits?.availableCount).toBe(2);
     expect(report?.accounts[0]?.resetCreditInput).toEqual({
       sourceId: "hub",
@@ -3352,68 +3406,56 @@ describe("/usage-limits", () => {
     });
   });
 
-  it("keeps unidentified custom instances separate, filtering by driver", () => {
+  it("keeps the selected Codex sign-in separate from siblings and unrelated hubs", () => {
+    const sibling = provider({
+      instanceId: ProviderInstanceId.make("codex-work"),
+      displayName: selected.displayName,
+      usageLimits: { ...limits, resetCredits: { availableCount: 2 } },
+    });
     const report = collectProviderUsageLimits(
       selected.instanceId,
-      [
-        selected,
-        provider({
-          instanceId: ProviderInstanceId.make("codex-work"),
-          displayName: "Work",
-          usageLimits: { ...limits, resetCredits: { availableCount: 2 } },
-        }),
-        provider({
-          driver: ProviderDriverKind.make("claude"),
-          instanceId: ProviderInstanceId.make("claude"),
-          usageLimits: limits,
-        }),
-      ],
+      [selected, sibling],
       sources,
       now,
     );
     expect(report?.createdAt).toBe("2026-09-03T12:00:00.000Z");
-    expect(report?.accounts.map((account) => account.id)).toEqual([
-      "codex",
-      "codex-work",
-      "hub:oss",
-    ]);
-    expect(report?.accounts[0]).toMatchObject({
-      instanceId: selected.instanceId,
-      email: selected.auth.email,
+    expect(report?.accounts.map((account) => account.id)).toEqual(["codex"]);
+    expect(report?.accounts[0]?.email).toBe(selected.auth.email);
+    expect(report?.notices).toEqual([]);
+    expect(
+      collectProviderUsageLimits(selected.instanceId, [provider({}), sibling], sources, now),
+    ).toBeNull();
+    expect(
+      collectProviderUsageLimits(
+        selected.instanceId,
+        [{ ...selected, enabled: false }],
+        sources,
+        now,
+      ),
+    ).toBeNull();
+    const failed = provider({
+      usageLimits: { ...limits, windows: [], unavailable: { reason: "probeFailed" } },
     });
+    const unavailable = collectProviderUsageLimits(
+      failed.instanceId,
+      [failed, sibling],
+      sources,
+      now,
+    );
+    expect(unavailable?.accounts.map((account) => account.id)).toEqual(["codex"]);
+    expect(unavailable?.accounts[0]?.limits.unavailable?.reason).toBe("probeFailed");
+  });
+
+  it("uses only the matched hub for a Codex instance without native limits", () => {
+    const hub = provider({ auth: { status: "authenticated", endpoint: "http://hub:8317" } });
+    const other = { ...sources[0]!, id: UsageLimitSourceId.make("other"), origin: "http://other" };
+    const report = collectProviderUsageLimits(hub.instanceId, [hub], [...sources, other], now);
+    expect(report?.accounts.map((account) => account.id)).toEqual(["hub:duplicate", "hub:oss"]);
     expect(report?.accounts[1]).toMatchObject({
-      displayName: "Work",
-      limits: { resetCredits: { availableCount: 2 } },
-    });
-    expect(report?.accounts[2]).toMatchObject({
       label: "Accounts · oss",
       sourceLabel: "CLI Proxy",
       plan: "Codex OSS",
     });
-    expect(report?.notices).toEqual([]);
-  });
-
-  it("supports a source-only provider and keeps duplicates when the native probe failed", () => {
-    expect(
-      collectProviderUsageLimits(selected.instanceId, [provider({})], sources, now)?.accounts.map(
-        (account) => account.id,
-      ),
-    ).toEqual(["hub:duplicate", "hub:oss"]);
-    const failed = provider({ usageLimits: { ...limits, unavailable: { reason: "probeFailed" } } });
-    expect(
-      collectProviderUsageLimits(selected.instanceId, [failed], sources, now)?.accounts.map(
-        (account) => account.id,
-      ),
-    ).toEqual(["codex", "hub:duplicate", "hub:oss"]);
-    expect(collectProviderUsageLimits(selected.instanceId, [provider({})], [], now)).toBeNull();
-    expect(
-      collectProviderUsageLimits(
-        selected.instanceId,
-        [provider({ enabled: false, usageLimits: limits })],
-        [],
-        now,
-      ),
-    ).toBeNull();
   });
 
   it("advertises global and workspace commands only for providers present in Limits", () => {
@@ -4469,12 +4511,12 @@ describe("Two distinct Codex Hub accounts & cross-machine dedup", () => {
       [hubSource],
       fleetNow,
     );
-    expect(macCodexReport?.accounts).toHaveLength(2);
-    expect(macCodexReport?.accounts.map((account) => account.plan).toSorted()).toEqual(
-      [proPlan, plusPlan].toSorted(),
-    );
-    const macPlus = macCodexReport?.accounts.find((account) => account.plan === plusPlan);
-    expect(macPlus?.limits.windows.map((poolWindow) => poolWindow.usedPercent)).toEqual([55, 70]);
+    expect(macCodexReport?.accounts).toHaveLength(1);
+    expect(macCodexReport?.accounts[0]?.plan).toBe(proPlan);
+    expect(macCodexReport?.accounts[0]?.instanceId).toBe(nativeProOnMac.instanceId);
+    expect(
+      macCodexReport?.accounts[0]?.limits.windows.map((poolWindow) => poolWindow.usedPercent),
+    ).toEqual([15, 25]);
 
     // The Codex Hub instance reaches the hub at its configured base URL and shows each account once.
     const codexHubOnMac = provider({
