@@ -107,9 +107,9 @@ export function exhaustedUsageWindow(
     }
     case "claudeAgent": {
       // Scoped weekly windows ("seven_day_<model>") limit only their own model. The
-      // monthly spend cap is the paid overage budget: alone it blocks only accounts
-      // without plan windows (enterprise), and plan exhaustion with spend remaining
-      // still runs on overage. Both caps together block.
+      // monthly spend cap is the paid extra-usage budget: alone it blocks only accounts
+      // without plan windows (enterprise). An exhausted plan blocks new work even with
+      // spend left, so starting a thread never opts into paid extra usage.
       const planBlocker = exhausted.find(
         (window) =>
           window.id === "five_hour" ||
@@ -124,10 +124,7 @@ export function exhaustedUsageWindow(
           ? undefined
           : exhausted.find((window) => window.id === "monthly_spend");
       }
-      const spendLeft = windows.some(
-        (window) => window.id === "monthly_spend" && !usageWindowExhausted(driver, window, now),
-      );
-      return spendLeft ? undefined : planBlocker;
+      return planBlocker;
     }
     case "codex": {
       // Seat-based plans spend credits only past their plan windows, so the credit cap blocks only plans without them.

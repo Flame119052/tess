@@ -585,7 +585,7 @@ describe("provider pool rules", () => {
     expect(exhaustedUsageWindow(creditOnly, now, "gpt-5.5")?.id).toBe("individual");
   });
 
-  it("scopes Claude model windows and treats monthly spend as an overage budget", () => {
+  it("scopes Claude model windows and never spends paid extra usage past an exhausted plan", () => {
     const claude = (windows: ReturnType<typeof win>[]) =>
       usageProvider(ProviderDriverKind.make("claudeAgent"), windows);
     expect(
@@ -614,8 +614,8 @@ describe("provider pool rules", () => {
         claude([win("seven_day", 100), win("monthly_spend", 50)]),
         now,
         "claude-opus-5-5",
-      ),
-    ).toBeUndefined();
+      )?.id,
+    ).toBe("seven_day");
     expect(
       exhaustedUsageWindow(
         claude([win("seven_day", 100), win("monthly_spend", 100)]),
