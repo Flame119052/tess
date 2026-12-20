@@ -18,3 +18,5 @@ export const acpRegistryClient = defineProviderClient({
     ],
   },
 });
+
+export { miniMaxCodeClient } from "./minimax/client.ts";

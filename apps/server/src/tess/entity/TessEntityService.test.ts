@@ -34,6 +34,8 @@ import {
 
 import { ServerActivation } from "../../serverActivation.ts";
 
+const isTessEntityError = Schema.is(TessEntityServiceModule.TessEntityError);
+
 const readyMachineSetup = {
   state: "ready" as const,
   approved: true,
@@ -350,14 +352,17 @@ const networkTransport = (network: Network): TessEntityTransportShape => {
       }
       return yield* use(service).pipe(
         Effect.provideService(Clock.Clock, network.baseClock),
-        Effect.mapError(
-          (error) =>
-            new TessEntityTransportError({
-              hostId: target.hostId,
-              operation,
-              detail: error instanceof Error ? error.message : String(error),
-            }),
-        ),
+        Effect.mapError((error) => {
+          const detail = error instanceof Error ? error.message : String(error);
+          const memberRequired =
+            isTessEntityError(error) && error.detail === "peer_member_required";
+          return new TessEntityTransportError({
+            hostId: target.hostId,
+            operation,
+            detail,
+            ...(memberRequired ? { answered: true } : {}),
+          });
+        }),
       );
     });
   return {
@@ -368,10 +373,20 @@ const networkTransport = (network: Network): TessEntityTransportShape => {
           network.beforeHeartbeat?.(target.hostId, heartbeat.host.hostId) ?? Effect.void
         ).pipe(
           Effect.andThen(
-            service.peerHeartbeat(
-              heartbeat,
-              network.authenticateHeartbeats ? heartbeat.host.hostId : undefined,
-            ),
+            network.authenticateHeartbeats === true
+              ? service.getStatus.pipe(
+                  Effect.flatMap((status) =>
+                    status.membership?.voters.includes(heartbeat.host.hostId) === true
+                      ? service.peerHeartbeat(heartbeat, heartbeat.host.hostId)
+                      : Effect.fail(
+                          new TessEntityServiceModule.TessEntityError({
+                            code: "invalid_state",
+                            detail: "peer_member_required",
+                          }),
+                        ),
+                  ),
+                )
+              : service.peerHeartbeat(heartbeat, undefined),
           ),
           Effect.flatMap((receipt) => {
             const delayMs = network.injectHeartbeatProcessingMs;
@@ -583,6 +598,116 @@ describe("TessEntityService", () => {
         expect(
           (yield* imac.service.listHosts).find((host) => host.hostId === "vps")?.reachable,
         ).toBe(false);
+      }),
+    ),
+  );
+
+  it.effect(
+    "keeps independent linked hosts reachable across separate voting groups and recovers after misses",
+    () =>
+      withCluster((cluster) =>
+        Effect.gen(function* () {
+          const imac = cluster.byId("imac");
+          const vps = cluster.byId("vps");
+          cluster.network.authenticateHeartbeats = true;
+          yield* imac.service.registerHost({ ...host("vps"), lastSeenAt: null, reachable: false });
+          yield* vps.service.registerHost({ ...host("imac"), lastSeenAt: null, reachable: false });
+          yield* imac.service.heartbeatNow;
+          yield* vps.service.heartbeatNow;
+          expect(
+            (yield* imac.service.listHosts).find((entry) => entry.hostId === "vps"),
+          ).toMatchObject({
+            reachable: true,
+          });
+          expect(
+            (yield* vps.service.listHosts).find((entry) => entry.hostId === "imac"),
+          ).toMatchObject({
+            reachable: true,
+          });
+          expect((yield* imac.service.getStatus).membership?.voters).toEqual(["imac"]);
+          expect((yield* vps.service.getStatus).membership?.voters).toEqual(["vps"]);
+          expect((yield* imac.service.getStatus).heartbeatError).toBeNull();
+          expect((yield* vps.service.getStatus).heartbeatError).toBeNull();
+
+          cluster.network.blocked.add("vps");
+          yield* imac.service.heartbeatNow;
+          yield* imac.service.heartbeatNow;
+          expect(
+            (yield* imac.service.listHosts).find((entry) => entry.hostId === "vps")?.reachable,
+          ).toBe(true);
+          yield* imac.service.heartbeatNow;
+          expect(
+            (yield* imac.service.listHosts).find((entry) => entry.hostId === "vps")?.reachable,
+          ).toBe(false);
+          cluster.network.blocked.delete("vps");
+          yield* imac.service.heartbeatNow;
+          expect(
+            (yield* imac.service.listHosts).find((entry) => entry.hostId === "vps")?.reachable,
+          ).toBe(true);
+        }),
+      ),
+  );
+
+  it.effect("rejects a non-member heartbeat without accepting its state", () =>
+    withCluster((cluster) =>
+      Effect.gen(function* () {
+        const vps = cluster.byId("vps");
+        yield* vps.service.recoverNow;
+        const before = yield* vps.service.getStatus;
+        const result = yield* vps.service
+          .peerHeartbeat(
+            {
+              host: { ...host("imac"), label: "changed by heartbeat", reachable: false },
+              lease: null,
+              pin: {
+                hostId: "imac",
+                reason: "unwanted pin",
+                revision: 7,
+                updatedAt: "1970-01-01T00:00:00.000Z",
+              },
+              migration: null,
+              membership: {
+                epoch: 7,
+                voters: ["imac", "vps"],
+                updatedAt: "1970-01-01T00:00:00.000Z",
+                reason: "unwanted membership",
+              },
+            },
+            "imac",
+          )
+          .pipe(Effect.result);
+        expect(result._tag).toBe("Failure");
+        if (result._tag === "Failure") {
+          expect(result.failure).toMatchObject({
+            code: "invalid_state",
+            detail: "The heartbeat sender is not a voting member.",
+          });
+        }
+        const after = yield* vps.service.getStatus;
+        expect(after.membership).toEqual(before.membership);
+        expect(after.pin).toEqual(before.pin);
+        expect(after.hosts.find((entry) => entry.hostId === "imac")).toEqual(
+          before.hosts.find((entry) => entry.hostId === "imac"),
+        );
+      }),
+    ),
+  );
+
+  it.effect("accepts heartbeats from voting members and propagates authority", () =>
+    withCluster((cluster) =>
+      Effect.gen(function* () {
+        const imac = cluster.byId("imac");
+        const vps = cluster.byId("vps");
+        yield* activateImac(cluster);
+        cluster.network.authenticateHeartbeats = true;
+        yield* imac.service.setPolicy({ failoverHostId: "vps" });
+        yield* imac.service.heartbeatNow;
+        const status = yield* vps.service.getStatus;
+        expect(status.membership?.voters).toEqual(["imac", "vps", "dell"]);
+        expect(status.policy?.failoverHostId).toBe("vps");
+        expect(
+          (yield* vps.service.listHosts).find((entry) => entry.hostId === "imac"),
+        ).toMatchObject({ reachable: true });
       }),
     ),
   );

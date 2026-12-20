@@ -2460,6 +2460,7 @@ const DEFAULT_DISABLED_PROVIDER_DRIVERS: ReadonlySet<ProviderDriverKind> = new S
     "fx",
     "kiro",
     "qoder",
+    "minimaxCode",
     "muse",
     "pi",
     "opencode",

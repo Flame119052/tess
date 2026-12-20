@@ -3303,8 +3303,9 @@ const entityPeerHeartbeatRoute = (
         Schema.decodeEffect(Schema.fromJsonString(TessEntityHeartbeat)),
       );
       if (signed === null) return refusal(403, "peer_signature_required");
-      const { sender, body } = signed;
+      const { sender, body, status } = signed;
       if (body.host.hostId !== sender) return refusal(403, "peer_sender_mismatch");
+      if (!status.membership?.voters.includes(sender)) return refusal(403, "peer_member_required");
       return yield* entity.peerHeartbeat(body, sender).pipe(
         Effect.map((receipt) => HttpServerResponse.jsonUnsafe(receipt, { headers: NO_STORE })),
         Effect.catchTags({

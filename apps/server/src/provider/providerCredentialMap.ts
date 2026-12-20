@@ -172,6 +172,19 @@ const PROVIDER_SYNC_MAP: Readonly<Record<string, ProviderSyncEntry>> = {
     refreshNote:
       "Only the Qoder personal access token setting syncs. A qodercli login stays on the machine that made it.",
   },
+  minimaxCode: {
+    driver: "minimaxCode",
+    binaries: ["mcode"],
+    ownInstallDirs: [],
+    credentialFiles: [],
+    keychain: [],
+    installer: {
+      kind: "manual",
+      reason: "Install MiniMax Code (mcode) with its official installer.",
+    },
+    support: "sign-in-here",
+    signInReason: "MiniMax Code keeps its account login and API keys in its own CLI configuration.",
+  },
   kiro: {
     driver: "kiro",
     binaries: ["kiro-cli"],

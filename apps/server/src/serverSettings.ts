@@ -160,6 +160,14 @@ function migrateRetiredProviderInstances<T>(settings: T): T {
               ...(typeof commandPath === "string" && commandPath.trim()
                 ? { binaryPath: commandPath }
                 : {}),
+              ...(driver === "minimaxCode" &&
+              (config.region === "existing" || config.region === "global" || config.region === "cn")
+                ? { region: config.region }
+                : {}),
+              ...(driver === "minimaxCode" &&
+              (config.billing === "subscription" || config.billing === "api")
+                ? { billing: config.billing }
+                : {}),
               ...(Array.isArray(config.customModels) ? { customModels: config.customModels } : {}),
             },
           },

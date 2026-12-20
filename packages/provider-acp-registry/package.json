@@ -11,6 +11,10 @@
       "types": "./src/settings.ts",
       "import": "./src/settings.ts"
     },
+    "./minimax/settings": {
+      "types": "./src/minimax/settings.ts",
+      "import": "./src/minimax/settings.ts"
+    },
     "./server": {
       "types": "./src/server.ts",
       "import": "./src/server.ts"

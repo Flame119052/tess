@@ -2287,6 +2287,26 @@ export const make = Effect.fn("TessEntityService.make")(function* (
           Effect.catch((error) => {
             const answered = isTransportError(error) && error.answered === true;
             if (answered) {
+              // Independent linked hosts (separate voting groups) answer heartbeats with
+              // peer_member_required; the older route surfaced that as this 500 message.
+              const nonMember =
+                error.detail === "peer_member_required" ||
+                error.detail.includes("The heartbeat sender is not a voting member.");
+              if (nonMember) {
+                // The peer is live but must not receive or accept voting authority.
+                return noteReached(host.hostId).pipe(
+                  Effect.andThen(
+                    update((state) => ({
+                      ...state,
+                      hosts: upsertHost(state.hosts, {
+                        ...host,
+                        lastSeenAt: self.lastSeenAt,
+                        reachable: true,
+                      }),
+                    })),
+                  ),
+                );
+              }
               const repair =
                 error.detail === "peer_signature_required" &&
                 config.onPeerSignatureRefused !== undefined

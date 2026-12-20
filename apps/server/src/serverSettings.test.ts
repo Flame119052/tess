@@ -1324,6 +1324,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
         const legacyDevin = ProviderInstanceId.make("acpRegistry_devin");
         const devin = ProviderInstanceId.make("devin");
         const vibe = ProviderInstanceId.make("acpRegistry_mistral-vibe");
+        const minimax = ProviderInstanceId.make("acpRegistry_minimax_code");
         const qoder = ProviderInstanceId.make("acpRegistry_qoder");
         yield* fs.writeFileString(
           config.settingsPath,
@@ -1334,6 +1335,18 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
                 driver: "acpRegistry",
                 displayName: "Work Devin",
                 config: { agentId: "devin", customModels: ["my-model"] },
+              },
+              [minimax]: {
+                driver: "acpRegistry",
+                displayName: "MiniMax Work",
+                usageAccess: "denied",
+                config: {
+                  agentId: "minimax-code",
+                  commandPath: "/tools/mcode",
+                  region: "cn",
+                  billing: "api",
+                  customModels: [{ slug: "minimax/M3.1", name: "Relabeled" }],
+                },
               },
               [qoder]: {
                 driver: "acpRegistry",
@@ -1359,6 +1372,18 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
         });
         assert.isUndefined(settings.providerInstances[legacyDevin]);
         assert.include(settings.removedProviderInstanceIds, legacyDevin);
+        assert.deepEqual(settings.providerInstances[minimax], {
+          driver: ProviderDriverKind.make("minimaxCode"),
+          displayName: "MiniMax Work",
+          enabled: true,
+          usageAccess: "denied",
+          config: {
+            binaryPath: "/tools/mcode",
+            region: "cn",
+            billing: "api",
+            customModels: [{ slug: "minimax/M3.1", name: "Relabeled" }],
+          },
+        });
         assert.deepEqual(settings.providerInstances[qoder], {
           driver: ProviderDriverKind.make("qoder"),
           displayName: "My Qoder",

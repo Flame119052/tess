@@ -1,0 +1,327 @@
+import {
+  ProviderDriverKind,
+  ProviderSetupError,
+  TextGenerationError,
+  type ServerProvider,
+} from "@t3tools/contracts";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import { resolveSelfInvocation } from "@t3tools/shared/nodeRuntime";
+import * as Effect from "effect/Effect";
+import * as Stream from "effect/Stream";
+import * as ChildProcess from "effect/process/ChildProcess";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
+import * as Schema from "effect/Schema";
+import { AcpRequestError } from "effect-acp/errors";
+
+import { makeAcpAdapterV2 } from "@t3tools/provider-acp/server/adapter";
+import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
+import {
+  defaultProviderContinuationIdentity,
+  type ProviderDriver,
+  type ProviderInstance,
+} from "@t3tools/provider-core/server/driver";
+import { ProviderDriverError } from "@t3tools/provider-core/server/errors";
+import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
+import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
+import * as ProviderAuthFlow from "@t3tools/provider-core/server/providerAuthFlow";
+import {
+  providerModelsFromSettings,
+  spawnAndCollect,
+} from "@t3tools/provider-core/server/snapshotProbe";
+import type { ProviderTextGeneration } from "@t3tools/provider-core/server/textGeneration";
+
+import { AcpRegistrySettings } from "../settings.ts";
+import { AcpRegistryDriver, type AcpRegistryDriverEnv } from "../server/driver.ts";
+import { accountEnvironment, billingProblem, loginArgs, loginMethods } from "./account.ts";
+import { makeMiniMaxFlavor } from "./adapter.ts";
+import { MiniMaxCodeSettings } from "./settings.ts";
+
+const DRIVER_KIND = ProviderDriverKind.make("minimaxCode");
+const decodeSettings = Schema.decodeSync(MiniMaxCodeSettings);
+
+const unsupportedTextGeneration: ProviderTextGeneration = (() => {
+  const unsupported = (operation: string) =>
+    Effect.fail(
+      new TextGenerationError({
+        operation,
+        detail: "MiniMax Code does not provide application text generation.",
+      }),
+    );
+  return {
+    generateCommitMessage: () => unsupported("generateCommitMessage"),
+    generatePrContent: () => unsupported("generatePrContent"),
+    generateBranchName: () => unsupported("generateBranchName"),
+    generateThreadTitle: () => unsupported("generateThreadTitle"),
+    generateReviewGuide: () => unsupported("generateReviewGuide"),
+    generateTranscriptionPostProcessing: () => unsupported("generateTranscriptionPostProcessing"),
+  };
+})();
+
+const isBuiltInModel = (slug: string) =>
+  slug.startsWith("minimax/") && slug.length > "minimax/".length;
+
+export type MiniMaxCodeDriverEnv = AcpRegistryDriverEnv | ChildProcessSpawner.ChildProcessSpawner;
+
+function makeAuth(input: {
+  readonly instanceId: ProviderInstance["instanceId"];
+  readonly settings: MiniMaxCodeSettings;
+  readonly command: string;
+  readonly environment: NodeJS.ProcessEnv;
+  readonly cwd: string;
+  readonly spawner: ChildProcessSpawner.ChildProcessSpawner["Service"];
+  readonly onChanged: Effect.Effect<void>;
+}) {
+  const failure = (operation: string, detail: string, cause?: unknown) =>
+    new ProviderSetupError({
+      instanceId: input.instanceId,
+      operation,
+      detail,
+      ...(cause === undefined ? {} : { cause }),
+    });
+  return ProviderAuthFlow.make({
+    instanceId: input.instanceId,
+    credentialBinding: { owner: "provider", key: `mcode:${input.instanceId}` },
+    methods: Effect.succeed(loginMethods(input.settings)),
+    authenticate: Effect.fn("MiniMaxCode.authenticate")(function* (methodId, context) {
+      const args = loginArgs(input.settings, methodId);
+      if (!args) {
+        return yield* failure(
+          "start",
+          "Choose International or China sign-in, or use API billing configured in mcode.",
+        );
+      }
+      const env = accountEnvironment(input.environment, input.settings);
+      const child = yield* input.spawner
+        .spawn(
+          ChildProcess.make(input.command, args, {
+            cwd: input.cwd,
+            env,
+            forceKillAfter: "2 seconds",
+          }),
+        )
+        .pipe(
+          Effect.mapError((cause) => failure("start", "Could not start `mcode login`.", cause)),
+        );
+      let transcript = "";
+      let outputOffset = 0;
+      const publish = Effect.fn("MiniMaxCode.publish")(function* (chunk: string) {
+        if (chunk.length === 0) return;
+        outputOffset += chunk.length;
+        transcript = (transcript + chunk).slice(-16_384);
+        yield* context.setInteraction(
+          { type: "terminal", id: "terminal", output: transcript, outputOffset },
+          () => Effect.void,
+        );
+      });
+      const pump = Stream.merge(child.stdout, child.stderr).pipe(
+        Stream.decodeText(),
+        Stream.runForEach(publish),
+        Effect.mapError((cause) => failure("start", "Could not read `mcode login` output.", cause)),
+      );
+      const result = yield* Effect.all(
+        [
+          pump,
+          child.exitCode.pipe(
+            Effect.mapError((cause) =>
+              failure("start", "Could not wait for `mcode login`.", cause),
+            ),
+          ),
+        ],
+        { concurrency: "unbounded" },
+      );
+      const exitCode = Number(result[1]);
+      if (exitCode !== 0) {
+        return yield* failure(
+          "start",
+          `\`mcode login\` exited with code ${exitCode}. Check the account region and try again.`,
+        );
+      }
+      yield* context.verifying;
+    }),
+    logout: Effect.gen(function* () {
+      const env = accountEnvironment(input.environment, input.settings);
+      const result = yield* spawnAndCollect(
+        input.command,
+        ChildProcess.make(input.command, ["logout"], {
+          cwd: input.cwd,
+          env,
+          forceKillAfter: "2 seconds",
+        }),
+      ).pipe(
+        Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, input.spawner),
+        Effect.mapError((cause) => failure("logout", "Could not run `mcode logout`.", cause)),
+      );
+      if (result.code !== 0) {
+        return yield* failure("logout", `\`mcode logout\` exited with code ${result.code}.`);
+      }
+    }).pipe(Effect.andThen(input.onChanged)),
+  });
+}
+
+export const MiniMaxCodeDriver: ProviderDriver<MiniMaxCodeSettings, MiniMaxCodeDriverEnv> = {
+  driverKind: DRIVER_KIND,
+  metadata: {
+    displayName: "MiniMax Code",
+    supportsMultipleInstances: true,
+    hasDefaultInstance: false,
+  },
+  configSchema: MiniMaxCodeSettings,
+  defaultConfig: () => decodeSettings({}),
+  create: Effect.fn("MiniMaxCodeDriver.create")(function* ({
+    instanceId,
+    displayName,
+    accentColor,
+    environment,
+    enabled,
+    config,
+  }) {
+    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+    const hostEnvironment = yield* HostProcess.Environment;
+    const host = yield* ProviderHost.ProviderHost;
+    const continuationRequests = yield* ProviderContinuationRequests.ProviderContinuationRequests;
+    const selfInvocation = yield* resolveSelfInvocation();
+    const effectiveConfig = { ...config, enabled } satisfies MiniMaxCodeSettings;
+    const command = effectiveConfig.binaryPath.trim() || "mcode";
+    const mergedEnvironment = yield* mergeProviderInstanceEnvironment(environment, hostEnvironment);
+    const processEnvironment = accountEnvironment(mergedEnvironment, effectiveConfig);
+    const continuationIdentity = defaultProviderContinuationIdentity({
+      driverKind: DRIVER_KIND,
+      instanceId,
+    });
+
+    const acpConfig: AcpRegistrySettings = {
+      source: "local",
+      enabled,
+      agentId: "",
+      commandPath: command,
+      commandArgs: ["acp"],
+      authMethodId: "",
+      distribution: "auto",
+      customModels: effectiveConfig.customModels,
+    };
+    const base = yield* AcpRegistryDriver.create({
+      instanceId,
+      displayName,
+      accentColor,
+      environment,
+      enabled,
+      config: acpConfig,
+    }).pipe(
+      Effect.provideService(
+        ProviderContinuationRequests.ProviderContinuationRequests,
+        continuationRequests,
+      ),
+      Effect.mapError(
+        (cause) =>
+          new ProviderDriverError({
+            driver: DRIVER_KIND,
+            instanceId,
+            detail: "Failed to build the MiniMax Code provider snapshot.",
+            cause,
+          }),
+      ),
+    );
+    const wrapSnapshot = (snapshot: ServerProvider): ServerProvider => ({
+      ...snapshot,
+      driver: DRIVER_KIND,
+      ...(displayName === undefined ? {} : { displayName }),
+      setup: {
+        ...snapshot.setup,
+        canInstall: snapshot.setup?.canInstall ?? false,
+        canAuthenticate: enabled && snapshot.enabled && loginMethods(effectiveConfig).length > 0,
+      },
+      models: providerModelsFromSettings(
+        snapshot.models
+          .filter((model) => isBuiltInModel(model.slug))
+          .map((model) => ({ ...model, isCustom: false })),
+        effectiveConfig.customModels,
+        null,
+      ).filter((model) => !model.isCustom),
+    });
+    const snapshot = {
+      ...base.snapshot,
+      getSnapshot: base.snapshot.getSnapshot.pipe(Effect.map(wrapSnapshot)),
+      refresh: base.snapshot.refresh.pipe(Effect.map(wrapSnapshot)),
+      streamChanges: base.snapshot.streamChanges.pipe(Stream.map(wrapSnapshot)),
+    };
+    const auth = yield* makeAuth({
+      instanceId,
+      settings: effectiveConfig,
+      command,
+      environment: processEnvironment,
+      cwd: host.paths.cwd,
+      spawner,
+      onChanged: snapshot.refresh.pipe(Effect.asVoid),
+    });
+    const verifyBilling = Effect.fn("MiniMaxCode.verifyBilling")(function* (cwd: string) {
+      const result = yield* spawnAndCollect(
+        command,
+        ChildProcess.make(command, ["provider", "list", "--json"], {
+          cwd,
+          env: processEnvironment,
+          forceKillAfter: "2 seconds",
+        }),
+      ).pipe(
+        Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+        Effect.timeout("10 seconds"),
+        Effect.orElseSucceed(() => ({ stdout: "", stderr: "", code: 1 })),
+      );
+      const problem = billingProblem(
+        result.code === 0 ? result.stdout : "",
+        effectiveConfig.billing,
+      );
+      if (problem) return yield* AcpRequestError.invalidRequest(problem);
+    });
+    const orchestrationAdapter = yield* makeAcpAdapterV2({
+      instanceId,
+      selfInvocation,
+      continuationRequests,
+      flavor: makeMiniMaxFlavor({
+        command,
+        env: processEnvironment,
+        settings: effectiveConfig,
+        verifyBilling,
+        onSignedOut: snapshot.refresh.pipe(Effect.asVoid),
+        onSessionConfigurationUpdate: () => Effect.succeed(null),
+        onAvailableCommandsUpdate: () => Effect.void,
+      }),
+    }).pipe(
+      Effect.mapError(
+        (cause) =>
+          new ProviderDriverError({
+            driver: DRIVER_KIND,
+            instanceId,
+            detail: "Failed to build the MiniMax Code orchestration adapter.",
+            cause,
+          }),
+      ),
+    );
+
+    return {
+      instanceId,
+      driverKind: DRIVER_KIND,
+      continuationIdentity,
+      displayName,
+      accentColor,
+      enabled,
+      auth,
+      snapshot,
+      ...(base.snapshotForRouting === undefined
+        ? {}
+        : {
+            snapshotForRouting: (cwd) =>
+              base.snapshotForRouting!(cwd).pipe(
+                Effect.map((current) =>
+                  current === undefined ? undefined : wrapSnapshot(current),
+                ),
+              ),
+          }),
+      ...(base.invalidateCaches === undefined ? {} : { invalidateCaches: base.invalidateCaches }),
+      orchestrationAdapter,
+      textGeneration: unsupportedTextGeneration,
+      ...(base.acpSessionManagement === undefined
+        ? {}
+        : { acpSessionManagement: base.acpSessionManagement }),
+    } satisfies ProviderInstance;
+  }),
+};

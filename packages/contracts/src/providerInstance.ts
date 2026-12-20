@@ -23,10 +23,12 @@ export const OPENDESIGN_DRIVER_KIND = ProviderDriverKind.make("opendesign");
 
 export function nativeDriverForAcpRegistryAgent(
   agentId: unknown,
-): "devin" | "mistral" | "qoder" | undefined {
+): "devin" | "mistral" | "qoder" | "minimaxCode" | undefined {
   if (agentId === "devin") return "devin";
   if (agentId === "qoder") return "qoder";
   if (agentId === "mistral" || agentId === "mistral-vibe") return "mistral";
+  // Registry ids use hyphens; saved native instance ids use underscores.
+  if (agentId === "minimax-code" || agentId === "minimax_code") return "minimaxCode";
   return undefined;
 }
 
