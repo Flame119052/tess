@@ -455,7 +455,7 @@ it.effect(
         accepted: false,
       });
       assert.deepEqual(launches, ["Run task"]);
-      assert.equal(row?.last_run_status, "succeeded");
+      assert.equal(row?.last_run_status, "running");
       assert.equal(row?.next_run_at, nextSlotIso);
       assert.equal(row?.run_count, 1);
     }),
@@ -563,6 +563,7 @@ it.effect.each([
   { status: "failed", error: "Weekly usage limit reached", heldWarning: false },
   { status: "interrupted", error: "The run was stopped.", heldWarning: false },
   { status: "completed", error: null, heldWarning: true },
+  { status: "completed", error: "The run completed with no reply.", heldWarning: false },
 ] as const)("an accepted run that ends $status (held: $heldWarning) records it", (outcome) =>
   Effect.gen(function* () {
     const projectId = ProjectId.make("project:test");
@@ -590,6 +591,11 @@ it.effect.each([
                       },
                     ],
                     turnItems: [
+                      {
+                        type: "assistant_message",
+                        text: outcome.error === null ? "All done" : "  ",
+                        runId: run.id,
+                      },
                       {
                         type: "error",
                         status: "failed",
@@ -634,7 +640,11 @@ it.effect.each([
         runtimeMode: "full-access",
         interactionMode: "default",
       });
-      yield* service.runNow({ id: task.id });
+      const dispatchedRun = yield* service.runNow({ id: task.id });
+      // Dispatch acceptance only starts the turn; the status stays running
+      // until the run reaches a terminal state.
+      assert.equal(dispatchedRun.task.lastRunStatus, "running");
+      assert.equal((yield* service.list()).tasks[0]?.lastRunStatus, "running");
       if (outcome.heldWarning) {
         const sql = yield* SqlClient.SqlClient;
         yield* sql`UPDATE scheduled_tasks SET last_run_status = 'failed',
@@ -673,7 +683,11 @@ it.effect("a one-time task is removed once its turn completes", () =>
             getProjectThreadRecords: () =>
               Effect.map(
                 Ref.get(sent),
-                (userMessageId) => ({ runs: [{ ...run, userMessageId }] }) as never,
+                (userMessageId) =>
+                  ({
+                    runs: [{ ...run, userMessageId }],
+                    turnItems: [{ type: "proposed_plan", markdown: "Next steps", runId: run.id }],
+                  }) as never,
               ),
             waitForThread: (input) =>
               Deferred.await(ended).pipe(
@@ -707,7 +721,9 @@ it.effect("a one-time task is removed once its turn completes", () =>
       });
       const dispatched = service.subscribeList().pipe(
         Stream.map(({ tasks }) => tasks.find((candidate) => candidate.id === task.id)),
-        Stream.filter((current) => current?.lastRunStatus === "succeeded"),
+        Stream.filter(
+          (current) => current?.lastRunStatus === "running" && current.nextRunAt === null,
+        ),
         Stream.runHead,
       );
       const removed = service.subscribeList().pipe(

@@ -34,6 +34,7 @@ import * as ThreadTitleRegenerationService from "./ThreadTitleRegenerationServic
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as LoadGuard from "../loadGuard/LoadGuard.ts";
+import { threadBypassesResourceQueue } from "./resourceBypass.ts";
 import { continueRestartedRun } from "./RestartContinuation.ts";
 
 const isProviderTurnControlError = Schema.is(ProviderTurnControlService.ProviderTurnControlError);
@@ -145,7 +146,8 @@ export const layerExecutor: Layer.Layer<
     ) {
       const readBase = Effect.gen(function* () {
         const run = yield* projectionStore.getRun(threadId, runId);
-        if (run === undefined) return { baseExempt: true, origin: "user" as const, run };
+        if (run === undefined)
+          return { baseExempt: true, origin: "user" as const, run, jobClass: undefined };
         const message = (yield* projectionStore.getMessagesById(threadId, [run.userMessageId])).get(
           run.userMessageId,
         );
@@ -153,20 +155,26 @@ export const layerExecutor: Layer.Layer<
           message !== undefined && messageIsAgentWork(message)
             ? ("agent" as const)
             : ("user" as const);
+        const bypass = yield* threadBypassesResourceQueue(projectionStore, threadId);
         return {
           baseExempt:
             run.restartContinuationOfRunId !== undefined ||
             run.usageLimitContinuationOfRunId !== undefined ||
             run.manualContinuationOfRunId !== undefined ||
-            message?.delegatedCompletion !== undefined,
+            message?.delegatedCompletion !== undefined ||
+            bypass,
+          bypass,
           origin,
           run,
+          jobClass: run.jobClass,
         };
       }).pipe(
         Effect.orElseSucceed(() => ({
           baseExempt: false,
+          bypass: false,
           origin: "user" as const,
           run: undefined,
+          jobClass: undefined,
         })),
       );
       const base = yield* Effect.cached(readBase);
@@ -211,7 +219,11 @@ export const layerExecutor: Layer.Layer<
         Effect.orElseSucceed(() => false),
       );
       const exempt = yield* Effect.cached(exemptUncached);
-      return { exempt, origin };
+      const bypass = yield* Effect.cached(
+        base.pipe(Effect.map((current) => current.bypass === true)),
+      );
+      const jobClass = base.pipe(Effect.map((current) => current.jobClass));
+      return { exempt, bypass, origin, jobClass };
     });
     const startRun = (
       effect: EffectOutbox.OrchestrationEffectV2,
@@ -366,6 +378,8 @@ export const layerExecutor: Layer.Layer<
               );
           case "provider-turn.start": {
             const { runId } = effect.request;
+            // A person asking for this run to start now does not wait for the machine.
+            const startNow = effect.request.startNow === true;
             const start = startRun(effect, runId, willRetry).pipe(
               Effect.mapError(
                 (cause) =>
@@ -376,34 +390,38 @@ export const layerExecutor: Layer.Layer<
                   }),
               ),
             );
-            return Effect.flatMap(turnStart(effect.threadId, runId), ({ exempt, origin }) =>
-              loadGuard
-                .request({
-                  threadId: effect.threadId,
-                  runId,
-                  effectId: effect.id,
-                  exempt,
-                  origin,
-                })
-                .pipe(
-                  Effect.onInterrupt(() => loadGuard.releaseEffects([effect.id])),
-                  Effect.flatMap(
-                    (
-                      verdict,
-                    ): Effect.Effect<
-                      void,
-                      OrchestrationEffectExecutionError | OrchestrationEffectDeferred
-                    > =>
-                      verdict === "admit"
-                        ? start
-                        : Effect.fail(
-                            new OrchestrationEffectDeferred({
-                              effectId: effect.id,
-                              delayMs: LOAD_GUARD_RECHECK_MS,
-                            }),
-                          ),
+            return Effect.flatMap(
+              turnStart(effect.threadId, runId),
+              ({ exempt, bypass, origin, jobClass }) =>
+                loadGuard
+                  .request({
+                    threadId: effect.threadId,
+                    runId,
+                    effectId: effect.id,
+                    exempt: startNow ? Effect.succeed(true) : exempt,
+                    bypass: startNow ? Effect.succeed(false) : bypass,
+                    origin,
+                    jobClass,
+                  })
+                  .pipe(
+                    Effect.onInterrupt(() => loadGuard.releaseEffects([effect.id])),
+                    Effect.flatMap(
+                      (
+                        verdict,
+                      ): Effect.Effect<
+                        void,
+                        OrchestrationEffectExecutionError | OrchestrationEffectDeferred
+                      > =>
+                        verdict === "admit"
+                          ? start
+                          : Effect.fail(
+                              new OrchestrationEffectDeferred({
+                                effectId: effect.id,
+                                delayMs: LOAD_GUARD_RECHECK_MS,
+                              }),
+                            ),
+                    ),
                   ),
-                ),
             );
           }
           case "provider-turn.interrupt": {
@@ -975,7 +993,30 @@ export const layerWithOptions = (
       const loadGuard = yield* LoadGuard.LoadGuard;
       yield* Effect.acquireRelease(
         Effect.sync(() =>
-          outbox.onCancellations((effectIds) => loadGuard.releaseEffects(effectIds)),
+          outbox.onCancellations((effectIds) =>
+            Effect.gen(function* () {
+              yield* loadGuard.releaseEffects(effectIds);
+              // A start cancelled before its first ask has no guard place to release by effect
+              // id, so clear its run's start-now intent by run id instead of leaking it.
+              yield* Effect.forEach(
+                effectIds,
+                (effectId) =>
+                  outbox.get(effectId).pipe(
+                    Effect.flatMap((effect) =>
+                      Option.match(effect, {
+                        onNone: () => Effect.void,
+                        onSome: (settled) =>
+                          settled.request.type === "provider-turn.start"
+                            ? loadGuard.release(settled.request.runId)
+                            : Effect.void,
+                      }),
+                    ),
+                    Effect.orElseSucceed(() => undefined),
+                  ),
+                { discard: true },
+              );
+            }),
+          ),
         ),
         (unsubscribe) => Effect.sync(unsubscribe),
       );

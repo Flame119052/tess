@@ -7,6 +7,8 @@ import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
+import { toPersistenceSqlError } from "../persistence/Errors.ts";
 import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore.ts";
 import { ServerActivation } from "../serverActivation.ts";
 import * as TessLiveAwarenessService from "./TessLiveAwarenessService.ts";
@@ -204,4 +206,45 @@ it.effect(
         expect((yield* live.state).items.map((item) => item.kind)).toContain("thread_updated");
       }).pipe(Effect.provide(layer), Effect.scoped);
     }),
+);
+
+it.effect("retries the event cursor instead of replaying history from zero", () =>
+  Effect.gen(function* () {
+    const ready = yield* Deferred.make<void>();
+    const attempts = yield* Ref.make(0);
+    const subscribedAfter = yield* Ref.make<ReadonlyArray<number | undefined>>([]);
+    const liveEvents = yield* Queue.unbounded<ApplicationStoredEvent>();
+    const eventStore = {
+      latestApplicationSequence: Ref.updateAndGet(attempts, (count) => count + 1).pipe(
+        Effect.flatMap((count) =>
+          count === 1
+            ? Effect.fail(toPersistenceSqlError("test.latestApplicationSequence")("database busy"))
+            : Effect.succeed(42_000),
+        ),
+      ),
+      streamApplicationEvents: (options?: { readonly afterSequence?: number }) =>
+        Stream.unwrap(
+          Ref.update(subscribedAfter, (items) => [...items, options?.afterSequence]).pipe(
+            Effect.as(Stream.fromQueue(liveEvents)),
+          ),
+        ),
+    } as unknown as OrchestrationEventStore.OrchestrationEventStore["Service"];
+
+    const layer = TessLiveAwarenessService.layer.pipe(
+      Layer.provide(Layer.succeed(OrchestrationEventStore.OrchestrationEventStore, eventStore)),
+      Layer.provide(Layer.succeed(ServerActivation, Deferred.await(ready))),
+    );
+
+    yield* Effect.gen(function* () {
+      yield* TessLiveAwarenessService.TessLiveAwarenessService;
+      yield* Deferred.succeed(ready, undefined);
+      yield* Effect.yieldNow;
+      yield* Effect.yieldNow;
+      // The failed cursor read must not subscribe from zero and replay the whole log.
+      expect(yield* Ref.get(subscribedAfter)).toEqual([]);
+
+      yield* TestClock.adjust("1 minute");
+      expect(yield* Ref.get(subscribedAfter)).toEqual([42_000]);
+    }).pipe(Effect.provide(layer), Effect.scoped);
+  }),
 );

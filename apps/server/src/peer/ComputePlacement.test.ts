@@ -1,7 +1,11 @@
 import { EnvironmentId } from "@t3tools/contracts";
 import { assert, describe, it } from "@effect/vitest";
 
-import { pickComputeEnvironment, type ComputeCandidate } from "./ComputePlacement.ts";
+import {
+  decideComputeEnvironment,
+  pickComputeEnvironment,
+  type ComputeCandidate,
+} from "./ComputePlacement.ts";
 
 const candidate = (overrides: Partial<ComputeCandidate>): ComputeCandidate => ({
   environmentId: EnvironmentId.make("environment-x"),
@@ -14,7 +18,7 @@ const candidate = (overrides: Partial<ComputeCandidate>): ComputeCandidate => ({
   severePressure: false,
   openTasks: 0,
   hasProvider: true,
-  protectedHost: false,
+  enforcesJobClass: true,
   ...overrides,
 });
 
@@ -57,21 +61,22 @@ describe("pickComputeEnvironment", () => {
     assert.equal(pickComputeEnvironment([]), null);
   });
 
-  it("spreads work by open tasks, and protects the host machine", () => {
+  it("spreads work by open tasks, and never places on the coordinator host", () => {
     const loaded = candidate({ label: "Loaded", openTasks: 3 });
     const free = candidate({ label: "Free" });
     assert.equal(pickComputeEnvironment([loaded, free])?.label, "Free");
 
-    const imac = candidate({
-      label: "iMac",
-      protectedHost: true,
+    const host = candidate({
+      label: "Mac",
+      isCoordinatorHost: true,
       cpuUsedPercent: 0,
       memoryAvailableGb: 64,
       memoryTotalGb: 64,
     });
     const other = candidate({ label: "omarchy", cpuUsedPercent: 80 });
-    assert.equal(pickComputeEnvironment([imac, other])?.label, "omarchy");
-    assert.equal(pickComputeEnvironment([imac])?.label, "iMac");
+    assert.equal(pickComputeEnvironment([host, other])?.label, "omarchy");
+    assert.isNull(pickComputeEnvironment([host]));
+    assert.equal(pickComputeEnvironment([host], { allowCoordinatorHost: true })?.label, "Mac");
   });
 
   it("weighs disk pressure and unknown CPU without excluding", () => {
@@ -111,6 +116,135 @@ describe("load guard", () => {
     // No explicitly calm machine: both are eligible, least score wins.
     assert.equal(pickComputeEnvironment([queueing, older])?.label, "Older");
     assert.equal(pickComputeEnvironment([older])?.label, "Older");
+  });
+});
+
+describe("fleet reserves and stale snapshots", () => {
+  const NOW_MS = 1_700_000_000_000;
+
+  it("does not place a job that would eat into Oracle's reserve there", () => {
+    const oracle = candidate({
+      label: "Oracle",
+      sampleAgeMs: 1_000,
+      receivedAtMs: NOW_MS,
+      reserve: { memoryGb: 2.5, cpu: 1 },
+      cpuCount: 4,
+      cpuUsedPercent: 0,
+      memoryAvailableGb: 4,
+      memoryTotalGb: 8,
+    });
+    const dell = candidate({
+      environmentId: EnvironmentId.make("environment-dell"),
+      label: "Dell",
+      sampleAgeMs: 1_000,
+      receivedAtMs: NOW_MS,
+      cpuUsedPercent: 50,
+    });
+    const options = { jobClass: "heavy" as const, nowMs: NOW_MS };
+    assert.equal(pickComputeEnvironment([oracle, dell], options)?.label, "Dell");
+    assert.isNull(pickComputeEnvironment([oracle], options));
+    const decision = decideComputeEnvironment([oracle], options);
+    assert.equal(decision.type, "wait");
+    if (decision.type === "wait") {
+      assert.include(decision.reason, "Oracle: keeping room for its other work");
+    }
+    // A light job fits above the reserve.
+    assert.equal(
+      pickComputeEnvironment([oracle], { jobClass: "light", nowMs: NOW_MS })?.label,
+      "Oracle",
+    );
+  });
+
+  it("never places a heavy job on a stale machine", () => {
+    const stale = candidate({
+      label: "StaleBox",
+      sampleAgeMs: 5 * 60_000,
+      receivedAtMs: NOW_MS,
+      cpuUsedPercent: 0,
+      cpuCount: 32,
+      memoryAvailableGb: 64,
+      memoryTotalGb: 64,
+    });
+    const fresh = candidate({
+      environmentId: EnvironmentId.make("environment-fresh"),
+      label: "FreshBox",
+      sampleAgeMs: 1_000,
+      receivedAtMs: NOW_MS,
+      cpuUsedPercent: 90,
+      cpuCount: 32,
+    });
+    const options = { jobClass: "heavy" as const, nowMs: NOW_MS };
+    assert.equal(pickComputeEnvironment([stale, fresh], options)?.label, "FreshBox");
+    assert.isNull(pickComputeEnvironment([stale], options));
+    // Light work may use the stale machine when nothing fresher fits.
+    assert.equal(
+      pickComputeEnvironment([stale], { jobClass: "light", nowMs: NOW_MS })?.label,
+      "StaleBox",
+    );
+  });
+});
+
+describe("review findings: legacy peers and the coordinator host", () => {
+  const NOW_MS = 1_700_000_100_000;
+
+  it("lets a heavy job go to a legacy peer with no reading", () => {
+    const legacy = candidate({
+      label: "OldBox",
+      cpuUsedPercent: null,
+      cpuCount: null,
+      memoryAvailableGb: null,
+      memoryTotalGb: null,
+      diskFreeGb: null,
+      sampleAgeMs: null,
+    });
+    assert.equal(
+      pickComputeEnvironment([legacy], { jobClass: "heavy", nowMs: NOW_MS })?.label,
+      "OldBox",
+    );
+  });
+
+  it("never sends a non-light job to a build that cannot hold its reserve", () => {
+    const old = candidate({ label: "OldBox", enforcesJobClass: false });
+    assert.isNull(pickComputeEnvironment([old], { jobClass: "heavy", nowMs: NOW_MS }));
+    assert.isNull(pickComputeEnvironment([old], { jobClass: "medium", nowMs: NOW_MS }));
+    assert.equal(
+      pickComputeEnvironment([old], { jobClass: "light", nowMs: NOW_MS })?.label,
+      "OldBox",
+    );
+    const decision = decideComputeEnvironment([old], { jobClass: "heavy", nowMs: NOW_MS });
+    assert.equal(decision.type, "wait");
+    if (decision.type === "wait") {
+      assert.include(decision.reason, "OldBox: runs a build that cannot hold reserves");
+    }
+  });
+
+  it("never places on the coordinator host unless explicitly allowed", () => {
+    const host = candidate({ label: "Mac", isCoordinatorHost: true });
+    assert.isNull(pickComputeEnvironment([host], { jobClass: "light", nowMs: NOW_MS }));
+    assert.equal(
+      pickComputeEnvironment([host], {
+        jobClass: "light",
+        nowMs: NOW_MS,
+        allowCoordinatorHost: true,
+      })?.label,
+      "Mac",
+    );
+  });
+
+  it("labels skip reasons with the machine", () => {
+    const stalling = candidate({
+      label: "Oracle",
+      severePressure: true,
+      reserve: { memoryGb: 2.5, cpu: 1 },
+      memoryAvailableGb: 4,
+      memoryTotalGb: 8,
+      sampleAgeMs: 1_000,
+    });
+    const decision = decideComputeEnvironment([stalling], { jobClass: "heavy", nowMs: NOW_MS });
+    assert.equal(decision.type, "wait");
+    if (decision.type === "wait") {
+      assert.include(decision.reason, "Oracle: under resource pressure");
+    }
   });
 });
 

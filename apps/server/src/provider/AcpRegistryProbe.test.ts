@@ -282,6 +282,7 @@ describe("ACP Registry probe", () => {
       invalidateIndex: () => Effect.void,
       inspect: () => Effect.die("unused inspect"),
       uninstallManagedBinary: () => Effect.die("unused uninstall"),
+      hasManagedBinary: () => Effect.die("unused managed binary lookup"),
       updateAction: () => Effect.die("unused update action"),
       resolve: () =>
         Effect.succeed({
@@ -351,6 +352,7 @@ describe("ACP Registry probe", () => {
           invalidateIndex: () => Effect.void,
           inspect: () => Effect.die("unused inspect"),
           uninstallManagedBinary: () => Effect.die("unused uninstall"),
+          hasManagedBinary: () => Effect.die("unused managed binary lookup"),
           updateAction: () => Effect.die("unused update action"),
           resolve: () =>
             Effect.succeed({
@@ -423,6 +425,7 @@ await import(pathToFileURL(agentPath).href);
         invalidateIndex: () => Effect.void,
         inspect: () => Effect.die("unused inspect"),
         uninstallManagedBinary: () => Effect.die("unused uninstall"),
+        hasManagedBinary: () => Effect.die("unused managed binary lookup"),
         updateAction: () => Effect.die("unused update action"),
         resolve: () =>
           Effect.succeed({
@@ -474,6 +477,7 @@ await import(pathToFileURL(agentPath).href);
           invalidateIndex: () => Effect.void,
           inspect: () => Effect.die("unused inspect"),
           uninstallManagedBinary: () => Effect.die("unused uninstall"),
+          hasManagedBinary: () => Effect.die("unused managed binary lookup"),
           updateAction: () => Effect.die("unused update action"),
           resolve: () =>
             failResolution
@@ -551,6 +555,7 @@ await import(pathToFileURL(agentPath).href);
           invalidateIndex: () => Effect.void,
           inspect: () => Effect.die("unused inspect"),
           uninstallManagedBinary: () => Effect.die("unused uninstall"),
+          hasManagedBinary: () => Effect.die("unused managed binary lookup"),
           resolve: () =>
             Effect.succeed({
               distribution: "local" as const,

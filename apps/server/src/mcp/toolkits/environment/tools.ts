@@ -7,6 +7,10 @@ import {
   OrchestratorMcpEnvironmentTarget,
   OrchestratorMcpFailure,
   ProjectId,
+  ProviderLifecycleDescribeInput,
+  ProviderLifecycleDescribeResult,
+  ProviderLifecycleRemoveInput,
+  ProviderLifecycleRemoveResult,
   ServerSettings,
   SecretRef,
   ServerSettingsPatch,
@@ -20,6 +24,7 @@ import * as HostResources from "../../../resourceTelemetry/HostResources.ts";
 import * as ThreadCommandExecutor from "../../../orchestration-v2/ThreadCommandExecutor.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as Project from "../../../project/ProjectService.ts";
+import * as ProviderLifecycleService from "../../../provider/ProviderLifecycleService.ts";
 import * as SecretRequests from "../../../secrets/SecretRequests.ts";
 import * as Settings from "../../../serverSettings.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
@@ -48,6 +53,7 @@ const shared = {
     ThreadCommandExecutor.ThreadCommandExecutor,
     HostResources.HostResources,
     McpSignIn.McpSignIn,
+    ProviderLifecycleService.ProviderLifecycleService,
   ],
 };
 const Machine = Schema.Struct({
@@ -61,6 +67,15 @@ const Machine = Schema.Struct({
       "Whether work here is stalling, by cause. `none` is fine even when busy; `elevated` slows agents; `severe` stalls or fails them.",
   }),
   cpuCount: Schema.Number,
+  /** Milliseconds between sampling and this reply, on this machine's own clock. Absent from older servers. */
+  sampleAgeMs: Schema.optionalKey(Schema.Number),
+  /** This machine's own reserve from its settings; absent keeps the coordinator default. */
+  reserve: Schema.optionalKey(
+    Schema.Struct({
+      memoryGb: Schema.Number,
+      cpu: Schema.Number,
+    }),
+  ),
   cpuUsedPercent: Schema.NullOr(Schema.Number),
   memoryAvailableGb: Schema.Number,
   memoryTotalGb: Schema.Number,
@@ -75,6 +90,11 @@ const Machine = Schema.Struct({
       queuedCount: Schema.Number,
     }),
   ),
+  /**
+   * True when this build holds each job's declared class against its own reserve at
+   * admission. Older servers omit it.
+   */
+  enforcesJobClass: Schema.optionalKey(Schema.Boolean),
 });
 const EnvironmentReadTool = Tool.make("t3_environment_read", {
   ...shared,
@@ -162,9 +182,28 @@ const McpServerUpdateTool = Tool.make("t3_mcp_server_update", {
     servers: Schema.Record(McpServerName, mcpServerFields(McpValueRead)),
   }),
 }).annotate(Tool.Destructive, true);
+const ProviderRemovalPlanTool = Tool.make("t3_provider_removal_plan", {
+  ...shared,
+  description:
+    "Read what deleting one provider instance from this environment would also sign out, uninstall or delete. Removing from linked machines is not supported yet.",
+  parameters: ProviderLifecycleDescribeInput,
+  success: ProviderLifecycleDescribeResult,
+})
+  .annotate(Tool.Readonly, true)
+  .annotate(Tool.Destructive, false);
+const ProviderRemoveTool = Tool.make("t3_provider_remove", {
+  ...shared,
+  description:
+    "Delete one provider instance from this environment. Thread and usage history stay. Optional `signOut` ends its saved sign-in (and any sibling sharing it); `uninstall` removes the CLI and local data Tess owns. Linked machines are not changed. Live full-access or default caller only.",
+  parameters: ProviderLifecycleRemoveInput,
+  success: ProviderLifecycleRemoveResult,
+}).annotate(Tool.Destructive, true);
+
 export const EnvironmentToolkit = Toolkit.make(
   EnvironmentReadTool,
   EnvironmentPreferencesTool,
   McpServersReadTool,
   McpServerUpdateTool,
+  ProviderRemovalPlanTool,
+  ProviderRemoveTool,
 );

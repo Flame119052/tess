@@ -226,6 +226,9 @@ describe("makeEnvironmentThreadState text-delta resync", () => {
       readonly resumeCache?: NonNullable<Parameters<typeof makeEnvironmentThreadState>[1]>;
       readonly initialConfig?: (call: number) => Effect.Effect<ServerConfig>;
       readonly onObserved?: (value: EnvironmentThreadState) => Effect.Effect<void>;
+      readonly cached?: boolean;
+      readonly prepared?: boolean;
+      readonly snapshotLoad?: () => Effect.Effect<ThreadSnapshotLoader.ThreadSnapshotLoadResult>;
     },
   ) =>
     Effect.gen(function* () {
@@ -289,7 +292,7 @@ describe("makeEnvironmentThreadState text-delta resync", () => {
         Option.some(makeSession()),
       );
       const prepared = yield* SubscriptionRef.make<Option.Option<PreparedConnection>>(
-        Option.none(),
+        options?.prepared === true ? Option.some({} as PreparedConnection) : Option.none(),
       );
       const supervisor = EnvironmentSupervisor.EnvironmentSupervisor.of({
         target: TARGET,
@@ -305,10 +308,12 @@ describe("makeEnvironmentThreadState text-delta resync", () => {
         loadShell: () => Effect.succeedNone,
         saveShell: () => Effect.void,
         loadThread: () =>
-          Effect.succeedSome({
-            snapshotSequence: 10,
-            projection: streamingProjection(options?.initialText ?? "Hel"),
-          }),
+          options?.cached === false
+            ? Effect.succeedNone
+            : Effect.succeedSome({
+                snapshotSequence: 10,
+                projection: streamingProjection(options?.initialText ?? "Hel"),
+              }),
         saveThread: () => Effect.void,
         removeThread: () => Effect.void,
         loadServerConfig: () => Effect.succeedNone,
@@ -321,7 +326,7 @@ describe("makeEnvironmentThreadState text-delta resync", () => {
       });
 
       const snapshotLoader = ThreadSnapshotLoader.ThreadSnapshotLoader.of({
-        load: () => Effect.succeed({ _tag: "unavailable" }),
+        load: () => options?.snapshotLoad?.() ?? Effect.succeed({ _tag: "unavailable" }),
       });
 
       const threadState = yield* makeEnvironmentThreadState(v2ThreadId, options?.resumeCache).pipe(
@@ -856,5 +861,26 @@ describe("makeEnvironmentThreadState text-delta resync", () => {
         );
         expect(Option.getOrNull(healed.data)?.messages[0]?.text).toBe("Hello warm-healed!");
       }).pipe(Effect.scoped),
+  );
+
+  it.effect("resolves a missing thread to deleted instead of retrying it forever", () =>
+    Effect.gen(function* () {
+      let loads = 0;
+      const harness = yield* makeDeltaHarness(() => Stream.never, {
+        cached: false,
+        prepared: true,
+        snapshotLoad: () =>
+          Effect.sync(() => {
+            loads += 1;
+          }).pipe(Effect.as({ _tag: "missing" } as const)),
+      });
+
+      yield* harness.waitForState((value) => value.status === "deleted");
+      yield* TestClock.adjust("90 seconds");
+      for (let turn = 0; turn < 20; turn += 1) yield* Effect.yieldNow;
+      // A create race earns a few retries; a thread this environment does not have
+      // must settle as deleted, not re-ask every backoff forever.
+      expect(loads).toBeLessThanOrEqual(6);
+    }),
   );
 });

@@ -80,7 +80,38 @@ export function loadGuardHeldRun(
   return state?.held.find((held) => held.threadId === threadId);
 }
 
-export const LoadGuardStartNowInput = Schema.Struct({ runId: RunId });
+/**
+ * RAM and CPU a machine keeps back for its other work; placed helpers may never use it.
+ * Held in the machine's own settings (`loadGuard.reserve`) and reported to the coordinator.
+ */
+export const MachineReserve = Schema.Struct({
+  memoryGb: Schema.Number.check(Schema.isBetween({ minimum: 0, maximum: 4096 })),
+  cpu: Schema.Number.check(Schema.isBetween({ minimum: 0, maximum: 256 })),
+});
+export type MachineReserve = typeof MachineReserve.Type;
+
+/** The reserve a machine keeps when its owner has not set one: 15% of RAM, at least 1 GB. */
+export function defaultMachineReserve(memoryTotalGb: number | null): MachineReserve {
+  return { memoryGb: Math.max(1, 0.15 * (memoryTotalGb ?? 0)), cpu: 0 };
+}
+
+/** Rough size of a job, used to keep every machine's reserve intact when placing and admitting it. */
+export const JobClass = Schema.Literals(["light", "medium", "heavy"]);
+export type JobClass = typeof JobClass.Type;
+
+export const JOB_CLASS_COSTS: Readonly<
+  Record<JobClass, { readonly memoryGb: number; readonly cpu: number }>
+> = {
+  light: { memoryGb: 0.5, cpu: 0.25 },
+  medium: { memoryGb: 1.5, cpu: 0.75 },
+  heavy: { memoryGb: 4, cpu: 2 },
+};
+
+export const LoadGuardStartNowInput = Schema.Struct({
+  runId: RunId,
+  /** The run's thread, so the server only records intent for a run that is queued or starting. */
+  threadId: Schema.optional(ThreadId),
+});
 export type LoadGuardStartNowInput = typeof LoadGuardStartNowInput.Type;
 
 export const LoadGuardStartNowResult = Schema.Struct({

@@ -10,6 +10,7 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 import { type ClaudeSettings, TextGenerationError } from "@t3tools/contracts";
 import { imageMimeTypeFromBytes } from "@t3tools/shared/image";
+import { LOCAL_GIT_ENV } from "@t3tools/shared/localGit";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
 import { deepMerge } from "@t3tools/shared/Struct";
 
@@ -39,6 +40,7 @@ import {
 } from "../provider/Drivers/ClaudeHome.ts";
 import { readClaudeUserSettings } from "../provider/Drivers/ClaudeSkills.ts";
 import { readClaudeLaunchArgSettings } from "../orchestration-v2/Adapters/ClaudeAdapterV2.ts";
+import * as ProcessRunner from "../processRunner.ts";
 import { resolveAttachmentPath } from "../attachmentStore.ts";
 import * as ServerConfig from "../config.ts";
 
@@ -67,7 +69,10 @@ function investigationSettings(
   userSettings: Record<string, unknown> | undefined,
   launchArgSettings: Record<string, unknown> | undefined,
 ): Record<string, unknown> {
-  const { permissions: _, ...settings } = deepMerge(userSettings ?? {}, launchArgSettings ?? {});
+  const { permissions: _, ...settings } = deepMerge(
+    deepMerge(userSettings ?? {}, launchArgSettings ?? {}),
+    { env: LOCAL_GIT_ENV },
+  );
   const deny = [userSettings, launchArgSettings].flatMap((source) => {
     const permissions = source?.permissions;
     return Predicate.isObject(permissions) && Array.isArray(permissions.deny)
@@ -367,7 +372,7 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
         { env: claudeEnvironment },
       );
       const command = ChildProcess.make(spawnCommand.command, spawnCommand.args, {
-        env: claudeEnvironment,
+        env: investigate ? { ...claudeEnvironment, ...LOCAL_GIT_ENV } : claudeEnvironment,
         cwd: workingDirectory,
         shell: spawnCommand.shell,
         stdin: {
@@ -447,8 +452,7 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
           }),
         );
       }),
-      Effect.scoped,
-      Effect.timeoutOption(investigate?.timeoutMs ?? CLAUDE_TIMEOUT_MS),
+      ProcessRunner.withProcessTimeout(investigate?.timeoutMs ?? CLAUDE_TIMEOUT_MS),
       Effect.flatMap(
         Option.match({
           onNone: () =>

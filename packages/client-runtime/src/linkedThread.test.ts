@@ -2,6 +2,7 @@ import {
   EnvironmentId,
   EventId,
   MessageId,
+  ThreadId,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2ThreadHistoryPage,
   type OrchestrationV2ThreadStreamItem,
@@ -20,6 +21,7 @@ import {
   connectLinkedEnvironment,
   followLinkedThread,
   LINKED_THREAD_RETRY_MS,
+  resolveChildThreadOpen,
   type LinkedThreadView,
 } from "./linkedThread.ts";
 import { v2Now, v2Projection } from "./state/orchestrationV2TestFixtures.ts";
@@ -246,5 +248,109 @@ describe("connectLinkedEnvironment", () => {
       label: "VM",
       host: lan,
     });
+  });
+});
+
+describe("resolveChildThreadOpen", () => {
+  const here = EnvironmentId.make("env-here");
+  const there = EnvironmentId.make("env-there");
+  const parent = ThreadId.make("thread-parent");
+  const child = ThreadId.make("thread-child");
+  const base = {
+    environmentId: there,
+    viaEnvironmentId: here,
+    own: undefined,
+    linked: false,
+    threadId: child,
+    panelHost: { environmentId: here, threadId: parent },
+    panelHostPoppedOut: false,
+    preference: "panel" as const,
+    intent: "primary" as const,
+  };
+
+  it("opens a local child beside its parent, and on the main screen when asked", () => {
+    const local = { ...base, environmentId: here };
+    expect(resolveChildThreadOpen(local)).toEqual({
+      transport: "direct",
+      place: "panel",
+      panelAvailable: true,
+    });
+    expect(resolveChildThreadOpen({ ...local, intent: "alternate" as const })).toEqual({
+      transport: "direct",
+      place: "main",
+      panelAvailable: true,
+    });
+    expect(resolveChildThreadOpen({ ...local, panelHost: null })).toEqual({
+      transport: "direct",
+      place: "main",
+      panelAvailable: false,
+    });
+  });
+
+  it("opens a directly connected remote child beside its parent through the link, not over it", () => {
+    // Regression: connected to both environments, a click used to replace the parent window.
+    const directLinked = {
+      ...base,
+      own: { connected: true },
+      linked: true,
+    };
+    expect(resolveChildThreadOpen(directLinked)).toEqual({
+      transport: "linked",
+      place: "panel",
+      panelAvailable: true,
+    });
+    expect(resolveChildThreadOpen({ ...directLinked, intent: "alternate" as const })).toEqual({
+      transport: "direct",
+      place: "main",
+      panelAvailable: true,
+    });
+    expect(resolveChildThreadOpen({ ...directLinked, intent: "panel" as const })).toEqual({
+      transport: "linked",
+      place: "panel",
+      panelAvailable: true,
+    });
+  });
+
+  it("opens a directly connected remote child on the main screen when no link can read it into the panel", () => {
+    const directOnly = { ...base, own: { connected: true } };
+    expect(resolveChildThreadOpen(directOnly)).toEqual({
+      transport: "direct",
+      place: "main",
+      panelAvailable: false,
+    });
+  });
+
+  it("reads a linked-only remote child through the link, in the panel or on the main screen", () => {
+    const linkedOnly = { ...base, linked: true };
+    expect(resolveChildThreadOpen(linkedOnly)).toEqual({
+      transport: "linked",
+      place: "panel",
+      panelAvailable: true,
+    });
+    expect(resolveChildThreadOpen({ ...linkedOnly, intent: "main" as const })).toEqual({
+      transport: "linked",
+      place: "main",
+      panelAvailable: true,
+    });
+  });
+
+  it("honors a main-screen preference and a popped-out or self panel host", () => {
+    const linkedOnly = { ...base, linked: true };
+    expect(resolveChildThreadOpen({ ...linkedOnly, preference: "main" as const })).toEqual({
+      transport: "linked",
+      place: "main",
+      panelAvailable: true,
+    });
+    expect(resolveChildThreadOpen({ ...linkedOnly, panelHostPoppedOut: true })).toEqual({
+      transport: "linked",
+      place: "main",
+      panelAvailable: false,
+    });
+    expect(
+      resolveChildThreadOpen({
+        ...linkedOnly,
+        panelHost: { environmentId: here, threadId: child },
+      }),
+    ).toEqual({ transport: "linked", place: "main", panelAvailable: false });
   });
 });

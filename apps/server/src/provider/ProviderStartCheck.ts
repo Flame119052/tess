@@ -1,5 +1,5 @@
 import type { ModelSelection, ServerProvider } from "@t3tools/contracts";
-import { exhaustedUsageWindow } from "@t3tools/shared/usageLimits";
+import { CURSOR_PREPAID_CREDIT_WINDOW_ID, exhaustedUsageWindow } from "@t3tools/shared/usageLimits";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -19,6 +19,8 @@ export function helperStartRefusal(
   const name = provider.displayName ?? provider.instanceId;
   if (!provider.enabled)
     return `${name} is turned off on this machine. Turn it on in Settings, or pick another provider.`;
+  if (provider.checkIssue === "invalid")
+    return provider.message ?? `${name} could not run on this machine.`;
   if (!provider.installed)
     return `${name} is not installed on this machine. Install it, or pick another provider.`;
   if (provider.auth.status === "unauthenticated") {
@@ -40,6 +42,9 @@ export function helperStartRefusal(
     exhaustedUsageWindow(provider, now, slug) ??
     (slug !== model ? exhaustedUsageWindow(provider, now, model) : undefined);
   if (window === undefined) return undefined;
+  if (window.id === CURSOR_PREPAID_CREDIT_WINDOW_ID) {
+    return `${name} won't start ${model}: Grok Build bills this model from prepaid credit. Pick a Grok, Composer, or Auto model, or another provider.`;
+  }
   return window.resetsAt === undefined
     ? `${name} has used up its ${window.label} limit for ${model}. Pick another provider or model.`
     : `${name} has used up its ${window.label} limit for ${model} until ${window.resetsAt}. Pick another provider or model, or start this after then.`;

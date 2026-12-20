@@ -281,10 +281,27 @@ export function genericCommandStatusLabel(
 
 const GENERIC_COMMAND_TITLES = new Set(["Ran command", "Run command", "Command"]);
 
+export function isGenericCommandTitle(title: string): boolean {
+  return GENERIC_COMMAND_TITLES.has(normalizeCompactToolLabel(title));
+}
+
+/** Whether a command entry actually ran, was declined before running, failed, or stopped. */
+export function commandOutcome(
+  entry: Pick<WorkLogPresentationEntry, "toolLifecycleStatus" | "structuredPayload">,
+): "ran" | "declined" | "failed" | "stopped" {
+  const kind = entry.structuredPayload?.toolNonExecutionKind;
+  if (entry.toolLifecycleStatus === "declined" || kind === "declined" || kind === "user-rejected") {
+    return "declined";
+  }
+  if (entry.toolLifecycleStatus === "failed") return "failed";
+  if (entry.toolLifecycleStatus === "stopped") return "stopped";
+  return "ran";
+}
+
 export function commandlessCommandLabel(
   entry: Pick<
     WorkLogPresentationEntry,
-    "itemType" | "command" | "toolTitle" | "label" | "structuredPayload"
+    "itemType" | "command" | "toolTitle" | "label" | "structuredPayload" | "toolLifecycleStatus"
   >,
   status: ReturnType<typeof liveActivityToolStatus>,
   resolve: M = mFallback,
@@ -294,9 +311,13 @@ export function commandlessCommandLabel(
   const title = (
     entry.structuredPayload ? entry.structuredPayload.title : entry.toolTitle || entry.label
   )?.trim();
-  return !title || GENERIC_COMMAND_TITLES.has(normalizeCompactToolLabel(title))
-    ? genericCommandStatusLabel(status, resolve)
-    : null;
+  if (!title || isGenericCommandTitle(title)) {
+    return genericCommandStatusLabel(
+      commandOutcome(entry) === "declined" ? "declined" : status,
+      resolve,
+    );
+  }
+  return null;
 }
 
 export function resolveWorkEntryToolPresentation(
@@ -763,6 +784,68 @@ function toolGroupActionLabel(action: ToolGroupAction, count: number, resolve: M
   }
 }
 
+function toolGroupCommandLabel(
+  entries: ReadonlyArray<WorkLogPresentationEntry>,
+  resolve: M,
+): string {
+  const counts = { ran: 0, declined: 0, failed: 0, stopped: 0 };
+  for (const entry of entries) counts[commandOutcome(entry)] += 1;
+  const parts: string[] = [];
+  if (counts.ran > 0) {
+    parts.push(
+      resolve(
+        msg`${plural(
+          { count: counts.ran },
+          {
+            one: part`Ran ${{ count: counts.ran }} command`,
+            other: part`Ran ${{ count: counts.ran }} commands`,
+          },
+        )}`,
+      ),
+    );
+  }
+  if (counts.declined > 0) {
+    parts.push(
+      resolve(
+        msg`${plural(
+          { count: counts.declined },
+          {
+            one: part`Declined ${{ count: counts.declined }} command`,
+            other: part`Declined ${{ count: counts.declined }} commands`,
+          },
+        )}`,
+      ),
+    );
+  }
+  if (counts.failed > 0) {
+    parts.push(
+      resolve(
+        msg`${plural(
+          { count: counts.failed },
+          {
+            one: part`Failed ${{ count: counts.failed }} command`,
+            other: part`Failed ${{ count: counts.failed }} commands`,
+          },
+        )}`,
+      ),
+    );
+  }
+  if (counts.stopped > 0) {
+    parts.push(
+      resolve(
+        msg`${plural(
+          { count: counts.stopped },
+          {
+            one: part`Stopped ${{ count: counts.stopped }} command`,
+            other: part`Stopped ${{ count: counts.stopped }} commands`,
+          },
+        )}`,
+      ),
+    );
+  }
+  return joinClauses(parts, resolve);
+}
+
 function joinClauses(items: ReadonlyArray<string>, resolve: M): string {
   if (items.length < 2) return items[0] ?? "";
   if (items.length === 2) {
@@ -890,11 +973,14 @@ export function summarizeToolGroup(
     ...(group.t3Action
       ? summarizeT3ToolCalls(group.t3Action, group.entries.map(t3ToolSummaryCall), resolve)
       : {
-          label: toolGroupActionLabel(
-            group.action,
-            toolGroupActionCount(group.action, group.entries),
-            resolve,
-          ),
+          label:
+            group.action === "command"
+              ? toolGroupCommandLabel(group.entries, resolve)
+              : toolGroupActionLabel(
+                  group.action,
+                  toolGroupActionCount(group.action, group.entries),
+                  resolve,
+                ),
           failedCount: group.entries.filter(workEntryDisplayIndicatesToolFailure).length,
         }),
   }));

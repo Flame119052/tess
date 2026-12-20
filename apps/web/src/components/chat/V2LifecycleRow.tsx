@@ -505,8 +505,8 @@ function SubagentTimelineLink(props: {
     : threadId !== null
       ? (intent: SideThreadOpenIntent) => props.onOpenThread(threadId, undefined, intent)
       : (remoteOpener?.open ?? null);
-  // A task on a connected linked environment opens there, on the main screen only.
-  const panel = threadId !== null || remoteOpener?.mode === "linked";
+  // A remote task opens beside its parent where its panel can show it, as a local one does.
+  const panel = threadId !== null || (remoteOpener?.panel ?? false);
   const liveStatus = agent?.status ?? props.status;
   const stopPending = isSubagentStopPending(remote, liveStatus);
   const resultNotDelivered = isSubagentResultNotDelivered(remote, liveStatus);

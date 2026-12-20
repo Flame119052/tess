@@ -62,6 +62,8 @@ export const OrchestrationEffectRequestV2 = Schema.Union([
   Schema.Struct({
     type: Schema.Literal("provider-turn.start"),
     runId: RunId,
+    /** The user asked for this queued run to start now, so the load guard admits it. */
+    startNow: Schema.optional(Schema.Boolean),
   }),
   Schema.Struct({
     type: Schema.Literal("provider-turn.interrupt"),
@@ -238,6 +240,10 @@ export interface EffectOutboxV2Shape {
   readonly listUnsettledSteerEffectIds: (
     threadId: ThreadId,
   ) => Effect.Effect<ReadonlyArray<string>, EffectOutboxError>;
+  /** Runs whose user-requested start never began, so recovery can keep that choice. */
+  readonly listUnsettledUserRequestedStartRunIds: (
+    threadId: ThreadId,
+  ) => Effect.Effect<ReadonlyArray<RunId>, EffectOutboxError>;
   readonly listByCommandId: (
     commandId: CommandId,
   ) => Effect.Effect<ReadonlyArray<OrchestrationEffectV2>, EffectOutboxError>;
@@ -553,6 +559,34 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
             ),
           ),
       ),
+      listUnsettledUserRequestedStartRunIds: Effect.fn(
+        "EffectOutbox.listUnsettledUserRequestedStartRunIds",
+      )(
+        (threadId) =>
+          sql<EffectRow>`
+            SELECT *
+            FROM orchestration_v2_effect_outbox
+            WHERE thread_id = ${threadId}
+              AND status = 'pending'
+              AND effect_type = 'provider-turn.start'
+              AND attempt_count = 0
+              AND json_extract(payload_json, '$.startNow') IS 1
+            ORDER BY created_at ASC, effect_id ASC
+          `,
+        (effect) =>
+          effect.pipe(
+            NodeSqliteClient.readOnly,
+            Effect.flatMap((rows) => decodeRows("list-user-requested-starts", rows)),
+            Effect.map((effects) =>
+              effects.flatMap(({ request }) =>
+                request.type === "provider-turn.start" ? [request.runId] : [],
+              ),
+            ),
+            Effect.mapError(
+              (cause) => new EffectOutboxError({ operation: "list-user-requested-starts", cause }),
+            ),
+          ),
+      ),
       awaitAvailable: Queue.take(available),
       notifyAvailable,
       listByCommandId: (commandId) =>
@@ -662,6 +696,16 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
       }),
       reconcileAfterProcessLoss: Effect.gen(function* () {
         const now = DateTime.formatIso(yield* DateTime.now);
+        // A start the user asked for that was never claimed (a defer resets the attempt count)
+        // provably never started a turn, so it stays pending instead of losing the user's choice.
+        const keptRows = yield* sql<{ readonly effect_id: string }>`
+          SELECT effect_id
+          FROM orchestration_v2_effect_outbox
+          WHERE status = 'pending'
+            AND effect_type = 'provider-turn.start'
+            AND attempt_count = 0
+            AND json_extract(payload_json, '$.startNow') IS 1
+        `;
         const cancelledRows = yield* sql<{ readonly effect_id: string }>`
           UPDATE orchestration_v2_effect_outbox
           SET
@@ -672,8 +716,14 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
             last_error = 'Cancelled because the server process ended before the effect completed.'
           WHERE status IN ('pending', 'running')
             AND effect_type IN ${sql.in(PROCESS_BOUND_EFFECT_TYPES)}
+            AND NOT (
+              effect_type = 'provider-turn.start'
+              AND attempt_count = 0
+              AND json_extract(payload_json, '$.startNow') IS 1
+            )
           RETURNING effect_id
         `;
+        if (keptRows.length > 0) yield* notifyAvailable(keptRows.length);
         const requeuedRows = yield* sql<{ readonly effect_id: string }>`
           UPDATE orchestration_v2_effect_outbox
           SET

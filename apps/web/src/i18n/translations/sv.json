@@ -1,4 +1,20 @@
 {
+  "e6bafdb96658abd3": "Den här uppgiften kan inte startas där. Kontrollera dator, projekt och leverantör och försök igen.",
+  "ebad96f43f82e6bc": "Ingen dator kan ta den här uppgiften just nu. Kontrollera datorerna nedan eller försök igen om en stund.",
+  "8395dc8f84b0af3c": "Det gick inte att starta uppgiften. Försök igen eller välj en annan dator eller leverantör.",
+  "8e263710cdebf3d1": "Den här agenten har redan stoppats.",
+  "c611c34ffd904e12": "Den här agenten kan inte stoppas härifrån.",
+  "48d58aed975f6402": "Det gick inte att stoppa den här agenten. Försök igen.",
+  "ae3499201bbbc9fc": "Letar efter datorer…",
+  "bed977cd6ad32f61": "Letar efter datorer…",
+  "4fa9cc9d50ba6c2e": "Det gick inte att lista datorer just nu.",
+  "ab17886c903535a6": "Den datorn finns inte längre i listan.",
+  "380d75f88662a491": ["Ingen användbar leverantör på ", ["machine"], "."],
+  "7653ed62e1abe350": "Upptagen, så uppgiften köar där tills det blir ledigt.",
+  "84bbc61d9816d410": "Inget projekt där kan ta den här uppgiften ännu.",
+  "e5c14a94b99c5025": "(samma projekt där)",
+  "9054f2807c272f50": "Serverstandard",
+  "c53d8798022ebee5": "Serverstandard",
   "58340a699c9ec941": "Sidochatt",
   "ee478f4526b4ca8f": "Tråd",
   "e059497cb4d3306a": ["Tråd på ", ["machine"]],
@@ -3258,8 +3274,8 @@
   "bea831d808c58a30": "Serveruppdateringen misslyckades:",
   "7d58eea9b7b3617b": "Kunde inte synkronisera miljöns data.",
   "0a4b7360680d94a4": "Väntar på stopp",
-  "f06beb46d1a15f10": "Klart · resultatet hämtades inte",
   "e18334a9fb549712": "Stoppad · resultatet hämtades inte",
+  "f06beb46d1a15f10": "Klart · resultatet hämtades inte",
   "1f18ce565b54190e": [
     [
       "count",
@@ -3610,7 +3626,7 @@
   "89e943b7b71b1bef": "Den här anslutningen har inte åtkomst till diagnostik och användning.",
   "9f57a1daf0a75a15": "Sessionshistorik och inloggning",
   "a8c1a1e41c6653b5": "Användningsdatabas och Go-nyckel",
-  "38d3b175ee996092": "Kontots användning från Cursor",
+  "ecd9aae1a8d3b727": "Kontots användning från Grok Build",
   "991b6ef93df44316": "Sessionshistorik",
   "ffe2543835965fb9": ["Uppdaterar ", ["provider"], "…"],
   "5bf4e4a7d3901fc7": ["Uppdaterar ", ["count"], " leverantörer…"],
@@ -5704,7 +5720,7 @@
   "0104ebdbc1ec7df1": [["hour"], " i går"],
   "d940d01c67aba38b": "Totalt",
   "94edf69eaf5edc87": "All användning i din plan under den här faktureringsperioden.",
-  "9de99270831274a7": "Cursor-modeller",
+  "a91d12710dedbbd0": "Grok Build-modeller",
   "897828fd7229e34a": "Grok, Composer och Auto använder den här kvoten.",
   "d434264a12bbb47c": "Andra modeller",
   "8fd193dc021bfb86": "Användningskvot för tredjepartsmodeller som Claude, GPT och Gemini.",
@@ -8497,6 +8513,9 @@
   "662e3aee2fab6995": "Beteende för automatisk markering som klar",
   "b342eb56e62beedd": "Följ inställningarna",
   "8f769eaef1b7d7e8": "Aldrig",
+  "0ec34af7a8f4843d": "Bypass resource queue",
+  "608a03e18b0d0a59": "Off (normal queue)",
+  "da9cf53518d59b63": "On (bypass queue)",
   "875235e18aff9e7e": "Arkivera tråd",
   "6ac6617c5cc58099": "Titelgenereringen misslyckades.",
   "9c3335ce1b33fac4": "Det gick inte att generera om trådens titel",
@@ -8757,6 +8776,7 @@
   "5ddd22b70b76ed3e": "Öppna i sidopanelen",
   "d8110806b37e275e": "Kunde inte skapa tråd",
   "47ceb9578c6420dc": "Det gick inte att uppdatera automatisk markering som klar",
+  "a90950e2806e7971": "Failed to update resource queue bypass",
   "73a5d7d37a9886ae": "Trådåtgärder är inte tillgängliga",
   "26510fdbb3f18bcb": "Den här tråden har inte lästs in än.",
   "bc7f37aa902e403d": "Kan inte arkivera medan leverantören är aktiv.",
@@ -9975,6 +9995,7 @@
   "58b0fc94f12291c9": "Disk space is running low. It starts when space frees up.",
   "73c37ee5171d2989": ["Disk: ", ["reading"], " free. It starts when space frees up."],
   "7780d276b7778d92": "Den här datorn kör så många hjälpare som du tillåter. En startar när en annan är klar.",
+  "a98eabb7007c895a": "Bypass queue for thread",
   "07738a0c196148f6": ["Start now anyway. ", ["cause"]],
   "2eeb2777b4b59949": "Start now anyway",
   "40feda290b02e463": ["Språk: ", ["language"]],
@@ -10276,6 +10297,11 @@
     ]
   ],
   "95fcf13ff18f4fd5": "Modellväljaren är inaktiverad",
+  "242e415b647e5aca": [
+    "Det gick inte att kontrollera ",
+    ["provider"],
+    " just nu. Datorn kan vara upptagen. Uppdatera för att försöka igen."
+  ],
   "3c51037d13118ac9": [
     "Öppna leverantörskonfigurationen för att installera ",
     ["provider"],
@@ -10377,6 +10403,12 @@
   "3156457de567e2e3": "Uppläsningshastighet",
   "88e63f144acff25e": "Sluta läsa upp",
   "912fdb97fe4427d7": "Avbryt talgenereringen",
+  "0f84b951ca60fe0c": "All turns, helpers, and delegated jobs from this thread bypass the resource queue.",
+  "c3852c60d09649f0": "Inherited from a parent thread: all turns, helpers, and delegated jobs bypass the resource queue.",
+  "a34e08f956ec28dd": "Turn off Bypass resource queue for this thread",
+  "f14442fb697ba9d5": "Bypassing queue",
+  "34e1f8e0a3261100": "(inherited)",
+  "a780192787ba0339": "Turn off",
   "6f0e108a57a89d78": "Pull requests är inte tillgängliga",
   "728528d1c7b51b16": "Uppdatera den här miljöns Tess-server för att bläddra bland pull requests.",
   "9d4dd7d1d3c2c1bf": "Ärenden är inte tillgängliga",
@@ -10411,6 +10443,26 @@
   "23fefe40b683dceb": "Tillgänglighetsdata",
   "6bf2a0fd092728b2": "Strukturerade tillgänglighetselement inkluderades, men de har inga läsbara namn eller värden.",
   "2b3277dfb1df94a4": "Appen eller inspelningsbackenden tillhandahöll ingen verifierad tillgänglighetsdata.",
+  "e1d03b0d988a60e0": "Send a message in this thread first, then start an agent from it.",
+  "17bfecc7fb44db73": "Describe the task first.",
+  "89357c56c45a78bb": "No linked machine can take this task right now.",
+  "8dfead3c3cd6c294": ["Choose a project on ", ["machine"], "."],
+  "faccc68f2b645483": "Could not start the agent",
+  "17f6859713cf0bff": "What should this agent do?",
+  "2b15cb387bc0e3c5": "Machine to run on",
+  "8dc46f443801335e": "No usable provider",
+  "028a3be6ee868331": "Choose",
+  "c64ab020a8d1c210": "Modell",
+  "bfe26ebd9eb97d4f": "Standard",
+  "4bfd892618ba9046": "Start an agent",
+  "bda18a074f6b103c": "Runs as a subagent of this thread. Its result comes back here when it finishes.",
+  "fd7ec0819b7570e9": "Task",
+  "5f35cdb6701a255d": "Automatisk",
+  "6af11731be76e198": "The least busy linked machine that can run this project, with this thread's provider and model where available.",
+  "b29e1856c4aab31f": "This machine",
+  "7e59a7cd5dd1f167": "In this thread's project, beside this thread.",
+  "8257030da7a4ad4e": "Modell",
+  "1027d24c8c710d37": "Start agent",
   "89052811c1c99cf6": "inaktiv",
   "912e2ec7f0916961": "väntande",
   "ee09132fd00f7052": "körs",
@@ -10845,7 +10897,7 @@
   "2f99392641dd648d": "Öppna forken i den här chatten",
   "d953677bb0d9bf59": "Öppna den överordnade tråden i den här chatten",
   "9700c9049eca60f7": "Relaterade trådar",
-  "a0670e2dc3d3c7af": ["Öppna på ", ["label"]],
+  "70072b424c800470": ["Stoppa subagenten ", ["threadTitle"]],
   "658f0fb266dfb29d": "Kunde inte öppna den överordnade tråden",
   "7e2cba596d81ca14": "Den överordnade tråden togs bort",
   "d31763024acacb68": [
@@ -10863,7 +10915,6 @@
   "7de8abc5df9004cc": "Slutför en körning i den här forken innan du mergar tillbaka den",
   "3e43ba38dc317506": ["Merga tillbaka den här konversationen till ", ["parentTitle"]],
   "74a75caba8d196d3": "Merga tillbaka den här konversationen till källan",
-  "70072b424c800470": ["Stoppa subagenten ", ["threadTitle"]],
   "010274c4de338057": ["Härkomst · ", ["runningCount"], " körs"],
   "205aebd39280171b": "Härkomst",
   "06dea1c0b1c820eb": "Öppna subagenter i panelen",
@@ -10919,6 +10970,7 @@
   "92347683e33e9f02": "Vidarebefordra till den här datorn, för alla appar här",
   "3c7763243445b28d": "Stoppa server",
   "ab3eb29c2afd79f9": "Behöver svar",
+  "a0670e2dc3d3c7af": ["Öppna på ", ["label"]],
   "bb587c71ad619254": "Kunde inte läsa in subagenter",
   "56a3cb02e961194c": "Inga subagenter ännu",
   "98221e86b713e652": "Kontrollerar…",
@@ -11810,7 +11862,6 @@
   "7d86ce2f9b8d5ef9": "Anslut Magic Keyboard",
   "ad797bc56094cf47": "Återställ 3D-vy",
   "1b47646e9cbdde4c": "Liten",
-  "bfe26ebd9eb97d4f": "Standard",
   "29d01a21b68f3db0": "Stor",
   "fe5152e353840f46": "Extra stor",
   "316ac452c3c225a4": "Stående",
@@ -17842,7 +17893,6 @@
     " för att läsa ett värde från miljöns variabler i stället för att spara det här."
   ],
   "8bc4b2121710b2ea": "Klientregistrering",
-  "5f35cdb6701a255d": "Automatisk",
   "503855211a14e0ae": "Manuell",
   "813268694cd21cd2": "Use a client you registered with the server, for servers such as Google's that don't let Tess register one.",
   "5ac11e2f9e91b43b": "Tess registers a client itself when the server signs in with OAuth and allows it.",
@@ -17981,7 +18031,6 @@
   "ac497701853768ee": [["provider"], " är avstängd."],
   "200ff55eaf23c2f1": [["provider"], " är inte tillgänglig."],
   "97c143e17621f8a1": "Standardmodellen sparades inte",
-  "c64ab020a8d1c210": "Modell",
   "3ff3dc70aa94787d": "Modell för nya trådar i det här projektet.",
   "d7aedaf2fd73c419": "Standardmodell för nya trådar, vald automatiskt. Projekt kan åsidosätta den.",
   "da6b32170d640ab8": "Standardmodell för nya trådar. Projekt kan åsidosätta den.",
@@ -18374,9 +18423,14 @@
   "42ac48c51a4858ff": "Sök leverantörer",
   "0090d619504b62bc": ["Avstängda (", ["count"], ")"],
   "33c6046b170b5be7": [["ready"], " av ", ["count"], " klara"],
+  "e619aa959ca58f52": ["Only on ", ["machine"]],
+  "89b8d8bb147757ae": ["Only on ", ["total"], " machines"],
   "4abf0b2d05290920": ["Ready on ", ["total"], " machines"],
   "5c9245d765bca214": [["window"], " · Öppna användningsgränser"],
   "b7d2b3e87fd73e81": [["remaining"], " % kvar"],
+  "a8b5920212ce9093": "Add here",
+  "d0f61ca52b47e350": "Remove there",
+  "fa5b9a081dbb30b1": ["Ta bort ", ["account"]],
   "1de4de5947a025c6": [
     "Installera leverantören på ",
     ["machine"],
@@ -18418,6 +18472,45 @@
   "4a5df97d91f8e717": "Only your approved machines can update this sign-in.",
   "9fd41a07d5ee6c76": "Installera och synkronisera",
   "442ac037be542898": ["Receive ", ["provider"], " sign-in"],
+  "505a2a9deaa8fa0e": "Logga ut",
+  "140a82cae33cc588": "Avinstallera CLI:t",
+  "6e4a6e2e8102b208": "Ta bort inställningarna",
+  "df0a9a2c2744babc": "Ta bort den nedladdade agenten",
+  "bc3f4338a7066814": "Radera lokal data",
+  "a440ce6755e22ee9": "Det gick inte att ta bort leverantören",
+  "425554f20ff1560d": "Leverantören kunde inte tas bort.",
+  "32b178839b0354a9": "Borttagningen är ofullständig",
+  "d2c0ca0b16439a0b": "Leverantörens inställningar togs inte bort, så den är fortfarande konfigurerad.",
+  "57b53493c5f61b8f": [
+    ["provider"],
+    " borttagen från ",
+    ["machine"],
+    ", men utloggningen misslyckades"
+  ],
+  "2ba6d477575cedb2": "Logga ut själv i leverantörens app eller CLI.",
+  "0a4e727c686c8b15": [["provider"], " borttagen från ", ["machine"]],
+  "8fbce86e453f1830": "Tråd- och användningshistoriken finns kvar.",
+  "455dc2c4586e9a50": [["provider"], " togs bort från ", ["machine"], ", med anteckningar"],
+  "713f14d2e6f81317": "Logga också ut från det sparade kontot",
+  "bad38e9df51684cd": "Logga också ut här och i de andra instanser som använder den här inloggningen",
+  "37132047eb18dcd0": "Avinstallera också CLI:t och radera leverantörens lokala data här",
+  "bbb71f422a435387": ["Ta bort ", ["provider"], " från ", ["machine"], "?"],
+  "eb43942e6356cd99": "Detta raderar leverantörens inställningar på den här datorn. Tråd- och användningshistoriken finns kvar.",
+  "5c86f90316732688": "Leverantörens inställningar finns kvar, så den är fortfarande konfigurerad. Försök igen efter att du har åtgärdat problemet nedan.",
+  "70cb8d5b2f2b6c7d": ["Detta loggar också ut ", ["instances"], " på den här datorn."],
+  "e2047e55e7e82baf": [
+    ["provider"],
+    " används också av: ",
+    ["instances"],
+    ". Att avinstallera här skulle förstöra de andra instanserna som använder det."
+  ],
+  "7471dec1deaa688e": "Ta bort leverantör",
+  "6988349ceb3d66e7": "Misslyckade steg",
+  "a910b051ae1b733f": "Det gick inte att läsa leverantörens bortalternativ. Försök igen.",
+  "0e46a18e0b0dbed9": "Läser vad borttagningen av leverantören ändrar…",
+  "ceffe18a7e651723": "Raderade lokala data kan inte återställas. Det enda sättet tillbaka är att installera om och logga in igen.",
+  "2a7568e7a026add4": "Länkade datorer kan ingå i den här borttagningen.",
+  "f490d5c878ab0296": "Borttagning på länkade datorer är ännu inte tillgänglig. Deras leverantörsinstanser, CLI:er och inloggningar finns kvar som de är.",
   "85697da1df22eb98": [["machine"], ": ", ["problem"], " · ", ["count"], " till"],
   "1c55b477b4cf399a": [["machine"], ": ", ["problem"]],
   "6dd647ab5f06aad0": "Startargument",
@@ -18508,11 +18601,6 @@
   "f3d22b20bb1626fd": "Leverantörens uppdateringskommando kunde inte startas.",
   "bf8dc75bfb03ff52": "Kunde inte uppdatera leverantörsinstansen",
   "60725c2b26f6f316": "Miljön stöder inte den här inställningen. Uppdatera Tess där.",
-  "bbb71f422a435387": ["Ta bort ", ["provider"], " från ", ["machine"], "?"],
-  "fd670300d436aa1a": "Andra datorer och leverantörens egna inloggningsfiler påverkas inte.",
-  "c7cbf68c5346e288": "Kunde inte ta bort leverantörsinstansen",
-  "e2b388715f77b641": "Leverantören togs bort, men hanterade filer finns kvar",
-  "07d441d36e89e44a": "Rensningen av den hanterade binärfilen misslyckades.",
   "8816083c3d2ef14f": [
     "Ta bort inloggningen för ",
     ["provider"],
@@ -21230,6 +21318,11 @@
     "i": 1,
     "c": "Choose where each background job runs. Cloud jobs use one of your signed-in providers. Local jobs use a model server on this machine and never fall back to the cloud. The choice belongs to Tess and follows her between machines; if a local model is missing, that job pauses instead of silently using the cloud."
   },
+  "617e778aef25ec40": {
+    "t": "p",
+    "i": 1,
+    "c": "Judge använder samma modell som rollerna den bedömer, så dess poäng kan bli för höga."
+  },
   "914d0a2b0cfc73e9": "Cloud",
   "88516c68e8bb86e0": "Local",
   "01bdbd3164798f49": {
@@ -23476,6 +23569,8 @@
   "9915572f1f5d2fac": [["timeLeft"], " % kvar vid det här laget"],
   "1c882890d60a10ff": "Återställer",
   "978ddc74c8ebe025": ["+", ["percent"], " % av poolen"],
+  "4f0277f854981165": "Hide this limit",
+  "38fcd942647cab5b": "Show this limit",
   "1d276746d73a51bd": "Använder återställningskredit…",
   "22306009751340fa": [["remaining"], " of ", ["total"], " credits left"],
   "c0ff8136cc11a08f": [["remaining"], " credits left"],
@@ -23646,7 +23741,6 @@
   "6753deea17e91bf5": "Delad användning i ChatGPT",
   "b3481abb98960bd9": "Totalt",
   "8a86175b5560c0b4": "Fördelning",
-  "8257030da7a4ad4e": "Modell",
   "f144193ca84271f5": "Kostnad",
   "fc41173bcd7495a4": "Andel",
   "b4ae29a86f8a6ade": "Token",
@@ -24397,5 +24491,39 @@
   "8a7fde7c3ead39fc": "Granskningsguiden är klar",
   "6d7f7e9d1c304fbf": "Granskningsguiden misslyckades",
   "3c0251c48f1b09b1": "Öppna guiden",
-  "f105ebba00bd4f07": "Kunde inte starta en granskningsguide"
+  "f105ebba00bd4f07": "Kunde inte starta en granskningsguide",
+  "1f94a1b393ddd01f": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Nekade ", ["count"], " kommando"],
+        "other": ["Nekade ", ["count"], " kommandon"]
+      }
+    ]
+  ],
+  "bed26b237b83ee5a": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Misslyckade ", ["count"], " kommando"],
+        "other": ["Misslyckade ", ["count"], " kommandon"]
+      }
+    ]
+  ],
+  "91d36fe7583c01f2": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Stoppade ", ["count"], " kommando"],
+        "other": ["Stoppade ", ["count"], " kommandon"]
+      }
+    ]
+  ],
+  "be408b287c02ecf4": "ersatte inloggningen för det andra kontot",
+  "4b80658d17132e0c": "hämtades från den här datorn",
+  "223833e0dab26f27": "svarar inte just nu. Försök igen",
+  "38aaa96acb5714ed": "ingen är inloggad här, så det finns inget att skicka"
 }

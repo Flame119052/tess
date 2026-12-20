@@ -83,7 +83,7 @@ export function usageAccessReadsLabel(driver: string, resolve: M = mFallback): s
     case "opencode":
       return resolve(msg("Usage database and Go key"));
     case "cursor":
-      return resolve(msg("Account usage from Cursor"));
+      return resolve(msg("Account usage from Grok Build"));
     default:
       return resolve(msg("Session history"));
   }

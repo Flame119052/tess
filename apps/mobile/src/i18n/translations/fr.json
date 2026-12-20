@@ -1,4 +1,24 @@
 {
+  "e6bafdb96658abd3": "Cette tâche ne peut pas démarrer là-bas. Vérifiez la machine, le projet et le fournisseur, puis réessayez.",
+  "ebad96f43f82e6bc": "Aucune machine ne peut prendre cette tâche pour le moment. Vérifiez les machines ci-dessous ou réessayez dans un moment.",
+  "8395dc8f84b0af3c": "Échec du démarrage de la tâche. Réessayez ou choisissez une autre machine ou un autre fournisseur.",
+  "8e263710cdebf3d1": "Cet agent est déjà arrêté.",
+  "c611c34ffd904e12": "Cet agent ne peut pas être arrêté depuis ici.",
+  "48d58aed975f6402": "Impossible d'arrêter cet agent. Réessayez.",
+  "e1d03b0d988a60e0": "Envoyez d'abord un message dans ce fil, puis démarrez un agent depuis celui-ci.",
+  "17bfecc7fb44db73": "Décrivez d'abord la tâche.",
+  "ae3499201bbbc9fc": "Recherche des machines…",
+  "4fa9cc9d50ba6c2e": "Impossible de lister les machines pour le moment.",
+  "89357c56c45a78bb": "Aucune machine liée ne peut prendre cette tâche pour le moment.",
+  "8dfead3c3cd6c294": ["Choisissez un projet sur ", ["machine"], "."],
+  "380d75f88662a491": ["Aucun fournisseur utilisable sur ", ["machine"], "."],
+  "cdbbc78cde2b4c99": "même projet",
+  "c14ea010038fe0f1": "Occupée, cette tâche attendra donc là-bas jusqu'à ce qu'elle se libère.",
+  "80d58a3fd4e4212a": "Projet",
+  "2c9f15303f6643dd": "Fournisseur",
+  "c53d8798022ebee5": "Par défaut du serveur",
+  "8257030da7a4ad4e": "Modèle",
+  "bda18a074f6b103c": "S'exécute comme sous-agent de ce fil. Son résultat reviendra ici lorsqu'il aura terminé.",
   "58340a699c9ec941": "Discussion annexe",
   "ee478f4526b4ca8f": "Fil",
   "e059497cb4d3306a": ["Fil sur ", ["machine"]],
@@ -3296,8 +3316,8 @@
   "bea831d808c58a30": "Échec de la mise à jour du serveur :",
   "7d58eea9b7b3617b": "Impossible de synchroniser les données de l’environnement.",
   "0a4b7360680d94a4": "Arrêt en attente",
-  "f06beb46d1a15f10": "Terminé · résultat non rapporté",
   "e18334a9fb549712": "Arrêté · résultat non rapporté",
+  "f06beb46d1a15f10": "Terminé · résultat non rapporté",
   "1f18ce565b54190e": [
     [
       "count",
@@ -3353,6 +3373,7 @@
   "f5655e9e3559a718": "En cours",
   "5fd3e9d8430ef53c": "En file d’attente",
   "8f87dd57633cf866": "Approbation requise",
+  "ab3eb29c2afd79f9": "Informations requises",
   "775c4a4f12684201": "Attend votre réponse",
   "0a85b907cb9dc873": "Terminé",
   "7648cd8201317d85": "Échec",
@@ -3365,6 +3386,7 @@
   "8d197b81c6f5e184": ["Connexion à ", ["provider"]],
   "050c92d7ab3abe95": ["Démarrage de ", ["provider"]],
   "f000b56920d8deae": "Démarrage",
+  "977cfc4547402d7d": "En attente : cette machine est occupée",
   "552052a11ae4c14c": "Inactif",
   "522d9cf03359e241": "En attente",
   "a9085ba0260e7e7b": "Terminé",
@@ -3647,7 +3669,7 @@
   "89e943b7b71b1bef": "Cette connexion n’a pas accès aux diagnostics et à l’utilisation.",
   "9f57a1daf0a75a15": "Historique de sessions et connexion",
   "a8c1a1e41c6653b5": "Base de données d’utilisation et clé Go",
-  "38d3b175ee996092": "Utilisation du compte depuis Cursor",
+  "ecd9aae1a8d3b727": "Utilisation du compte depuis Grok Build",
   "991b6ef93df44316": "Historique de sessions",
   "ffe2543835965fb9": ["Mise à jour de ", ["provider"], "…"],
   "5bf4e4a7d3901fc7": ["Mise à jour de ", ["count"], " fournisseurs…"],
@@ -5745,7 +5767,7 @@
   "0104ebdbc1ec7df1": [["hour"], " hier"],
   "d940d01c67aba38b": "Global",
   "94edf69eaf5edc87": "Toute l’utilisation de votre forfait sur ce cycle de facturation.",
-  "9de99270831274a7": "Modèles Cursor",
+  "a91d12710dedbbd0": "Modèles Grok Build",
   "897828fd7229e34a": "Grok, Composer et Auto utilisent ce quota.",
   "d434264a12bbb47c": "Autres modèles",
   "8fd193dc021bfb86": "Quota d’utilisation des modèles tiers comme Claude, GPT et Gemini.",
@@ -10811,9 +10833,10 @@
   "58b0fc94f12291c9": "L'espace disque est presque plein. Il démarre dès que de l'espace se libère.",
   "73c37ee5171d2989": ["Disk: ", ["reading"], " free. It starts when space frees up."],
   "7780d276b7778d92": "Cette machine exécute autant d’assistants que vous l’autorisez. Un nouveau démarre quand l’un d’eux se termine.",
-  "977cfc4547402d7d": "En attente : cette machine est occupée",
   "2eeb2777b4b59949": "Démarrer quand même",
   "07738a0c196148f6": ["Start now anyway. ", ["cause"]],
+  "2cb6cab3ae540c9e": "Turn off queue bypass",
+  "a98eabb7007c895a": "Bypass queue for thread",
   "182f9f0359f6e72d": [["denial"], " Changez le mode de ce fil pour continuer."],
   "15fbf832826c8bb5": ["Passer en ", ["mode"]],
   "191fbce0f977ee6b": "App",
@@ -11079,6 +11102,10 @@
   "7a107d22578ec4fd": ["Référence de ", ["label"], " dans ", ["source"]],
   "22aa380db6f12f31": "Enregistrer de façon sécurisée",
   "11635de46626cc0f": "Refuser",
+  "faccc68f2b645483": "Could not start the agent",
+  "17f6859713cf0bff": "What should this agent do?",
+  "7649181bd2173f19": "Automatic",
+  "26ae99e654c28a70": "This machine",
   "7a101aceb8045610": [
     [
       "count",
@@ -11092,6 +11119,8 @@
   "721cb639ea5ceb9c": "Agent géré par le fournisseur. Son travail apparaît dans la transcription.",
   "80c7d5ba3fa1bc47": "Ouvre le fil de cet agent",
   "1d6d80b2f96bbc4e": ["Ouvre une vue en lecture seule du fil de cet agent sur ", ["label"]],
+  "d15d4ce9981708e9": "Cancel",
+  "1027d24c8c710d37": "Start agent",
   "2a61b633ec5035a5": "Pas encore d’agent",
   "f633934087f0e639": "Épinglés",
   "ea787f86d6102a07": "Actifs",
@@ -11502,6 +11531,7 @@
   "db2eeccf47a34fa3": "Arrêter l’agent ?",
   "fac83bd7643624dd": ["Arrêter ", ["label"], " ?"],
   "dbdf2bf688ab29ef": "Arrêter",
+  "a7a0926f4299d081": "Bypassing queue",
   "c3967f4e21c92a87": "Refresh for rate",
   "8b55896cd9047cf2": "Free",
   "506fbefcb746e86f": ["Off-peak ", ["hours"]],
@@ -11828,6 +11858,9 @@
   "662e3aee2fab6995": "Comportement de la clôture automatique",
   "b342eb56e62beedd": "Suivre les paramètres",
   "14d96e3d6fdce978": "Jamais",
+  "0ec34af7a8f4843d": "Bypass resource queue",
+  "608a03e18b0d0a59": "Off (normal queue)",
+  "da9cf53518d59b63": "On (bypass queue)",
   "e94e473de6830d10": "Groupe",
   "f5abe37d221769d7": "Nouveau groupe…",
   "78b96e6088c4cb45": "Retirer du groupe",
@@ -12225,6 +12258,14 @@
   "c0ff8136cc11a08f": [["remaining"], " credits left"],
   "fb2fe827fc0ce688": "Connecté",
   "689e6589f69aad05": "Source",
+  "8e407b1d55d46b15": [
+    "Show all limits (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")"
+  ],
   "ef6f24ec951d5f6b": [
     {
       "i": 1,
@@ -12279,6 +12320,8 @@
     },
     " % du quota"
   ],
+  "e695b17d72b19354": "Hide this limit",
+  "dc5e3992451ff342": "Show this limit",
   "427c46cf712e8cb6": "Crédits de réinitialisation",
   "3511278d5dd9baa7": "en avance",
   "0917c826a5fdee5a": "au rythme",
@@ -13041,5 +13084,35 @@
   "729aee320c60dae6": "Tout masquer",
   "85e05be6a9ae3c23": "Zen",
   "9ef3a733ac26bb62": "Appels d’outils dans la discussion",
-  "8d545d54c0a9e950": "Masque les commandes, modifications et recherches lancées par les agents. Masquer les réussis garde les échecs. Zen n’affiche que les réponses finales. Les approbations, questions et erreurs s’affichent toujours."
+  "8d545d54c0a9e950": "Masque les commandes, modifications et recherches lancées par les agents. Masquer les réussis garde les échecs. Zen n’affiche que les réponses finales. Les approbations, questions et erreurs s’affichent toujours.",
+  "1f94a1b393ddd01f": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Refus ", ["count"], " commande"],
+        "other": ["Refus ", ["count"], " commandes"]
+      }
+    ]
+  ],
+  "bed26b237b83ee5a": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Échecs ", ["count"], " commande"],
+        "other": ["Échecs ", ["count"], " commandes"]
+      }
+    ]
+  ],
+  "91d36fe7583c01f2": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Arrêts ", ["count"], " commande"],
+        "other": ["Arrêts ", ["count"], " commandes"]
+      }
+    ]
+  ]
 }

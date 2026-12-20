@@ -228,6 +228,24 @@ function ModelsTab({ prepared }: { readonly prepared: Prepared }) {
     });
   };
 
+  const roleModelFamily = (role: TessMindRoleConfig): string =>
+    role.backend === "subscription"
+      ? `sub:${role.providerInstanceId ?? ""}/${role.model ?? ""}`
+      : role.backend === "local"
+        ? `local:${role.localBaseUrl}/${role.localModel}`
+        : "brain";
+  const judge = roles.data?.roles.find((role) => role.role === "judge");
+  const judgeSharesModel =
+    judge !== undefined &&
+    judge.backend !== "off" &&
+    (roles.data?.roles.some(
+      (role) =>
+        role.role !== "judge" &&
+        role.backend !== "off" &&
+        roleModelFamily(role) === roleModelFamily(judge),
+    ) ??
+      false);
+
   return (
     <SettingsSection
       title={gt`Background models`}
@@ -258,6 +276,13 @@ function ModelsTab({ prepared }: { readonly prepared: Prepared }) {
           </p>
         </T>
       )}
+      {judgeSharesModel ? (
+        <T>
+          <p className="max-w-3xl text-sm text-warning">
+            The judge uses the same model as the roles it grades, so its scores may run high.
+          </p>
+        </T>
+      ) : null}
       {(roles.data?.roles ?? []).map((role) => {
         const mode: keyof typeof modeLabels =
           role.backend === "local" ? "local" : role.backend === "off" ? "off" : "cloud";

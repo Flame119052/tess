@@ -27,6 +27,46 @@ export function subagentStopPendingLabel(resolve: M = mFallback): string {
   return resolve(msg`Stop pending`);
 }
 
+const errorReason = (error: unknown, tag: string): string | null => {
+  if (typeof error !== "object" || error === null) return null;
+  const record = error as Readonly<Record<string, unknown>>;
+  return record._tag === tag && typeof record.reason === "string" ? record.reason : null;
+};
+
+const DELEGATE_INVALID_MESSAGE = msg`This task cannot start there. Check the machine, project, and provider, then try again.`;
+const DELEGATE_UNAVAILABLE_MESSAGE = msg`No machine can take this task right now. Check the machines below, or try again shortly.`;
+const DELEGATE_FAILED_MESSAGE = msg`Failed to start the task. Try again, or pick another machine or provider.`;
+const CANCEL_NOT_RUNNING_MESSAGE = msg`This agent has already stopped.`;
+const CANCEL_UNAVAILABLE_MESSAGE = msg`This agent cannot be stopped from here.`;
+const CANCEL_FAILED_MESSAGE = msg`Could not stop this agent. Try again.`;
+
+/**
+ * What to tell the user when starting an agent from the app fails. Only the contract's
+ * reason crosses: the underlying cause can name internal machinery, so it never shows.
+ */
+export function delegateTaskErrorMessage(error: unknown, resolve: M = mFallback): string {
+  switch (errorReason(error, "OrchestrationV2DelegateTaskError")) {
+    case "invalid-request":
+      return resolve(DELEGATE_INVALID_MESSAGE);
+    case "unavailable":
+      return resolve(DELEGATE_UNAVAILABLE_MESSAGE);
+    default:
+      return resolve(DELEGATE_FAILED_MESSAGE);
+  }
+}
+
+/** What to tell the user when stopping one linked agent from the app fails. */
+export function cancelTaskErrorMessage(error: unknown, resolve: M = mFallback): string {
+  switch (errorReason(error, "OrchestrationV2CancelTaskError")) {
+    case "not-running":
+      return resolve(CANCEL_NOT_RUNNING_MESSAGE);
+    case "unavailable":
+      return resolve(CANCEL_UNAVAILABLE_MESSAGE);
+    default:
+      return resolve(CANCEL_FAILED_MESSAGE);
+  }
+}
+
 /**
  * The run on the linked machine ended, but its compute result could not be
  * brought back here, so commits may be stranded in that machine's outbox.

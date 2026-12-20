@@ -160,9 +160,12 @@ const layerProjects = (projects: ReadonlyArray<Project>) =>
         snapshot: Effect.succeed({ projects, updatedAt: projects[0]!.updatedAt }),
         listPage: () =>
           Effect.forEach(projects, (project) =>
-            identities
-              .resolve(project.workspaceRoot)
-              .pipe(Effect.map((repositoryIdentity) => ({ ...project, repositoryIdentity }))),
+            identities.resolve(project.workspaceRoot).pipe(
+              Effect.map((repositoryIdentity) => ({
+                ...project,
+                repositoryIdentity: project.repositoryIdentity ?? repositoryIdentity,
+              })),
+            ),
           ).pipe(Effect.map((listed) => ({ projects: listed, nextCursor: null }))),
       } as unknown as ProjectService.ProjectService["Service"]);
     }),
@@ -555,6 +558,42 @@ it.live("finishes the original thread move after disconnecting during packaging"
         ({ thread }) => thread.handoff?.state === "departed",
       );
       expect(after.thread.handoff?.handoffId).toBe(source.thread.handoff?.handoffId);
+    }),
+  ).pipe(Effect.provide(layerTestHost)),
+);
+
+it.live("offers a project there that names this repository as its origin", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const path = yield* Path.Path;
+      const { root, laptopRepo, boxRepo } = yield* makeRepos;
+      const turns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+      // The box holds a fork whose origin records the laptop's repository.
+      const boxProject: Project = {
+        ...projectAt("project:box", boxRepo),
+        repositoryIdentity: {
+          canonicalKey: "github.com/me/handoff-fork",
+          locator: {
+            source: "git-remote",
+            remoteName: "origin",
+            remoteUrl: "https://github.com/me/handoff-fork.git",
+          },
+          origin: { canonicalKey: "github.com/acme/handoff-app" },
+        },
+      };
+      const b = yield* serveBox(boxRepo, path.join(root, "box-state"), turns, [boxProject]);
+      const a = yield* makeLaptop(laptopRepo, turns);
+      yield* linkTo(a.links, b, "full-access");
+      yield* seedThread(a, laptopRepo);
+
+      expect(yield* a.handoff.options(threadId)).toEqual([
+        {
+          environmentId: box.environmentId,
+          label: "Box",
+          projectId: boxProject.id,
+          reason: null,
+        },
+      ]);
     }),
   ).pipe(Effect.provide(layerTestHost)),
 );

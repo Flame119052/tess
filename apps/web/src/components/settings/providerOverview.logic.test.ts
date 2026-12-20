@@ -193,6 +193,20 @@ describe("buildProviderOverview", () => {
     expect(codex.problem).toMatchObject({ kind: "offline", environmentId: vps });
   });
 
+  it("names a provider the main home lacks, but drops that note once the home has it", () => {
+    const onlyElsewhere = buildProviderOverview({
+      homeEnvironmentId: mac,
+      machines: [machine(mac), machine(dell, { providers: [provider()] })],
+    });
+    expect(groupFor(onlyElsewhere, "codex").onlyOn.map((entry) => entry.label)).toEqual(["DELL"]);
+
+    const atHome = buildProviderOverview({
+      homeEnvironmentId: mac,
+      machines: [machine(mac, { providers: [provider()] }), machine(dell)],
+    });
+    expect(groupFor(atHome, "codex").onlyOn).toEqual([]);
+  });
+
   it("names exactly one problem per provider, choosing the most actionable", () => {
     const overview = buildProviderOverview({
       machines: [

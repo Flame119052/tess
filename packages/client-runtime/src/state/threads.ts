@@ -81,6 +81,9 @@ import {
 } from "./threadState.ts";
 
 const THREAD_SUBSCRIPTION_RETRY_DELAY = "250 millis";
+// A bounded snapshot that stays missing earns this many retries for a create race, then the
+// subscription settles as deleted until the next resubscribe instead of re-asking forever.
+const THREAD_MISSING_RETRY_LIMIT = 5;
 const MAX_TEXT_DELTA_RESYNCS = 2;
 
 function statusWithoutLiveData(
@@ -1632,8 +1635,13 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
               if (current.status !== "deleted") yield* setDeleted();
               // A 404 also means "not created yet". Only a delete event may outlive this mount.
               writeResumeSnapshot(undefined);
-              yield* Effect.sleep(
-                subscriptionRetryDelay(THREAD_SUBSCRIPTION_RETRY_DELAY, httpMisses++),
+              if (httpMisses >= THREAD_MISSING_RETRY_LIMIT) return yield* Effect.never;
+              const attempt = httpMisses++;
+              const delay = subscriptionRetryDelay(THREAD_SUBSCRIPTION_RETRY_DELAY, attempt);
+              yield* Effect.sleep(delay).pipe(
+                Effect.withSpan("EnvironmentThreadState.missingThreadRetry", {
+                  attributes: { threadId, attempt, delayMs: Duration.toMillis(delay) },
+                }),
               );
               yield* Queue.offer(resubscribes, undefined);
               return yield* Effect.never;

@@ -174,6 +174,7 @@ function makeFakeCodexBinary(dir: string, input: FakeCodexInput) {
         "for (const name of check.requireMcpServersOff) {",
         '  if (!offServers.has(name)) fail("MCP server left on: " + name, 13);',
         "}",
+        'if (process.env.GIT_ALLOW_PROTOCOL !== "" || process.env.GIT_NO_LAZY_FETCH !== "1" || !args.includes(\'shell_environment_policy.set.GIT_NO_LAZY_FETCH="1"\')) fail("unsafe checkout inspection", 17);',
         'if (check.requireDaybreakOff && daybreak) fail("Daybreak is unavailable for this model", 15);',
         "if (check.requireOriginator !== null && process.env.CODEX_INTERNAL_ORIGINATOR_OVERRIDE !== check.requireOriginator) {",
         '  fail("unexpected originator: " + process.env.CODEX_INTERNAL_ORIGINATOR_OVERRIDE, 14);',

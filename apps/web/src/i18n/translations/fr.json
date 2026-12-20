@@ -1,4 +1,20 @@
 {
+  "e6bafdb96658abd3": "Cette tâche ne peut pas démarrer là-bas. Vérifiez la machine, le projet et le fournisseur, puis réessayez.",
+  "ebad96f43f82e6bc": "Aucune machine ne peut prendre cette tâche pour le moment. Vérifiez les machines ci-dessous ou réessayez dans un moment.",
+  "8395dc8f84b0af3c": "Échec du démarrage de la tâche. Réessayez ou choisissez une autre machine ou un autre fournisseur.",
+  "8e263710cdebf3d1": "Cet agent est déjà arrêté.",
+  "c611c34ffd904e12": "Cet agent ne peut pas être arrêté depuis ici.",
+  "48d58aed975f6402": "Impossible d'arrêter cet agent. Réessayez.",
+  "ae3499201bbbc9fc": "Recherche des machines…",
+  "bed977cd6ad32f61": "Recherche des machines…",
+  "4fa9cc9d50ba6c2e": "Impossible de lister les machines pour le moment.",
+  "ab17886c903535a6": "Cette machine n'apparaît plus dans la liste.",
+  "380d75f88662a491": ["Aucun fournisseur utilisable sur ", ["machine"], "."],
+  "7653ed62e1abe350": "Occupée, cette tâche attendra donc là-bas jusqu'à ce qu'elle se libère.",
+  "84bbc61d9816d410": "Aucun projet là-bas ne peut encore prendre cette tâche.",
+  "e5c14a94b99c5025": "(même projet là-bas)",
+  "9054f2807c272f50": "Par défaut du serveur",
+  "c53d8798022ebee5": "Par défaut du serveur",
   "58340a699c9ec941": "Discussion annexe",
   "ee478f4526b4ca8f": "Fil",
   "e059497cb4d3306a": ["Fil sur ", ["machine"]],
@@ -3296,8 +3312,8 @@
   "bea831d808c58a30": "Échec de la mise à jour du serveur :",
   "7d58eea9b7b3617b": "Impossible de synchroniser les données de l’environnement.",
   "0a4b7360680d94a4": "Arrêt en attente",
-  "f06beb46d1a15f10": "Terminé · résultat non rapporté",
   "e18334a9fb549712": "Arrêté · résultat non rapporté",
+  "f06beb46d1a15f10": "Terminé · résultat non rapporté",
   "1f18ce565b54190e": [
     [
       "count",
@@ -3648,7 +3664,7 @@
   "89e943b7b71b1bef": "Cette connexion n’a pas accès aux diagnostics et à l’utilisation.",
   "9f57a1daf0a75a15": "Historique de sessions et connexion",
   "a8c1a1e41c6653b5": "Base de données d’utilisation et clé Go",
-  "38d3b175ee996092": "Utilisation du compte depuis Cursor",
+  "ecd9aae1a8d3b727": "Utilisation du compte depuis Grok Build",
   "991b6ef93df44316": "Historique de sessions",
   "ffe2543835965fb9": ["Mise à jour de ", ["provider"], "…"],
   "5bf4e4a7d3901fc7": ["Mise à jour de ", ["count"], " fournisseurs…"],
@@ -5746,7 +5762,7 @@
   "0104ebdbc1ec7df1": [["hour"], " hier"],
   "d940d01c67aba38b": "Global",
   "94edf69eaf5edc87": "Toute l’utilisation de votre forfait sur ce cycle de facturation.",
-  "9de99270831274a7": "Modèles Cursor",
+  "a91d12710dedbbd0": "Modèles Grok Build",
   "897828fd7229e34a": "Grok, Composer et Auto utilisent ce quota.",
   "d434264a12bbb47c": "Autres modèles",
   "8fd193dc021bfb86": "Quota d’utilisation des modèles tiers comme Claude, GPT et Gemini.",
@@ -8565,6 +8581,9 @@
   "662e3aee2fab6995": "Comportement de la clôture automatique",
   "b342eb56e62beedd": "Suivre les paramètres",
   "8f769eaef1b7d7e8": "Jamais",
+  "0ec34af7a8f4843d": "Bypass resource queue",
+  "608a03e18b0d0a59": "Off (normal queue)",
+  "da9cf53518d59b63": "On (bypass queue)",
   "875235e18aff9e7e": "Archiver le fil",
   "6ac6617c5cc58099": "Échec de la génération du titre.",
   "9c3335ce1b33fac4": "Échec de la régénération du titre du fil",
@@ -8827,6 +8846,7 @@
   "5ddd22b70b76ed3e": "Ouvrir dans le panneau latéral",
   "d8110806b37e275e": "Impossible de créer le fil",
   "47ceb9578c6420dc": "Échec de la mise à jour de la clôture automatique",
+  "a90950e2806e7971": "Failed to update resource queue bypass",
   "73a5d7d37a9886ae": "Actions sur le fil indisponibles",
   "26510fdbb3f18bcb": "Ce fil n’est pas encore chargé.",
   "bc7f37aa902e403d": "Impossible d’archiver tant que le fournisseur est actif.",
@@ -10052,6 +10072,7 @@
   "58b0fc94f12291c9": "Disk space is running low. It starts when space frees up.",
   "73c37ee5171d2989": ["Disk: ", ["reading"], " free. It starts when space frees up."],
   "7780d276b7778d92": "Cette machine exécute autant d’assistants que vous l’autorisez. Un nouveau démarre quand l’un d’eux se termine.",
+  "a98eabb7007c895a": "Bypass queue for thread",
   "07738a0c196148f6": ["Start now anyway. ", ["cause"]],
   "2eeb2777b4b59949": "Start now anyway",
   "40feda290b02e463": ["Langage : ", ["language"]],
@@ -10353,6 +10374,11 @@
     ]
   ],
   "95fcf13ff18f4fd5": "Le sélecteur de modèle est désactivé",
+  "242e415b647e5aca": [
+    "Impossible de vérifier ",
+    ["provider"],
+    " pour le moment. La machine est peut-être occupée. Actualisez pour réessayer."
+  ],
   "3c51037d13118ac9": [
     "Ouvrez la configuration du fournisseur pour installer ",
     ["provider"],
@@ -10456,6 +10482,12 @@
   "3156457de567e2e3": "Vitesse de lecture à voix haute",
   "88e63f144acff25e": "Arrêter la lecture",
   "912fdb97fe4427d7": "Annuler la génération vocale",
+  "0f84b951ca60fe0c": "All turns, helpers, and delegated jobs from this thread bypass the resource queue.",
+  "c3852c60d09649f0": "Inherited from a parent thread: all turns, helpers, and delegated jobs bypass the resource queue.",
+  "a34e08f956ec28dd": "Turn off Bypass resource queue for this thread",
+  "f14442fb697ba9d5": "Bypassing queue",
+  "34e1f8e0a3261100": "(inherited)",
+  "a780192787ba0339": "Turn off",
   "6f0e108a57a89d78": "Pull requests indisponibles",
   "728528d1c7b51b16": "Mettez à jour le serveur Tess de cet environnement pour parcourir les pull requests.",
   "9d4dd7d1d3c2c1bf": "Tickets indisponibles",
@@ -10490,6 +10522,26 @@
   "23fefe40b683dceb": "Données d’accessibilité",
   "6bf2a0fd092728b2": "Des éléments d’accessibilité structurés ont été inclus, mais ils n’ont aucun nom ni aucune valeur lisible.",
   "2b3277dfb1df94a4": "L’app ou le backend de capture n’a pas fourni de données d’accessibilité vérifiées.",
+  "e1d03b0d988a60e0": "Send a message in this thread first, then start an agent from it.",
+  "17bfecc7fb44db73": "Describe the task first.",
+  "89357c56c45a78bb": "No linked machine can take this task right now.",
+  "8dfead3c3cd6c294": ["Choose a project on ", ["machine"], "."],
+  "faccc68f2b645483": "Could not start the agent",
+  "17f6859713cf0bff": "What should this agent do?",
+  "2b15cb387bc0e3c5": "Machine to run on",
+  "8dc46f443801335e": "No usable provider",
+  "028a3be6ee868331": "Choose",
+  "c64ab020a8d1c210": "Modèle",
+  "bfe26ebd9eb97d4f": "Par défaut",
+  "4bfd892618ba9046": "Start an agent",
+  "bda18a074f6b103c": "Runs as a subagent of this thread. Its result comes back here when it finishes.",
+  "fd7ec0819b7570e9": "Task",
+  "5f35cdb6701a255d": "Automatique",
+  "6af11731be76e198": "The least busy linked machine that can run this project, with this thread's provider and model where available.",
+  "b29e1856c4aab31f": "This machine",
+  "7e59a7cd5dd1f167": "In this thread's project, beside this thread.",
+  "8257030da7a4ad4e": "Modèle",
+  "1027d24c8c710d37": "Start agent",
   "89052811c1c99cf6": "inactif",
   "912e2ec7f0916961": "en attente",
   "ee09132fd00f7052": "en cours",
@@ -10924,7 +10976,7 @@
   "2f99392641dd648d": "Ouvrir le fork dans cette discussion",
   "d953677bb0d9bf59": "Ouvrir le fil parent dans cette discussion",
   "9700c9049eca60f7": "Fils liés",
-  "a0670e2dc3d3c7af": ["Ouvrir sur ", ["label"]],
+  "70072b424c800470": ["Arrêter le sous-agent ", ["threadTitle"]],
   "658f0fb266dfb29d": "Impossible d’ouvrir le fil parent",
   "7e2cba596d81ca14": "Le fil parent a été supprimé",
   "d31763024acacb68": [
@@ -10942,7 +10994,6 @@
   "7de8abc5df9004cc": "Terminez une exécution dans ce fork avant de le fusionner en retour",
   "3e43ba38dc317506": ["Fusionner cette conversation dans ", ["parentTitle"]],
   "74a75caba8d196d3": "Fusionner cette conversation dans sa source",
-  "70072b424c800470": ["Arrêter le sous-agent ", ["threadTitle"]],
   "010274c4de338057": ["Lignée · ", ["runningCount"], " en cours"],
   "205aebd39280171b": "Lignée",
   "06dea1c0b1c820eb": "Ouvrir les sous-agents dans le panneau",
@@ -10998,6 +11049,7 @@
   "92347683e33e9f02": "Rediriger vers cette machine, pour toute app ici",
   "3c7763243445b28d": "Arrêter le serveur",
   "ab3eb29c2afd79f9": "Réponse requise",
+  "a0670e2dc3d3c7af": ["Ouvrir sur ", ["label"]],
   "bb587c71ad619254": "Impossible de charger les sous-agents",
   "56a3cb02e961194c": "Aucun sous-agent pour le moment",
   "98221e86b713e652": "Vérification…",
@@ -11905,7 +11957,6 @@
   "7d86ce2f9b8d5ef9": "Attacher le Magic Keyboard",
   "ad797bc56094cf47": "Rétablir la vue 3D",
   "1b47646e9cbdde4c": "Petit",
-  "bfe26ebd9eb97d4f": "Par défaut",
   "29d01a21b68f3db0": "Grand",
   "fe5152e353840f46": "Très grand",
   "316ac452c3c225a4": "Portrait",
@@ -18004,7 +18055,6 @@
     " pour lire une valeur dans les variables de l’environnement au lieu de l’enregistrer ici."
   ],
   "8bc4b2121710b2ea": "Enregistrement du client",
-  "5f35cdb6701a255d": "Automatique",
   "503855211a14e0ae": "Manuel",
   "813268694cd21cd2": "Use a client you registered with the server, for servers such as Google's that don't let Tess register one.",
   "5ac11e2f9e91b43b": "Tess registers a client itself when the server signs in with OAuth and allows it.",
@@ -18147,7 +18197,6 @@
   "ac497701853768ee": [["provider"], " est désactivé."],
   "200ff55eaf23c2f1": [["provider"], " n’est pas disponible."],
   "97c143e17621f8a1": "Modèle par défaut non enregistré",
-  "c64ab020a8d1c210": "Modèle",
   "3ff3dc70aa94787d": "Modèle des nouveaux fils de ce projet.",
   "d7aedaf2fd73c419": "Modèle par défaut des nouveaux fils, sélectionné automatiquement. Les projets peuvent le remplacer.",
   "da6b32170d640ab8": "Modèle par défaut des nouveaux fils. Les projets peuvent le remplacer.",
@@ -18540,9 +18589,14 @@
   "42ac48c51a4858ff": "Rechercher des fournisseurs",
   "0090d619504b62bc": ["Désactivés (", ["count"], ")"],
   "33c6046b170b5be7": [["ready"], " sur ", ["count"], " prêts"],
+  "e619aa959ca58f52": ["Only on ", ["machine"]],
+  "89b8d8bb147757ae": ["Only on ", ["total"], " machines"],
   "4abf0b2d05290920": ["Ready on ", ["total"], " machines"],
   "5c9245d765bca214": [["window"], " · Ouvrir les limites d’utilisation"],
   "b7d2b3e87fd73e81": [["remaining"], " % restant"],
+  "a8b5920212ce9093": "Add here",
+  "d0f61ca52b47e350": "Remove there",
+  "fa5b9a081dbb30b1": ["Supprimer ", ["account"]],
   "1de4de5947a025c6": [
     "Installez ce fournisseur sur ",
     ["machine"],
@@ -18589,6 +18643,52 @@
   "4a5df97d91f8e717": "Only your approved machines can update this sign-in.",
   "9fd41a07d5ee6c76": "Installer et synchroniser",
   "442ac037be542898": ["Receive ", ["provider"], " sign-in"],
+  "505a2a9deaa8fa0e": "Se déconnecter",
+  "140a82cae33cc588": "Désinstaller la CLI",
+  "6e4a6e2e8102b208": "Supprimer les paramètres",
+  "df0a9a2c2744babc": "Supprimer l’agent téléchargé",
+  "bc3f4338a7066814": "Supprimer les données locales",
+  "a440ce6755e22ee9": "Impossible de supprimer le fournisseur",
+  "425554f20ff1560d": "Le fournisseur n’a pas pu être supprimé.",
+  "32b178839b0354a9": "Suppression incomplète",
+  "d2c0ca0b16439a0b": "Les réglages du fournisseur n’ont pas été supprimés, il est donc toujours configuré.",
+  "57b53493c5f61b8f": [
+    "",
+    ["provider"],
+    " supprimé de ",
+    ["machine"],
+    ", mais la déconnexion a échoué"
+  ],
+  "2ba6d477575cedb2": "Déconnecte-toi toi-même de l’application ou de la CLI du fournisseur.",
+  "0a4e727c686c8b15": [["provider"], " supprimé de ", ["machine"]],
+  "8fbce86e453f1830": "L’historique des fils et de l’utilisation est conservé.",
+  "455dc2c4586e9a50": [
+    "",
+    ["provider"],
+    " a été supprimé de ",
+    ["machine"],
+    ", avec des remarques"
+  ],
+  "713f14d2e6f81317": "Se déconnecter aussi du compte enregistré",
+  "bad38e9df51684cd": "Se déconnecter aussi ici et dans les autres instances qui utilisent ces identifiants",
+  "37132047eb18dcd0": "Désinstaller aussi la CLI et supprimer ici les données locales de ce fournisseur",
+  "bbb71f422a435387": ["Supprimer ", ["provider"], " de ", ["machine"], " ?"],
+  "eb43942e6356cd99": "Cela supprime les réglages du fournisseur sur cette machine. L’historique des fils et de l’utilisation est conservé.",
+  "5c86f90316732688": "Les réglages du fournisseur sont toujours là, il est donc toujours configuré. Réessaie après avoir corrigé le problème ci-dessous.",
+  "70cb8d5b2f2b6c7d": ["Cela déconnecte aussi ", ["instances"], " sur cette machine."],
+  "e2047e55e7e82baf": [
+    ["provider"],
+    " est aussi utilisé par : ",
+    ["instances"],
+    ". Le désinstaller ici casserait les autres instances qui l’utilisent."
+  ],
+  "7471dec1deaa688e": "Supprimer le fournisseur",
+  "6988349ceb3d66e7": "Étapes échouées",
+  "a910b051ae1b733f": "Impossible de lire les options de suppression du fournisseur. Réessayez.",
+  "0e46a18e0b0dbed9": "Lecture de ce que la suppression de ce fournisseur modifie…",
+  "ceffe18a7e651723": "Les données locales supprimées ne peuvent pas être restaurées. La seule façon de les récupérer est de réinstaller et de se reconnecter.",
+  "2a7568e7a026add4": "Des machines liées peuvent être incluses dans cette suppression.",
+  "f490d5c878ab0296": "La suppression sur les machines liées n’est pas encore disponible. Leurs instances de fournisseur, CLI et identifiants restent inchangés.",
   "85697da1df22eb98": [["machine"], ": ", ["problem"], " · ", ["count"], " de plus"],
   "1c55b477b4cf399a": [["machine"], ": ", ["problem"]],
   "6dd647ab5f06aad0": "Arguments de lancement",
@@ -18679,11 +18779,6 @@
   "f3d22b20bb1626fd": "La commande de mise à jour du fournisseur n’a pas pu démarrer.",
   "bf8dc75bfb03ff52": "Impossible de mettre à jour l’instance du fournisseur",
   "60725c2b26f6f316": "Cet environnement ne prend pas en charge ce paramètre. Mettez-y Tess à jour.",
-  "bbb71f422a435387": ["Supprimer ", ["provider"], " de ", ["machine"], " ?"],
-  "fd670300d436aa1a": "Les autres machines et les fichiers de connexion du fournisseur resteront inchangés.",
-  "c7cbf68c5346e288": "Impossible de supprimer l’instance du fournisseur",
-  "e2b388715f77b641": "Fournisseur supprimé, mais des fichiers gérés restent",
-  "07d441d36e89e44a": "Le nettoyage du binaire géré a échoué.",
   "8816083c3d2ef14f": [
     "Supprimer les identifiants ",
     ["provider"],
@@ -21427,6 +21522,11 @@
     "i": 1,
     "c": "Choose where each background job runs. Cloud jobs use one of your signed-in providers. Local jobs use a model server on this machine and never fall back to the cloud. The choice belongs to Tess and follows her between machines; if a local model is missing, that job pauses instead of silently using the cloud."
   },
+  "617e778aef25ec40": {
+    "t": "p",
+    "i": 1,
+    "c": "Le Judge utilise le même modèle que les rôles qu’il évalue, ses notes risquent donc d’être trop élevées."
+  },
   "914d0a2b0cfc73e9": "Cloud",
   "88516c68e8bb86e0": "Local",
   "01bdbd3164798f49": {
@@ -23709,6 +23809,8 @@
   "9915572f1f5d2fac": [["timeLeft"], " % restant à ce stade"],
   "1c882890d60a10ff": "Restaure",
   "978ddc74c8ebe025": ["+", ["percent"], " % du quota"],
+  "4f0277f854981165": "Hide this limit",
+  "38fcd942647cab5b": "Show this limit",
   "1d276746d73a51bd": "Utilisation du crédit de réinitialisation…",
   "22306009751340fa": [["remaining"], " of ", ["total"], " credits left"],
   "c0ff8136cc11a08f": [["remaining"], " credits left"],
@@ -23904,7 +24006,6 @@
   "6753deea17e91bf5": "Utilisation partagée ChatGPT",
   "b3481abb98960bd9": "Totaux",
   "8a86175b5560c0b4": "Répartition",
-  "8257030da7a4ad4e": "Modèle",
   "f144193ca84271f5": "Coût",
   "fc41173bcd7495a4": "Part",
   "b4ae29a86f8a6ade": "Tokens",
@@ -24662,5 +24763,39 @@
   "8a7fde7c3ead39fc": "Guide de revue prêt",
   "6d7f7e9d1c304fbf": "Échec du guide de revue",
   "3c0251c48f1b09b1": "Ouvrir le guide",
-  "f105ebba00bd4f07": "Impossible de démarrer un guide de revue"
+  "f105ebba00bd4f07": "Impossible de démarrer un guide de revue",
+  "1f94a1b393ddd01f": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Refus ", ["count"], " commande"],
+        "other": ["Refus ", ["count"], " commandes"]
+      }
+    ]
+  ],
+  "bed26b237b83ee5a": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Échecs ", ["count"], " commande"],
+        "other": ["Échecs ", ["count"], " commandes"]
+      }
+    ]
+  ],
+  "91d36fe7583c01f2": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Arrêts ", ["count"], " commande"],
+        "other": ["Arrêts ", ["count"], " commandes"]
+      }
+    ]
+  ],
+  "be408b287c02ecf4": "la connexion de l’autre compte a été remplacée",
+  "4b80658d17132e0c": "récupérée depuis cet appareil",
+  "223833e0dab26f27": "ne répond pas pour le moment. Réessayer",
+  "38aaa96acb5714ed": "aucune session ouverte ici à envoyer"
 }

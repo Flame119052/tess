@@ -19,8 +19,8 @@ const layerTrace = {
 
 import { ProviderInstanceId } from "./providerInstance.ts";
 import {
-  TESS_MIND_SWE_MODEL,
-  TESS_MIND_SWE_PROVIDER_INSTANCE_ID,
+  TESS_MIND_JUDGE_MODEL,
+  TESS_MIND_JUDGE_PROVIDER_INSTANCE_ID,
   TESS_MIND_TERRA_MODEL,
   TESS_MIND_TERRA_PROVIDER_INSTANCE_ID,
 } from "./tessMind.ts";
@@ -189,11 +189,15 @@ const configuredBrain = {
 };
 
 describe("Tess runtime role models", () => {
-  it("defaults mind roles to Terra and the judge to SWE while the brain stays automatic", () => {
+  it("defaults the working roles to Terra and the judge to Muse Ember while the brain stays automatic", () => {
     const config = decodeConfig({});
     const terra = {
       instanceId: ProviderInstanceId.make(TESS_MIND_TERRA_PROVIDER_INSTANCE_ID),
       model: TESS_MIND_TERRA_MODEL,
+    };
+    const judge = {
+      instanceId: ProviderInstanceId.make(TESS_MIND_JUDGE_PROVIDER_INSTANCE_ID),
+      model: TESS_MIND_JUDGE_MODEL,
     };
 
     expect(config.roleModels).toEqual({
@@ -201,10 +205,7 @@ describe("Tess runtime role models", () => {
       selfImprovementScout: terra,
       selfImprovementResearcher: terra,
       selfImprovementReviewer: terra,
-      evalJudge: {
-        instanceId: ProviderInstanceId.make(TESS_MIND_SWE_PROVIDER_INSTANCE_ID),
-        model: TESS_MIND_SWE_MODEL,
-      },
+      evalJudge: judge,
     });
     expect(resolveTessRuntimeRoleModel(config, "brain")).toEqual({
       providerMode: "subscription-cli",

@@ -1,4 +1,5 @@
 import type {
+  JobClass,
   LoadGuardHeldRun,
   LoadGuardReason,
   LoadGuardSettings,
@@ -27,6 +28,8 @@ import { RunningHelpers } from "./RunningHelpers.ts";
 import {
   admits,
   busiedLoadRatio,
+  criticalDiskHold,
+  reserveBlocked,
   EVENT_LOOP_STALL_MAX_AGE_MS,
   gradeLoad,
   sustainedLoadRatio,
@@ -54,6 +57,11 @@ export interface LoadGuardRequest {
   readonly effectId?: string;
   /** Work that must not wait, such as a continuation or a delegated result for a waiting parent. */
   readonly exempt?: Effect.Effect<boolean>;
+  /**
+   * The thread's resource-queue bypass. It lifts the same holds `exempt` does,
+   * except the critical disk floor, which holds every start.
+   */
+  readonly bypass?: Effect.Effect<boolean>;
   /** The helper limit and the load policy both use the run's origin. */
   readonly origin?: Effect.Effect<LoadGuardRunOrigin>;
   /**
@@ -61,6 +69,12 @@ export interface LoadGuardRequest {
    * admission. The provider-turn start re-grades and keeps this run's place in line.
    */
   readonly preparation?: boolean;
+  /**
+   * Rough size of this run for the reserve check; absent or resolving to nothing
+   * counts as light. Read lazily, like `exempt` and `origin`, so a calm guard
+   * never pays for the projection read.
+   */
+  readonly jobClass?: Effect.Effect<JobClass | undefined>;
 }
 
 export interface LoadGuardService {
@@ -76,8 +90,18 @@ export interface LoadGuardService {
   /** Forgets a run that will not start after all, such as one that was stopped while waiting. */
   readonly release: (runId: RunId) => Effect.Effect<void>;
   readonly releaseEffects: (effectIds: ReadonlyArray<string>) => Effect.Effect<void>;
-  /** Lets one waiting run start despite the load; false when it is not waiting. */
-  readonly startNow: (runId: RunId) => Effect.Effect<boolean>;
+  /**
+   * Lets one waiting run start despite the load; false when it is not waiting. The intent is
+   * remembered even when the run has not asked yet, unless `current` says the run is not
+   * queued or starting right now.
+   */
+  readonly startNow: (runId: RunId, current?: Effect.Effect<boolean>) => Effect.Effect<boolean>;
+  /** Marks a currently held run as released by its thread's resource-queue bypass without making it a manual start-now override. */
+  readonly releaseForBypass?: (threadId: ThreadId, runId: RunId) => Effect.Effect<void>;
+  /** Drops pending bypass releases matching `predicate` so unstarted runs return to normal admission when bypass turns off. */
+  readonly clearBypassed?: (
+    predicate: (threadId: ThreadId) => Effect.Effect<boolean>,
+  ) => Effect.Effect<void>;
   /** Helpers under way on this machine, which its helper limit counts. */
   readonly runningHelpers: Effect.Effect<number>;
 }
@@ -131,6 +155,9 @@ const make = Effect.gen(function* () {
     eventLoopStallMs: null,
     sustainedCpuLoadRatio: null,
     diskFreeBytes: null,
+    memoryAvailableGb: null,
+    memoryTotalGb: null,
+    cpuFreeCores: null,
   });
   const waiters = new Map<RunId, Waiter & { readonly threadId: ThreadId }>();
   const heldThreads = (...also: ReadonlyArray<ThreadId>) => [
@@ -142,7 +169,8 @@ const make = Effect.gen(function* () {
   >();
   let arrivals = 0;
   const stalePlaceObserved = new Map<RunId, number>();
-  const forced = new Set<RunId>();
+  const forced = new Map<RunId, number>();
+  const bypassed = new Map<RunId, { readonly threadId: ThreadId; readonly at: number }>();
   const effectRuns = new Map<string, RunId>();
   const admitted = new Map<RunId, number>();
   let lastAdmittedAt: number | null = null;
@@ -189,6 +217,12 @@ const make = Effect.gen(function* () {
     }
     for (const [runId, at] of admitted) {
       if (now - at > ADMITTED_MEMORY_MS) admitted.delete(runId);
+    }
+    for (const [runId, at] of forced) {
+      if (now - at > PLACE_MEMORY_MS) forced.delete(runId);
+    }
+    for (const [runId, entry] of bypassed) {
+      if (now - entry.at > PLACE_MEMORY_MS) bypassed.delete(runId);
     }
   };
 
@@ -243,13 +277,14 @@ const make = Effect.gen(function* () {
       ...loadHistory.filter((entry) => now - entry.at <= CPU_LOAD_WINDOW_MS),
       ...(busied !== null ? [{ at: now, ratio: busied }] : []),
     ];
-    const [pressure, growth, stall, diskFree, memoryFree] = yield* Effect.all(
+    const [pressure, growth, stall, diskFree, memoryFree, memoryGb] = yield* Effect.all(
       [
         hostResources.readPressure,
         swapGrowth(now),
         eventLoop.latestNoticeableStall,
         hostResources.readDiskFreeBytes ?? Effect.succeed(null),
         hostResources.readMemoryFreeShare ?? Effect.succeed(null),
+        hostResources.readMemoryGb ?? Effect.succeed(null),
       ],
       { concurrency: "unbounded" },
     );
@@ -264,6 +299,9 @@ const make = Effect.gen(function* () {
           : null,
       sustainedCpuLoadRatio: sustainedLoadRatio(loadHistory, now, CPU_LOAD_WINDOW_MS),
       diskFreeBytes: diskFree,
+      memoryAvailableGb: memoryGb?.availableGb ?? null,
+      memoryTotalGb: memoryGb?.totalGb ?? null,
+      cpuFreeCores: memoryGb?.cpuFreeCores ?? null,
     });
     yield* publish();
   });
@@ -299,6 +337,7 @@ const make = Effect.gen(function* () {
       waiters.delete(input.runId);
       places.delete(input.runId);
       forced.delete(input.runId);
+      bypassed.delete(input.runId);
       stalePlaceObserved.delete(input.runId);
       if (input.effectId) effectRuns.delete(input.effectId);
       admitted.set(input.runId, now);
@@ -313,9 +352,17 @@ const make = Effect.gen(function* () {
       if (input.effectId) effectRuns.set(input.effectId, input.runId);
       return finish("admit");
     });
+    // A bypassed run still waits out a critically full disk; every softer
+    // hold it skips. Admitted and start-now runs are deliberate and untouched.
+    const mayAdmit =
+      admitted.has(input.runId) ||
+      forced.has(input.runId) ||
+      (bypassed.has(input.runId) && !criticalDiskHold(yield* Ref.get(signals)));
     if (input.preparation === true) {
-      if (admitted.has(input.runId) || forced.has(input.runId)) return yield* admitPreparation();
-    } else if (admitted.has(input.runId) || forced.has(input.runId)) {
+      if (mayAdmit) {
+        return yield* admitPreparation();
+      }
+    } else if (mayAdmit) {
       return yield* admitNow();
     }
     const grade = gradeLoad(yield* Ref.get(signals), current);
@@ -339,6 +386,16 @@ const make = Effect.gen(function* () {
     const isOldestWaiter = others.every(
       ([, waiter]) => own !== undefined && waiter.order > own.order,
     );
+    // This machine's own reserve: an agent run never starts by eating into room
+    // kept for the machine's other work. Preparation re-checks at the provider turn.
+    const reserveApplies =
+      input.preparation !== true && (origin === "agent" || current.scope === "all");
+    const currentSignals = yield* Ref.get(signals);
+    const needsClass = reserveApplies && reserveBlocked(currentSignals, current, "heavy") !== null;
+    const size = needsClass && input.jobClass !== undefined ? yield* input.jobClass : undefined;
+    const reserveHold = needsClass
+      ? reserveBlocked(currentSignals, current, size ?? "light")
+      : null;
     const decide = () =>
       !helperLimited &&
       admits({
@@ -353,8 +410,13 @@ const make = Effect.gen(function* () {
           (own !== undefined && waiters.get(input.runId)?.reason !== "helperLimit"),
         waitingSince: own?.since ?? null,
       });
-    if (!decide()) {
-      if (input.exempt !== undefined && (yield* input.exempt)) return yield* admitNow();
+    const bypassHeld =
+      criticalDiskHold(currentSignals) &&
+      (bypassed.has(input.runId) || (input.bypass !== undefined && (yield* input.bypass)));
+    if (bypassHeld || reserveHold !== null || !decide()) {
+      if (!bypassHeld && input.exempt !== undefined && (yield* input.exempt)) {
+        return input.preparation === true ? yield* admitPreparation() : yield* admitNow();
+      }
       const place = own ?? { since: now, order: (arrivals += 1) };
       places.set(input.runId, { since: place.since, order: place.order, seenAt: now });
       stalePlaceObserved.delete(input.runId);
@@ -365,14 +427,20 @@ const make = Effect.gen(function* () {
         threadId: input.threadId,
         since: place.since,
         order: place.order,
-        reason: helperLimited ? "helperLimit" : (previous?.reason ?? lead?.reason ?? "memory"),
-        ...(helperLimited
+        reason: bypassHeld
+          ? "disk"
+          : helperLimited
+            ? "helperLimit"
+            : (reserveHold?.reason ?? previous?.reason ?? lead?.reason ?? "memory"),
+        ...(bypassHeld || helperLimited
           ? {}
-          : previous?.measure !== undefined
-            ? { measure: previous.measure }
-            : lead?.measure === undefined
-              ? {}
-              : { measure: lead.measure }),
+          : reserveHold?.measure !== undefined
+            ? { measure: reserveHold.measure }
+            : previous?.measure !== undefined
+              ? { measure: previous.measure }
+              : lead?.measure === undefined
+                ? {}
+                : { measure: lead.measure }),
         lastAskedAt: now,
       });
       return yield* finish("hold");
@@ -384,6 +452,7 @@ const make = Effect.gen(function* () {
     waiters.delete(runId);
     places.delete(runId);
     forced.delete(runId);
+    bypassed.delete(runId);
     stalePlaceObserved.delete(runId);
     for (const [effectId, effectRunId] of effectRuns)
       if (effectRunId === runId) effectRuns.delete(effectId);
@@ -427,14 +496,36 @@ const make = Effect.gen(function* () {
     return wouldStart ? null : (grade.causes[0]?.reason ?? "memory");
   });
 
-  const startNow = Effect.fn("LoadGuard.startNow")((runId: RunId) =>
-    Effect.sync(() => {
-      // A stalled run's waiter is pruned after 15 s, but its place stays in line for an hour.
-      if (!waiters.has(runId) && !places.has(runId)) return false;
-      forced.add(runId);
-      return true;
-    }),
-  );
+  const startNow = Effect.fn("LoadGuard.startNow")(function* (
+    runId: RunId,
+    current?: Effect.Effect<boolean>,
+  ) {
+    if (current !== undefined && !(yield* current)) return false;
+    // A stalled run's waiter is pruned after 15 s, but its place stays in line for an hour.
+    const waiting = waiters.has(runId) || places.has(runId);
+    // The run may not have asked yet (a steer right after commit, a restart before the first
+    // claim), so record the intent either way; the first request admits it. Released when the
+    // run ends and pruned after an hour, like a place in line.
+    forced.set(runId, yield* Clock.currentTimeMillis);
+    return waiting;
+  });
+
+  const releaseForBypass = Effect.fn("LoadGuard.releaseForBypass")(function* (
+    threadId: ThreadId,
+    runId: RunId,
+  ) {
+    bypassed.set(runId, { threadId, at: yield* Clock.currentTimeMillis });
+    waiters.delete(runId);
+    yield* publish();
+  });
+
+  const clearBypassed = Effect.fn("LoadGuard.clearBypassed")(function* (
+    predicate: (threadId: ThreadId) => Effect.Effect<boolean>,
+  ) {
+    for (const [runId, entry] of bypassed.entries()) {
+      if (yield* predicate(entry.threadId)) bypassed.delete(runId);
+    }
+  });
 
   return LoadGuard.of({
     state: SubscriptionRef.get(published),
@@ -446,6 +537,8 @@ const make = Effect.gen(function* () {
     release,
     releaseEffects,
     startNow,
+    releaseForBypass,
+    clearBypassed,
   });
 });
 

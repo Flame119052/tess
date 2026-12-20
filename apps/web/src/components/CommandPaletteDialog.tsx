@@ -509,6 +509,10 @@ function OpenCommandPaletteDialog(props: {
   const settingsSearchItems = useCommandPaletteSettingsItems(deferredQuery.trim().length > 0);
   const { activeDraftThread, activeThread, defaultProjectRef, handleNewThread } =
     useHandleNewThread();
+  const canStartSubagent = useEnvironmentScope(
+    activeThread?.environmentId ?? null,
+    AuthOrchestrationOperateScope,
+  );
   const paletteRouteTarget = useThreadRouteTarget();
   const projects = useProjects();
   const issuesPanelEnvironmentId =
@@ -1715,7 +1719,7 @@ function OpenCommandPaletteDialog(props: {
       value: "action:open-thread-subagents",
       searchTerms: ["subagents", "agents", "lineage", "delegated", "children", "panel"],
       title: gt`Show subagents`,
-      disabled: !hasSubagents,
+      disabled: !canStartSubagent && !hasSubagents,
       icon: <BotIcon className={ITEM_ICON_CLASS} />,
       run: async () => {
         useRightPanelStore.getState().open(threadRef, "subagents");

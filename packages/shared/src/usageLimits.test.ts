@@ -5,6 +5,7 @@ import {
   ProviderInstanceId,
   type ServerProvider,
   type ServerProviderUsageLimits,
+  type ServerProviderUsageWindow,
   type UsageLimitSourceAccount,
   UsageLimitSourceId,
 } from "@t3tools/contracts";
@@ -23,7 +24,10 @@ import {
   exhaustedUsageWindow,
   paceOf,
   paceRemainingPercent,
+  setUsageLimitWindowShown,
+  shownUsageLimitWindowKeys,
   usageLimitDisplayPercent,
+  usageLimitWindowKey,
   resolveNewThreadModelSelection,
   unshownFailedHubAccounts,
   usesChatGptSharing,
@@ -334,7 +338,7 @@ describe("new thread model fallback", () => {
     ).toBeDefined();
   });
   it.each([
-    ["cursor", ["autoPercentUsed"], "claude-opus-5-5", false, undefined, undefined],
+    ["cursor", ["autoPercentUsed"], "claude-opus-5-5", true, undefined, undefined],
     ["cursor", ["autoPercentUsed"], "composer-2.5", true, undefined, undefined],
     ["cursor", ["autoPercentUsed", "apiPercentUsed"], "composer-2.5", true, undefined, undefined],
     ["cursor", ["totalPercentUsed"], "composer-2.5", true, undefined, undefined],
@@ -351,6 +355,9 @@ describe("new thread model fallback", () => {
       undefined,
       undefined,
     ],
+    ["cursor", ["autoPercentUsed", "totalPercentUsed"], "grok-4.5", true, undefined, undefined],
+    ["cursor", ["autoPercentUsed", "totalPercentUsed"], "composer-2.5", true, undefined, undefined],
+    ["cursor", ["autoPercentUsed", "totalPercentUsed"], "auto", true, undefined, undefined],
     ["codex", ["individual"], "gpt-5.5", true, undefined, undefined],
     ["antigravity", ["3p-5h"], "gemini-4-carbon", false, undefined, undefined],
     ["antigravity", ["3p-5h"], "claude-opus-5-5", true, undefined, undefined],
@@ -409,6 +416,105 @@ describe("new thread model fallback", () => {
   );
 });
 
+describe("unified Grok Build plans", () => {
+  const cursorWindow = (id: string, usedPercent: number) => ({
+    ...window,
+    id,
+    kind: "weekly" as const,
+    label: id,
+    usedPercent,
+  });
+  const cursorProvider = (
+    windows: ReturnType<typeof cursorWindow>[],
+    plan?: string,
+  ): ServerProvider =>
+    provider({
+      instanceId: ProviderInstanceId.make("grok-build"),
+      driver: ProviderDriverKind.make("cursor"),
+      displayName: "Grok Build",
+      usageLimits: {
+        checkedAt: "2026-09-03T11:00:00.000Z",
+        ...(plan === undefined ? {} : { plan }),
+        windows,
+      },
+    });
+  // The owner's unified shape: the weekly pool reported as both windows, no apiPercentUsed.
+  const unified = (usedPercent: number) =>
+    cursorProvider([
+      cursorWindow("totalPercentUsed", usedPercent),
+      cursorWindow("autoPercentUsed", usedPercent),
+    ]);
+
+  it("blocks Grok, Composer, and Auto when the unified weekly pool is spent", () => {
+    const spent = unified(100);
+    for (const model of ["grok-4.5", "composer-2.5", "auto", "default"]) {
+      expect(exhaustedUsageWindow(spent, now, model)).toBeDefined();
+    }
+  });
+
+  it("always blocks third-party models on a unified account, even with pool room", () => {
+    const withRoom = unified(10);
+    for (const model of ["claude-opus-5-5", "gpt-5.5", "gemini-3-pro"]) {
+      expect(exhaustedUsageWindow(withRoom, now, model)?.id).toBe("prepaidCredit");
+    }
+    for (const model of ["grok-4.5", "composer-2.5", "auto"]) {
+      expect(exhaustedUsageWindow(withRoom, now, model)).toBeUndefined();
+    }
+  });
+
+  it("keeps legacy behavior when apiPercentUsed is present", () => {
+    const legacy = (apiUsed: number) =>
+      cursorProvider([
+        cursorWindow("totalPercentUsed", 10),
+        cursorWindow("autoPercentUsed", 10),
+        cursorWindow("apiPercentUsed", apiUsed),
+      ]);
+    expect(exhaustedUsageWindow(legacy(10), now, "claude-opus-5-5")).toBeUndefined();
+    expect(exhaustedUsageWindow(legacy(100), now, "claude-opus-5-5")?.id).toBe("apiPercentUsed");
+    expect(exhaustedUsageWindow(legacy(100), now, "grok-4.5")).toBeUndefined();
+  });
+
+  it("does not invent a block when no usage windows were reported", () => {
+    const unknown = cursorProvider([]);
+    expect(exhaustedUsageWindow(unknown, now, "claude-opus-5-5")).toBeUndefined();
+    expect(exhaustedUsageWindow(unknown, now, "grok-4.5")).toBeUndefined();
+  });
+
+  it("treats a plan that says unified or merged as prepaid for third-party models", () => {
+    for (const plan of ["Unified", "Merged account"]) {
+      const planned = cursorProvider(
+        [cursorWindow("autoPercentUsed", 10), cursorWindow("apiPercentUsed", 10)],
+        plan,
+      );
+      expect(exhaustedUsageWindow(planned, now, "claude-opus-5-5")?.id).toBe("prepaidCredit");
+      expect(exhaustedUsageWindow(planned, now, "grok-4.5")).toBeUndefined();
+    }
+  });
+
+  it("falls back a new thread off a unified third-party default even with pool room", () => {
+    const fallbackProvider = provider({
+      instanceId: ProviderInstanceId.make("claude"),
+      driver: ProviderDriverKind.make("claudeAgent"),
+    });
+    const fallbackSelection = {
+      instanceId: fallbackProvider.instanceId,
+      model: "claude-fable-5-1",
+    };
+    const resolve = (model: string) =>
+      resolveNewThreadModelSelection({
+        defaultSelection: { instanceId: ProviderInstanceId.make("grok-build"), model },
+        fallbackSelection,
+        providers: [unified(10), fallbackProvider],
+        now,
+      }).selection;
+    expect(resolve("claude-opus-5-5")).toEqual(fallbackSelection);
+    expect(resolve("grok-4.5")).toEqual({
+      instanceId: ProviderInstanceId.make("grok-build"),
+      model: "grok-4.5",
+    });
+  });
+});
+
 describe("model aliases in usage limits", () => {
   it("resolves a selected model name or alias before matching driver windows", () => {
     const cursor = provider({
@@ -425,7 +531,7 @@ describe("model aliases in usage limits", () => {
       usageLimits: {
         checkedAt: "2026-09-03T11:00:00.000Z",
         windows: [
-          { ...window, id: "autoPercentUsed", label: "Cursor Models", usedPercent: 20 },
+          { ...window, id: "autoPercentUsed", label: "Grok Build Models", usedPercent: 20 },
           { ...window, id: "apiPercentUsed", label: "Other Models", usedPercent: 100 },
         ],
       },
@@ -449,7 +555,7 @@ describe("model aliases in usage limits", () => {
         checkedAt: "2026-09-03T11:00:00.000Z",
         windows: [
           { ...window, id: "totalPercentUsed", label: "Overall", usedPercent: 100 },
-          { ...window, id: "autoPercentUsed", label: "Cursor Models", usedPercent: 20 },
+          { ...window, id: "autoPercentUsed", label: "Grok Build Models", usedPercent: 20 },
           { ...window, id: "apiPercentUsed", label: "Other Models", usedPercent: 20 },
         ],
       },
@@ -4584,5 +4690,67 @@ describe("Two distinct Codex Hub accounts & cross-machine dedup", () => {
       ["five_hour", 22],
       ["seven_day", 44],
     ]);
+  });
+});
+
+describe("usage limit window visibility", () => {
+  const qoder = ProviderDriverKind.make("qoder");
+  const claudeAgent = ProviderDriverKind.make("claudeAgent");
+  const limit = (
+    id: string,
+    kind: ServerProviderUsageWindow["kind"],
+  ): Pick<ServerProviderUsageWindow, "id" | "kind"> => ({ id, kind });
+
+  it("keeps session, weekly, and plan windows in view and leaves bonus credits behind", () => {
+    const windows = [
+      limit("session", "session"),
+      limit("weekly", "weekly"),
+      limit("qoder-plan-credits", "monthly"),
+      limit("qoder-add-on-credits", "other"),
+    ];
+    const shown = shownUsageLimitWindowKeys(qoder, windows, undefined);
+    expect([...shown]).toEqual(["session:session", "weekly:weekly", "monthly:qoder-plan-credits"]);
+  });
+
+  it("keeps bonus-only providers visible because they have no plan window", () => {
+    const shown = shownUsageLimitWindowKeys(
+      qoder,
+      [limit("qoder-add-on-credits", "other")],
+      undefined,
+    );
+    expect(shown).toEqual(new Set(["other:qoder-add-on-credits"]));
+  });
+
+  it("honors a pinned bonus credit and a hidden plan window per provider", () => {
+    const windows = [
+      limit("qoder-plan-credits", "monthly"),
+      limit("qoder-add-on-credits", "other"),
+    ];
+    const shown = shownUsageLimitWindowKeys(qoder, windows, {
+      qoder: {
+        "monthly:qoder-plan-credits": "hidden",
+        "other:qoder-add-on-credits": "shown",
+      },
+    });
+    expect(shown).toEqual(new Set(["other:qoder-add-on-credits"]));
+  });
+
+  it("keys limits by kind and id so pooled windows stay distinct", () => {
+    expect(usageLimitWindowKey(limit("primary", "session"))).toBe("session:primary");
+    expect(usageLimitWindowKey(limit("session", "session"))).toBe("session:session");
+  });
+
+  it("records a toggle for one provider without disturbing another", () => {
+    expect(
+      setUsageLimitWindowShown(
+        { [claudeAgent]: { "session:five_hour": "hidden" } },
+        qoder,
+        limit("qoder-add-on-credits", "other"),
+        true,
+      ),
+    ).toEqual({
+      [claudeAgent]: { "session:five_hour": "hidden" },
+      qoder: { "other:qoder-add-on-credits": "shown" },
+    });
   });
 });

@@ -112,6 +112,7 @@ export function hasProviderSetup(status: ServerProvider): boolean {
  * installed, or sign in a signed-out one. Null for every other state, which keeps its usual banner.
  */
 export function welcomeSetupFor(status: ServerProvider): "install" | "signIn" | null {
+  if (status.checkIssue) return null;
   if (!status.installed) return status.setup?.canInstall === true ? "install" : null;
   return status.auth.status === "unauthenticated" && status.setup?.canAuthenticate === true
     ? "signIn"
@@ -130,8 +131,14 @@ export function getProviderStatusMessage(
   ) {
     return status.compatibilityAdvisory.message;
   }
-  if (status.message) return status.message;
   const providerName = status.displayName?.trim() || formatProviderDriverKindLabel(status.driver);
+  // A check that could not run says so in the user's language, never as missing or signed out.
+  if (status.checkIssue === "transient") {
+    return resolve(
+      msg`Couldn't check ${{ provider: providerName }} just now. The machine may be busy. Refresh to try again.`,
+    );
+  }
+  if (status.message) return status.message;
   if (!status.installed && hasProviderSetup(status)) {
     return resolve(
       msg`Open provider setup to install ${{ provider: formatProviderDriverKindLabel(status.driver) }} on this environment.`,
@@ -285,7 +292,7 @@ export const ProviderStatusBanner = memo(function ProviderStatusBanner({
               {message}
             </SharedTooltipTrigger>
             <div className="flex flex-wrap items-center justify-end gap-3">
-              {onOpenProviderSetup && hasProviderSetup(status) ? (
+              {onOpenProviderSetup && !status.checkIssue && hasProviderSetup(status) ? (
                 <InlineButton onClick={() => onOpenProviderSetup(status.instanceId)}>
                   <T>Open provider setup</T>
                 </InlineButton>

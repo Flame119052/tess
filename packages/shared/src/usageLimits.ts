@@ -16,6 +16,7 @@ import {
   type UsageLimitSourceAccount,
   type UsageLimitSourceSnapshot,
   type UsageLimitSourceSnapshots,
+  type UsageLimitWindowVisibilityByDriver,
 } from "@t3tools/contracts";
 
 import * as DateTime from "effect/DateTime";
@@ -24,6 +25,29 @@ import { isLocalLoopbackHost, isWildcardHost } from "./hostClassification.ts";
 import { resolveSelectableModel } from "./model.ts";
 
 const MINUTE = 60_000;
+
+/** Synthetic blocker for a third-party model on a unified Grok Build plan. */
+export const CURSOR_PREPAID_CREDIT_WINDOW_ID = "prepaidCredit";
+
+const cursorPrepaidCreditWindow: ServerProviderUsageWindow = {
+  id: CURSOR_PREPAID_CREDIT_WINDOW_ID,
+  kind: "other",
+  label: "Prepaid credit",
+  usedPercent: 100,
+};
+
+// Unified plans report the first-party pool as total/auto with no apiPercentUsed window;
+// a plan name saying unified/merged is the same signal when a reader exposes it.
+function isUnifiedCursorPlan(
+  limits: ServerProviderUsageLimits | undefined,
+  windows: readonly ServerProviderUsageWindow[],
+): boolean {
+  if (/unified|merged/i.test(limits?.plan ?? "")) return true;
+  const hasFirstPartyPool = windows.some(
+    (window) => window.id === "totalPercentUsed" || window.id === "autoPercentUsed",
+  );
+  return hasFirstPartyPool && !windows.some((window) => window.id === "apiPercentUsed");
+}
 
 export function usageWindowExhausted(
   driver: ServerProvider["driver"] | undefined,
@@ -86,13 +110,16 @@ export function exhaustedUsageWindow(
   if (resolvedModel === undefined) return exhausted[0];
   switch (driver) {
     case "cursor": {
-      // Cursor models (Auto, Grok, Composer) spend autoPercentUsed and third-party models
-      // spend apiPercentUsed; another pool alone never blocks. Unified plans report only
-      // the overall total, so a spent total blocks any model whose own pool is missing,
-      // and Grok/Composer also stop when the plan's included total is spent.
+      // Auto, Grok, and Composer spend autoPercentUsed; third-party models spend apiPercentUsed.
+      // Unified plans report only the overall total, so a spent total blocks Grok/Composer and
+      // any model whose own pool is missing, and third-party models — billed from prepaid
+      // credit there — never start.
       const cursorModel = /^(composer|cursor-grok|grok)/.test(resolvedModel);
-      const bucket =
-        cursorModel || /^(auto|default)/.test(resolvedModel) ? "autoPercentUsed" : "apiPercentUsed";
+      const firstPartyModel = cursorModel || /^(auto|default)/.test(resolvedModel);
+      const bucket = firstPartyModel ? "autoPercentUsed" : "apiPercentUsed";
+      if (!firstPartyModel && isUnifiedCursorPlan(limits, windows)) {
+        return cursorPrepaidCreditWindow;
+      }
       const own = exhausted.find((window) => window.id === bucket);
       if (own) return own;
       const total = exhausted.find((window) => window.id === "totalPercentUsed");
@@ -281,7 +308,7 @@ export const CURSOR_USAGE_WINDOWS = [
   },
   {
     id: "autoPercentUsed",
-    label: "Cursor Models",
+    label: "Grok Build Models",
     description: "Grok, Composer, and Auto use this allowance.",
   },
   {
@@ -321,7 +348,12 @@ export type LimitPresentations = ReadonlyMap<
     readonly serverConfig: {
       readonly providers: readonly ServerProvider[];
       readonly settings?: Pick<ServerSettings, "providerInstances"> &
-        Partial<Pick<ServerSettings, "providerSignInSource" | "homeEnvironmentIds">>;
+        Partial<
+          Pick<
+            ServerSettings,
+            "providerSignInSource" | "homeEnvironmentIds" | "usageLimitWindowVisibility"
+          >
+        >;
       readonly usageLimitSources?: UsageLimitSourceSnapshots | undefined;
     } | null;
   }
@@ -1111,6 +1143,67 @@ const WINDOW_KIND_ORDER: Record<ServerProviderUsageWindow["kind"], number> = {
   monthly: 2,
   other: 3,
 };
+
+/** Stable identity of a limit within one provider, independent of which account reports it. */
+export function usageLimitWindowKey(
+  window: Pick<ServerProviderUsageWindow, "id" | "kind">,
+): string {
+  return `${window.kind}:${window.id}`;
+}
+
+/**
+ * Plan allowances stay in view and bonus "other" credits wait behind Show all. Providers
+ * that only report bonus credits keep them visible because there is no plan window to show.
+ */
+function usageLimitWindowShownByDefault(window: Pick<ServerProviderUsageWindow, "kind">): boolean {
+  return window.kind !== "other";
+}
+
+/** Window keys a provider card keeps in view, honoring the user's per-window overrides. */
+export function shownUsageLimitWindowKeys(
+  driver: ServerProvider["driver"],
+  windows: readonly Pick<ServerProviderUsageWindow, "id" | "kind">[],
+  overrides: UsageLimitWindowVisibilityByDriver | undefined,
+): ReadonlySet<string> {
+  const fallbackShowsAll =
+    windows.length > 0 && windows.every((window) => !usageLimitWindowShownByDefault(window));
+  const shown = new Set<string>();
+  for (const window of windows) {
+    const chosen = overrides?.[driver]?.[usageLimitWindowKey(window)];
+    const isShown =
+      chosen === undefined
+        ? fallbackShowsAll || usageLimitWindowShownByDefault(window)
+        : chosen === "shown";
+    if (isShown) shown.add(usageLimitWindowKey(window));
+  }
+  return shown;
+}
+
+export function visibleLimitWindows<T extends Pick<ServerProviderUsageWindow, "kind" | "id">>(
+  driver: ServerProvider["driver"],
+  windows: readonly T[],
+  visibility: UsageLimitWindowVisibilityByDriver | undefined,
+): readonly T[] {
+  if (!visibility?.[driver]) return windows;
+  const keys = shownUsageLimitWindowKeys(driver, windows, visibility);
+  return windows.filter((window) => keys.has(usageLimitWindowKey(window)));
+}
+
+/** Records an explicit show or hide for one window and provider, leaving other overrides intact. */
+export function setUsageLimitWindowShown(
+  overrides: UsageLimitWindowVisibilityByDriver | undefined,
+  driver: ServerProvider["driver"],
+  window: Pick<ServerProviderUsageWindow, "id" | "kind">,
+  shown: boolean,
+): UsageLimitWindowVisibilityByDriver {
+  return {
+    ...overrides,
+    [driver]: {
+      ...overrides?.[driver],
+      [usageLimitWindowKey(window)]: shown ? "shown" : "hidden",
+    },
+  };
+}
 
 function antigravityWindowGroup(window: Pick<ServerProviderUsageWindow, "id" | "label">): {
   readonly rank: number;

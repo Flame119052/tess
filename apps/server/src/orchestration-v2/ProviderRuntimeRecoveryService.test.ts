@@ -101,6 +101,7 @@ it.effect("recovery closes a secret card but leaves a link card and an unread st
         Layer.mock(EffectOutbox.EffectOutboxV2)({
           onCancellations: () => () => {},
           listByCommandId: () => Effect.succeed([]),
+          listUnsettledUserRequestedStartRunIds: () => Effect.succeed([]),
           reconcileAfterProcessLoss: Effect.succeed({ requeued: 0, cancelled: 0 }),
         }),
       ),
@@ -248,6 +249,7 @@ it.effect(
           Layer.mock(EffectOutbox.EffectOutboxV2)({
             onCancellations: () => () => {},
             listByCommandId: () => Effect.succeed([]),
+            listUnsettledUserRequestedStartRunIds: () => Effect.succeed([]),
             reconcileAfterProcessLoss: Effect.succeed({ requeued: 0, cancelled: 0 }),
           }),
         ),
@@ -271,4 +273,350 @@ it.effect(
       assert.equal(requeuedUserItems.length, 0);
     }).pipe(Effect.provide(layer.pipe(Layer.provide(NodeCrypto.layer))));
   },
+);
+
+it.effect(
+  "recovery keeps a user-requested start alive for a run the provider never accepted",
+  () => {
+    const threadId = ThreadId.make("thread_preserved_start_recovery");
+    const runId = RunId.make("run_preserved_start_recovery");
+    const attemptId = RunAttemptId.make("attempt_preserved_start_recovery");
+    const userMessageId = MessageId.make("message_preserved_start_recovery");
+    let committedInput: Parameters<EventSink.EventSinkV2["Service"]["commitCommand"]>[0] | null =
+      null;
+    let writtenEffects: ReadonlyArray<EffectOutbox.PendingOrchestrationEffectV2> = [];
+    const projection = {
+      thread: {
+        id: threadId,
+        lineage: { relationshipToParent: "root", parentThreadId: null },
+        forkedFrom: null,
+      },
+      runtimeRequests: [],
+      providerSessions: [],
+      providerThreads: [],
+      providerTurns: [],
+      runs: [
+        {
+          id: runId,
+          threadId,
+          status: "running",
+          startedAt: "2026-09-13T00:00:00.000Z",
+          completedAt: null,
+          activeAttemptId: attemptId,
+          rootNodeId: "node_preserved_start_recovery",
+          providerInstanceId: ProviderInstanceId.make("codex"),
+          userMessageId,
+          queuePosition: null,
+          queueHeld: false,
+        },
+      ],
+      attempts: [
+        {
+          id: attemptId,
+          runId,
+          rootNodeId: "node_preserved_start_recovery",
+          status: "running",
+          startedAt: "2026-09-13T00:00:00.000Z",
+          completedAt: null,
+        },
+      ],
+      nodes: [
+        {
+          id: "node_preserved_start_recovery",
+          runId,
+          status: "running",
+          startedAt: "2026-09-13T00:00:00.000Z",
+          completedAt: null,
+        },
+      ],
+      subagents: [],
+      messages: [],
+      turnItems: [],
+    } as unknown as OrchestrationV2ThreadProjection;
+
+    const layer = ProviderRuntimeRecovery.layer.pipe(
+      Layer.provide(ServerSettings.layerTest()),
+      Layer.provide(
+        Layer.mergeAll(
+          Layer.mock(ProjectionStore.ProjectionStoreV2)({
+            getRecoveryThreadIds: () => Effect.succeed([threadId]),
+            getRuntimeRecoveryProjection: () => Effect.succeed(projection),
+            getMessagesById: () =>
+              Effect.succeed(
+                new Map([
+                  [
+                    userMessageId,
+                    {
+                      id: userMessageId,
+                      threadId,
+                      createdBy: "user",
+                      creationSource: "web",
+                    },
+                  ],
+                ]) as never,
+              ),
+            getThreadRecords: (_id, fields, filter) => {
+              const requested = new Set<string>(fields);
+              return Effect.succeed({
+                ...(requested.has("providerTurns") ? { providerTurns: [] } : {}),
+                ...(requested.has("turnItems")
+                  ? {
+                      turnItems: filter?.turnItemTypes?.includes("run_interrupt_request")
+                        ? []
+                        : [
+                            {
+                              id: "turn-item:user-message",
+                              threadId,
+                              runId,
+                              type: "user_message",
+                              messageId: userMessageId,
+                              inputIntent: "turn",
+                              status: "running",
+                            },
+                          ],
+                    }
+                  : {}),
+              } as never);
+            },
+          }),
+          Layer.mock(EventSink.EventSinkV2)({
+            commitCommand: (input) => {
+              committedInput = input;
+              return Effect.succeed({ committed: true, cancelledEffectCount: 0 } as never);
+            },
+            writeWithEffects: (
+              input: Parameters<EventSink.EventSinkV2["Service"]["writeWithEffects"]>[0],
+            ) => {
+              writtenEffects = input.effects;
+              return Effect.void as never;
+            },
+          }),
+          IdAllocator.layer,
+          Layer.mock(EffectWorker.OrchestrationEffectWorkerV2)({
+            runRecoveryOnce: Effect.succeed(false),
+          }),
+          Layer.mock(EffectOutbox.EffectOutboxV2)({
+            onCancellations: () => () => {},
+            listByCommandId: () => Effect.succeed([]),
+            listUnsettledUserRequestedStartRunIds: () => Effect.succeed([runId]),
+            reconcileAfterProcessLoss: Effect.succeed({ requeued: 0, cancelled: 0 }),
+          }),
+        ),
+      ),
+    );
+
+    return Effect.gen(function* () {
+      yield* (yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService).reconcile("startup");
+      const runUpdates = (committedInput?.events ?? []).flatMap((event) =>
+        event.type === "run.updated" && event.payload.id === runId ? [event.payload] : [],
+      );
+      assert.equal(runUpdates.length, 1);
+      assert.equal(runUpdates[0]?.status, "starting");
+      assert.notEqual(runUpdates[0]?.queueHeld, true);
+      const start = writtenEffects
+        .map(({ request }) => request)
+        .find((request) => request.type === "provider-turn.start" && request.runId === runId);
+      assert.isTrue(start?.type === "provider-turn.start" && start.startNow === true);
+    }).pipe(Effect.provide(layer.pipe(Layer.provide(NodeCrypto.layer))));
+  },
+);
+
+const preservedStartScenario = (options: {
+  readonly message: Record<string, unknown>;
+  readonly preserved: boolean;
+  readonly earlierStarts?: number;
+}) => {
+  const threadId = ThreadId.make("thread_preserved_flag_recovery");
+  const runId = RunId.make("run_preserved_flag_recovery");
+  const attemptId = RunAttemptId.make("attempt_preserved_flag_recovery");
+  const userMessageId = MessageId.make("message_preserved_flag_recovery");
+  const holder: {
+    committed: Parameters<EventSink.EventSinkV2["Service"]["commitCommand"]>[0] | null;
+    written: ReadonlyArray<EffectOutbox.PendingOrchestrationEffectV2>;
+  } = { committed: null, written: [] };
+  const projection = {
+    thread: {
+      id: threadId,
+      lineage: { relationshipToParent: "root", parentThreadId: null },
+      forkedFrom: null,
+      archivedAt: null,
+      deletedAt: null,
+      settledOverride: null,
+      snoozedUntil: null,
+    },
+    runtimeRequests: [],
+    providerSessions: [],
+    providerThreads: [],
+    providerTurns: [],
+    runs: [
+      {
+        id: runId,
+        threadId,
+        status: "running",
+        startedAt: "2026-09-13T00:00:00.000Z",
+        completedAt: null,
+        activeAttemptId: attemptId,
+        rootNodeId: "node_preserved_flag_recovery",
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        userMessageId,
+        queuePosition: null,
+        queueHeld: false,
+      },
+    ],
+    attempts: [
+      {
+        id: attemptId,
+        runId,
+        rootNodeId: "node_preserved_flag_recovery",
+        status: "running",
+        startedAt: "2026-09-13T00:00:00.000Z",
+        completedAt: null,
+      },
+    ],
+    nodes: [
+      {
+        id: "node_preserved_flag_recovery",
+        runId,
+        status: "running",
+        startedAt: "2026-09-13T00:00:00.000Z",
+        completedAt: null,
+      },
+    ],
+    subagents: [],
+    messages: [],
+    turnItems: [],
+  } as unknown as OrchestrationV2ThreadProjection;
+  const layer = ProviderRuntimeRecovery.layer.pipe(
+    Layer.provide(ServerSettings.layerTest()),
+    Layer.provide(
+      Layer.mergeAll(
+        Layer.mock(ProjectionStore.ProjectionStoreV2)({
+          getRecoveryThreadIds: () => Effect.succeed([threadId]),
+          getRuntimeRecoveryProjection: () => Effect.succeed(projection),
+          getMessagesById: () =>
+            Effect.succeed(
+              new Map([
+                [userMessageId, { id: userMessageId, threadId, ...options.message }],
+              ]) as never,
+            ),
+          getThreadRecords: (_id, fields, filter) => {
+            const requested = new Set<string>(fields);
+            return Effect.succeed({
+              ...(requested.has("providerTurns") ? { providerTurns: [] } : {}),
+              ...(requested.has("turnItems")
+                ? {
+                    turnItems: filter?.turnItemTypes?.includes("run_interrupt_request")
+                      ? []
+                      : [
+                          {
+                            id: "turn-item:user-message",
+                            threadId,
+                            runId,
+                            type: "user_message",
+                            messageId: userMessageId,
+                            inputIntent: "turn",
+                            status: "running",
+                          },
+                        ],
+                  }
+                : {}),
+            } as never);
+          },
+        }),
+        Layer.mock(EventSink.EventSinkV2)({
+          commitCommand: (input) => {
+            holder.committed = input;
+            return Effect.succeed({ committed: true, cancelledEffectCount: 0 } as never);
+          },
+          writeWithEffects: (
+            input: Parameters<EventSink.EventSinkV2["Service"]["writeWithEffects"]>[0],
+          ) => {
+            holder.written = input.effects;
+            return Effect.void as never;
+          },
+        }),
+        IdAllocator.layer,
+        Layer.mock(EffectWorker.OrchestrationEffectWorkerV2)({
+          runRecoveryOnce: Effect.succeed(false),
+        }),
+        Layer.mock(EffectOutbox.EffectOutboxV2)({
+          onCancellations: () => () => {},
+          listByCommandId: () =>
+            Effect.succeed(
+              Array.from({ length: options.earlierStarts ?? 0 }, () => ({
+                attemptCount: 0,
+              })) as never,
+            ),
+          listUnsettledUserRequestedStartRunIds: () =>
+            Effect.succeed(options.preserved ? [runId] : []),
+          reconcileAfterProcessLoss: Effect.succeed({ requeued: 0, cancelled: 0 }),
+        }),
+      ),
+    ),
+  );
+  return Effect.gen(function* () {
+    yield* (yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService).reconcile("startup");
+    const runUpdates = (holder.committed?.events ?? []).flatMap((event) =>
+      event.type === "run.updated" && event.payload.id === runId ? [event.payload] : [],
+    );
+    const starts = holder.written
+      .map(({ request }) => request)
+      .filter((request) => request.type === "provider-turn.start" && request.runId === runId);
+    return { runUpdates, starts };
+  }).pipe(Effect.provide(layer.pipe(Layer.provide(NodeCrypto.layer))));
+};
+
+it.effect("preserves a user-requested start on an unattended MCP run", () =>
+  preservedStartScenario({
+    message: { createdBy: "agent", creationSource: "mcp" },
+    preserved: true,
+  }).pipe(
+    Effect.map(({ runUpdates, starts }) => {
+      assert.equal(runUpdates[0]?.status, "starting");
+      assert.equal(starts.length, 1);
+      assert.isTrue(starts[0]?.type === "provider-turn.start" && starts[0].startNow === true);
+    }),
+  ),
+);
+
+it.effect("preserves a user-requested start on an agent run nobody would resend", () =>
+  preservedStartScenario({
+    message: { createdBy: "agent", creationSource: "server" },
+    preserved: true,
+  }).pipe(
+    Effect.map(({ runUpdates, starts }) => {
+      assert.equal(runUpdates[0]?.status, "starting");
+      assert.equal(starts.length, 1);
+      assert.isTrue(starts[0]?.type === "provider-turn.start" && starts[0].startNow === true);
+    }),
+  ),
+);
+
+it.effect("stops preserving a start after three unclaimed writes", () =>
+  preservedStartScenario({
+    message: { createdBy: "user", creationSource: "web" },
+    preserved: true,
+    earlierStarts: 3,
+  }).pipe(
+    Effect.map(({ runUpdates, starts }) => {
+      assert.equal(runUpdates[0]?.status, "queued");
+      assert.equal(runUpdates[0]?.queueHeld, true);
+      assert.equal(starts.length, 0);
+    }),
+  ),
+);
+
+it.effect("does not hold a delegated run for review after a restart", () =>
+  preservedStartScenario({
+    message: {
+      createdBy: "user",
+      creationSource: "web",
+      senderThreadId: ThreadId.make("thread:sender"),
+    },
+    preserved: false,
+  }).pipe(
+    Effect.map(({ runUpdates }) => {
+      assert.equal(runUpdates[0]?.status, "cancelled");
+    }),
+  ),
 );

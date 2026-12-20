@@ -5,7 +5,7 @@ import {
   isProviderDriverKind,
   ProviderDriverKind,
 } from "@t3tools/contracts";
-import { acpRegistryClient } from "@t3tools/provider-acp-registry/client";
+import { acpRegistryClient, miniMaxCodeClient } from "@t3tools/provider-acp-registry/client";
 import { makeProviderClientRegistry, type ProviderIcon } from "@t3tools/provider-core/client";
 import { modelShortName } from "@t3tools/provider-core/modelShortName";
 import { cursorClient } from "@t3tools/provider-cursor/client";
@@ -79,6 +79,7 @@ export const providerClients = makeProviderClientRegistry([
   },
   kiroClient,
   qoderClient,
+  miniMaxCodeClient,
   museClient,
   piClient,
   devinClient,

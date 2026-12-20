@@ -437,6 +437,30 @@ describe("V2 thread find", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
+  it.effect("keeps the rendered snapshot for a thread longer than the document cap", () =>
+    Effect.gen(function* () {
+      const projection = yield* setup;
+      const items = Array.from({ length: 8300 }, (_, i) =>
+        item(`message:${i}`, i + 1, i === 8299 ? "sentinel" : "other message"),
+      );
+      yield* putItems(items);
+      const loads = tracePayloadLoads();
+      const first = yield* projection
+        .searchThread({ threadId, query: "sentinel" })
+        .pipe(Effect.withTracer(loads.tracer));
+      assert.equal(first.totalMatches, 1);
+      assert.equal(first.match?.entryId, "message:8299");
+      const batchesAfterFirst = loads.batches();
+      assert.equal(batchesAfterFirst, 65);
+      const changed = yield* projection
+        .searchThread({ threadId, query: "other message" })
+        .pipe(Effect.withTracer(loads.tracer));
+      assert.equal(changed.totalMatches, 8299);
+      // A second query reuses the rendered snapshot instead of reloading every payload.
+      assert.equal(loads.batches(), batchesAfterFirst);
+    }).pipe(Effect.provide(layerTest)),
+  );
+
   it.effect("invalidates cached counts when streamed text changes or a run rolls back", () =>
     Effect.gen(function* () {
       const projection = yield* setup;

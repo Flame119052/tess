@@ -42,6 +42,8 @@ export function cursorUsageResponseToLimits(
     resetsAt && cycleStart > 0
       ? Math.round((Number(response.billingCycleEnd) - cycleStart) / 60_000)
       : 0;
+  // Unified plans reset weekly (~7 days) inside the same fields legacy plans use monthly.
+  const kind = windowDurationMins > 0 && windowDurationMins <= 14 * 24 * 60 ? "weekly" : "monthly";
   const windows: ServerProviderUsageWindow[] = [];
   if (response.planUsage) {
     for (const { id, label } of CURSOR_USAGE_WINDOWS) {
@@ -49,7 +51,7 @@ export function cursorUsageResponseToLimits(
       if (usedPercent === undefined || !Number.isFinite(usedPercent)) continue;
       windows.push({
         id,
-        kind: "monthly",
+        kind,
         label,
         usedPercent: clampPercent(usedPercent),
         ...(resetsAt ? { resetsAt } : {}),

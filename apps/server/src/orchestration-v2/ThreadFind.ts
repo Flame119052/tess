@@ -533,13 +533,15 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
         const finish = Effect.gen(function* () {
           for (const row of rows) yield* count(row);
           const ordered = rows.map((row) => documents.get(row.position)!);
+          // One snapshot at a time, dropped after a minute idle: the caps bound
+          // its retained text, sized so long threads keep reuse across queries.
           renderedSnapshot.current =
-            ordered.length <= 8192 &&
+            ordered.length <= 65_536 &&
             ordered.reduce(
               (size, doc) =>
                 size + doc.sourceLength + doc.segments.reduce((sum, text) => sum + text.length, 0),
               0,
-            ) <= 2_097_152
+            ) <= 16_777_216
               ? { key: documentKey, sequence, documents: ordered, sourceThreadIds }
               : undefined;
           scans.delete(cacheKey);

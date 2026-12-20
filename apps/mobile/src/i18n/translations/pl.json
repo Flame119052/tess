@@ -1,4 +1,24 @@
 {
+  "e6bafdb96658abd3": "Tego zadania nie można tam uruchomić. Sprawdź maszynę, projekt i dostawcę, a następnie spróbuj ponownie.",
+  "ebad96f43f82e6bc": "Żadna maszyna nie może teraz przyjąć tego zadania. Sprawdź maszyny poniżej lub spróbuj ponownie za chwilę.",
+  "8395dc8f84b0af3c": "Nie udało się uruchomić zadania. Spróbuj ponownie lub wybierz inną maszynę albo dostawcę.",
+  "8e263710cdebf3d1": "Ten agent został już zatrzymany.",
+  "c611c34ffd904e12": "Tego agenta nie można zatrzymać stąd.",
+  "48d58aed975f6402": "Nie udało się zatrzymać tego agenta. Spróbuj ponownie.",
+  "e1d03b0d988a60e0": "Najpierw wyślij wiadomość w tym wątku, a następnie uruchom z niego agenta.",
+  "17bfecc7fb44db73": "Najpierw opisz zadanie.",
+  "ae3499201bbbc9fc": "Wyszukiwanie maszyn…",
+  "4fa9cc9d50ba6c2e": "Nie udało się teraz wypisać maszyn.",
+  "89357c56c45a78bb": "Żadna połączona maszyna nie może teraz przyjąć tego zadania.",
+  "8dfead3c3cd6c294": ["Wybierz projekt na ", ["machine"], "."],
+  "380d75f88662a491": ["Brak użytecznego dostawcy na ", ["machine"], "."],
+  "cdbbc78cde2b4c99": "ten sam projekt",
+  "c14ea010038fe0f1": "Zajęta, więc to zadanie poczeka tam w kolejce, aż się zwolni.",
+  "80d58a3fd4e4212a": "Projekt",
+  "2c9f15303f6643dd": "Dostawca",
+  "c53d8798022ebee5": "Domyślne serwera",
+  "8257030da7a4ad4e": "Model",
+  "bda18a074f6b103c": "Działa jako subagent tego wątku. Wynik wróci tutaj po zakończeniu.",
   "58340a699c9ec941": "Czat boczny",
   "ee478f4526b4ca8f": "Wątek",
   "e059497cb4d3306a": ["Wątek na ", ["machine"]],
@@ -3877,8 +3897,8 @@
   "bea831d808c58a30": "Aktualizacja serwera nie powiodła się:",
   "7d58eea9b7b3617b": "Nie udało się zsynchronizować danych środowiska.",
   "0a4b7360680d94a4": "Oczekiwanie na zatrzymanie",
-  "f06beb46d1a15f10": "Zakończono · wynik nie został sprowadzony",
   "e18334a9fb549712": "Zatrzymano · wynik nie został sprowadzony",
+  "f06beb46d1a15f10": "Zakończono · wynik nie został sprowadzony",
   "1f18ce565b54190e": [
     [
       "count",
@@ -3942,6 +3962,7 @@
   "f5655e9e3559a718": "Pracuje",
   "5fd3e9d8430ef53c": "W kolejce",
   "8f87dd57633cf866": "Wymaga zatwierdzenia",
+  "ab3eb29c2afd79f9": "Wymaga informacji",
   "775c4a4f12684201": "Wymaga Twojego wkładu",
   "0a85b907cb9dc873": "Dokończone",
   "7648cd8201317d85": "Nieudane",
@@ -3954,6 +3975,7 @@
   "8d197b81c6f5e184": ["Łączenie z ", ["provider"]],
   "050c92d7ab3abe95": ["Uruchamianie ", ["provider"]],
   "f000b56920d8deae": "Uruchamianie",
+  "977cfc4547402d7d": "W kolejce: ten komputer jest zajęty",
   "552052a11ae4c14c": "Bezczynne",
   "522d9cf03359e241": "Oczekiwanie",
   "a9085ba0260e7e7b": "Ukończone",
@@ -4262,7 +4284,7 @@
   "89e943b7b71b1bef": "To połączenie nie ma dostępu do diagnostyki i użycia.",
   "9f57a1daf0a75a15": "Historia sesji i dane logowania",
   "a8c1a1e41c6653b5": "Baza danych użycia i klucz Go",
-  "38d3b175ee996092": "Użycie konta z Cursor",
+  "ecd9aae1a8d3b727": "Użycie konta z Grok Build",
   "991b6ef93df44316": "Historia sesji",
   "ffe2543835965fb9": ["Aktualizowanie ", ["provider"], "…"],
   "5bf4e4a7d3901fc7": ["Aktualizowanie ", ["count"], " dostawców…"],
@@ -6383,7 +6405,7 @@
   "0104ebdbc1ec7df1": [["hour"], " wczoraj"],
   "d940d01c67aba38b": "Ogółem",
   "94edf69eaf5edc87": "Całe użycie na Twoim planie w tym cyklu rozliczeniowym.",
-  "9de99270831274a7": "Modele Cursor",
+  "a91d12710dedbbd0": "Modele Grok Build",
   "897828fd7229e34a": "Grok, Composer i Auto korzystają z tego limitu.",
   "d434264a12bbb47c": "Inne modele",
   "8fd193dc021bfb86": "Limit użycia dla modeli firm trzecich, takich jak Claude, GPT i Gemini.",
@@ -11789,9 +11811,10 @@
   "58b0fc94f12291c9": "Kończy się miejsce na dysku. Ruszy, gdy zwolni się miejsce.",
   "73c37ee5171d2989": ["Disk: ", ["reading"], " free. It starts when space frees up."],
   "7780d276b7778d92": "Ten komputer uruchamia tylu pomocników, ilu zezwolisz. Nowy rozpoczyna się po zakończeniu poprzedniego.",
-  "977cfc4547402d7d": "W kolejce: ten komputer jest zajęty",
   "2eeb2777b4b59949": "Uruchom mimo to teraz",
   "07738a0c196148f6": ["Start now anyway. ", ["cause"]],
+  "2cb6cab3ae540c9e": "Turn off queue bypass",
+  "a98eabb7007c895a": "Bypass queue for thread",
   "182f9f0359f6e72d": [["denial"], " Przełącz tryb tego wątku, aby kontynuować."],
   "15fbf832826c8bb5": ["Przełącz na ", ["mode"]],
   "191fbce0f977ee6b": "Aplikacja",
@@ -12061,6 +12084,10 @@
   "7a107d22578ec4fd": ["odwołanie do ", ["label"], " w ", ["source"]],
   "22aa380db6f12f31": "Zapisz bezpiecznie",
   "11635de46626cc0f": "Odrzuć",
+  "faccc68f2b645483": "Could not start the agent",
+  "17f6859713cf0bff": "What should this agent do?",
+  "7649181bd2173f19": "Automatic",
+  "26ae99e654c28a70": "This machine",
   "7a101aceb8045610": [
     [
       "count",
@@ -12076,6 +12103,8 @@
   "721cb639ea5ceb9c": "Agent zarządzany przez dostawcę. Jego praca pojawia się w transkrypcji.",
   "80c7d5ba3fa1bc47": "Otwiera wątek tego agenta",
   "1d6d80b2f96bbc4e": ["Otwiera widok tylko do odczytu wątku tego agenta na ", ["label"]],
+  "d15d4ce9981708e9": "Cancel",
+  "1027d24c8c710d37": "Start agent",
   "2a61b633ec5035a5": "Brak agentów",
   "f633934087f0e639": "Przypięte",
   "ea787f86d6102a07": "Aktywne",
@@ -12516,6 +12545,7 @@
   "db2eeccf47a34fa3": "Zatrzymać agenta?",
   "fac83bd7643624dd": ["Zatrzymać ", ["label"], "?"],
   "dbdf2bf688ab29ef": "Zatrzymaj",
+  "a7a0926f4299d081": "Bypassing queue",
   "c3967f4e21c92a87": "Refresh for rate",
   "8b55896cd9047cf2": "Free",
   "506fbefcb746e86f": ["Off-peak ", ["hours"]],
@@ -12864,6 +12894,9 @@
   "662e3aee2fab6995": "Zachowanie automatycznego dokańczania",
   "b342eb56e62beedd": "Zgodnie z ustawieniami",
   "14d96e3d6fdce978": "Nigdy",
+  "0ec34af7a8f4843d": "Bypass resource queue",
+  "608a03e18b0d0a59": "Off (normal queue)",
+  "da9cf53518d59b63": "On (bypass queue)",
   "e94e473de6830d10": "Grupa",
   "f5abe37d221769d7": "Nowa grupa…",
   "78b96e6088c4cb45": "Usuń z grupy",
@@ -13285,6 +13318,14 @@
   "c0ff8136cc11a08f": [["remaining"], " credits left"],
   "fb2fe827fc0ce688": "Zalogowano",
   "689e6589f69aad05": "Źródło",
+  "8e407b1d55d46b15": [
+    "Show all limits (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")"
+  ],
   "ef6f24ec951d5f6b": [
     {
       "i": 1,
@@ -13339,6 +13380,8 @@
     },
     "% puli"
   ],
+  "e695b17d72b19354": "Hide this limit",
+  "dc5e3992451ff342": "Show this limit",
   "427c46cf712e8cb6": "Kredyty resetu",
   "3511278d5dd9baa7": "powyżej tempa",
   "0917c826a5fdee5a": "w tempie",
@@ -14102,5 +14145,41 @@
   "729aee320c60dae6": "Ukryj wszystko",
   "85e05be6a9ae3c23": "Zen",
   "9ef3a733ac26bb62": "Wywołania narzędzi na czacie",
-  "8d545d54c0a9e950": "Ukrywa polecenia, edycje i wyszukiwania uruchamiane przez agentów. Ukryj udane zachowuje niepowodzenia. Zen pokazuje tylko końcowe odpowiedzi. Zatwierdzenia, pytania i błędy są zawsze widoczne."
+  "8d545d54c0a9e950": "Ukrywa polecenia, edycje i wyszukiwania uruchamiane przez agentów. Ukryj udane zachowuje niepowodzenia. Zen pokazuje tylko końcowe odpowiedzi. Zatwierdzenia, pytania i błędy są zawsze widoczne.",
+  "1f94a1b393ddd01f": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Odrzucono ", ["count"], " polecenie"],
+        "other": ["Odrzucono ", ["count"], " poleceń"],
+        "few": ["Odrzucono ", ["count"], " polecenia"],
+        "many": ["Odrzucono ", ["count"], " poleceń"]
+      }
+    ]
+  ],
+  "bed26b237b83ee5a": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Niepowodzenie ", ["count"], " polecenie"],
+        "other": ["Niepowodzenie ", ["count"], " poleceń"],
+        "few": ["Niepowodzenie ", ["count"], " polecenia"],
+        "many": ["Niepowodzenie ", ["count"], " poleceń"]
+      }
+    ]
+  ],
+  "91d36fe7583c01f2": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Zatrzymano ", ["count"], " polecenie"],
+        "other": ["Zatrzymano ", ["count"], " poleceń"],
+        "few": ["Zatrzymano ", ["count"], " polecenia"],
+        "many": ["Zatrzymano ", ["count"], " poleceń"]
+      }
+    ]
+  ]
 }

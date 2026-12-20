@@ -94,6 +94,7 @@ import {
   ToolActivitySource,
 } from "./providerRuntime.ts";
 import { ThreadTokenUsageSnapshot } from "./providerRuntime.ts";
+import { JobClass } from "./loadGuard.ts";
 
 export const OrchestrationV2Actor = Schema.Literals(["user", "agent", "system"]);
 export type OrchestrationV2Actor = typeof OrchestrationV2Actor.Type;
@@ -147,6 +148,12 @@ export const OrchestrationV2DelegatedFrom = Schema.Struct({
   environmentId: EnvironmentId,
   threadId: ThreadId,
   title: Schema.String,
+  /**
+   * The delegating thread's resource-queue bypass as last synced here. It is
+   * the remote parent's effective state mirrored for admission and display,
+   * kept current by the delegating environment; absent reads as off.
+   */
+  resourceBypass: Schema.optional(Schema.Boolean),
 });
 export type OrchestrationV2DelegatedFrom = typeof OrchestrationV2DelegatedFrom.Type;
 
@@ -628,6 +635,14 @@ export const OrchestrationV2AppThread = Schema.Struct({
   unsettledAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   snoozedUntil: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   snoozedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
+  /** The owner opted this thread out of resource queuing. Absent reads as off. */
+  bypassResourceQueue: Schema.optional(Schema.Boolean),
+  resourceBypassReason: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(240))),
+  /**
+   * The thread whose agent launched this one with `t3_thread_launch`. Its
+   * resource-queue bypass is inherited while set; absent on every other thread.
+   */
+  launchedByThreadId: Schema.optional(ThreadId),
   lastSnoozeWakeAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   limitRecovery: Schema.optional(Schema.NullOr(OrchestrationV2LimitRecovery)),
   guestShare: Schema.optional(Schema.NullOr(ThreadGuestShare)),
@@ -962,6 +977,8 @@ export const OrchestrationV2Run = Schema.Struct({
   manualContinuationOfRunId: Schema.optional(RunId),
   usageLimitContinuationOfRunId: Schema.optional(RunId),
   delegatedTaskId: Schema.optional(NodeId),
+  /** How big this run is, so admission keeps the machine's reserve for it. */
+  jobClass: Schema.optional(JobClass),
   workStartedAt: Schema.optional(Schema.DateTimeUtc),
   restartCancelledBackgroundWork: Schema.optional(
     Schema.Array(OrchestrationV2RestartCancelledBackgroundWork),
@@ -1125,6 +1142,26 @@ export type OrchestrationV2SubagentWorkflow = typeof OrchestrationV2SubagentWork
  */
 const DedupedBodyMarker = Schema.optionalKey(Schema.Literal(true));
 
+export const OrchestrationV2RuntimeRequestKind = Schema.Union([
+  ProviderRequestKind,
+  Schema.Literals(["dynamic_tool_call", "user_input", "auth_refresh"]),
+]);
+export type OrchestrationV2RuntimeRequestKind = typeof OrchestrationV2RuntimeRequestKind.Type;
+
+export const OrchestrationV2PendingRuntimeRequestSummary = Schema.Struct({
+  id: RuntimeRequestId,
+  kind: OrchestrationV2RuntimeRequestKind,
+  createdAt: Schema.DateTimeUtc,
+  /** False for async questions the run keeps working past. Absent from older servers. */
+  blocking: Schema.optional(Schema.Boolean),
+  /** Secret and link cards: only the user can answer them, never a coordinating agent. */
+  userOnly: Schema.optional(Schema.Boolean),
+  /** The run waiting on it, when reported by another server for a remote task. */
+  runId: Schema.optional(RunId),
+});
+export type OrchestrationV2PendingRuntimeRequestSummary =
+  typeof OrchestrationV2PendingRuntimeRequestSummary.Type;
+
 /**
  * Where an app-owned task runs when it runs in a linked environment instead
  * of in a child thread here: that environment and the ordinary thread it runs
@@ -1159,8 +1196,39 @@ export const OrchestrationV2RemoteTaskChild = Schema.Struct({
    * remains. The task keeps its run's status; absent once it landed.
    */
   resultNotDelivered: Schema.optional(Schema.String),
+  /**
+   * Safe summary of the primary question or approval its thread there waits on.
+   * Never the prompt, answers, or approval contents.
+   */
+  pendingRuntimeRequest: Schema.optional(OrchestrationV2PendingRuntimeRequestSummary),
+  /**
+   * Every pending question or approval its thread there waits on, so none is
+   * lost behind a single display winner. Same safe fields only.
+   */
+  pendingRuntimeRequests: Schema.optional(
+    Schema.Array(OrchestrationV2PendingRuntimeRequestSummary),
+  ),
 });
 export type OrchestrationV2RemoteTaskChild = typeof OrchestrationV2RemoteTaskChild.Type;
+
+export const OrchestrationV2PendingRuntimeRequestSummaryJson =
+  OrchestrationV2PendingRuntimeRequestSummary.mapFields((fields) => ({
+    ...fields,
+    createdAt: Schema.DateTimeUtcFromString,
+  }));
+export type OrchestrationV2PendingRuntimeRequestSummaryJson =
+  typeof OrchestrationV2PendingRuntimeRequestSummaryJson.Type;
+
+export const OrchestrationV2RemoteTaskChildJson = OrchestrationV2RemoteTaskChild.mapFields(
+  (fields) => ({
+    ...fields,
+    pendingRuntimeRequest: Schema.optional(OrchestrationV2PendingRuntimeRequestSummaryJson),
+    pendingRuntimeRequests: Schema.optional(
+      Schema.Array(OrchestrationV2PendingRuntimeRequestSummaryJson),
+    ),
+  }),
+);
+export type OrchestrationV2RemoteTaskChildJson = typeof OrchestrationV2RemoteTaskChildJson.Type;
 
 export const OrchestrationV2Subagent = Schema.Struct({
   id: NodeId,
@@ -1561,10 +1629,7 @@ export const OrchestrationV2RuntimeRequest = Schema.Struct({
   nodeId: NodeId,
   providerTurnId: Schema.NullOr(ProviderTurnId),
   nativeRequestRef: Schema.NullOr(OrchestrationV2ProviderRef),
-  kind: Schema.Union([
-    ProviderRequestKind,
-    Schema.Literals(["dynamic_tool_call", "user_input", "auth_refresh"]),
-  ]),
+  kind: OrchestrationV2RuntimeRequestKind,
   status: Schema.Literals(["pending", "resolved", "expired", "cancelled"]),
   responseCapability: Schema.Union([
     Schema.Struct({
@@ -1602,11 +1667,12 @@ export function liveQuestionRequestIds(projection: {
   );
 }
 
-const SubagentNotificationSource = Schema.Struct({
-  kind: Schema.Literal("subagent"),
-  childThreadId: Schema.optional(ThreadId),
-  remoteChild: Schema.optional(OrchestrationV2RemoteTaskChild),
-});
+const subagentNotificationSource = <RemoteChild extends Schema.Top>(remoteChild: RemoteChild) =>
+  Schema.Struct({
+    kind: Schema.Literal("subagent"),
+    childThreadId: Schema.optional(ThreadId),
+    remoteChild: Schema.optional(remoteChild),
+  });
 const CommandNotificationSource = Schema.Struct({ kind: Schema.Literal("command") });
 const OrchestrationV2NotificationOutcome = Schema.Literals([
   "completed",
@@ -1632,59 +1698,68 @@ const MonitorPullRequestStamp = Schema.Struct({
 });
 
 /** Encode legacy background_command/background_task shapes first so older clients accept command/subagent sources. */
-export const OrchestrationV2NotificationSource = kindUnionWithFallback(
-  [
-    Schema.Struct({
-      kind: Schema.Literal("delegated_task"),
-      taskIds: Schema.Array(NodeId),
-      childThreadId: Schema.optional(ThreadId),
-      remoteChild: Schema.optional(OrchestrationV2RemoteTaskChild),
-    }),
-    Schema.Struct({
-      kind: Schema.Literal("background_task"),
-      work: Schema.Literal("subagent"),
-      childThreadId: Schema.optional(ThreadId),
-      remoteChild: Schema.optional(OrchestrationV2RemoteTaskChild),
-    }).pipe(
-      Schema.decodeTo(Schema.toType(SubagentNotificationSource), {
-        decode: SchemaGetter.transform(({ childThreadId, remoteChild }) => ({
-          kind: "subagent" as const,
-          ...(childThreadId === undefined ? {} : { childThreadId }),
-          ...(remoteChild === undefined ? {} : { remoteChild }),
-        })),
-        encode: SchemaGetter.transform(({ childThreadId, remoteChild }) => ({
-          kind: "background_task" as const,
-          work: "subagent" as const,
-          ...(childThreadId === undefined ? {} : { childThreadId }),
-          ...(remoteChild === undefined ? {} : { remoteChild }),
-        })),
+const notificationSource = <RemoteChild extends Schema.Top>(remoteChild: RemoteChild) =>
+  kindUnionWithFallback(
+    [
+      Schema.Struct({
+        kind: Schema.Literal("delegated_task"),
+        taskIds: Schema.Array(NodeId),
+        childThreadId: Schema.optional(ThreadId),
+        remoteChild: Schema.optional(remoteChild),
       }),
-    ),
-    Schema.Struct({ kind: Schema.Literal("background_command").transform("command") }),
-    SubagentNotificationSource,
-    CommandNotificationSource,
-    Schema.Struct({
-      kind: Schema.Literal("monitor"),
-      pullRequest: Schema.optional(MonitorPullRequestStamp),
-      /** The other pull requests one wake covers; outdated ones leave it before it starts. */
-      otherPullRequests: Schema.optional(Schema.Array(MonitorPullRequestStamp)),
-    }),
-    Schema.Struct({ kind: Schema.Literal("background_task") }),
-    Schema.Struct({ kind: Schema.Literal("system") }),
-  ],
-  (kind) => Schema.Struct({ kind }),
-  () => ({ kind: "background_task" }),
-);
+      Schema.Struct({
+        kind: Schema.Literal("background_task"),
+        work: Schema.Literal("subagent"),
+        childThreadId: Schema.optional(ThreadId),
+        remoteChild: Schema.optional(remoteChild),
+      }).pipe(
+        Schema.decodeTo(Schema.toType(subagentNotificationSource(remoteChild)), {
+          decode: SchemaGetter.transform(({ childThreadId, remoteChild }) => ({
+            kind: "subagent" as const,
+            ...(childThreadId === undefined ? {} : { childThreadId }),
+            ...(remoteChild === undefined ? {} : { remoteChild }),
+          })),
+          encode: SchemaGetter.transform(({ childThreadId, remoteChild }) => ({
+            kind: "background_task" as const,
+            work: "subagent" as const,
+            ...(childThreadId === undefined ? {} : { childThreadId }),
+            ...(remoteChild === undefined ? {} : { remoteChild }),
+          })),
+        }),
+      ),
+      Schema.Struct({ kind: Schema.Literal("background_command").transform("command") }),
+      subagentNotificationSource(remoteChild),
+      CommandNotificationSource,
+      Schema.Struct({
+        kind: Schema.Literal("monitor"),
+        pullRequest: Schema.optional(MonitorPullRequestStamp),
+        /** The other pull requests one wake covers; outdated ones leave it before it starts. */
+        otherPullRequests: Schema.optional(Schema.Array(MonitorPullRequestStamp)),
+      }),
+      Schema.Struct({ kind: Schema.Literal("background_task") }),
+      Schema.Struct({ kind: Schema.Literal("system") }),
+    ],
+    (kind) => Schema.Struct({ kind }),
+    () => ({ kind: "background_task" }),
+  );
+
+export const OrchestrationV2NotificationSource = notificationSource(OrchestrationV2RemoteTaskChild);
 export type OrchestrationV2NotificationSource = typeof OrchestrationV2NotificationSource.Type;
 
-export const OrchestrationV2Notification = Schema.Struct({
-  source: OrchestrationV2NotificationSource,
-  sourceRunId: Schema.optional(RunId),
-  outcome: OrchestrationV2NotificationOutcome,
-  summary: TrimmedNonEmptyString,
-  detail: Schema.optional(Schema.String),
-});
+const notification = <RemoteChild extends Schema.Top>(remoteChild: RemoteChild) =>
+  Schema.Struct({
+    source: notificationSource(remoteChild),
+    sourceRunId: Schema.optional(RunId),
+    outcome: OrchestrationV2NotificationOutcome,
+    summary: TrimmedNonEmptyString,
+    detail: Schema.optional(Schema.String),
+  });
+
+export const OrchestrationV2Notification = notification(OrchestrationV2RemoteTaskChild);
 export type OrchestrationV2Notification = typeof OrchestrationV2Notification.Type;
+
+export const OrchestrationV2NotificationJson = notification(OrchestrationV2RemoteTaskChildJson);
+export type OrchestrationV2NotificationJson = typeof OrchestrationV2NotificationJson.Type;
 
 /** Why T3 Code compacted a thread on its own, on the `/compact` it sent. */
 export const OrchestrationV2IdleCompaction = Schema.Literals(["beforeCacheExpires", "onReturn"]);
@@ -2137,7 +2212,10 @@ const OrchestrationV2HandoffRequestFields = {
 } as const;
 
 // Cached previews need the same omission markers as live items to fetch the full body.
-function turnItemSchema<T extends Schema.DateTimeUtc | Schema.DateTimeUtcFromString>(timestamp: T) {
+function turnItemSchema<
+  T extends Schema.DateTimeUtc | Schema.DateTimeUtcFromString,
+  RemoteChild extends Schema.Top,
+>(timestamp: T, remoteChild: RemoteChild) {
   const base = {
     ...OrchestrationV2TurnItemBaseFields,
     startedAt: Schema.NullOr(timestamp),
@@ -2148,7 +2226,7 @@ function turnItemSchema<T extends Schema.DateTimeUtc | Schema.DateTimeUtcFromStr
     Schema.Struct({
       ...base,
       type: Schema.Literal("notification"),
-      ...OrchestrationV2Notification.fields,
+      ...notification(remoteChild).fields,
       detailTruncated: Schema.optional(Schema.Boolean),
     }),
     Schema.Struct({
@@ -2366,7 +2444,7 @@ function turnItemSchema<T extends Schema.DateTimeUtc | Schema.DateTimeUtcFromStr
       driver: ProviderDriverKind,
       providerInstanceId: ProviderInstanceId,
       childThreadId: Schema.NullOr(ThreadId),
-      remoteChild: Schema.optional(OrchestrationV2RemoteTaskChild),
+      remoteChild: Schema.optional(remoteChild),
       prompt: Schema.String,
       progress: Schema.optional(Schema.String),
       result: Schema.NullOr(Schema.String),
@@ -2387,7 +2465,10 @@ function turnItemSchema<T extends Schema.DateTimeUtc | Schema.DateTimeUtcFromStr
   ]);
 }
 
-export const OrchestrationV2TurnItem = turnItemSchema(Schema.DateTimeUtc);
+export const OrchestrationV2TurnItem = turnItemSchema(
+  Schema.DateTimeUtc,
+  OrchestrationV2RemoteTaskChild,
+);
 export type OrchestrationV2TurnItem = typeof OrchestrationV2TurnItem.Type;
 
 const isUnknownTurnItem = hasUnknownUnionTag(OrchestrationV2TurnItem.members, "type");
@@ -2454,6 +2535,7 @@ export const OrchestrationV2DomainEvent = Schema.Union([
       "thread.unsnoozed",
       "thread.pinned",
       "thread.auto-settle-set",
+      "thread.resource-bypass-set",
       "thread.unpinned",
       "thread.pin-reordered",
       "thread.active-reordered",
@@ -2638,18 +2720,6 @@ export const OrchestrationV2ShellThreadStatus = Schema.Union([
 ]);
 export type OrchestrationV2ShellThreadStatus = typeof OrchestrationV2ShellThreadStatus.Type;
 
-export const OrchestrationV2PendingRuntimeRequestSummary = Schema.Struct({
-  id: RuntimeRequestId,
-  kind: OrchestrationV2RuntimeRequest.fields.kind,
-  createdAt: Schema.DateTimeUtc,
-  /** False for async questions the run keeps working past. Absent from older servers. */
-  blocking: Schema.optional(Schema.Boolean),
-  /** Secret and link cards: only the user can answer them, never a coordinating agent. */
-  userOnly: Schema.optional(Schema.Boolean),
-});
-export type OrchestrationV2PendingRuntimeRequestSummary =
-  typeof OrchestrationV2PendingRuntimeRequestSummary.Type;
-
 export const OrchestrationV2LatestVisibleMessageSummary = Schema.Struct({
   id: MessageId,
   role: OrchestrationV2ConversationMessage.fields.role,
@@ -2728,6 +2798,9 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   unsettledAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   snoozedUntil: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   snoozedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
+  bypassResourceQueue: Schema.optional(Schema.Boolean),
+  resourceBypassReason: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(240))),
+  launchedByThreadId: Schema.optional(ThreadId),
   limitRecovery: Schema.optional(Schema.NullOr(OrchestrationV2LimitRecovery)),
   pinnedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   autoSettleDisabledAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
@@ -2818,6 +2891,9 @@ export const OrchestrationV2ThreadShellPatch = Schema.Struct({
   unsettledAt: OrchestrationV2ThreadShell.fields.unsettledAt,
   snoozedUntil: OrchestrationV2ThreadShell.fields.snoozedUntil,
   snoozedAt: OrchestrationV2ThreadShell.fields.snoozedAt,
+  bypassResourceQueue: OrchestrationV2ThreadShell.fields.bypassResourceQueue,
+  resourceBypassReason: OrchestrationV2ThreadShell.fields.resourceBypassReason,
+  launchedByThreadId: OrchestrationV2ThreadShell.fields.launchedByThreadId,
   limitRecovery: OrchestrationV2ThreadShell.fields.limitRecovery,
   pinnedAt: OrchestrationV2ThreadShell.fields.pinnedAt,
   autoSettleDisabledAt: OrchestrationV2ThreadShell.fields.autoSettleDisabledAt,
@@ -3046,6 +3122,8 @@ export const OrchestrationV2AppThreadJson = OrchestrationV2AppThread.mapFields((
   unsettledAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
   snoozedUntil: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
   snoozedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
+  bypassResourceQueue: Schema.optional(Schema.Boolean),
+  resourceBypassReason: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(240))),
   lastSnoozeWakeAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
   pinnedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
   autoSettleDisabledAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
@@ -3105,6 +3183,7 @@ export type OrchestrationV2ExecutionNodeJson = typeof OrchestrationV2ExecutionNo
 
 export const OrchestrationV2SubagentJson = OrchestrationV2Subagent.mapFields((fields) => ({
   ...fields,
+  remoteChild: Schema.optional(OrchestrationV2RemoteTaskChildJson),
   startedAt: Schema.NullOr(Schema.DateTimeUtcFromString),
   completedAt: Schema.NullOr(Schema.DateTimeUtcFromString),
   updatedAt: Schema.DateTimeUtcFromString,
@@ -3183,6 +3262,7 @@ export type OrchestrationV2RuntimeRequestJson = typeof OrchestrationV2RuntimeReq
 export const OrchestrationV2ConversationMessageJson = OrchestrationV2ConversationMessage.mapFields(
   (fields) => ({
     ...fields,
+    notification: Schema.optional(OrchestrationV2NotificationJson),
     createdAt: Schema.DateTimeUtcFromString,
     updatedAt: Schema.DateTimeUtcFromString,
   }),
@@ -3202,7 +3282,10 @@ export const OrchestrationV2CheckpointRollbackRequestJson =
     requestedAt: Schema.DateTimeUtcFromString,
   }));
 
-export const OrchestrationV2TurnItemJson = turnItemSchema(Schema.DateTimeUtcFromString);
+export const OrchestrationV2TurnItemJson = turnItemSchema(
+  Schema.DateTimeUtcFromString,
+  OrchestrationV2RemoteTaskChildJson,
+);
 export type OrchestrationV2TurnItemJson = typeof OrchestrationV2TurnItemJson.Type;
 
 export const OrchestrationV2ProjectedTurnItemJson = OrchestrationV2ProjectedTurnItem.mapFields(
@@ -3243,14 +3326,6 @@ export const OrchestrationV2ThreadProjectionJson = OrchestrationV2ThreadProjecti
   }),
 );
 export type OrchestrationV2ThreadProjectionJson = typeof OrchestrationV2ThreadProjectionJson.Type;
-
-export const OrchestrationV2PendingRuntimeRequestSummaryJson =
-  OrchestrationV2PendingRuntimeRequestSummary.mapFields((fields) => ({
-    ...fields,
-    createdAt: Schema.DateTimeUtcFromString,
-  }));
-export type OrchestrationV2PendingRuntimeRequestSummaryJson =
-  typeof OrchestrationV2PendingRuntimeRequestSummaryJson.Type;
 
 export const OrchestrationV2LatestVisibleMessageSummaryJson =
   OrchestrationV2LatestVisibleMessageSummary.mapFields((fields) => ({
@@ -3333,6 +3408,7 @@ export const OrchestrationV2DomainEventJson = Schema.Union([
       "thread.unsnoozed",
       "thread.pinned",
       "thread.auto-settle-set",
+      "thread.resource-bypass-set",
       "thread.unpinned",
       "thread.pin-reordered",
       "thread.active-reordered",
@@ -3508,6 +3584,8 @@ export const OrchestrationV2Command = Schema.Union([
     delegatedFrom: Schema.optional(OrchestrationV2DelegatedFrom),
     /** Only the server sets this, for a thread that is a workflow run's agent step. */
     workflowRun: Schema.optional(OrchestrationV2WorkflowOrigin),
+    /** Only the server sets this, for a thread an agent here launched for another thread. */
+    launchedByThreadId: Schema.optional(ThreadId),
     importedNativeThread: Schema.optional(
       Schema.Struct({
         ref: Schema.Struct({
@@ -3533,6 +3611,7 @@ export const OrchestrationV2Command = Schema.Union([
         senderThreadId: Schema.optional(ThreadId),
         outputSchema: Schema.optional(Schema.Record(Schema.String, Schema.Json)),
         workspaceStrategy: Schema.optional(OrchestrationV2ThreadLaunchWorkspaceStrategy),
+        jobClass: Schema.optional(JobClass),
       }),
     ),
   }),
@@ -3601,6 +3680,13 @@ export const OrchestrationV2Command = Schema.Union([
   }),
   Schema.Struct({
     type: Schema.Literal("thread.auto-settle.set"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    enabled: Schema.Boolean,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("thread.resource-bypass.set"),
+    resourceBypassReason: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(240))),
     commandId: CommandId,
     threadId: ThreadId,
     enabled: Schema.Boolean,
@@ -3828,6 +3914,7 @@ export const OrchestrationV2Command = Schema.Union([
     usageLimitRecoveryRequestId: Schema.optional(CommandId),
     deliveryIntent: Schema.optional(Schema.Literals(["auto", "steer", "restart"])),
     explicitQueue: Schema.optional(Schema.Literal(true)),
+    jobClass: Schema.optional(JobClass),
     delegatedCompletion: Schema.optional(
       Schema.Struct({
         parentRunId: RunId,
@@ -3994,6 +4081,7 @@ export const OrchestrationV2Command = Schema.Union([
     modelSelection: ModelSelection,
     runtimeMode: RuntimeMode,
     interactionMode: ProviderInteractionMode,
+    jobClass: Schema.optional(JobClass),
     workspaceStrategy: Schema.optional(OrchestrationV2ThreadLaunchWorkspaceStrategy),
     // Defaults to settled_only; fire-and-forget wakes require always.
     completionWake: Schema.optional(Schema.Literals(["always", "settled_only"])),
@@ -4181,6 +4269,8 @@ const OrchestrationV2InternalCommand = Schema.Union([
     completionWake: Schema.optional(Schema.Literals(["always", "settled_only"])),
     /** Its run there is queued: the task is pending until `delegated_task.remote.start`. */
     queued: Schema.optional(Schema.Boolean),
+    /** The user started this task from the app, so it may attach to the parent's latest run. */
+    userInitiated: Schema.optional(Schema.Boolean),
   }),
   /** The queued run there of a pending remote task started: the task runs. */
   Schema.Struct({
@@ -4188,6 +4278,20 @@ const OrchestrationV2InternalCommand = Schema.Union([
     commandId: CommandId,
     parentThreadId: ThreadId,
     taskId: NodeId,
+  }),
+  /**
+   * Safe summaries of the questions or approvals a remote task's thread there
+   * waits on, or null/empty once none waits. Never includes prompt or answer text.
+   */
+  Schema.Struct({
+    type: Schema.Literal("delegated_task.remote.pending"),
+    commandId: CommandId,
+    parentThreadId: ThreadId,
+    taskId: NodeId,
+    pendingRuntimeRequest: Schema.NullOr(OrchestrationV2PendingRuntimeRequestSummary),
+    pendingRuntimeRequests: Schema.optional(
+      Schema.Array(OrchestrationV2PendingRuntimeRequestSummary),
+    ),
   }),
   /**
    * Completes a delegated task that ran in a linked environment, with what its
@@ -4230,6 +4334,17 @@ const OrchestrationV2InternalCommand = Schema.Union([
     commandId: CommandId,
     parentThreadId: ThreadId,
     taskId: NodeId,
+  }),
+  /**
+   * Mirrors the delegating thread's resource-queue bypass onto this thread's
+   * `delegatedFrom`. Only a linked environment that delegated this thread may
+   * send it; the dispatch re-checks `delegatedFrom` before writing.
+   */
+  Schema.Struct({
+    type: Schema.Literal("thread.delegated-bypass.set"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    enabled: Schema.Boolean,
   }),
   Schema.Struct({
     type: Schema.Literal("checkpoint.rollback.fail"),
@@ -4366,6 +4481,9 @@ export const ORCHESTRATION_V2_WS_METHODS = {
   getWorkflowScript: "orchestration.getWorkflowScript",
   getNativeChildWork: "orchestration.getNativeChildWork",
   stopWorkflow: "orchestration.stopWorkflow",
+  cancelTask: "orchestration.cancelTask",
+  delegateTask: "orchestration.delegateTask",
+  listDelegationTargets: "orchestration.listDelegationTargets",
   forceStopThread: "orchestration.forceStopThread",
   getTurnItem: "orchestration.getTurnItem",
   launchThread: "orchestration.launchThread",
@@ -4447,6 +4565,7 @@ export const OrchestrationV2ThreadLaunchInput = Schema.Struct({
   modelSelection: ModelSelection,
   runtimeMode: RuntimeMode,
   interactionMode: ProviderInteractionMode,
+  jobClass: Schema.optional(JobClass),
   workspaceStrategy: OrchestrationV2ThreadLaunchWorkspaceStrategy,
   /** The group a new thread starts in. Ignored for an existing thread or while Thread groups is off. */
   group: Schema.optional(ThreadGroup),
@@ -4912,6 +5031,148 @@ export class OrchestrationV2StopWorkflowError extends Schema.TaggedError<Orchest
   }
 }
 
+export const OrchestrationV2CancelTaskInput = Schema.Struct({
+  threadId: ThreadId,
+  taskId: NodeId,
+  clientRequestId: Schema.optional(TrimmedNonEmptyString),
+});
+export type OrchestrationV2CancelTaskInput = typeof OrchestrationV2CancelTaskInput.Type;
+
+export class OrchestrationV2CancelTaskError extends Schema.TaggedError<OrchestrationV2CancelTaskError>()(
+  "OrchestrationV2CancelTaskError",
+  {
+    threadId: ThreadId,
+    taskId: NodeId,
+    reason: Schema.Literals(["not-running", "unavailable", "stop-failed"]),
+    cause: Schema.optional(Schema.Defect()),
+  },
+) {
+  override get message(): string {
+    switch (this.reason) {
+      case "not-running":
+        return "This task is no longer running.";
+      case "unavailable":
+        return "This task cannot be stopped from here.";
+      case "stop-failed":
+        return "Failed to stop the task.";
+    }
+  }
+}
+
+export const OrchestrationV2DelegateTaskInput = Schema.Struct({
+  threadId: ThreadId,
+  task: TrimmedNonEmptyString,
+  title: Schema.optional(TrimmedNonEmptyString),
+  target: Schema.optional(
+    Schema.Struct({
+      providerInstanceId: Schema.optional(ProviderInstanceId),
+      model: Schema.optional(TrimmedNonEmptyString),
+      environmentId: Schema.optional(EnvironmentId),
+      projectId: Schema.optional(ProjectId),
+      placement: Schema.optional(Schema.Literal("auto")),
+    }),
+  ),
+  clientRequestId: Schema.optional(TrimmedNonEmptyString),
+});
+export type OrchestrationV2DelegateTaskInput = typeof OrchestrationV2DelegateTaskInput.Type;
+
+export const OrchestrationV2DelegateTaskResult = Schema.Struct({
+  taskId: NodeId,
+  childThreadId: Schema.NullOr(ThreadId),
+  remoteChild: Schema.optional(
+    Schema.Struct({ environmentId: EnvironmentId, threadId: ThreadId, label: Schema.String }),
+  ),
+  status: Schema.String,
+});
+export type OrchestrationV2DelegateTaskResult = typeof OrchestrationV2DelegateTaskResult.Type;
+
+export class OrchestrationV2DelegateTaskError extends Schema.TaggedError<OrchestrationV2DelegateTaskError>()(
+  "OrchestrationV2DelegateTaskError",
+  {
+    threadId: ThreadId,
+    reason: Schema.Literals(["invalid-request", "unavailable", "launch-failed"]),
+    cause: Schema.optional(Schema.Defect()),
+  },
+) {
+  override get message(): string {
+    switch (this.reason) {
+      case "invalid-request":
+        return "This task cannot start from here.";
+      case "unavailable":
+        return "No machine can take this task right now.";
+      case "launch-failed":
+        return "Failed to start the task.";
+    }
+  }
+}
+
+export const OrchestrationV2DelegationTargetProvider = Schema.Struct({
+  providerInstanceId: ProviderInstanceId,
+  displayName: Schema.NullOr(Schema.String),
+  driverKind: ProviderDriverKind,
+  /** Models with quota left on that account; the id is what a launch sends. */
+  models: Schema.Array(
+    Schema.Struct({
+      id: Schema.String,
+      name: Schema.String,
+    }),
+  ),
+});
+export type OrchestrationV2DelegationTargetProvider =
+  typeof OrchestrationV2DelegationTargetProvider.Type;
+
+export const OrchestrationV2DelegationTargetProject = Schema.Struct({
+  projectId: ProjectId,
+  title: Schema.String,
+  /** The project there with this thread's repository, when there is one. */
+  matchesParentRepo: Schema.Boolean,
+});
+export type OrchestrationV2DelegationTargetProject =
+  typeof OrchestrationV2DelegationTargetProject.Type;
+
+/**
+ * One machine a task started from a thread may run on, as the parent's server sees it:
+ * reachable linked machines are asked through the parent, so a client connected only to
+ * the parent still lists them. `reason` is a safe, user-facing sentence when the machine
+ * cannot take work; `busy` never sets it, because a busy machine queues normally.
+ */
+export const OrchestrationV2DelegationTarget = Schema.Struct({
+  environmentId: EnvironmentId,
+  label: Schema.String,
+  isLocal: Schema.Boolean,
+  reason: Schema.NullOr(Schema.String),
+  busy: Schema.Boolean,
+  providers: Schema.Array(OrchestrationV2DelegationTargetProvider),
+  projects: Schema.Array(OrchestrationV2DelegationTargetProject),
+  matchedProjectId: Schema.NullOr(ProjectId),
+});
+export type OrchestrationV2DelegationTarget = typeof OrchestrationV2DelegationTarget.Type;
+
+export const OrchestrationV2ListDelegationTargetsInput = Schema.Struct({
+  threadId: ThreadId,
+});
+export type OrchestrationV2ListDelegationTargetsInput =
+  typeof OrchestrationV2ListDelegationTargetsInput.Type;
+
+export const OrchestrationV2ListDelegationTargetsOutput = Schema.Struct({
+  targets: Schema.Array(OrchestrationV2DelegationTarget),
+});
+export type OrchestrationV2ListDelegationTargetsOutput =
+  typeof OrchestrationV2ListDelegationTargetsOutput.Type;
+
+export class OrchestrationV2ListDelegationTargetsError extends Schema.TaggedError<OrchestrationV2ListDelegationTargetsError>()(
+  "OrchestrationV2ListDelegationTargetsError",
+  {
+    threadId: ThreadId,
+    reason: Schema.Literals(["unavailable"]),
+    cause: Schema.optional(Schema.Defect()),
+  },
+) {
+  override get message(): string {
+    return "Could not list machines for this thread.";
+  }
+}
+
 export const OrchestrationV2ForceStopThreadInput = Schema.Struct({
   threadId: ThreadId,
   /** The run the user saw ignore Stop; Force stop refuses once a newer run has started. */
@@ -5204,6 +5465,18 @@ export const OrchestrationV2RpcSchemas = {
   stopWorkflow: {
     input: OrchestrationV2StopWorkflowInput,
     output: Schema.Void,
+  },
+  cancelTask: {
+    input: OrchestrationV2CancelTaskInput,
+    output: Schema.Void,
+  },
+  delegateTask: {
+    input: OrchestrationV2DelegateTaskInput,
+    output: OrchestrationV2DelegateTaskResult,
+  },
+  listDelegationTargets: {
+    input: OrchestrationV2ListDelegationTargetsInput,
+    output: OrchestrationV2ListDelegationTargetsOutput,
   },
   forceStopThread: {
     input: OrchestrationV2ForceStopThreadInput,

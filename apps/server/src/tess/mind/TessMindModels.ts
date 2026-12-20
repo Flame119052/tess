@@ -2,8 +2,9 @@
 import * as NodeCrypto from "node:crypto";
 
 import {
-  TESS_MIND_SWE_MODEL,
-  TESS_MIND_SWE_PROVIDER_INSTANCE_ID,
+  foldProviderInstanceId,
+  TESS_MIND_JUDGE_MODEL,
+  TESS_MIND_JUDGE_PROVIDER_INSTANCE_ID,
   TESS_MIND_TERRA_MODEL,
   TESS_MIND_TERRA_PROVIDER_INSTANCE_ID,
   type TessMindRole,
@@ -29,28 +30,43 @@ const TERRA = {
   providerInstanceId: TESS_MIND_TERRA_PROVIDER_INSTANCE_ID,
   model: TESS_MIND_TERRA_MODEL,
 };
-const SWE = {
-  providerInstanceId: TESS_MIND_SWE_PROVIDER_INSTANCE_ID,
-  model: TESS_MIND_SWE_MODEL,
-};
 const MIND_ROLE_ORDER = ["dream", "scout", "researcher", "reviewer", "judge"] as const;
+
+const JUDGE = {
+  providerInstanceId: TESS_MIND_JUDGE_PROVIDER_INSTANCE_ID,
+  model: TESS_MIND_JUDGE_MODEL,
+};
 
 const defaultRoleConfig = (role: TessMindRole): TessMindRoleConfig => ({
   role,
   backend: "subscription",
-  ...(role === "judge" ? SWE : TERRA),
+  ...(role === "judge" ? JUDGE : TERRA),
   localBaseUrl: role === "judge" ? "http://127.0.0.1:18432/v1" : DEFAULT_LOCAL_BASE_URL,
   localModel: "",
 });
 
 /**
- * Frontier roles on the owner's subscriptions, with loopback models as the last resort. The judge
- * is a different family from every role it grades, in both tiers (SWE-2.1 vs Terra, Llama vs Qwen).
+ * Frontier roles on the owner's subscriptions, with loopback models as the last resort. The working
+ * roles default to Terra and the judge to Muse Ember; Devin's SWE tier remains available as an
+ * explicit pick.
  */
 export const defaultRoles = (): TessMindRoles => ({
   revision: 0,
   roles: MIND_ROLE_ORDER.map(defaultRoleConfig),
 });
+
+/**
+ * Stored role overrides can still name a provider instance id that folded into a native driver.
+ * Resolving it here keeps a pinned judge or reviewer working after the rename.
+ */
+export const foldRoleProviderInstanceIds = (
+  roles: ReadonlyArray<TessMindRoleConfig>,
+): TessMindRoleConfig[] =>
+  roles.map((role) => {
+    if (role.providerInstanceId === undefined) return role;
+    const providerInstanceId = foldProviderInstanceId(role.providerInstanceId);
+    return providerInstanceId === role.providerInstanceId ? role : { ...role, providerInstanceId };
+  });
 
 /** Why a role list breaks the judge rule, or null when the judge's family is its own. */
 export function judgeFamilyConflict(roles: ReadonlyArray<TessMindRoleConfig>): string | null {
@@ -66,6 +82,38 @@ export function judgeFamilyConflict(roles: ReadonlyArray<TessMindRoleConfig>): s
     (r) => r.role !== "judge" && r.backend !== "off" && family(r) === family(judge),
   );
   return clash ? `The judge must not be the same model as the ${clash.role} role it grades.` : null;
+}
+
+const isBuiltInJudge = (role: TessMindRoleConfig | undefined): boolean => {
+  const builtIn = defaultRoleConfig("judge");
+  return (
+    role !== undefined &&
+    role.backend === builtIn.backend &&
+    role.providerInstanceId === builtIn.providerInstanceId &&
+    role.model === builtIn.model &&
+    role.localBaseUrl === builtIn.localBaseUrl &&
+    role.localModel === builtIn.localModel
+  );
+};
+
+/**
+ * A save keeps the built-in judge when it is still the untouched default on both sides. A judge
+ * the person saves themselves still has to obey the rule.
+ */
+export function judgeFamilyConflictOnSave(
+  next: ReadonlyArray<TessMindRoleConfig>,
+  current: ReadonlyArray<TessMindRoleConfig>,
+  options?: { readonly judgeExplicitlySaved?: boolean },
+): string | null {
+  const currentJudge = current.find((role) => role.role === "judge");
+  const nextJudge = next.find((role) => role.role === "judge");
+  if (
+    options?.judgeExplicitlySaved !== true &&
+    isBuiltInJudge(currentJudge) &&
+    isBuiltInJudge(nextJudge)
+  )
+    return null;
+  return judgeFamilyConflict(next);
 }
 
 const runtimeRoleByMindRole = {

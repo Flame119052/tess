@@ -3,6 +3,7 @@ import * as NodeFSP from "node:fs/promises";
 import { type ProviderBlock, ProviderBlocks } from "../../../provider/ProviderBlocks.ts";
 import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import { expect, it } from "@effect/vitest";
+import { vi } from "vite-plus/test";
 import {
   EnvironmentId,
   ProjectId,
@@ -38,8 +39,10 @@ import * as ServerConfig from "../../../config.ts";
 import * as ServerSettings from "../../../serverSettings.ts";
 import * as Project from "../../../project/ProjectService.ts";
 import * as WorkspacePaths from "../../../workspace/WorkspacePaths.ts";
+import * as VolumeRelocation from "../../../workspace/volumeRelocation.ts";
 import * as ProjectCloneTracker from "../../../project/ProjectCloneTracker.ts";
 import * as ManagedProjectFolders from "../../../project/ManagedProjectFolders.ts";
+import * as RepositoryIdentityResolver from "../../../project/RepositoryIdentityResolver.ts";
 import * as HandoffImport from "../../../peer/handoff/HandoffImport.ts";
 import * as HandoffGit from "../../../peer/handoff/HandoffGit.ts";
 import * as ComputeService from "../../../peer/ComputeService.ts";
@@ -732,7 +735,7 @@ it.effect("a launch that starts work refuses a signed-out or used-up provider", 
         checkedAt: "2026-01-01T00:00:00Z",
         windows: [
           {
-            id: "weekly",
+            id: "seven_day",
             kind: "weekly",
             label: "Weekly",
             usedPercent: 100,
@@ -1285,7 +1288,7 @@ it.effect("a client launches with the fallback for an exhausted default", () =>
         ? {
             usageLimits: {
               checkedAt: "2026-01-01T00:00:00Z",
-              windows: [{ id: "session", kind: "session", label: "Session", usedPercent: 100 }],
+              windows: [{ id: "five_hour", kind: "session", label: "Session", usedPercent: 100 }],
             },
           }
         : {}),
@@ -1821,6 +1824,18 @@ const landRefusalFixture = (
       remoteUrl: "https://github.com/acme/app.git",
     },
   },
+  /** What the checkout's remotes resolve to now, when a resolver is wired at all. */
+  resolvedIdentity?: RepositoryIdentity | null,
+  options?: {
+    readonly extraProjects?: ReadonlyArray<{
+      readonly id: ProjectId;
+      readonly workspaceRoot: string;
+      readonly repositoryIdentity: RepositoryIdentity | null;
+    }>;
+    readonly resolver?: RepositoryIdentityResolver.RepositoryIdentityResolver["Service"];
+    readonly delegationProjectId?: ProjectId;
+    readonly onListPage?: () => void;
+  },
 ) =>
   Effect.gen(function* () {
     const fileSystem = yield* FileSystem.FileSystem;
@@ -1854,28 +1869,24 @@ const landRefusalFixture = (
       "-qam",
       "worker done",
     ]);
+    const allProjects = [
+      { id: projectId, workspaceRoot: repo, repositoryIdentity },
+      ...(options?.extraProjects ?? []),
+    ];
     const layerProjects = Layer.mock(Project.ProjectService)({
-      getById: (id) =>
-        Effect.succeed(
-          id === projectId
-            ? Option.some({
-                id,
-                workspaceRoot: repo,
-                repositoryIdentity,
-              } as unknown as ProjectRecord)
-            : Option.none(),
-        ),
-      listPage: () =>
-        Effect.succeed({
-          projects: [
-            {
-              id: projectId,
-              workspaceRoot: repo,
-              repositoryIdentity,
-            },
-          ],
+      getById: (id) => {
+        const found = allProjects.find((project) => project.id === id);
+        return Effect.succeed(
+          found !== undefined ? Option.some(found as unknown as ProjectRecord) : Option.none(),
+        );
+      },
+      listPage: () => {
+        options?.onListPage?.();
+        return Effect.succeed({
+          projects: allProjects,
           nextCursor: null,
-        } as never),
+        } as never);
+      },
       workspaceScanDirectory: Effect.succeed,
     });
     const base = Layer.mergeAll(dependencies, layerProjects, NodeServices.layer, NodeCrypto.layer);
@@ -1886,6 +1897,15 @@ const landRefusalFixture = (
       HandoffImport.layer.pipe(Layer.provide(withGit)),
       PendingUploadOwners.layer,
       VcsProcess.layer.pipe(Layer.provide(withGit)),
+      ...(options?.resolver !== undefined
+        ? [Layer.succeed(RepositoryIdentityResolver.RepositoryIdentityResolver, options.resolver)]
+        : resolvedIdentity === undefined
+          ? []
+          : [
+              Layer.mock(RepositoryIdentityResolver.RepositoryIdentityResolver)({
+                resolve: () => Effect.succeed(resolvedIdentity),
+              }),
+            ]),
     );
     const ctx = yield* Layer.build(layerAll);
     const handoffGit = Context.get(ctx, HandoffGit.HandoffGit);
@@ -1895,6 +1915,9 @@ const landRefusalFixture = (
       computeId: "land-2",
       environmentId: "environment-box",
       resultBranch: "remote/box/land-2",
+      ...(options?.delegationProjectId === undefined
+        ? {}
+        : { projectId: options.delegationProjectId }),
     });
     const scope = Context.get(ctx, McpInvocationContext.McpInvocationContext);
     const toolkit = yield* ProjectToolkit.pipe(
@@ -1933,7 +1956,7 @@ const landRefusalFixture = (
           })
           .pipe(Stream.unwrap, Stream.runCollect, Effect.provideContext(ctx))).at(-1)?.result;
       });
-    return { land, run, repo };
+    return { land, run, repo, projectId };
   });
 
 it.effect("lands a result keyed by the fork a project records as its origin", () =>
@@ -1959,6 +1982,400 @@ it.effect("lands a result keyed by the fork a project records as its origin", ()
         "refs/heads/remote/box/land-2",
       ]).pipe(Effect.option);
       expect(Option.isNone(branch)).toBe(false);
+    }),
+  ).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "lands a fork result when the stored identity is stale and the checkout's origin names the fork",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        // The project record's cached identity names only the upstream; the
+        // checkout's own origin remote names the fork the result is keyed by.
+        const { land, run, repo } = yield* landRefusalFixture(
+          "full-access",
+          {
+            canonicalKey: "github.com/upstream/app",
+            locator: {
+              source: "git-remote",
+              remoteName: "upstream",
+              remoteUrl: "https://github.com/upstream/app.git",
+            },
+          },
+          {
+            canonicalKey: "github.com/upstream/app",
+            locator: {
+              source: "git-remote",
+              remoteName: "upstream",
+              remoteUrl: "https://github.com/upstream/app.git",
+            },
+            origin: { canonicalKey: "github.com/acme/app" },
+          },
+        );
+        expect(yield* land("remote/box/land-2")).toMatchObject({
+          branch: "remote/box/land-2",
+        });
+        const branch = yield* run(repo, [
+          "rev-parse",
+          "--verify",
+          "--quiet",
+          "refs/heads/remote/box/land-2",
+        ]).pipe(Effect.option);
+        expect(Option.isNone(branch)).toBe(false);
+      }),
+    ).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "land refuses a sibling fork's result even when both stored and resolved identities name only the upstream",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { land, run, repo } = yield* landRefusalFixture(
+          "full-access",
+          {
+            canonicalKey: "github.com/upstream/app",
+            locator: {
+              source: "git-remote",
+              remoteName: "upstream",
+              remoteUrl: "https://github.com/upstream/app.git",
+            },
+          },
+          {
+            canonicalKey: "github.com/upstream/app",
+            locator: {
+              source: "git-remote",
+              remoteName: "upstream",
+              remoteUrl: "https://github.com/upstream/app.git",
+            },
+            origin: { canonicalKey: "github.com/sibling/app" },
+          },
+        );
+        expect(yield* land("remote/box/land-2")).toMatchObject({
+          code: "invalid_request",
+          message:
+            "No project here has this repository (github.com/acme/app). The result stays pending there until it does.",
+        });
+        const branch = yield* run(repo, [
+          "rev-parse",
+          "--verify",
+          "--quiet",
+          "refs/heads/remote/box/land-2",
+        ]).pipe(Effect.option);
+        expect(Option.isNone(branch)).toBe(true);
+      }),
+    ).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect("land rescues a stale resolver only when a fresh lookup runs for the fork root", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const calls: Array<{ readonly cwd: string; readonly kind: "cached" | "refresh" | "local" }> =
+        [];
+      const staleIdentity: RepositoryIdentity = {
+        canonicalKey: "github.com/upstream/app",
+        locator: {
+          source: "git-remote",
+          remoteName: "upstream",
+          remoteUrl: "https://github.com/upstream/app.git",
+        },
+      };
+      const freshIdentity: RepositoryIdentity = {
+        ...staleIdentity,
+        origin: {
+          canonicalKey: "github.com/acme/app",
+          remoteUrl: "https://github.com/acme/app.git",
+        },
+      };
+      const { land, run, repo } = yield* landRefusalFixture(
+        "full-access",
+        staleIdentity,
+        undefined,
+        {
+          resolver: {
+            resolve: (cwd, opts) => {
+              calls.push({
+                cwd,
+                kind: opts?.localOnly ? "local" : opts?.refresh ? "refresh" : "cached",
+              });
+              return Effect.succeed(
+                opts?.refresh || opts?.localOnly ? freshIdentity : staleIdentity,
+              );
+            },
+          },
+        },
+      );
+      expect(yield* land("remote/box/land-2")).toMatchObject({ branch: "remote/box/land-2" });
+      expect(calls.some((call) => call.cwd === repo && call.kind === "local")).toBe(true);
+      expect(calls.some((call) => call.kind === "refresh")).toBe(false);
+      expect(
+        Option.isSome(
+          yield* run(repo, [
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            "refs/heads/remote/box/land-2",
+          ]).pipe(Effect.option),
+        ),
+      ).toBe(true);
+    }),
+  ).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "land refuses a refreshed/stored collision and keeps refusing on retries within the cooldown",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const freshCalls: Array<string> = [];
+        const acmeIdentity: RepositoryIdentity = {
+          canonicalKey: "github.com/acme/app",
+          locator: {
+            source: "git-remote",
+            remoteName: "origin",
+            remoteUrl: "https://github.com/acme/app.git",
+          },
+        };
+        const staleUpstream: RepositoryIdentity = {
+          canonicalKey: "github.com/upstream/app",
+          locator: {
+            source: "git-remote",
+            remoteName: "upstream",
+            remoteUrl: "https://github.com/upstream/app.git",
+          },
+        };
+        const refreshedFork: RepositoryIdentity = {
+          ...staleUpstream,
+          origin: {
+            canonicalKey: "github.com/acme/app",
+            remoteUrl: "https://github.com/acme/app.git",
+          },
+        };
+        const secondRepo = "/projects/second-fork";
+        const { land, run, repo } = yield* landRefusalFixture(
+          "full-access",
+          acmeIdentity,
+          undefined,
+          {
+            extraProjects: [
+              {
+                id: ProjectId.make("project:second-fork"),
+                workspaceRoot: secondRepo,
+                repositoryIdentity: staleUpstream,
+              },
+            ],
+            resolver: {
+              resolve: (cwd, opts) => {
+                if (opts?.localOnly) freshCalls.push(cwd);
+                if (cwd === secondRepo) {
+                  return Effect.succeed(
+                    opts?.refresh || opts?.localOnly ? refreshedFork : staleUpstream,
+                  );
+                }
+                return Effect.succeed(acmeIdentity);
+              },
+            },
+          },
+        );
+        const first = yield* land("remote/box/land-2");
+        expect(first).toMatchObject({
+          code: "invalid_request",
+          message:
+            "Several projects here have this repository. The result stays pending there until one is removed or renamed.",
+        });
+        expect(freshCalls.filter((cwd) => cwd === secondRepo)).toHaveLength(1);
+        const second = yield* land("remote/box/land-2");
+        expect(second).toMatchObject({
+          code: "invalid_request",
+          message:
+            "Several projects here have this repository. The result stays pending there until one is removed or renamed.",
+        });
+        // Retry within cooldown reuses the remembered fresh identity with no second probe.
+        expect(freshCalls.filter((cwd) => cwd === secondRepo)).toHaveLength(1);
+        expect(
+          Option.isNone(
+            yield* run(repo, [
+              "rev-parse",
+              "--verify",
+              "--quiet",
+              "refs/heads/remote/box/land-2",
+            ]).pipe(Effect.option),
+          ),
+        ).toBe(true);
+      }),
+    ).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect("land skips blocked/offline roots without probing them", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const blockedRoot = "/Volumes/Offline/app";
+      const probed: Array<string> = [];
+      const acmeIdentity: RepositoryIdentity = {
+        canonicalKey: "github.com/acme/app",
+        locator: {
+          source: "git-remote",
+          remoteName: "origin",
+          remoteUrl: "https://github.com/acme/app.git",
+        },
+      };
+      using _relocation = vi
+        .spyOn(VolumeRelocation, "resolveStoredPathSync")
+        .mockImplementation((storedPath) =>
+          storedPath === blockedRoot
+            ? { status: "blocked", path: blockedRoot, reason: "volume-not-mounted" }
+            : { status: "unchanged", path: storedPath },
+        );
+      const { land } = yield* landRefusalFixture("full-access", acmeIdentity, undefined, {
+        extraProjects: [
+          {
+            id: ProjectId.make("project:blocked"),
+            workspaceRoot: blockedRoot,
+            repositoryIdentity: acmeIdentity,
+          },
+        ],
+        resolver: {
+          resolve: (cwd) => {
+            probed.push(cwd);
+            return Effect.succeed(acmeIdentity);
+          },
+        },
+      });
+      expect(yield* land("remote/box/land-2")).toMatchObject({ branch: "remote/box/land-2" });
+      expect(probed).not.toContain(blockedRoot);
+    }),
+  ).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect("land performs bounded work across many unrelated projects on repeated returns", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const acmeIdentity: RepositoryIdentity = {
+        canonicalKey: "github.com/acme/app",
+        locator: {
+          source: "git-remote",
+          remoteName: "origin",
+          remoteUrl: "https://github.com/acme/app.git",
+        },
+      };
+      const unrelatedProjects = Array.from({ length: 20 }, (_, index) => ({
+        id: ProjectId.make(`project:unrelated-${index}`),
+        workspaceRoot: `/projects/unrelated-${index}`,
+        repositoryIdentity: {
+          canonicalKey: `github.com/other/repo-${index}`,
+          locator: {
+            source: "git-remote" as const,
+            remoteName: "origin",
+            remoteUrl: `https://github.com/other/repo-${index}.git`,
+          },
+        },
+      }));
+      const legacyRefreshes: Array<string> = [];
+      const legacyLocalFresh: Array<string> = [];
+      const legacy = yield* landRefusalFixture("full-access", acmeIdentity, undefined, {
+        extraProjects: unrelatedProjects,
+        resolver: {
+          resolve: (cwd, opts) => {
+            if (opts?.localOnly) {
+              legacyLocalFresh.push(cwd);
+            } else if (opts?.refresh) {
+              legacyRefreshes.push(cwd);
+            }
+            const found = unrelatedProjects.find((p) => p.workspaceRoot === cwd);
+            return Effect.succeed(found?.repositoryIdentity ?? acmeIdentity);
+          },
+        },
+      });
+      expect(yield* legacy.land("remote/box/land-2")).toMatchObject({
+        branch: "remote/box/land-2",
+      });
+      const firstRunLocalCount = legacyLocalFresh.length;
+      expect(legacyRefreshes).toHaveLength(0);
+      expect(yield* legacy.land("remote/box/land-2")).toMatchObject({
+        branch: "remote/box/land-2",
+        alreadyLanded: true,
+      });
+      // Repeat within cooldown does not re-probe any unrelated project.
+      const secondRunUnrelated = legacyLocalFresh
+        .slice(firstRunLocalCount)
+        .filter((cwd) => cwd !== legacy.repo);
+      expect(secondRunUnrelated).toHaveLength(0);
+      expect(legacyRefreshes).toHaveLength(0);
+
+      // When delegation records the originating projectId, unrelated projects are not even listed.
+      let listCalls = 0;
+      const anchoredProbes: Array<string> = [];
+      const anchored = yield* landRefusalFixture("full-access", acmeIdentity, undefined, {
+        delegationProjectId: ProjectId.make("project:client-target"),
+        extraProjects: unrelatedProjects,
+        onListPage: () => {
+          listCalls += 1;
+        },
+        resolver: {
+          resolve: (cwd) => {
+            anchoredProbes.push(cwd);
+            return Effect.succeed(acmeIdentity);
+          },
+        },
+      });
+      expect(yield* anchored.land("remote/box/land-2")).toMatchObject({
+        branch: "remote/box/land-2",
+      });
+      expect(listCalls).toBe(0);
+      expect(anchoredProbes.every((cwd) => cwd === anchored.repo)).toBe(true);
+    }),
+  ).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect("land refuses a stale positive whose origin changed to a sibling fork", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const stalePositive: RepositoryIdentity = {
+        canonicalKey: "github.com/upstream/app",
+        locator: {
+          source: "git-remote",
+          remoteName: "upstream",
+          remoteUrl: "https://github.com/upstream/app.git",
+        },
+        origin: {
+          canonicalKey: "github.com/acme/app",
+          remoteUrl: "https://github.com/acme/app.git",
+        },
+      };
+      const siblingCurrent: RepositoryIdentity = {
+        ...stalePositive,
+        origin: {
+          canonicalKey: "github.com/sibling/app",
+          remoteUrl: "https://github.com/sibling/app.git",
+        },
+      };
+      const { land, run, repo } = yield* landRefusalFixture(
+        "full-access",
+        stalePositive,
+        undefined,
+        {
+          resolver: {
+            resolve: (_cwd, opts) =>
+              Effect.succeed(opts?.localOnly ? siblingCurrent : stalePositive),
+          },
+        },
+      );
+      expect(yield* land("remote/box/land-2")).toMatchObject({
+        code: "invalid_request",
+        message:
+          "No project here has this repository (github.com/acme/app). The result stays pending there until it does.",
+      });
+      expect(
+        Option.isNone(
+          yield* run(repo, [
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            "refs/heads/remote/box/land-2",
+          ]).pipe(Effect.option),
+        ),
+      ).toBe(true);
     }),
   ).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );

@@ -1,6 +1,8 @@
 import {
   AcpRegistryDriver,
   type AcpRegistryDriverEnv,
+  MiniMaxCodeDriver,
+  type MiniMaxCodeDriverEnv,
 } from "@t3tools/provider-acp-registry/server";
 import { AntigravityDriver, type AntigravityDriverEnv } from "./Drivers/AntigravityDriver.ts";
 import { ClaudeDriver, type ClaudeDriverEnv } from "./Drivers/ClaudeDriver.ts";
@@ -32,6 +34,7 @@ export type BuiltInDriversEnv =
   | DevinDriverEnv
   | FxDriverEnv
   | KiroDriverEnv
+  | MiniMaxCodeDriverEnv
   | QoderDriverEnv
   | MistralDriverEnv
   | OpenCodeDriverEnv
@@ -48,6 +51,7 @@ export const BUILT_IN_DRIVERS: ReadonlyArray<AnyProviderDriver<BuiltInDriversEnv
   AntigravityDriver,
   KiroDriver,
   QoderDriver,
+  MiniMaxCodeDriver,
   PiDriver,
   MuseDriver,
   DevinDriver,

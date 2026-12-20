@@ -1,10 +1,13 @@
-import type {
-  HostPressure,
-  HostPressureLevel,
-  LoadGuardLevel,
-  LoadGuardMeasure,
-  LoadGuardReason,
-  LoadGuardSettings,
+import {
+  JOB_CLASS_COSTS,
+  defaultMachineReserve,
+  type HostPressure,
+  type HostPressureLevel,
+  type JobClass,
+  type LoadGuardLevel,
+  type LoadGuardMeasure,
+  type LoadGuardReason,
+  type LoadGuardSettings,
 } from "@t3tools/contracts";
 
 import { SATURATED_CPU_IDLE } from "../resourceTelemetry/HostResources.ts";
@@ -33,6 +36,57 @@ export interface LoadSignals {
   readonly sustainedCpuLoadRatio: number | null;
   /** Free bytes on the data volume; null when unreadable. */
   readonly diskFreeBytes: number | null;
+  /** Free memory in GB for the reserve check; absent where unreadable. */
+  readonly memoryAvailableGb?: number | null;
+  /** Total memory in GB, for the default reserve; absent where unreadable. */
+  readonly memoryTotalGb?: number | null;
+  /** Idle CPU cores for the reserve check; absent where unreadable. */
+  readonly cpuFreeCores?: number | null;
+}
+
+/**
+ * Free bytes under which even a bypassed run waits: the same floor compute
+ * placement keeps, so a full disk holds every start. Unknown space proves
+ * nothing and does not hold.
+ */
+const CRITICAL_DISK_FREE_BYTES = 2 * GiB;
+
+export function criticalDiskHold(signals: LoadSignals): boolean {
+  return signals.diskFreeBytes !== null && signals.diskFreeBytes < CRITICAL_DISK_FREE_BYTES;
+}
+
+export interface ReserveHold {
+  readonly reason: "memory" | "cpu";
+  readonly measure?: LoadGuardMeasure;
+}
+
+/**
+ * Whether starting this job would dip into this machine's own reserve. The
+ * reserve is the machine's setting, or the shared default (15% of RAM, at
+ * least 1 GB) where unset. Unknown free resources prove nothing.
+ */
+export function reserveBlocked(
+  signals: LoadSignals,
+  settings: LoadGuardSettings,
+  jobClass: JobClass,
+): ReserveHold | null {
+  const cost = JOB_CLASS_COSTS[jobClass];
+  const reserve = settings.reserve ?? defaultMachineReserve(signals.memoryTotalGb ?? null);
+  const availableGb = signals.memoryAvailableGb ?? null;
+  if (availableGb !== null && availableGb - reserve.memoryGb < cost.memoryGb) {
+    return {
+      reason: "memory",
+      measure: {
+        value: Math.max(0, availableGb - reserve.memoryGb),
+        unit: "gibibytesFree",
+      },
+    };
+  }
+  const freeCores = signals.cpuFreeCores ?? null;
+  if (freeCores !== null && freeCores - reserve.cpu < cost.cpu) {
+    return { reason: "cpu" };
+  }
+  return null;
 }
 
 /**

@@ -21,6 +21,7 @@ import * as Context from "effect/Context";
 import * as NodeHttpServerRequest from "@effect/platform-node/NodeHttpServerRequest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as AgentMcpServers from "./mcp/AgentMcpServers.ts";
+import * as OrchestratorMcpService from "./mcp/OrchestratorMcpService.ts";
 import { listAgentTools } from "./mcp/resolveAgentTools.ts";
 import * as Orchestrator from "./orchestration-v2/Orchestrator.ts";
 import * as PeerClientPairing from "./peer/PeerClientPairing.ts";
@@ -86,6 +87,9 @@ import {
   SETTINGS_SECRET_REFERENCES_CAPABILITY,
   ORCHESTRATION_PROTOCOL_VERSION,
   PROVIDER_SEND_TURN_MAX_DIRECT_FILE_BYTES,
+  OrchestrationV2CancelTaskError,
+  OrchestrationV2DelegateTaskError,
+  OrchestrationV2ListDelegationTargetsError,
   OrchestrationV2DispatchCommandError,
   OrchestrationV2GetShellSnapshotError,
   OrchestrationV2GetThreadProjectionError,
@@ -232,6 +236,7 @@ import * as AcpRegistryRuntimeCoordinator from "@t3tools/provider-acp-registry/s
 import * as ProviderMaintenanceRunner from "./provider/providerMaintenanceRunner.ts";
 import * as ProviderAuthService from "./provider/ProviderAuthService.ts";
 import * as ProviderInstallation from "./provider/providerInstallation.ts";
+import * as ProviderLifecycleService from "./provider/ProviderLifecycleService.ts";
 import * as ProviderCredentialSyncService from "./provider/ProviderCredentialSyncService.ts";
 import * as ServerSelfUpdate from "./cloud/selfUpdate.ts";
 import * as NpmRelease from "./cloud/npmRelease.ts";
@@ -2061,6 +2066,7 @@ export const layerWsRpc = (
       const providerMaintenanceRunner = yield* ProviderMaintenanceRunner.ProviderMaintenanceRunner;
       const providerAuth = yield* ProviderAuthService.ProviderAuthService;
       const providerInstallation = yield* ProviderInstallation.ProviderInstallation;
+      const providerLifecycle = yield* ProviderLifecycleService.ProviderLifecycleService;
       const providerCredentialSync = yield* Effect.serviceOption(
         ProviderCredentialSyncService.ProviderCredentialSync,
       );
@@ -2097,6 +2103,9 @@ export const layerWsRpc = (
       const peerThreadRelay = yield* PeerThreadRelay.PeerThreadRelay;
       const peerClientPairing = yield* PeerClientPairing.PeerClientPairing;
       const threadHandoff = yield* ThreadHandoff.ThreadHandoff;
+      const orchestratorMcp = yield* Effect.serviceOption(
+        OrchestratorMcpService.OrchestratorMcpService,
+      );
       const startup = yield* ServerRuntimeStartup.ServerRuntimeStartup;
       const workspaceEntries = yield* WorkspaceEntries.WorkspaceEntries;
       const workspaceFolders = yield* WorkspaceFolders.WorkspaceFolders;
@@ -2688,6 +2697,136 @@ export const layerWsRpc = (
             ),
           ),
         [ORCHESTRATION_V2_WS_METHODS.stopWorkflow]: (input) => threadManagement.stopWorkflow(input),
+        [ORCHESTRATION_V2_WS_METHODS.cancelTask]: (input) =>
+          Option.match(orchestratorMcp, {
+            onNone: () =>
+              Effect.fail(
+                new OrchestrationV2CancelTaskError({
+                  threadId: input.threadId,
+                  taskId: input.taskId,
+                  reason: "unavailable",
+                }),
+              ),
+            onSome: (service) =>
+              service
+                .cancelTaskForUser(input.threadId, {
+                  taskId: input.taskId,
+                  ...(input.clientRequestId === undefined
+                    ? {}
+                    : { clientRequestId: input.clientRequestId }),
+                })
+                .pipe(
+                  Effect.asVoid,
+                  Effect.mapError(
+                    (cause) =>
+                      new OrchestrationV2CancelTaskError({
+                        threadId: input.threadId,
+                        taskId: input.taskId,
+                        reason:
+                          cause.code === "task_not_found"
+                            ? "not-running"
+                            : cause.code === "invalid_request"
+                              ? "unavailable"
+                              : "stop-failed",
+                        cause,
+                      }),
+                  ),
+                ),
+          }),
+        [ORCHESTRATION_V2_WS_METHODS.delegateTask]: (input) =>
+          Option.match(orchestratorMcp, {
+            onNone: () =>
+              Effect.fail(
+                new OrchestrationV2DelegateTaskError({
+                  threadId: input.threadId,
+                  reason: "unavailable",
+                }),
+              ),
+            onSome: (service) =>
+              service
+                .delegateTaskForUser(input.threadId, {
+                  task: input.task,
+                  ...(input.title === undefined ? {} : { title: input.title }),
+                  ...(input.clientRequestId === undefined
+                    ? {}
+                    : { clientRequestId: input.clientRequestId }),
+                  ...(input.target === undefined
+                    ? {}
+                    : {
+                        target: {
+                          ...(input.target.providerInstanceId === undefined
+                            ? {}
+                            : { providerInstanceId: input.target.providerInstanceId }),
+                          ...(input.target.model === undefined
+                            ? {}
+                            : { model: input.target.model }),
+                          ...(input.target.environmentId === undefined
+                            ? {}
+                            : { environmentId: input.target.environmentId }),
+                          ...(input.target.projectId === undefined
+                            ? {}
+                            : { projectId: input.target.projectId }),
+                          ...(input.target.placement === undefined
+                            ? {}
+                            : { placement: input.target.placement }),
+                        },
+                      }),
+                })
+                .pipe(
+                  Effect.map((result) => ({
+                    taskId: result.taskId,
+                    childThreadId: result.childThreadId,
+                    ...(result.remoteChild === undefined
+                      ? {}
+                      : {
+                          remoteChild: {
+                            environmentId: result.remoteChild.environmentId,
+                            threadId: result.remoteChild.threadId,
+                            label: result.remoteChild.label,
+                          },
+                        }),
+                    status: result.status,
+                  })),
+                  Effect.mapError(
+                    (cause) =>
+                      new OrchestrationV2DelegateTaskError({
+                        threadId: input.threadId,
+                        reason:
+                          cause.code === "invalid_request"
+                            ? "invalid-request"
+                            : cause.code === "provider_unavailable" ||
+                                cause.code === "model_unavailable" ||
+                                cause.code === "target_required" ||
+                                cause.code === "parent_not_active"
+                              ? "unavailable"
+                              : "launch-failed",
+                        cause,
+                      }),
+                  ),
+                ),
+          }),
+        [ORCHESTRATION_V2_WS_METHODS.listDelegationTargets]: (input) =>
+          Option.match(orchestratorMcp, {
+            onNone: () =>
+              Effect.fail(
+                new OrchestrationV2ListDelegationTargetsError({
+                  threadId: input.threadId,
+                  reason: "unavailable",
+                }),
+              ),
+            onSome: (service) =>
+              service.listDelegationTargetsForUser(input.threadId).pipe(
+                Effect.map((targets) => ({ targets })),
+                Effect.mapError(
+                  (cause) =>
+                    new OrchestrationV2ListDelegationTargetsError({
+                      threadId: input.threadId,
+                      reason: "unavailable",
+                      cause,
+                    }),
+                ),
+              ),
+          }),
         [ORCHESTRATION_V2_WS_METHODS.forceStopThread]: (input) =>
           threadManagement.forceStopThread(input),
         [ORCHESTRATION_V2_WS_METHODS.getWorkflowScript]: (input) =>
@@ -2960,6 +3099,7 @@ export const layerWsRpc = (
                         modelSelection: input.modelSelection,
                         runtimeMode: input.runtimeMode,
                         interactionMode: input.interactionMode,
+                        ...(input.jobClass === undefined ? {} : { jobClass: input.jobClass }),
                         workspaceStrategy,
                         ...(input.group === undefined ? {} : { group: input.group }),
                         ...(input.initialMessage === undefined
@@ -3153,7 +3293,20 @@ export const layerWsRpc = (
             Effect.andThen(scheduledTasks.getWebhookDelivery(input)),
           ),
         [WS_METHODS.serverLoadGuardStartNow]: (input) =>
-          loadGuard.startNow(input.runId).pipe(Effect.map((released) => ({ released }))),
+          loadGuard
+            .startNow(
+              input.runId,
+              input.threadId === undefined
+                ? Effect.succeed(false)
+                : threadManagement.getThreadProjection(input.threadId).pipe(
+                    Effect.map((projection) => {
+                      const run = projection.runs.find((candidate) => candidate.id === input.runId);
+                      return run?.status === "queued" || run?.status === "starting";
+                    }),
+                    Effect.orElseSucceed(() => false),
+                  ),
+            )
+            .pipe(Effect.map((released) => ({ released }))),
         [WS_METHODS.serverProbe]: (_input) =>
           Effect.map(DateTime.now, (now) => ({ serverTime: DateTime.formatIso(now) })),
         [WS_METHODS.serverGetConfig]: (_input) =>
@@ -3523,6 +3676,8 @@ export const layerWsRpc = (
         [WS_METHODS.providerInstallCancel]: (input) => providerInstallation.cancel(input),
         [WS_METHODS.providerInstallSubscribe]: (input) => providerInstallation.subscribe(input),
         [WS_METHODS.providerInstallRemove]: (input) => providerInstallation.remove(input),
+        [WS_METHODS.providerLifecycleDescribe]: (input) => providerLifecycle.describe(input),
+        [WS_METHODS.providerLifecycleRemove]: (input) => providerLifecycle.remove(input),
         [WS_METHODS.serverUpdateServer]: (input) => serverSelfUpdate.update(input),
         [WS_METHODS.serverGetNpmRelease]: (input) => npmRelease.get(input),
         [WS_METHODS.serverUpdateServerWithProgress]: (input) =>
@@ -3584,12 +3739,12 @@ export const layerWsRpc = (
           ),
         [WS_METHODS.providerCredentialSyncStatus]: () =>
           Option.isSome(providerCredentialSync)
-            ? providerCredentialSync.value.status.pipe(Effect.map((providers) => ({ providers })))
-            : Effect.succeed({ providers: [] }),
+            ? providerCredentialSync.value.status
+            : Effect.succeed({ providers: [], machines: [] }),
         [WS_METHODS.providerCredentialSyncNow]: () =>
           Option.isSome(providerCredentialSync)
             ? providerCredentialSync.value.syncNow
-            : Effect.succeed({ providersSynced: 0 }),
+            : Effect.succeed({ providersSynced: 0, machines: [] }),
         [WS_METHODS.providerCredentialSyncToMachine]: Effect.fn(
           "ws.providerCredentialSyncToMachine",
         )(function* ({ environmentId, expectedLinkedAt }) {
@@ -3633,7 +3788,7 @@ export const layerWsRpc = (
         [WS_METHODS.providerCredentialSyncRemove]: (input) =>
           Option.isSome(providerCredentialSync)
             ? providerCredentialSync.value.removeFromLinkedMachines(input.instanceId)
-            : Effect.succeed({ removedFromMachines: 0 }),
+            : Effect.succeed({ removedFromMachines: 0, machines: [] }),
         [WS_METHODS.peerLinksSubscribeThread]: (input) => peerThreadRelay.subscribe(input),
         [WS_METHODS.peerLinksThreadHistoryPage]: (input) =>
           Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": input.threadId }).pipe(
@@ -4835,6 +4990,9 @@ export const layer = Layer.unwrap(
     const peerThreadRelay = yield* PeerThreadRelay.PeerThreadRelay;
     const peerClientPairing = yield* PeerClientPairing.PeerClientPairing;
     const threadHandoff = yield* ThreadHandoff.ThreadHandoff;
+    const orchestratorMcp = yield* Effect.serviceOption(
+      OrchestratorMcpService.OrchestratorMcpService,
+    );
     const sql = yield* SqlClient.SqlClient;
     return HttpRouter.add(
       "GET",
@@ -4949,6 +5107,13 @@ export const layer = Layer.unwrap(
                   Layer.succeed(PeerClientPairing.PeerClientPairing, peerClientPairing),
                   Layer.succeed(ThreadHandoff.ThreadHandoff, threadHandoff),
                 ),
+              ),
+              Layer.provide(
+                Option.match(orchestratorMcp, {
+                  onNone: () => Layer.empty,
+                  onSome: (service) =>
+                    Layer.succeed(OrchestratorMcpService.OrchestratorMcpService, service),
+                }),
               ),
               Layer.provide(
                 SourceControlDiscovery.layer.pipe(

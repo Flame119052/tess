@@ -38,7 +38,7 @@ const CURSOR_USAGE_WINDOW_COPY: Readonly<
     description: msg("All usage on your plan this billing cycle."),
   },
   autoPercentUsed: {
-    label: msg("Cursor Models"),
+    label: msg("Grok Build Models"),
     description: msg("Grok, Composer, and Auto use this allowance."),
   },
   apiPercentUsed: {

@@ -738,6 +738,20 @@ export const setThreadAutoSettle = Effect.fn("EnvironmentCommands.setThreadAutoS
   });
 });
 
+export interface SetThreadResourceBypassInput extends ThreadCommandInput {
+  readonly enabled: boolean;
+}
+export const setThreadResourceBypass = Effect.fn("EnvironmentCommands.setThreadResourceBypass")(
+  function* (input: SetThreadResourceBypassInput) {
+    return yield* dispatch({
+      type: "thread.resource-bypass.set",
+      commandId: yield* allocateCommandId(input),
+      threadId: input.threadId,
+      enabled: input.enabled,
+    });
+  },
+);
+
 export const reorderPinnedThread = Effect.fn("EnvironmentCommands.reorderPinnedThread")(function* (
   input: ReorderPinnedThreadInput,
 ) {

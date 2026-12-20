@@ -9,10 +9,12 @@ import {
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as PubSub from "effect/PubSub";
 import * as Ref from "effect/Ref";
+import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore.ts";
@@ -428,12 +430,19 @@ const subscriber = Layer.effectDiscard(
     const awareness = yield* TessLiveAwarenessService;
     const events = yield* OrchestrationEventStore.OrchestrationEventStore;
     // Live awareness only tracks ongoing activity; start at current head instead of replaying history.
+    // A failed cursor read retries: falling back to zero replayed the whole log on a reader worker.
     yield* Effect.gen(function* () {
       const afterSequence = yield* events.latestApplicationSequence.pipe(
-        Effect.catch((cause) =>
-          Effect.logWarning("Tess live awareness could not read latest event sequence.", {
-            cause,
-          }).pipe(Effect.as(0)),
+        Effect.tapCause((cause) =>
+          Effect.logWarning("Tess live awareness could not read latest event sequence.", { cause }),
+        ),
+        // oxlint-disable-next-line t3code/no-unbounded-retry -- background subscriber: awareness must follow the head, and the capped backoff runs until the fiber is interrupted at shutdown
+        Effect.retry(
+          Schedule.exponential(Duration.seconds(1)).pipe(
+            Schedule.modifyDelay(({ duration }) =>
+              Effect.succeed(Duration.min(duration, Duration.minutes(1))),
+            ),
+          ),
         ),
       );
       yield* Stream.runForEach(events.streamApplicationEvents({ afterSequence }), awareness.ingest);

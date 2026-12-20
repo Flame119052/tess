@@ -57,7 +57,8 @@ it.effect.each([
   "launch-failure",
   "project-failure",
   "project-refused",
-] as const)("keeps bootstrap launch failures separate from project failures: %s", (scenario) =>
+  "delegated-stuck",
+] as const)("reaches command readiness and reports bootstrap outcomes: %s", (scenario) =>
   Effect.gen(function* () {
     const projectId = ProjectId.make("bootstrap-project");
     const instanceId = ProviderInstanceId.make(
@@ -120,7 +121,10 @@ it.effect.each([
         prepareForShutdown: Effect.void,
         reconcile: () => Effect.succeed(recovery),
       }),
-      Layer.mock(Orchestrator.OrchestratorV2)({ recoverDelegatedTasks: Effect.void }),
+      Layer.mock(Orchestrator.OrchestratorV2)({
+        // A stuck child finalizer must not hold command readiness: the window lists threads first.
+        recoverDelegatedTasks: scenario === "delegated-stuck" ? Effect.never : Effect.void,
+      }),
       Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({ shutdown: Effect.void }),
       Layer.mock(EffectWorker.OrchestrationEffectWorkerV2)({ runOnce: () => Effect.never }),
       Layer.mock(ServerLifecycleEvents.ServerLifecycleEvents)({

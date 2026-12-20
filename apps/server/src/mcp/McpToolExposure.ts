@@ -8,6 +8,7 @@ export const TOOL_CALL = "tool_call";
 /** What a deferring client lists before it searches. Pi's extension declares the same three. */
 const DIRECT_TOOLS: ReadonlySet<string> = new Set([
   "orchestrator_capabilities",
+  "provider_usage",
   "delegate_task",
   "task_status",
   TOOL_SEARCH,

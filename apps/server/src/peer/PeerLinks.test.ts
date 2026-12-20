@@ -241,10 +241,13 @@ it.effect("records a per-machine provider login sync choice that survives relist
         access: "full-access",
       });
       expect(linked.providerLoginSync).toBe(false);
+      expect(linked.providerLoginSyncInherited).toBe(true);
       expect((yield* a.links.storedLinks)[0]?.providerLoginSync).toBe(false);
 
       const off = yield* a.links.setProviderLoginSync(box.environmentId, false);
       expect(off.providerLoginSync).toBe(false);
+      expect(off.providerLoginSyncInherited).toBeUndefined();
+      expect((yield* a.links.storedLinks)[0]?.providerLoginSyncInherited).toBeUndefined();
       expect((yield* a.links.storedLinks)[0]?.providerLoginSync).toBe(false);
       expect((yield* a.links.list)[0]?.providerLoginSync).toBe(false);
 

@@ -647,6 +647,92 @@ describe("thread projection subagents", () => {
     updatedAt: at,
   });
 
+  it("round-trips every pending request on a remote task without losing the primary field", () => {
+    const decodeSubagents = Schema.decodeUnknownSync(
+      OrchestrationV2ThreadProjectionJson.fields.subagents,
+    );
+    const encodeSubagents = Schema.encodeSync(OrchestrationV2ThreadProjectionJson.fields.subagents);
+    const decoded = decodeSubagents([
+      {
+        ...subagent("node-remote", "always"),
+        remoteChild: {
+          environmentId: "env-box",
+          threadId: "thread-remote",
+          label: "Box",
+          pendingRuntimeRequest: {
+            id: "request-approval",
+            kind: "command",
+            createdAt: at,
+            blocking: true,
+            runId: "run-1",
+          },
+          pendingRuntimeRequests: [
+            {
+              id: "request-approval",
+              kind: "command",
+              createdAt: at,
+              blocking: true,
+              runId: "run-1",
+            },
+            {
+              id: "request-question",
+              kind: "user_input",
+              createdAt: at,
+              blocking: false,
+              userOnly: false,
+              runId: "run-1",
+            },
+          ],
+        },
+      },
+    ]);
+    expect(decoded[0]?.remoteChild?.pendingRuntimeRequest?.id).toBe("request-approval");
+    expect(decoded[0]?.remoteChild?.pendingRuntimeRequests?.map((request) => request.id)).toEqual([
+      "request-approval",
+      "request-question",
+    ]);
+    expect(decoded[0]?.remoteChild?.pendingRuntimeRequests?.[1]).toMatchObject({
+      blocking: false,
+      userOnly: false,
+      createdAt: DateTime.makeUnsafe(at),
+    });
+    const encoded = encodeSubagents(decoded);
+    expect(encoded[0]?.remoteChild?.pendingRuntimeRequests?.[1]?.createdAt).toBe(at);
+  });
+
+  it("round-trips a remote task's pending request timestamp as ISO", () => {
+    const decodeSubagents = Schema.decodeUnknownSync(
+      OrchestrationV2ThreadProjectionJson.fields.subagents,
+    );
+    const encodeSubagents = Schema.encodeSync(OrchestrationV2ThreadProjectionJson.fields.subagents);
+    const decoded = decodeSubagents([
+      {
+        ...subagent("node-remote", "always"),
+        remoteChild: {
+          environmentId: "env-box",
+          threadId: "thread-remote",
+          label: "Box",
+          pendingRuntimeRequest: {
+            id: "request-1",
+            kind: "user_input",
+            createdAt: at,
+            blocking: true,
+            runId: "run-1",
+          },
+        },
+      },
+    ]);
+    expect(decoded[0]?.remoteChild?.pendingRuntimeRequest).toMatchObject({
+      id: "request-1",
+      kind: "user_input",
+      blocking: true,
+      runId: "run-1",
+      createdAt: DateTime.makeUnsafe(at),
+    });
+    const encoded = encodeSubagents(decoded);
+    expect(encoded[0]?.remoteChild?.pendingRuntimeRequest?.createdAt).toBe(at);
+  });
+
   it("drops a subagent record with an unknown field value instead of failing the thread", () => {
     const decodeSubagents = Schema.decodeUnknownSync(
       OrchestrationV2ThreadProjectionJson.fields.subagents,

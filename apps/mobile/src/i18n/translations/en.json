@@ -1,4 +1,24 @@
 {
+  "e6bafdb96658abd3": "This task cannot start there. Check the machine, project, and provider, then try again.",
+  "ebad96f43f82e6bc": "No machine can take this task right now. Check the machines below, or try again shortly.",
+  "8395dc8f84b0af3c": "Failed to start the task. Try again, or pick another machine or provider.",
+  "8e263710cdebf3d1": "This agent has already stopped.",
+  "c611c34ffd904e12": "This agent cannot be stopped from here.",
+  "48d58aed975f6402": "Could not stop this agent. Try again.",
+  "e1d03b0d988a60e0": "Send a message in this thread first, then start an agent from it.",
+  "17bfecc7fb44db73": "Describe the task first.",
+  "ae3499201bbbc9fc": "Looking up machines…",
+  "4fa9cc9d50ba6c2e": "Machines could not be listed just now.",
+  "89357c56c45a78bb": "No linked machine can take this task right now.",
+  "8dfead3c3cd6c294": ["Choose a project on ", ["machine"], "."],
+  "380d75f88662a491": ["No usable provider on ", ["machine"], "."],
+  "cdbbc78cde2b4c99": "same project",
+  "c14ea010038fe0f1": "Busy, so this task will queue there until it frees up.",
+  "80d58a3fd4e4212a": "Project",
+  "2c9f15303f6643dd": "Provider",
+  "c53d8798022ebee5": "Server default",
+  "8257030da7a4ad4e": "Model",
+  "bda18a074f6b103c": "Runs as a subagent of this thread. Its result comes back here when it finishes.",
   "58340a699c9ec941": "Side chat",
   "ee478f4526b4ca8f": "Thread",
   "e059497cb4d3306a": ["Thread on ", ["machine"]],
@@ -3209,8 +3229,8 @@
   "bea831d808c58a30": "Server update failed:",
   "7d58eea9b7b3617b": "Could not synchronize environment data.",
   "0a4b7360680d94a4": "Stop pending",
-  "f06beb46d1a15f10": "Finished · result not brought back",
   "e18334a9fb549712": "Stopped · result not brought back",
+  "f06beb46d1a15f10": "Finished · result not brought back",
   "1f18ce565b54190e": [
     [
       "count",
@@ -3266,6 +3286,7 @@
   "f5655e9e3559a718": "Working",
   "5fd3e9d8430ef53c": "Queued",
   "8f87dd57633cf866": "Needs approval",
+  "ab3eb29c2afd79f9": "Needs input",
   "775c4a4f12684201": "Needs your input",
   "0a85b907cb9dc873": "Done",
   "7648cd8201317d85": "Failed",
@@ -3278,6 +3299,7 @@
   "8d197b81c6f5e184": ["Connecting to ", ["provider"]],
   "050c92d7ab3abe95": ["Starting ", ["provider"]],
   "f000b56920d8deae": "Starting",
+  "977cfc4547402d7d": "Queued: this machine is busy",
   "552052a11ae4c14c": "Idle",
   "522d9cf03359e241": "Waiting",
   "a9085ba0260e7e7b": "Completed",
@@ -3560,7 +3582,7 @@
   "89e943b7b71b1bef": "This connection does not have access to diagnostics and usage.",
   "9f57a1daf0a75a15": "Session history and sign-in",
   "a8c1a1e41c6653b5": "Usage database and Go key",
-  "38d3b175ee996092": "Account usage from Cursor",
+  "ecd9aae1a8d3b727": "Account usage from Grok Build",
   "991b6ef93df44316": "Session history",
   "ffe2543835965fb9": ["Updating ", ["provider"], "…"],
   "5bf4e4a7d3901fc7": ["Updating ", ["count"], " providers…"],
@@ -5637,7 +5659,7 @@
   "0104ebdbc1ec7df1": [["hour"], " yesterday"],
   "d940d01c67aba38b": "Overall",
   "94edf69eaf5edc87": "All usage on your plan this billing cycle.",
-  "9de99270831274a7": "Cursor Models",
+  "a91d12710dedbbd0": "Grok Build Models",
   "897828fd7229e34a": "Grok, Composer, and Auto use this allowance.",
   "d434264a12bbb47c": "Other Models",
   "8fd193dc021bfb86": "Usage allowance for third-party models such as Claude, GPT, and Gemini.",
@@ -10626,9 +10648,10 @@
   "58b0fc94f12291c9": "Disk space is running low. It starts when space frees up.",
   "73c37ee5171d2989": ["Disk: ", ["reading"], " free. It starts when space frees up."],
   "7780d276b7778d92": "This machine runs as many helpers as you allow. It starts when one finishes.",
-  "977cfc4547402d7d": "Queued: this machine is busy",
   "2eeb2777b4b59949": "Start now anyway",
   "07738a0c196148f6": ["Start now anyway. ", ["cause"]],
+  "2cb6cab3ae540c9e": "Turn off queue bypass",
+  "a98eabb7007c895a": "Bypass queue for thread",
   "182f9f0359f6e72d": [["denial"], " Switch this thread's mode to continue."],
   "15fbf832826c8bb5": ["Switch to ", ["mode"]],
   "191fbce0f977ee6b": "App",
@@ -10891,6 +10914,10 @@
   "7a107d22578ec4fd": [["label"], " reference in ", ["source"]],
   "22aa380db6f12f31": "Save securely",
   "11635de46626cc0f": "Decline",
+  "faccc68f2b645483": "Could not start the agent",
+  "17f6859713cf0bff": "What should this agent do?",
+  "7649181bd2173f19": "Automatic",
+  "26ae99e654c28a70": "This machine",
   "7a101aceb8045610": [
     [
       "count",
@@ -10904,6 +10931,8 @@
   "721cb639ea5ceb9c": "Provider-managed agent. Its work appears in the transcript.",
   "80c7d5ba3fa1bc47": "Opens this agent's thread",
   "1d6d80b2f96bbc4e": ["Opens a read-only view of this agent's thread on ", ["label"]],
+  "d15d4ce9981708e9": "Cancel",
+  "1027d24c8c710d37": "Start agent",
   "2a61b633ec5035a5": "No agents yet",
   "f633934087f0e639": "Pinned",
   "ea787f86d6102a07": "Active",
@@ -11314,6 +11343,7 @@
   "db2eeccf47a34fa3": "Stop agent?",
   "fac83bd7643624dd": ["Stop ", ["label"], "?"],
   "dbdf2bf688ab29ef": "Stop",
+  "a7a0926f4299d081": "Bypassing queue",
   "c3967f4e21c92a87": "Refresh for rate",
   "8b55896cd9047cf2": "Free",
   "506fbefcb746e86f": ["Off-peak ", ["hours"]],
@@ -11632,6 +11662,9 @@
   "662e3aee2fab6995": "Auto-settle behavior",
   "b342eb56e62beedd": "Follow settings",
   "14d96e3d6fdce978": "Never",
+  "0ec34af7a8f4843d": "Bypass resource queue",
+  "608a03e18b0d0a59": "Off (normal queue)",
+  "da9cf53518d59b63": "On (bypass queue)",
   "e94e473de6830d10": "Group",
   "f5abe37d221769d7": "New group…",
   "78b96e6088c4cb45": "Remove from group",
@@ -12029,6 +12062,14 @@
   "c0ff8136cc11a08f": [["remaining"], " credits left"],
   "fb2fe827fc0ce688": "Signed in",
   "689e6589f69aad05": "Source",
+  "8e407b1d55d46b15": [
+    "Show all limits (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")"
+  ],
   "ef6f24ec951d5f6b": [
     {
       "i": 1,
@@ -12083,6 +12124,8 @@
     },
     "% of the pool"
   ],
+  "e695b17d72b19354": "Hide this limit",
+  "dc5e3992451ff342": "Show this limit",
   "427c46cf712e8cb6": "Reset credits",
   "3511278d5dd9baa7": "ahead of pace",
   "0917c826a5fdee5a": "on pace",
@@ -12837,5 +12880,35 @@
   "729aee320c60dae6": "Hide all",
   "85e05be6a9ae3c23": "Zen",
   "9ef3a733ac26bb62": "Tool calls in chat",
-  "8d545d54c0a9e950": "Hide the commands, edits, and searches agents run. Hide successful keeps failures. Zen shows only final answers. Approvals, questions, and errors always show."
+  "8d545d54c0a9e950": "Hide the commands, edits, and searches agents run. Hide successful keeps failures. Zen shows only final answers. Approvals, questions, and errors always show.",
+  "1f94a1b393ddd01f": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Declined ", ["count"], " command"],
+        "other": ["Declined ", ["count"], " commands"]
+      }
+    ]
+  ],
+  "bed26b237b83ee5a": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Failed ", ["count"], " command"],
+        "other": ["Failed ", ["count"], " commands"]
+      }
+    ]
+  ],
+  "91d36fe7583c01f2": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Stopped ", ["count"], " command"],
+        "other": ["Stopped ", ["count"], " commands"]
+      }
+    ]
+  ]
 }

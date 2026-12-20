@@ -81,6 +81,7 @@ export const DelegatedComputeRecord = Schema.Struct({
   computeId: Schema.String,
   environmentId: Schema.String,
   resultBranch: Schema.String,
+  projectId: Schema.optionalKey(ProjectIdValue),
 });
 export type DelegatedComputeRecord = typeof DelegatedComputeRecord.Type;
 

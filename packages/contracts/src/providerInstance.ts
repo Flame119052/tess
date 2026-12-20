@@ -23,10 +23,12 @@ export const OPENDESIGN_DRIVER_KIND = ProviderDriverKind.make("opendesign");
 
 export function nativeDriverForAcpRegistryAgent(
   agentId: unknown,
-): "devin" | "mistral" | "qoder" | undefined {
+): "devin" | "mistral" | "qoder" | "minimaxCode" | undefined {
   if (agentId === "devin") return "devin";
   if (agentId === "qoder") return "qoder";
   if (agentId === "mistral" || agentId === "mistral-vibe") return "mistral";
+  // Registry ids use hyphens; saved native instance ids use underscores.
+  if (agentId === "minimax-code" || agentId === "minimax_code") return "minimaxCode";
   return undefined;
 }
 
@@ -128,6 +130,11 @@ export const ProviderInstanceMutation = Schema.Union([
     operation: Schema.Literal("remove"),
     instanceId: ProviderInstanceId,
   }),
+  Schema.Struct({
+    /** Delete the saved settings but let a built-in default come back. */
+    operation: Schema.Literal("reset"),
+    instanceId: ProviderInstanceId,
+  }),
 ]);
 export type ProviderInstanceMutation = typeof ProviderInstanceMutation.Type;
 
@@ -137,3 +144,17 @@ export type ProviderInstanceConfigMap = typeof ProviderInstanceConfigMap.Type;
 /** Driver-kind ids keep stored selections routable without migration. */
 export const defaultInstanceIdForDriver = (driver: ProviderDriverKind): ProviderInstanceId =>
   ProviderInstanceId.make(driver);
+
+/** Registry ids that became native drivers, with the id they folded into. */
+export const FOLDED_PROVIDER_INSTANCE_ALIASES: ReadonlyArray<
+  readonly [ProviderInstanceId, ProviderInstanceId]
+> = [
+  [ProviderInstanceId.make("acpRegistry_devin"), ProviderInstanceId.make("devin")],
+  [ProviderInstanceId.make("acpRegistry_qoder_cli"), ProviderInstanceId.make("qoder")],
+];
+
+/** Resolves a stored reference to the id that replaced it, so old selections keep working. */
+export const foldProviderInstanceId = (instanceId: string): ProviderInstanceId => {
+  const folded = FOLDED_PROVIDER_INSTANCE_ALIASES.find(([legacy]) => legacy === instanceId);
+  return folded?.[1] ?? ProviderInstanceId.make(instanceId);
+};

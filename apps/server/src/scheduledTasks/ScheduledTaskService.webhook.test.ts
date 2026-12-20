@@ -1187,7 +1187,7 @@ it.effect.each([false, true])(
               requestFor(task, { headers: { group: "old" }, bodyText: '{"value":"old"}' }),
             );
             yield* sql`CREATE TRIGGER fail_old_completion BEFORE UPDATE ON scheduled_tasks
-        WHEN NEW.last_run_status = 'succeeded' BEGIN SELECT RAISE(FAIL, 'completion unavailable'); END`;
+        WHEN NEW.last_run_status = 'running' AND NEW.pending_outcome_message_id IS NOT NULL BEGIN SELECT RAISE(FAIL, 'completion unavailable'); END`;
             yield* TestClock.adjust("10 seconds");
             yield* drainPendingDispatch(workers);
             yield* Queue.take(launches);

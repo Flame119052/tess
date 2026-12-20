@@ -26,7 +26,13 @@ import {
   ScheduledTaskSchedule,
   ScheduledTaskUpsertSchedule,
 } from "./scheduledTask.ts";
-import { LoadGuardHelpersHere, LoadGuardLevel, LoadGuardReason } from "./loadGuard.ts";
+import {
+  JobClass,
+  LoadGuardHelpersHere,
+  LoadGuardLevel,
+  LoadGuardReason,
+  MachineReserve,
+} from "./loadGuard.ts";
 import { ProviderInteractionMode, ProviderRequestKind, RuntimeMode } from "./providerPolicy.ts";
 import { PullRequestState } from "./pullRequest.ts";
 import {
@@ -43,6 +49,7 @@ import {
   OrchestrationV2CreationSource,
   OrchestrationV2DelegatedFrom,
   OrchestrationV2RunStatus,
+  OrchestrationV2RuntimeRequestKind,
   OrchestrationV2TurnItemStatus,
   isProviderNativeSubagentThread,
 } from "./orchestrationV2.ts";
@@ -117,6 +124,18 @@ export const OrchestratorMcpModelSelection = Schema.Any.check(
   Schema.makeFilter(() => true, { toJsonSchema: () => OrchestratorMcpModelSelectionJsonSchema }),
 ).pipe(Schema.decodeTo(ModelSelection, SchemaTransformation.passthrough({ strict: false })));
 
+/** The size Tess assumes for a role when the caller does not name one. */
+export function jobClassForRole(role: OrchestratorMcpTaskRole | undefined): JobClass {
+  switch (role) {
+    case "implementation":
+      return "medium";
+    case "test":
+      return "heavy";
+    default:
+      return "light";
+  }
+}
+
 export const OrchestratorMcpTarget = Schema.Struct({
   providerInstanceId: Schema.optional(
     ProviderInstanceId.annotate({
@@ -151,6 +170,12 @@ export const OrchestratorMcpTarget = Schema.Struct({
     Schema.Literals(["auto", "cloud"]).annotate({
       description:
         "'auto': pick the linked machine by reachability, load-guard state, free CPU, RAM and disk, and signed-in providers, spreading work so none piles up; the iMac host gets the least. 'cloud': run a build/test profile on GitHub Actions at this checkout's exact commit instead of any machine. Omit `environmentId` with either.",
+    }),
+  ),
+  jobClass: Schema.optional(
+    JobClass.annotate({
+      description:
+        "Rough size of this job for automatic placement: 'light' chat/review/research, 'medium' implementation with targeted tests, 'heavy' whole-package typecheck, build or full test runs. Defaults from `role`; name it for a whole-package check or build.",
     }),
   ),
 });
@@ -723,7 +748,22 @@ export const OrchestratorMcpThreadWaitInput = Schema.Struct({
 });
 export type OrchestratorMcpThreadWaitInput = typeof OrchestratorMcpThreadWaitInput.Type;
 
+export const OrchestratorMcpPendingRequest = Schema.Struct({
+  id: RuntimeRequestId,
+  kind: OrchestrationV2RuntimeRequestKind,
+  createdAt: IsoDateTime,
+  blocking: Schema.optional(Schema.Boolean),
+  userOnly: Schema.optional(Schema.Boolean),
+  runId: Schema.optional(RunId),
+});
+export type OrchestratorMcpPendingRequest = typeof OrchestratorMcpPendingRequest.Type;
+
 export const OrchestratorMcpThreadWaitResult = Schema.Struct({
+  pendingQuestionRequestIds: Schema.optional(Schema.Array(RuntimeRequestId)),
+  /** Safe summaries of the questions or approvals the waiting runs are blocked on or working past. */
+  pendingRequests: Schema.optional(Schema.Array(OrchestratorMcpPendingRequest)),
+  /** Digest of the pending requests and their safe metadata; absent from older servers. */
+  pendingRequestsCursor: Schema.optional(Schema.String),
   threadId: ThreadId,
   runId: Schema.NullOr(RunId),
   status: OrchestratorMcpThreadStatus,
@@ -960,6 +1000,28 @@ export const OrchestratorMcpCapabilitiesResult = Schema.Struct({
       /** Null when the owner set no limit. */
       maxHelpers: Schema.NullOr(NonNegativeInt),
       load: LoadGuardLevel,
+      /** True when this host honors per-thread resource queue bypass. */
+      resourceBypass: Schema.optional(Schema.Boolean),
+      /** Free resources when sampled; absent from older machines. */
+      resources: Schema.optionalKey(
+        Schema.Struct({
+          /** Milliseconds between sampling and this reply, on the sampling machine's own clock. */
+          sampleAgeMs: NonNegativeInt,
+          cpuCount: NonNegativeInt,
+          cpuUsedPercent: Schema.NullOr(Schema.Number),
+          memoryAvailableGb: Schema.Number,
+          memoryTotalGb: Schema.Number,
+          diskFreeGb: Schema.NullOr(Schema.Number),
+          /** This machine's own reserve, from its settings; absent keeps the coordinator default. */
+          reserve: Schema.optionalKey(MachineReserve),
+        }),
+      ),
+      /**
+       * True when this build holds each job's declared class against its own reserve at
+       * admission. Older machines omit it; a coordinator must not send them a non-light job
+       * class it cannot enforce.
+       */
+      enforcesJobClass: Schema.optionalKey(Schema.Boolean),
     }),
   ),
   features: Schema.Struct({
@@ -974,6 +1036,64 @@ export const OrchestratorMcpCapabilitiesResult = Schema.Struct({
   }),
 });
 export type OrchestratorMcpCapabilitiesResult = typeof OrchestratorMcpCapabilitiesResult.Type;
+
+export const OrchestratorMcpProviderUsageInput = Schema.Struct({
+  environmentId: OrchestratorMcpEnvironmentTarget,
+  provider: Schema.optional(
+    TrimmedNonEmptyString.check(Schema.isMaxLength(128)).annotate({
+      description:
+        "Only this provider, by instance id, driver, or display name (case-insensitive). Omit for every enabled provider.",
+    }),
+  ),
+});
+export type OrchestratorMcpProviderUsageInput = typeof OrchestratorMcpProviderUsageInput.Type;
+
+export const OrchestratorMcpProviderUsageWindow = Schema.Struct({
+  label: Schema.String,
+  /** Share of this window still left: 100 minus the provider's used percent. */
+  percentLeft: Schema.Number.check(Schema.isBetween({ minimum: 0, maximum: 100 })),
+  resetsAt: Schema.optional(IsoDateTime),
+  credits: Schema.optional(
+    Schema.Struct({
+      total: Schema.optional(Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0))),
+      used: Schema.optional(Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0))),
+      remaining: Schema.optional(Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0))),
+    }),
+  ),
+});
+export type OrchestratorMcpProviderUsageWindow = typeof OrchestratorMcpProviderUsageWindow.Type;
+
+export const OrchestratorMcpProviderUsage = Schema.Struct({
+  instanceId: ProviderInstanceId,
+  driverKind: ProviderDriverKind,
+  displayName: Schema.String,
+  signedIn: Schema.Boolean,
+  plan: Schema.optional(TrimmedNonEmptyString),
+  checkedAt: Schema.optional(IsoDateTime),
+  windows: Schema.Array(OrchestratorMcpProviderUsageWindow),
+  resetCredits: Schema.optional(
+    Schema.Struct({
+      availableCount: NonNegativeInt,
+      nextExpiresAt: Schema.optional(IsoDateTime),
+    }),
+  ),
+  /** A $0 monthly spend cap has no percentage window. */
+  zeroSpendCap: Schema.optional(Schema.Literal(true)),
+  /** Limits need Tess to read the provider's sign-in, and the user has not allowed that yet. */
+  needsUsageAccess: Schema.optional(Schema.Literal(true)),
+  unavailable: Schema.optional(
+    Schema.Struct({
+      reason: Schema.Literals(["unsupported", "probeFailed"]),
+      message: Schema.optional(TrimmedNonEmptyString),
+    }),
+  ),
+});
+export type OrchestratorMcpProviderUsage = typeof OrchestratorMcpProviderUsage.Type;
+
+export const OrchestratorMcpProviderUsageResult = Schema.Struct({
+  providers: Schema.Array(OrchestratorMcpProviderUsage),
+});
+export type OrchestratorMcpProviderUsageResult = typeof OrchestratorMcpProviderUsageResult.Type;
 
 export const OrchestratorMcpScheduleTaskInput = Schema.Struct({
   environmentId: OrchestratorMcpEnvironmentTarget,

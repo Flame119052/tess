@@ -15,11 +15,13 @@ import {
   SourceControlRepositoryError,
   type TaskFolderError,
   type Project as ProjectRecord,
+  type RepositoryIdentity,
   type RunId,
   type ServerProvider,
   T3_PROJECT_FILE_NAME,
 } from "@t3tools/contracts";
 import type { Tool } from "effect/ai";
+import * as Clock from "effect/Clock";
 import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
 import * as Hex from "effect/encoding/Hex";
@@ -76,6 +78,7 @@ import { firstLineTitle } from "../../firstLineTitle.ts";
 import * as PeerForwarding from "../../../peer/PeerForwarding.ts";
 import * as SpawnGroup from "../../spawnGroup.ts";
 import {
+  dispatchFailure,
   loadCaller,
   newCommandId,
   readCaller,
@@ -84,6 +87,53 @@ import {
 } from "../../threadAccess.ts";
 import { ThreadToolkit } from "../thread/tools.ts";
 import { ProjectToolkit } from "./tools.ts";
+
+const STALE_LAND_REFRESH_COOLDOWN_MS = 60_000;
+const STALE_LAND_REFRESH_MAP_CAP = 512;
+
+type CachedLandIdentity = {
+  readonly checkedAt: number;
+  readonly identity: RepositoryIdentity | null;
+};
+
+type ResolvedLandTarget = {
+  readonly project: ProjectRecord;
+  readonly rootPath: string;
+};
+
+const landRefreshCache = new WeakMap<object, Map<string, CachedLandIdentity>>();
+
+const getLandRefreshMap = (
+  identities: RepositoryIdentityResolver.RepositoryIdentityResolver["Service"],
+) => {
+  let seen = landRefreshCache.get(identities);
+  if (seen === undefined) {
+    seen = new Map();
+    landRefreshCache.set(identities, seen);
+  }
+  return seen;
+};
+
+const rememberLandRefresh = (
+  seen: Map<string, CachedLandIdentity>,
+  rootPath: string,
+  entry: CachedLandIdentity,
+) => {
+  seen.delete(rootPath);
+  if (seen.size >= STALE_LAND_REFRESH_MAP_CAP) {
+    const oldest = seen.keys().next().value;
+    if (oldest !== undefined) seen.delete(oldest);
+  }
+  seen.set(rootPath, entry);
+};
+
+const readLandFresh = (
+  identities: RepositoryIdentityResolver.RepositoryIdentityResolver["Service"],
+  rootPath: string,
+) =>
+  identities
+    .resolve(rootPath, { refresh: true, localOnly: true })
+    .pipe(Effect.orElseSucceed(() => null));
 
 const isAboveCeilingError = Schema.is(OrchestratorRuntimeModeAboveCeilingError);
 const isWorkspaceRootNotExistsError = Schema.is(WorkspacePaths.WorkspaceRootNotExistsError);
@@ -829,6 +879,7 @@ const launchesThread = McpToolAccess.startsThreads(
         modelSelection,
         runtimeMode: startedRuntimeMode,
         interactionMode,
+        ...(input.jobClass === undefined ? {} : { jobClass: input.jobClass }),
         // A worker gets its caller's tools as they are now; later changes stay with the caller.
         ...(caller?.toolOverrides === undefined ? {} : { toolOverrides: caller.toolOverrides }),
         workspaceStrategy: strategy ?? { type: "root" },
@@ -853,6 +904,11 @@ const launchesThread = McpToolAccess.startsThreads(
         ...(linkOrigin === undefined || input.workflowRun === undefined
           ? {}
           : { workflowRun: input.workflowRun }),
+        // A local agent launch inherits its caller's resource-queue bypass
+        // scope; a delegated thread's comes through `delegatedFrom` instead.
+        ...(linkOrigin === undefined && caller !== undefined
+          ? { launchedByThreadId: caller.id }
+          : {}),
       }).pipe(
         Effect.mapError((error) => {
           if (error._tag === "AttachmentClaimError") {
@@ -1270,40 +1326,145 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
         const identities = yield* Effect.serviceOption(
           RepositoryIdentityResolver.RepositoryIdentityResolver,
         );
-        const matches: Array<ProjectRecord> = [];
-        let cursor = 0;
-        while (true) {
-          const page = yield* projects
-            .listPage({ cursor, limit: 100 })
-            .pipe(Effect.mapError(unavailable));
-          for (const project of page.projects) {
-            const projectIdentity =
-              project.repositoryIdentity ??
-              (Option.isSome(identities)
-                ? yield* identities.value
-                    .resolve(project.workspaceRoot)
-                    .pipe(Effect.orElseSucceed(() => null))
-                : null);
-            if (
-              projectIdentity !== null &&
-              repositoryIdentityNamesKey(projectIdentity, input.repositoryKey)
-            ) {
-              matches.push(project);
+        let target: ResolvedLandTarget | undefined;
+        // Prefer the host-recorded originating project when it still points at
+        // this repository, avoiding unrelated workspace scans and refreshes.
+        if (delegation.value.projectId !== undefined) {
+          const originating = yield* projects.getById(delegation.value.projectId).pipe(
+            Effect.map(Option.getOrUndefined),
+            Effect.orElseSucceed(() => undefined),
+          );
+          if (originating !== undefined) {
+            const rootResolution = resolveStoredPathSync(originating.workspaceRoot);
+            if (rootResolution.status !== "blocked") {
+              const rootPath = rootResolution.path;
+              let identity = Option.isSome(identities)
+                ? yield* identities.value.resolve(rootPath).pipe(Effect.orElseSucceed(() => null))
+                : (originating.repositoryIdentity ?? null);
+              if (Option.isSome(identities)) {
+                if (
+                  identity === null ||
+                  !repositoryIdentityNamesKey(identity, input.repositoryKey)
+                ) {
+                  identity = yield* identities.value
+                    .resolve(rootPath, { refresh: true })
+                    .pipe(Effect.orElseSucceed(() => null));
+                } else {
+                  identity = yield* identities.value
+                    .resolve(rootPath, { localOnly: true })
+                    .pipe(Effect.orElseSucceed(() => null));
+                }
+              }
+              if (identity != null && repositoryIdentityNamesKey(identity, input.repositoryKey)) {
+                target = { project: originating, rootPath };
+              }
             }
           }
-          if (page.nextCursor === null) break;
-          cursor = page.nextCursor;
         }
-        if (matches.length !== 1) {
-          return yield* new OrchestratorMcpFailure({
-            code: "invalid_request",
-            message:
-              matches.length === 0
-                ? `No project here has this repository (${input.repositoryKey}). The result stays pending there until it does.`
-                : "Several projects here have this repository. The result stays pending there until one is removed or renamed.",
-          });
+        if (target === undefined) {
+          const matches: Array<ResolvedLandTarget> = [];
+          const needsVerify: Array<ResolvedLandTarget> = [];
+          const staleCandidates: Array<ResolvedLandTarget> = [];
+          let cursor = 0;
+          while (true) {
+            const page = yield* projects
+              .listPage({ cursor, limit: 100 })
+              .pipe(Effect.mapError(unavailable));
+            for (const project of page.projects) {
+              const rootResolution = resolveStoredPathSync(project.workspaceRoot);
+              if (rootResolution.status === "blocked") continue;
+              const rootPath = rootResolution.path;
+              if (Option.isNone(identities)) {
+                if (
+                  project.repositoryIdentity != null &&
+                  repositoryIdentityNamesKey(project.repositoryIdentity, input.repositoryKey)
+                ) {
+                  matches.push({ project, rootPath });
+                }
+                continue;
+              }
+              const cached = yield* identities.value
+                .resolve(rootPath)
+                .pipe(Effect.orElseSucceed(() => null));
+              if (cached !== null && repositoryIdentityNamesKey(cached, input.repositoryKey)) {
+                matches.push({ project, rootPath });
+              } else if (
+                cached === null &&
+                project.repositoryIdentity != null &&
+                repositoryIdentityNamesKey(project.repositoryIdentity, input.repositoryKey)
+              ) {
+                needsVerify.push({ project, rootPath });
+              } else {
+                staleCandidates.push({ project, rootPath });
+              }
+            }
+            if (page.nextCursor === null) break;
+            cursor = page.nextCursor;
+          }
+          if (Option.isSome(identities)) {
+            if (matches.length === 1) {
+              const verified = yield* identities.value
+                .resolve(matches[0]!.rootPath, { localOnly: true })
+                .pipe(Effect.orElseSucceed(() => null));
+              if (verified === null || !repositoryIdentityNamesKey(verified, input.repositoryKey)) {
+                matches.length = 0;
+              }
+            }
+            const seen = getLandRefreshMap(identities.value);
+            const now = yield* Clock.currentTimeMillis;
+            if (matches.length < 2) {
+              for (const candidate of needsVerify) {
+                const refreshed = yield* readLandFresh(identities.value, candidate.rootPath);
+                rememberLandRefresh(seen, candidate.rootPath, {
+                  checkedAt: now,
+                  identity: refreshed,
+                });
+                if (
+                  refreshed !== null &&
+                  repositoryIdentityNamesKey(refreshed, input.repositoryKey)
+                ) {
+                  matches.push(candidate);
+                }
+                if (matches.length >= 2) break;
+              }
+            }
+            if (matches.length < 2) {
+              for (const candidate of staleCandidates) {
+                const previous = seen.get(candidate.rootPath);
+                let refreshed: RepositoryIdentity | null;
+                if (
+                  previous !== undefined &&
+                  now - previous.checkedAt < STALE_LAND_REFRESH_COOLDOWN_MS
+                ) {
+                  refreshed = previous.identity;
+                } else {
+                  refreshed = yield* readLandFresh(identities.value, candidate.rootPath);
+                  rememberLandRefresh(seen, candidate.rootPath, {
+                    checkedAt: now,
+                    identity: refreshed,
+                  });
+                }
+                if (
+                  refreshed !== null &&
+                  repositoryIdentityNamesKey(refreshed, input.repositoryKey)
+                ) {
+                  matches.push(candidate);
+                }
+                if (matches.length >= 2) break;
+              }
+            }
+          }
+          if (matches.length !== 1) {
+            return yield* new OrchestratorMcpFailure({
+              code: "invalid_request",
+              message:
+                matches.length === 0
+                  ? `No project here has this repository (${input.repositoryKey}). The result stays pending there until it does.`
+                  : "Several projects here have this repository. The result stays pending there until one is removed or renamed.",
+            });
+          }
+          target = matches[0]!;
         }
-        const project = matches[0]!;
         const cleanupUpload = deletePendingAttachment(input.attachmentId).pipe(
           Effect.provideService(ServerConfig.ServerConfig, config),
           Effect.provideService(FileSystem.FileSystem, fileSystem),
@@ -1314,7 +1475,7 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
         );
         const landed = yield* compute
           .landOnHost({
-            repoRoot: project.workspaceRoot,
+            repoRoot: target.rootPath,
             bundlePath,
             resultId: input.resultId,
             branch: input.resultBranch,
@@ -1340,6 +1501,49 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
           tip: input.tip,
           alreadyLanded: landed.alreadyLanded,
         };
+      }),
+    { linkedCallers: "allowed" },
+  ),
+  t3_thread_delegated_bypass: McpToolAccess.writes(
+    (input) =>
+      Effect.gen(function* () {
+        const scope = yield* McpInvocationContext.McpInvocationContext;
+        const peerEnvironmentId = scope.client?.peerEnvironmentId;
+        if (scope.client?.linked !== true || peerEnvironmentId === undefined) {
+          return yield* new OrchestratorMcpFailure({
+            code: "capability_denied",
+            message:
+              "Only the linked environment a thread was delegated from can mirror its resource-queue bypass.",
+          });
+        }
+        const { threads } = yield* readCaller();
+        const shell = yield* threads
+          .getThreadShell(input.threadId)
+          .pipe(Effect.mapError(unavailable));
+        const senderThread = scope.client?.senderThread;
+        if (
+          shell === null ||
+          shell.delegatedFrom == null ||
+          shell.delegatedFrom.environmentId !== peerEnvironmentId ||
+          senderThread === undefined ||
+          senderThread.environmentId !== peerEnvironmentId ||
+          senderThread.threadId !== shell.delegatedFrom.threadId
+        ) {
+          return yield* new OrchestratorMcpFailure({
+            code: "capability_denied",
+            message:
+              "This thread was not delegated from the calling linked environment, so its bypass grant is not theirs to set.",
+          });
+        }
+        const result = yield* threads
+          .dispatch({
+            type: "thread.delegated-bypass.set",
+            commandId: yield* newCommandId(),
+            threadId: input.threadId,
+            enabled: input.enabled,
+          })
+          .pipe(Effect.mapError(dispatchFailure));
+        return { sequence: result.sequence };
       }),
     { linkedCallers: "allowed" },
   ),

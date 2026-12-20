@@ -37,6 +37,8 @@ const state = vi.hoisted(() => ({
   updateModelPreferences: vi.fn(),
   toggleFavorite: vi.fn(),
   mutateProviderInstance: vi.fn(),
+  describeProviderLifecycle: vi.fn(),
+  removeProviderLifecycle: vi.fn(),
   confirm: vi.fn<(message: string) => Promise<boolean>>(),
   removeFromLinked: vi.fn(),
 }));
@@ -85,12 +87,16 @@ vi.mock(import("../../state/use-atom-command"), async (original) => ({
       ? state.syncAll
       : command.label === "environment-data:provider-sync:remove"
         ? state.removeFromLinked
-        : ({
-            refresh: state.refresh,
-            update: state.updateProvider,
-            uninstall: state.uninstall,
-            "accept-url-auth": state.acceptUrlAuth,
-          }[command.label ?? ""] ?? vi.fn())) as never,
+        : command.label === "environment-data:provider:lifecycle-describe"
+          ? state.describeProviderLifecycle
+          : command.label === "environment-data:provider:lifecycle-remove"
+            ? state.removeProviderLifecycle
+            : ({
+                refresh: state.refresh,
+                update: state.updateProvider,
+                uninstall: state.uninstall,
+                "accept-url-auth": state.acceptUrlAuth,
+              }[command.label ?? ""] ?? vi.fn())) as never,
 }));
 vi.mock(import("~/localApi"), async (original) => {
   const api = { dialogs: { confirm: state.confirm } };
@@ -252,6 +258,32 @@ async function setup() {
   state.updateModelPreferences.mockReset();
   state.toggleFavorite.mockReset();
   state.mutateProviderInstance.mockReset().mockResolvedValue(AsyncResult.success({}));
+  state.describeProviderLifecycle.mockReset().mockResolvedValue(
+    AsyncResult.success({
+      instanceId: customId,
+      driver: ProviderDriverKind.make("codex"),
+      displayName: "Codex",
+      signedIn: false,
+      canUninstall: false,
+      sharedLogin: [],
+      sharedRuntime: [],
+      linkedRemoval: "not-supported",
+      linkedMachines: [],
+    }),
+  );
+  state.removeProviderLifecycle.mockReset().mockResolvedValue(
+    AsyncResult.success({
+      instanceId: customId,
+      local: {
+        removedFromSettings: true,
+        signedOut: false,
+        uninstalled: false,
+        deletedLocalData: false,
+        steps: [],
+      },
+      linkedMachines: [],
+    }),
+  );
   state.confirm.mockReset().mockResolvedValue(false);
   state.refresh.mockReset().mockResolvedValue(AsyncResult.success(undefined));
   state.updateProvider.mockReset().mockResolvedValue(AsyncResult.success(undefined));
@@ -864,18 +896,94 @@ describe("EnvironmentProviderSettings instance removal", () => {
     await using _screen = await render(panel({ targetInstanceId: customId }));
     await chooseAction("Remove from Remote device…");
 
-    expect(state.mutateProviderInstance).not.toHaveBeenCalled();
-    expect(state.confirm).toHaveBeenCalledOnce();
-
-    state.confirm.mockResolvedValue(true);
-    await chooseAction("Remove from Remote device…");
+    expect(state.removeProviderLifecycle).not.toHaveBeenCalled();
+    const dialog = page.getByRole("dialog");
+    await expect.element(dialog.getByText("Remove Codex from Remote device?")).toBeVisible();
+    await userEvent.click(dialog.getByRole("button", { name: "Remove provider" }));
     await vi.waitFor(() =>
-      expect(state.mutateProviderInstance).toHaveBeenCalledWith({
-        operation: "remove",
-        instanceId: customId,
-      }),
+      expect(state.removeProviderLifecycle).toHaveBeenCalledWith(
+        expect.objectContaining({ input: { instanceId: customId } }),
+      ),
     );
   });
+  it("offers sign-out and uninstall, and sends both when checked", async () => {
+    await setup();
+    state.settings = {
+      ...DEFAULT_UNIFIED_SETTINGS,
+      providerInstances: {
+        [customId]: { driver: ProviderDriverKind.make("codex"), enabled: true },
+      },
+    };
+    state.describeProviderLifecycle.mockResolvedValue(
+      AsyncResult.success({
+        instanceId: customId,
+        driver: ProviderDriverKind.make("codex"),
+        displayName: "Codex",
+        signedIn: true,
+        canUninstall: true,
+        sharedLogin: [],
+        sharedRuntime: [],
+        linkedRemoval: "not-supported",
+        linkedMachines: [],
+      }),
+    );
+    await using _screen = await render(panel({ targetInstanceId: customId }));
+    await chooseAction("Remove from Remote device…");
+    const dialog = page.getByRole("dialog");
+    const boxes = dialog.getByRole("checkbox");
+    await expect.element(boxes.nth(0)).not.toBeChecked();
+    await expect.element(boxes.nth(1)).not.toBeChecked();
+    await userEvent.click(boxes.nth(0));
+    await userEvent.click(boxes.nth(1));
+    await userEvent.click(dialog.getByRole("button", { name: "Remove provider" }));
+    await vi.waitFor(() =>
+      expect(state.removeProviderLifecycle).toHaveBeenCalledWith(
+        expect.objectContaining({
+          input: { instanceId: customId, signOut: true, uninstall: true },
+        }),
+      ),
+    );
+  });
+
+  it("keeps uninstall off while another instance runs the same Codex runtime", async () => {
+    await setup();
+    state.settings = {
+      ...DEFAULT_UNIFIED_SETTINGS,
+      providerInstances: {
+        [customId]: { driver: ProviderDriverKind.make("codex"), enabled: true },
+        [codexId]: {
+          driver: ProviderDriverKind.make("codex"),
+          enabled: true,
+          displayName: "Personal",
+        },
+      },
+    };
+    state.describeProviderLifecycle.mockResolvedValue(
+      AsyncResult.success({
+        instanceId: customId,
+        driver: ProviderDriverKind.make("codex"),
+        displayName: "Codex",
+        signedIn: false,
+        canUninstall: true,
+        sharedLogin: [],
+        sharedRuntime: [
+          {
+            instanceId: codexId,
+            driver: ProviderDriverKind.make("codex"),
+            displayName: "Personal",
+          },
+        ],
+        linkedRemoval: "not-supported",
+        linkedMachines: [],
+      }),
+    );
+    await using _screen = await render(panel({ targetInstanceId: customId }));
+    await chooseAction("Remove from Remote device…");
+    const dialog = page.getByRole("dialog");
+    await expect.element(dialog.getByText(/is also used by: Personal/)).toBeVisible();
+    await expect.element(dialog.getByRole("checkbox")).toBeDisabled();
+  });
+
   it.each([true, false])(
     "leaves a removed account only when it is still selected (%s)",
     async (stillSelected) => {
@@ -905,15 +1013,29 @@ describe("EnvironmentProviderSettings instance removal", () => {
         </RegistryContext.Provider>
       );
       const saved = Promise.withResolvers<unknown>();
-      state.confirm.mockResolvedValue(true);
-      state.mutateProviderInstance.mockReturnValue(saved.promise);
+      state.removeProviderLifecycle.mockReturnValue(saved.promise);
       await using screen = await render(renderAccount(customId));
       await chooseAction("Remove from Remote device…");
-      await vi.waitFor(() => expect(state.mutateProviderInstance).toHaveBeenCalled());
+      const dialog = page.getByRole("dialog");
+      await expect.element(dialog.getByText("Remove Work from Remote device?")).toBeVisible();
+      await userEvent.click(dialog.getByRole("button", { name: "Remove provider" }));
+      await vi.waitFor(() => expect(state.removeProviderLifecycle).toHaveBeenCalled());
       if (!stillSelected) await screen.rerender(renderAccount(codexId));
       expect(select).not.toHaveBeenCalled();
       await act(async () => {
-        saved.resolve(AsyncResult.success({}));
+        saved.resolve(
+          AsyncResult.success({
+            instanceId: customId,
+            local: {
+              removedFromSettings: true,
+              signedOut: false,
+              uninstalled: false,
+              deletedLocalData: false,
+              steps: [],
+            },
+            linkedMachines: [],
+          }),
+        );
         await saved.promise;
       });
       if (stillSelected) expect(select).toHaveBeenCalledExactlyOnceWith(null);
@@ -921,7 +1043,7 @@ describe("EnvironmentProviderSettings instance removal", () => {
     },
   );
 
-  it("names the machine when removing an added account, and only after confirming", async () => {
+  it("names the machine when removing an added account", async () => {
     await setup();
     state.settings = {
       ...DEFAULT_UNIFIED_SETTINGS,
@@ -935,15 +1057,12 @@ describe("EnvironmentProviderSettings instance removal", () => {
     };
     await using _screen = await render(panel({ targetInstanceId: customId }));
     await chooseAction("Remove from Remote device…");
-    expect(state.confirm).toHaveBeenCalledOnce();
-    expect(state.confirm.mock.calls[0]?.[0]).toContain("Remove Work from Remote device?");
-    expect(state.confirm.mock.calls[0]?.[0]).toContain(
-      "Other machines and the provider’s own sign-in files are not changed.",
-    );
-    expect(state.mutateProviderInstance).not.toHaveBeenCalled();
+    const dialog = page.getByRole("dialog");
+    await expect.element(dialog.getByText("Remove Work from Remote device?")).toBeVisible();
+    expect(state.removeProviderLifecycle).not.toHaveBeenCalled();
   });
 
-  it("keeps the switch as the only turn-off for a built-in provider, with no removal", async () => {
+  it("offers removal for a built-in provider and keeps the switch as turn-off", async () => {
     await setup();
     const instanceId = ProviderInstanceId.make("codex");
     state.settings = {
@@ -956,7 +1075,7 @@ describe("EnvironmentProviderSettings instance removal", () => {
     // The sidebar row and the detail header carry the same switch.
     const detailSwitch = page.getByRole("switch", { name: "Enable Codex" }).last();
     await expect.element(detailSwitch).toBeVisible();
-    expect(page.getByRole("button", { name: /More actions for/ }).elements()).toHaveLength(0);
+    await expect.element(page.getByRole("button", { name: /More actions for/ })).toBeVisible();
     expect(page.getByRole("button", { name: "Turn off", exact: true }).elements()).toHaveLength(0);
     await userEvent.click(detailSwitch);
     expect(state.mutateProviderInstance).toHaveBeenCalledWith(

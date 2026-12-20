@@ -336,4 +336,45 @@ it.layer(NodeServices.layer)("RepositoryIdentityResolverLive", (it) => {
       expect(identity?.name).toBe("t3code");
     }).pipe(Effect.provide(RepositoryIdentityResolver.layer)),
   );
+
+  it.effect(
+    "resolveFreshLocal sees changed remotes without calling refine or invalidating cached resolve",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const cwd = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "t3-repository-identity-fresh-local-",
+        });
+
+        yield* git(cwd, ["init"]);
+        yield* git(cwd, ["remote", "add", "upstream", "https://github.com/upstream/app.git"]);
+
+        let refineCalls = 0;
+        const resolver = yield* RepositoryIdentityResolver.make({
+          refine: (identity) => {
+            refineCalls += 1;
+            return Effect.succeed({ ...identity, owner: "refined" });
+          },
+        });
+
+        const initial = yield* resolver.resolve(cwd);
+        expect(initial?.canonicalKey).toBe("github.com/upstream/app");
+        expect(initial?.origin).toBeUndefined();
+        expect(initial?.owner).toBe("refined");
+        expect(refineCalls).toBe(1);
+
+        yield* git(cwd, ["remote", "add", "origin", "https://github.com/acme/app.git"]);
+
+        const freshLocal = yield* resolver.resolve(cwd, { localOnly: true });
+        expect(freshLocal?.canonicalKey).toBe("github.com/acme/app");
+        expect(freshLocal?.owner).toBe("acme");
+        expect(refineCalls).toBe(1);
+
+        // The cached entry for resolve() was not invalidated by localOnly.
+        const stillCached = yield* resolver.resolve(cwd);
+        expect(stillCached?.canonicalKey).toBe("github.com/upstream/app");
+        expect(stillCached?.owner).toBe("refined");
+        expect(refineCalls).toBe(1);
+      }).pipe(Effect.provide(ProcessRunner.layer)),
+  );
 });

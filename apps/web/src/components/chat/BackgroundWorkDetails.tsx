@@ -48,7 +48,7 @@ function RemoteSubagentOpenButton(props: {
           props.onOpened();
           opener.open(intent);
         },
-        { panel: opener.mode === "linked" },
+        { panel: opener.panel },
       )}
     >
       <T>Open subagent</T>

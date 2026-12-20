@@ -78,8 +78,52 @@ describe("UsageLimitsPooled", () => {
     expect(screen.container.textContent).not.toContain("AE");
     expect(screen.container.textContent?.match(/Codex/g)).toHaveLength(1);
     expect(screen.container.textContent).not.toContain("ada@example.org");
-    await screen.getByRole("button", { name: "Show all limits (2)" }).click();
+    // Session and weekly stay visible together; the elapsed session is not displaced.
     await expect.element(screen.getByText("Last reported")).toBeVisible();
+    expect(screen.container.textContent).toContain("0% left");
+    expect(screen.container.textContent).toContain("70% left");
+  });
+
+  it("keeps plan credits ahead of bonus credits and reveals bonus credits on demand", async () => {
+    const account: ServerProvider = {
+      ...managedChatGpt("qoder", "Qoder"),
+      driver: ProviderDriverKind.make("qoder"),
+      auth: { status: "authenticated", email: "ada@example.org" },
+      usageLimits: {
+        checkedAt,
+        plan: "pro",
+        windows: [
+          {
+            id: "qoder-plan-credits",
+            label: "Plan credits",
+            kind: "monthly",
+            usedPercent: 30,
+          },
+          {
+            id: "qoder-add-on-credits",
+            label: "Add-on credits",
+            kind: "other",
+            usedPercent: 80,
+          },
+        ],
+      },
+    };
+    const presentations = new Map([
+      [
+        EnvironmentId.make("studio"),
+        { entry: { target: { label: "Studio" } }, serverConfig: { providers: [account] } },
+      ],
+    ]);
+    await using screen = await render(
+      <UsageLimitsPooled presentations={presentations} now={Date.parse(checkedAt)} />,
+      { router: "/usage" },
+    );
+    const text = screen.container.textContent ?? "";
+    expect(text).toContain("70% left");
+    expect(text.indexOf("Plan credits")).toBeLessThan(text.indexOf("Show all limits"));
+    expect(text).not.toContain("Add-on credits");
+    await screen.getByRole("button", { name: "Show all limits (1)" }).click();
+    await expect.element(screen.getByText("Add-on credits")).toBeVisible();
   });
 
   it("identifies an unnamed plan and its machine instead of repeating the provider", async () => {
@@ -302,7 +346,6 @@ describe("UsageLimitsPooled account states and reset times", () => {
     await expect
       .element(screen.getByRole("button", { name: /Ada: 0% left.*Weekly/ }))
       .toBeVisible();
-    await screen.getByRole("button", { name: "Show all limits (2)" }).click();
     await screen.getByRole("button", { name: /Ada: 60% left/ }).click();
     await expect.element(screen.getByText("Limited", { exact: true }).last()).toBeVisible();
     await expect.element(screen.getByText("Host", { exact: true })).toBeVisible();
@@ -344,16 +387,15 @@ describe("UsageLimitsPooled provider summary", () => {
       <UsageLimitsPooled presentations={presentations} now={Date.parse(checkedAt)} />,
     );
     await expect.element(screen.getByText("Limited", { exact: true })).toBeVisible();
-    // The exhausted weekly allowance leads; the session spend stays one click away.
+    // Both plan allowances stay in view; the exhausted weekly does not displace the session.
     await expect
       .element(screen.getByRole("button", { name: /Work: 0% left, resets in 4d.*Weekly/ }))
       .toBeVisible();
-    const session = screen.getByRole("button", { name: /Work: 79% left, resets in 1h.*Session/ });
-    await expect.element(session).not.toBeInTheDocument();
-    await screen.getByRole("button", { name: "Show all limits (2)" }).click();
-    await expect.element(session).toBeVisible();
+    await expect
+      .element(screen.getByRole("button", { name: /Work: 79% left, resets in 1h.*Session/ }))
+      .toBeVisible();
   });
-  it("shows the tightest limit first and keeps the other reset and account details reachable", async () => {
+  it("keeps session, weekly, and monthly limits in kind order and reaches account details", async () => {
     const provider: ServerProvider = {
       ...managedChatGpt("go", "Go"),
       driver: ProviderDriverKind.make("opencode"),
@@ -397,21 +439,15 @@ describe("UsageLimitsPooled provider summary", () => {
     const monthly = screen.getByRole("button", { name: /Go: 20% left, resets in 3h/ });
     const weekly = screen.getByRole("button", { name: /Go: 20% left, resets in 4h/ });
     const rolling = screen.getByRole("button", { name: /Go: 90% left, resets in 1h/ });
-    // One bar per account: the tightest allowance, soonest reset first.
+    // Plan allowances stay stacked in kind order: session, weekly, then monthly.
+    await expect.element(rolling).toBeVisible();
+    await expect.element(weekly).toBeVisible();
     await expect.element(monthly).toBeVisible();
+    expect(screen.container.textContent).not.toContain("Show all limits");
     const bar = monthly.element();
     expect(bar.clientWidth).toBeGreaterThanOrEqual(bar.parentElement!.clientWidth - 1);
-    await expect.element(weekly).not.toBeInTheDocument();
-    await expect.element(rolling).not.toBeInTheDocument();
-    await screen.getByRole("button", { name: "Show all limits (3)" }).click();
-    await expect.element(weekly).toBeVisible();
-    await expect.element(rolling).toBeVisible();
     await rolling.click();
     await expect.element(page.getByText("Desk", { exact: true }).last()).toBeVisible();
     await userEvent.keyboard("{Escape}");
-    await screen.getByRole("button", { name: "Show less" }).click();
-    await expect.element(rolling).not.toBeInTheDocument();
-    await expect.element(weekly).not.toBeInTheDocument();
-    await expect.element(monthly).toBeVisible();
   });
 });

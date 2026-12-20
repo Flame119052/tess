@@ -58,3 +58,40 @@ it.effect("an unrelated cancellation does not change another claimed effect", ()
     assert.strictEqual(Option.getOrThrow(yield* outbox.get(second.id)).status, "running");
   }).pipe(Effect.provide(EffectOutbox.layer.pipe(Layer.provide(SqlitePersistence.layerMemory)))),
 );
+
+it.effect("process-loss reconcile keeps a user-requested start that never began", () =>
+  Effect.gen(function* () {
+    const outbox = yield* EffectOutbox.EffectOutboxV2;
+    const deferred = {
+      ...startEffect("deferred"),
+      request: {
+        type: "provider-turn.start" as const,
+        runId: RunId.make("run:outbox:deferred"),
+        startNow: true,
+      },
+    };
+    yield* outbox.enqueue([deferred]);
+    const claimed = yield* outbox.claimNext({ workerId: "worker:outbox-test" });
+    assert.isTrue(Option.isSome(claimed));
+    // A guard defer returns the effect to pending with no attempt spent.
+    yield* outbox.defer({ effectId: deferred.id, workerId: "worker:outbox-test", delayMs: 60_000 });
+
+    const kept = {
+      ...startEffect("kept"),
+      request: {
+        type: "provider-turn.start" as const,
+        runId: RunId.make("run:outbox:kept"),
+        startNow: true,
+      },
+    };
+    const plain = startEffect("plain");
+    yield* outbox.enqueue([kept, plain]);
+
+    assert.deepEqual(yield* outbox.reconcileAfterProcessLoss, { requeued: 0, cancelled: 1 });
+    const keptRow = Option.getOrThrow(yield* outbox.get(kept.id));
+    assert.strictEqual(keptRow.status, "pending");
+    assert.strictEqual(keptRow.attemptCount, 0);
+    assert.strictEqual(Option.getOrThrow(yield* outbox.get(deferred.id)).status, "pending");
+    assert.strictEqual(Option.getOrThrow(yield* outbox.get(plain.id)).status, "cancelled");
+  }).pipe(Effect.provide(EffectOutbox.layer.pipe(Layer.provide(SqlitePersistence.layerMemory)))),
+);

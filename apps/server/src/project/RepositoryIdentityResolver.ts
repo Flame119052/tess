@@ -36,7 +36,11 @@ export class RepositoryIdentityResolver extends Context.Service<
   {
     readonly resolve: (
       cwd: string,
-      options?: { readonly refresh?: boolean },
+      options?: {
+        readonly refresh?: boolean;
+        /** Reads local Git remotes fresh without invalidating caches or running forge enrichment. */
+        readonly localOnly?: boolean;
+      },
     ) => Effect.Effect<RepositoryIdentity | null>;
   }
 >()("t3/project/RepositoryIdentityResolver") {}
@@ -446,6 +450,17 @@ export const make = Effect.fn("RepositoryIdentityResolver.make")(function* (
 
   const resolve: RepositoryIdentityResolver["Service"]["resolve"] = Effect.fnUntraced(
     function* (cwd, options) {
+      if (options?.localOnly) {
+        const cacheKey = yield* resolveRepositoryIdentityCacheKey(cwd).pipe(
+          Effect.provideService(ProcessRunner.ProcessRunner, processRunner),
+          Effect.provideService(FileSystem.FileSystem, fileSystem),
+          Effect.provideService(Path.Path, path),
+        );
+        if (cacheKey === null) return null;
+        return yield* resolveRepositoryIdentityFromCacheKey(cacheKey).pipe(
+          Effect.provideService(ProcessRunner.ProcessRunner, processRunner),
+        );
+      }
       if (options?.refresh) yield* Cache.invalidate(repositoryRootCache, cwd);
       const cacheKey = yield* Cache.get(repositoryRootCache, cwd);
       if (cacheKey === null) return null;

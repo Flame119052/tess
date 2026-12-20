@@ -144,6 +144,40 @@ const enrichedSnapshotSecond: ServerProvider = {
 
 describe("makeManagedServerProvider", () => {
   it.effect(
+    "retains the same instance's last usage window when a transient check cannot start",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const limits = {
+            checkedAt: "2026-04-10T00:05:00.000Z",
+            windows: [
+              {
+                id: "five_hour",
+                kind: "session",
+                label: "Session",
+                usedPercent: 100,
+                resetsAt: "2026-04-10T04:05:00.000Z",
+              },
+            ],
+          } as const;
+          const provider = yield* makeManagedServerProvider<TestSettings>({
+            resolveMaintenance: () => Effect.die("unexpected maintenance"),
+            getSettings: Effect.succeed({ enabled: true }),
+            streamSettings: Stream.empty,
+            haveSettingsChanged: () => false,
+            initialSnapshot: () => Effect.succeed({ ...refreshedSnapshot, usageLimits: limits }),
+            checkProvider: Effect.succeed({ ...initialSnapshot, checkIssue: "transient" as const }),
+            refreshOnInterval: false,
+          });
+          yield* Stream.take(provider.streamChanges, 1).pipe(Stream.runDrain);
+          const failed = yield* provider.getSnapshot;
+          assert.equal(failed.checkIssue, "transient");
+          assert.deepStrictEqual(failed.usageLimits, limits);
+        }),
+      ).pipe(Effect.provide(layerAlwaysRunTest)),
+  );
+
+  it.effect(
     "runs the initial provider check in the background and streams the refreshed snapshot",
     () =>
       Effect.scoped(

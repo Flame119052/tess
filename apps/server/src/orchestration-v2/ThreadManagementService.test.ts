@@ -1,6 +1,7 @@
 import { expect, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import {
+  canonicalJsonDigest,
   CommandId,
   EnvironmentId,
   EventId,
@@ -17,6 +18,7 @@ import {
   ProjectId,
   ProviderInstanceId,
   RunId,
+  RuntimeRequestId,
   ThreadId,
 } from "@t3tools/contracts";
 import * as Deferred from "effect/Deferred";
@@ -602,6 +604,204 @@ it.effect("waitForThread can wait past an ended run for the thread's delegated w
       run: { id: runId, status: "completed" },
       resultRun: { id: wakeRunId, status: "completed" },
     });
+  }),
+);
+
+it.effect("waitForThread reports safe pending questions and approvals only until they clear", () =>
+  Effect.gen(function* () {
+    const projectId = ProjectId.make("project:thread-management:wait-pending");
+    const threadId = ThreadId.make("thread:thread-management:wait-pending");
+    const runId = RunId.make("run:thread-management:wait-pending");
+    const oldRunId = RunId.make("run:thread-management:wait-pending:old");
+    const questionNodeId = NodeId.make("node:question");
+    const approvalNodeId = NodeId.make("node:approval");
+    const oldNodeId = NodeId.make("node:old");
+    const at = (seconds: number) => DateTime.makeUnsafe(seconds * 1_000);
+    const questionId = RuntimeRequestId.make("request:a-question");
+    const nonLiveId = RuntimeRequestId.make("request:b-nonlive");
+    const approvalId = RuntimeRequestId.make("request:z-approval");
+    const question = {
+      id: questionId,
+      nodeId: questionNodeId,
+      providerTurnId: null,
+      nativeRequestRef: null,
+      kind: "user_input",
+      status: "pending",
+      responseCapability: {
+        type: "live",
+        providerSessionId: ProviderSessionId.make("session:wait-pending"),
+      },
+      createdAt: at(1),
+      resolvedAt: null,
+      feedback: "question feedback secret",
+      answers: { "secret question": "secret answer" },
+    } as const;
+    const approval = {
+      ...question,
+      id: approvalId,
+      nodeId: approvalNodeId,
+      kind: "command",
+      feedback: "approval feedback secret",
+      decision: "accept",
+    } as const;
+    const nonLive = {
+      ...question,
+      id: nonLiveId,
+      responseCapability: { type: "message" as const },
+    } as const;
+    const oldQuestion = {
+      ...question,
+      id: RuntimeRequestId.make("request:c-old"),
+      nodeId: oldNodeId,
+    } as const;
+    const nodes = [
+      { id: questionNodeId, runId },
+      { id: approvalNodeId, runId },
+      { id: oldNodeId, runId: oldRunId },
+    ];
+    let runtimeRequests: ReadonlyArray<
+      typeof question | typeof approval | typeof nonLive | typeof oldQuestion
+    > = [question, approval, nonLive, oldQuestion];
+    let runs = [
+      {
+        id: oldRunId,
+        ordinal: 1,
+        status: "completed",
+        startedAt: at(0),
+        completedAt: at(1),
+      },
+      {
+        id: runId,
+        ordinal: 2,
+        status: "running",
+        startedAt: at(1),
+        completedAt: null,
+      },
+    ] as unknown as OrchestrationV2Run[];
+    const layerTest = ThreadManagementService.layer.pipe(
+      Layer.provide(Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({})),
+      Layer.provide(
+        Layer.mock(Orchestrator.OrchestratorV2)({
+          getThreadEventSequence: () => Effect.succeed(0),
+          restartContinuationPending: () => Effect.succeed(false),
+          delegatedTaskResultPending: () => Effect.succeed(false),
+          streamStoredEventsFrom: () => Stream.never,
+          getThreadRecords: (_threadId, fields) =>
+            Effect.sync(() => {
+              const includes = (field: string) => (fields as ReadonlyArray<string>).includes(field);
+              return {
+                thread: { id: threadId, projectId, deletedAt: null, archivedAt: null },
+                runs: includes("runs") ? runs : [],
+                messages: [],
+                subagents: [],
+                providerThreads: [],
+                runtimeRequests: includes("runtimeRequests")
+                  ? runtimeRequests.filter((request) => request.status === "pending")
+                  : [],
+                nodes: includes("nodes") ? nodes : [],
+                turnItems: [],
+              } as unknown as OrchestrationV2ThreadProjection;
+            }),
+        }),
+      ),
+      Layer.provide(ServerSettings.layerTest()),
+      Layer.provide(layerReceiptsTest),
+    );
+    const service = yield* ThreadManagementService.ThreadManagementService.pipe(
+      Effect.provide(layerTest),
+    );
+    const wait = {
+      projectId,
+      threadId,
+      runId,
+      timeoutMs: 1_000,
+      untilDelegatedWorkSettled: true,
+    };
+
+    const first = yield* service.waitForThread({
+      ...wait,
+      questionCursor: canonicalJsonDigest([]),
+    });
+    expect(first.timedOut).toBe(false);
+    expect(first.pendingRequests?.map((request) => request.id)).toEqual([
+      questionId,
+      nonLiveId,
+      approvalId,
+    ]);
+    expect(first.pendingRequests?.map((request) => request.kind)).toEqual([
+      "user_input",
+      "user_input",
+      "command",
+    ]);
+    expect(first.pendingRequests?.[0]).toMatchObject({ blocking: true, runId });
+    expect(first.pendingRequests?.[1]).toMatchObject({ blocking: false, runId });
+    expect(first.pendingQuestionRequestIds).toEqual([questionId]);
+    expect(JSON.stringify(first)).not.toContain("secret");
+
+    const firstCursor = first.pendingRequestsCursor;
+    expect(firstCursor).toEqual(expect.any(String));
+    if (firstCursor === undefined) throw new Error("expected a pending requests cursor");
+    const held = yield* service
+      .waitForThread({
+        ...wait,
+        questionCursor: firstCursor,
+      })
+      .pipe(Effect.forkChild);
+    yield* TestClock.adjust("1 second");
+    const timedOut = yield* Fiber.join(held);
+    expect(timedOut.timedOut).toBe(true);
+    expect(timedOut).not.toHaveProperty("pendingRequests");
+    expect(timedOut).not.toHaveProperty("pendingQuestionRequestIds");
+    expect(timedOut.pendingRequestsCursor).toBe(first.pendingRequestsCursor);
+
+    const legacyHeld = yield* service
+      .waitForThread({
+        ...wait,
+        questionCursor: canonicalJsonDigest([questionId, nonLiveId, approvalId]),
+      })
+      .pipe(Effect.forkChild);
+    yield* TestClock.adjust("1 second");
+    const legacyTimedOut = yield* Fiber.join(legacyHeld);
+    expect(legacyTimedOut.timedOut).toBe(true);
+    expect(legacyTimedOut.pendingRequestsCursor).toBe(first.pendingRequestsCursor);
+
+    const invalidWait = yield* service
+      .waitForThread({
+        ...wait,
+        timeoutMs: 1,
+        questionCursor: "x".repeat(10_000),
+      })
+      .pipe(Effect.forkChild);
+    yield* TestClock.adjust(Duration.millis(1));
+    const invalidCursor = yield* Fiber.join(invalidWait);
+    expect(invalidCursor.timedOut).toBe(true);
+    expect(invalidCursor).not.toHaveProperty("pendingRequests");
+
+    runtimeRequests = [];
+    runs = [
+      {
+        id: runId,
+        ordinal: 2,
+        status: "completed",
+        startedAt: at(1),
+        completedAt: at(2),
+      },
+    ] as unknown as OrchestrationV2Run[];
+    const cleared = yield* service.waitForThread({
+      ...wait,
+      questionCursor: firstCursor,
+    });
+    expect(cleared).toMatchObject({ timedOut: false, pendingRequests: [] });
+    expect(cleared.resultRun).toBeUndefined();
+    const finished = yield* service.waitForThread({
+      ...wait,
+      questionCursor: canonicalJsonDigest([]),
+    });
+    expect(finished).toMatchObject({
+      timedOut: false,
+      resultRun: { id: runId, status: "completed" },
+    });
+    expect(finished).not.toHaveProperty("pendingRequests");
   }),
 );
 

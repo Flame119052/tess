@@ -458,7 +458,7 @@ it.effect.each(
         creationSource: createdBy === "agent" ? "mcp" : "web",
       });
       const result = yield* tasks.runNow({ id: task.id });
-      assert.equal(result.task.lastRunStatus, "succeeded");
+      assert.equal(result.task.lastRunStatus, "running");
       const projectThreads = yield* threads.listProjectThreads({
         projectId,
         includeSubagents: false,
@@ -569,7 +569,7 @@ it.effect("runs a thread-bound automation on the provider the thread uses now", 
     });
 
     const result = yield* tasks.runNow({ id: task.id });
-    assert.equal(result.task.lastRunStatus, "succeeded");
+    assert.equal(result.task.lastRunStatus, "running");
     const projection = yield* threads.getThreadProjection(launched.threadId);
     const message = projection.messages.find((item) => item.scheduledTaskId === task.id);
     const run = projection.runs.find((item) => item.id === message?.runId);
@@ -940,6 +940,26 @@ it.effect("arms durable title generation after accepting the first message", () 
         DateTime.toEpochMillis(afterStaleCompletion.thread.updatedAt),
         DateTime.toEpochMillis(renamed.thread.updatedAt),
       );
+    }).pipe(Effect.provide(harness.layer));
+  }),
+);
+
+it.effect("carries the launch's job class to the first run", () =>
+  Effect.gen(function* () {
+    const harness = makeHarness();
+    yield* Effect.gen(function* () {
+      const launches = yield* ThreadLaunch.ThreadLaunchService;
+      const threads = yield* ThreadManagement.ThreadManagementService;
+      const launched = yield* launches.launch({
+        ...launchInput({
+          command: "command:launch:job-class",
+          thread: "thread:launch:job-class",
+          message: "Typecheck everything",
+        }),
+        jobClass: "heavy",
+      });
+      const projection = yield* threads.getThreadProjection(launched.threadId);
+      assert.equal(projection.runs[0]?.jobClass, "heavy");
     }).pipe(Effect.provide(harness.layer));
   }),
 );

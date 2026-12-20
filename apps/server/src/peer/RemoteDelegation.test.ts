@@ -17,20 +17,24 @@ import {
   NodeId,
   OrchestratorMcpFailure,
   type OrchestrationV2Run,
+  type OrchestrationV2RuntimeRequest,
   type OrchestratorMcpThreadReadInput,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
+  ProviderSessionId,
   ProviderThreadId,
   type Project,
   type RepositoryIdentity,
   RunId,
+  RuntimeRequestId,
   type ServerProvider,
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts";
 import { expect, it } from "@effect/vitest";
 import * as Context from "effect/Context";
+import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -42,6 +46,7 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
+import * as Result from "effect/Result";
 import * as Schedule from "effect/Schedule";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
@@ -85,10 +90,12 @@ import * as CloudBuildService from "./CloudBuildService.ts";
 import * as ComputeService from "./ComputeService.ts";
 import * as HandoffGit from "./handoff/HandoffGit.ts";
 import * as PeerForwarding from "./PeerForwarding.ts";
+import * as HostResources from "../resourceTelemetry/HostResources.ts";
 import * as PeerLinks from "./PeerLinks.ts";
 import { descriptorOf, layerLinkingEnvironment, linkTo, servePeer } from "./PeerLinks.testkit.ts";
 import * as PeerMcpClient from "./PeerMcpClient.ts";
 import * as RemoteDelegation from "./RemoteDelegation.ts";
+import { remoteQuestionIds } from "./remoteQuestion.ts";
 import { placementModelForProvider } from "../mcp/helperPlacement.ts";
 import * as PeerLinkRequests from "./PeerLinkRequests.ts";
 import * as ThreadImportService from "../orchestration-v2/ThreadImportService.ts";
@@ -130,8 +137,15 @@ interface BoxThread {
   readonly linkOrigin: Ref.Ref<{ readonly sessionId: string; readonly label: string } | null>;
   /** The parent the launch names, so the thread there can link back to it. */
   readonly delegatedFrom: Ref.Ref<ThreadLaunch.ThreadLaunchInput["delegatedFrom"] | null>;
+  /** Each bypass grant the delegating side mirrors here, in order. */
+  readonly delegatedBypass: Queue.Queue<{
+    readonly threadId: ThreadId;
+    readonly enabled: boolean;
+  }>;
   /** The model and modes it was launched with. */
   readonly launchedWith: Ref.Ref<LaunchedWith | null>;
+  /** The job class the launch carried, so its reserve check sizes it right. */
+  readonly jobClass: Ref.Ref<ThreadLaunch.ThreadLaunchInput["jobClass"] | null>;
   /** The first message the thread there was launched with. */
   readonly message: Ref.Ref<string | null>;
   readonly status: Ref.Ref<OrchestrationV2Run["status"]>;
@@ -196,7 +210,12 @@ const makeBoxThread = Effect.gen(function* () {
       null,
     ),
     delegatedFrom: yield* Ref.make<ThreadLaunch.ThreadLaunchInput["delegatedFrom"] | null>(null),
+    delegatedBypass: yield* Queue.unbounded<{
+      readonly threadId: ThreadId;
+      readonly enabled: boolean;
+    }>(),
     launchedWith: yield* Ref.make<LaunchedWith | null>(null),
+    jobClass: yield* Ref.make<ThreadLaunch.ThreadLaunchInput["jobClass"] | null>(null),
     message: yield* Ref.make<string | null>(null),
     status: yield* Ref.make<OrchestrationV2Run["status"]>("running"),
     reply: yield* Ref.make<string | null>("Working…"),
@@ -337,10 +356,12 @@ const boxToolkitLayer = (
     Effect.gen(function* () {
       if ((yield* Ref.get(thread.launched)) !== threadId) return null;
       const linkOrigin = yield* Ref.get(thread.linkOrigin);
+      const delegatedFrom = yield* Ref.get(thread.delegatedFrom);
       return {
         ...liveThreadShell(threadId, { runtimeMode: "full-access" }),
         projectId: boxProject,
         ...(linkOrigin === null ? {} : { linkOrigin }),
+        ...(delegatedFrom === null || delegatedFrom === undefined ? {} : { delegatedFrom }),
       };
     });
   const runOf = (status: OrchestrationV2Run["status"]) =>
@@ -641,18 +662,23 @@ const boxToolkitLayer = (
         Effect.as({ type: "interrupt_requested", run: runOf("running") } as never),
       ),
     dispatch: (command) =>
-      command.type === "thread.stop"
-        ? recordStop(command.commandId, "thread.stop").pipe(
-            Effect.tap(() =>
-              Effect.gen(function* () {
-                if (!(yield* Ref.getAndSet(thread.holdFirstStop, false))) return;
-                yield* Deferred.succeed(thread.stopStarted, undefined);
-                yield* Deferred.await(thread.releaseStop);
-              }),
-            ),
-            Effect.as({ sequence: 0, storedEvents: [] } as never),
-          )
-        : Effect.die(`The box does not expect ${command.type}`),
+      command.type === "thread.delegated-bypass.set"
+        ? Queue.offer(thread.delegatedBypass, {
+            threadId: command.threadId,
+            enabled: command.enabled,
+          }).pipe(Effect.as({ sequence: 0, storedEvents: [] } as never))
+        : command.type === "thread.stop"
+          ? recordStop(command.commandId, "thread.stop").pipe(
+              Effect.tap(() =>
+                Effect.gen(function* () {
+                  if (!(yield* Ref.getAndSet(thread.holdFirstStop, false))) return;
+                  yield* Deferred.succeed(thread.stopStarted, undefined);
+                  yield* Deferred.await(thread.releaseStop);
+                }),
+              ),
+              Effect.as({ sequence: 0, storedEvents: [] } as never),
+            )
+          : Effect.die(`The box does not expect ${command.type}`),
     stopDelegatedTasks: (input) => recordStop(input.commandId, "delegated-tasks"),
     sendToThread: (input) =>
       Ref.update(thread.sent, (seen) => [...seen, input.text]).pipe(
@@ -707,6 +733,7 @@ const boxToolkitLayer = (
             Effect.andThen(Ref.set(thread.linkOrigin, input.linkOrigin ?? null)),
             Effect.andThen(Ref.set(thread.delegatedFrom, input.delegatedFrom ?? null)),
             Effect.andThen(Ref.set(thread.message, input.initialMessage?.text ?? null)),
+            Effect.andThen(Ref.set(thread.jobClass, input.jobClass ?? null)),
             Effect.andThen(
               Ref.set(thread.launchedWith, {
                 modelSelection: input.modelSelection,
@@ -805,9 +832,26 @@ const boxToolkitLayer = (
           }),
       }),
     ),
-    Layer.provide(Layer.mock(ProjectCloneTracker.ProjectCloneTracker)({})),
-    Layer.provide(Layer.mock(SecretRequests.SecretRequests)({})),
-    Layer.provide(ServerSettings.layerTest({ loadGuard: { helpersHere } })),
+    Layer.provide(
+      Layer.merge(
+        Layer.mock(ProjectCloneTracker.ProjectCloneTracker)({}),
+        Layer.mock(SecretRequests.SecretRequests)({}),
+      ),
+    ),
+    Layer.provide(
+      Layer.mock(HostResources.HostResources)({
+        read: Effect.map(Clock.currentTimeMillis, (sampledAt) => ({
+          sampledAt,
+          cpuUtilization: 0.15,
+          cpuCount: 16,
+          availableMemoryBytes: 12 * 1024 ** 3,
+          totalMemoryBytes: 16 * 1024 ** 3,
+          diskFreeBytes: 100e9,
+          diskTotalBytes: 500e9,
+        })),
+      }),
+    ),
+    Layer.provide(ServerSettings.layerTest({ loadGuard: { helpersHere, enabled: true } })),
     Layer.provide(NodeServices.layer),
   );
 };
@@ -868,6 +912,10 @@ interface LaptopCompute {
   readonly handoffGit: HandoffGit.HandoffGit["Service"];
   readonly projectWorkspaceRoot: string;
   readonly repositoryKey: string;
+  /** The identity the project record reports; null reads as a cold enrichment cache. */
+  readonly storedRepositoryIdentity?: RepositoryIdentity | null;
+  /** Overrides the resolver used on the pull path when testing stale/refreshed behavior. */
+  readonly resolveRepositoryIdentity?: RepositoryIdentityResolver.RepositoryIdentityResolver["Service"]["resolve"];
 }
 
 const makeLaptop = (
@@ -883,6 +931,19 @@ const makeLaptop = (
   cloud?: CloudBuildService.CloudBuildService["Service"],
   /** Optional compute services for compute delegation tests. */
   compute?: LaptopCompute,
+  /** Runs before each thread record read on the follower's path, for failure injection. */
+  beforeThreadRecords?: (
+    threadId: ThreadId,
+    fields: ReadonlyArray<string>,
+    filter: unknown,
+  ) => Effect.Effect<void, Orchestrator.OrchestratorV2Error>,
+  /** Runs after each thread record read on the follower's path, with the returned records. */
+  afterThreadRecords?: (
+    threadId: ThreadId,
+    fields: ReadonlyArray<string>,
+    filter: unknown,
+    records: unknown,
+  ) => Effect.Effect<void, EventSink.EventSinkWriteError | EventSink.EventSinkStreamError>,
 ) =>
   Effect.gen(function* () {
     const linking = kept ?? (yield* layerLinkingEnvironment(laptop).pipe(Layer.build));
@@ -923,6 +984,30 @@ const makeLaptop = (
                   ...threads,
                   getThreadEventSequence: (threadId: ThreadId) =>
                     beforeFollow.pipe(Effect.andThen(threads.getThreadEventSequence(threadId))),
+                  ...(beforeThreadRecords === undefined && afterThreadRecords === undefined
+                    ? {}
+                    : {
+                        getThreadRecords: ((
+                          threadId: ThreadId,
+                          fields: ReadonlyArray<string>,
+                          filter: unknown,
+                        ) =>
+                          (beforeThreadRecords === undefined
+                            ? Effect.void
+                            : beforeThreadRecords(threadId, fields, filter)
+                          ).pipe(
+                            Effect.andThen(
+                              threads.getThreadRecords(threadId, fields as never, filter as never),
+                            ),
+                            Effect.tap((records) =>
+                              afterThreadRecords === undefined
+                                ? Effect.void
+                                : afterThreadRecords(threadId, fields, filter, records).pipe(
+                                    Effect.orDie,
+                                  ),
+                            ),
+                          )) as typeof threads.getThreadRecords,
+                      }),
                 };
               }),
             ),
@@ -934,22 +1019,32 @@ const makeLaptop = (
               getById: () =>
                 Effect.succeedSome({
                   workspaceRoot: compute?.projectWorkspaceRoot ?? "/home/me/app",
-                  repositoryIdentity: null,
+                  repositoryIdentity: compute?.storedRepositoryIdentity ?? null,
                 } as never),
             }),
           ),
           Layer.provide(
             Layer.mock(RepositoryIdentityResolver.RepositoryIdentityResolver)({
               // A fork checkout: the identity names its upstream and the fork as its origin.
-              resolve: (cwd) =>
-                Effect.succeed(
-                  cwd === (compute?.projectWorkspaceRoot ?? "/home/me/app")
-                    ? ({
-                        canonicalKey: "github.com/upstream/app",
-                        origin: { canonicalKey: compute?.repositoryKey ?? "github.com/acme/app" },
-                      } as RepositoryIdentity)
-                    : null,
-                ),
+              resolve:
+                compute?.resolveRepositoryIdentity ??
+                ((cwd) =>
+                  Effect.succeed(
+                    cwd === (compute?.projectWorkspaceRoot ?? "/home/me/app")
+                      ? ({
+                          canonicalKey: "github.com/upstream/app",
+                          locator: {
+                            source: "git-remote",
+                            remoteName: "upstream",
+                            remoteUrl: "https://github.com/upstream/app.git",
+                          },
+                          origin: {
+                            canonicalKey: compute?.repositoryKey ?? "github.com/acme/app",
+                            remoteUrl: `https://${compute?.repositoryKey ?? "github.com/acme/app"}.git`,
+                          },
+                        } as RepositoryIdentity)
+                      : null,
+                  )),
             }),
           ),
           Layer.provide(
@@ -1462,6 +1557,59 @@ it.effect("a task delegated to the box wakes the laptop's parent when it ends th
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
+it.effect("mirrors the parent's resource-queue bypass onto the thread it delegated there", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const thread = yield* makeBoxThread;
+      const b = yield* serveBox(thread);
+      const offers = yield* SubscriptionRef.make<
+        ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+      >([]);
+      const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+      const a = yield* makeLaptop(database, offers);
+      yield* linkTo(a.links, b, "full-access");
+      yield* seedParent(a);
+      yield* a.remote.start();
+
+      // Off at delegation: the grant there starts unset, and the sync says so once.
+      const delegated = yield* delegateToBox(a);
+      expect(yield* Queue.take(thread.delegatedBypass)).toEqual({
+        threadId: delegated.remoteChild.threadId,
+        enabled: false,
+      });
+      expect(yield* Ref.get(thread.delegatedFrom)).toMatchObject({
+        environmentId: laptop.environmentId,
+        threadId: parentThreadId,
+      });
+      expect(yield* Ref.get(thread.delegatedFrom)).not.toHaveProperty("resourceBypass");
+
+      // Enabling on the parent here reaches the grant there on the bypass event.
+      yield* a.orchestrator.dispatch({
+        type: "thread.resource-bypass.set",
+        commandId: CommandId.make("command:bypass:laptop-parent:on"),
+        threadId: parentThreadId,
+        enabled: true,
+      });
+      expect(yield* Queue.take(thread.delegatedBypass)).toEqual({
+        threadId: delegated.remoteChild.threadId,
+        enabled: true,
+      });
+
+      // Disabling mirrors back off, so unstarted work there queues again.
+      yield* a.orchestrator.dispatch({
+        type: "thread.resource-bypass.set",
+        commandId: CommandId.make("command:bypass:laptop-parent:off"),
+        threadId: parentThreadId,
+        enabled: false,
+      });
+      expect(yield* Queue.take(thread.delegatedBypass)).toEqual({
+        threadId: delegated.remoteChild.threadId,
+        enabled: false,
+      });
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
 it.effect.each(["no active parent run"] as const)(
   "preserves remote observation guards with %s",
   (observer) =>
@@ -1660,6 +1808,37 @@ it.effect("a task named only by environment inherits the parent's model, within 
         clientRequestId: "broader",
       });
       expect(broader.isError).toBe(true);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("a delegated job's class reaches the machine it runs on", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const thread = yield* makeBoxThread;
+      const b = yield* serveBox(thread);
+      const offers = yield* SubscriptionRef.make<
+        ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+      >([]);
+      const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+      const a = yield* makeLaptop(database, offers);
+      yield* linkTo(a.links, b, "full-access");
+      yield* seedParent(a);
+
+      const result = yield* a.call("delegate_task", {
+        task: "Typecheck the whole repo on the box.",
+        role: "implementation",
+        target: {
+          environmentId: box.environmentId,
+          providerInstanceId: instanceId,
+          model: "gpt-5.4",
+          jobClass: "heavy",
+        },
+        mode: "async",
+        clientRequestId: "heavy-on-box",
+      });
+      expect(result.isError, JSON.stringify(result.content)).toBe(false);
+      expect(yield* Ref.get(thread.jobClass)).toBe("heavy");
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
@@ -1896,7 +2075,7 @@ it.effect(
             checkedAt: "2026-12-11T00:00:00.000Z",
             windows: [
               {
-                id: "weekly",
+                id: "seven_day",
                 kind: "weekly",
                 label: "Weekly",
                 usedPercent: 100,
@@ -3127,6 +3306,1385 @@ const followUpsBehindEachOther = Effect.fnUntraced(function* (
   return { thread, a, b, started, queued, remoteThreadId, send };
 });
 
+it.effect("a linked question wakes its parent once, shows safely, and clears with its answer", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { a, started, remoteThreadId } = yield* followUpsBehindEachOther(false, true);
+      const run = (yield* a.orchestrator.getThreadProjection(remoteThreadId)).runs[0]!;
+      const now = yield* DateTime.now;
+      const question = {
+        id: RuntimeRequestId.make("request:node-version"),
+        nodeId: run.rootNodeId!,
+        providerTurnId: null,
+        nativeRequestRef: null,
+        kind: "user_input",
+        status: "pending",
+        responseCapability: {
+          type: "live",
+          providerSessionId: ProviderSessionId.make("session:box"),
+        },
+        createdAt: now,
+        resolvedAt: null,
+        feedback: "question feedback secret",
+      } as const;
+      const eventOf = (id: string, payload: OrchestrationV2RuntimeRequest) =>
+        ({
+          id: EventId.make(id),
+          type: "runtime-request.updated",
+          threadId: remoteThreadId,
+          runId: run.id,
+          occurredAt: now,
+          payload,
+        }) as const;
+      yield* a.sink.write({ events: [eventOf("event:question", question)] });
+      const wake = yield* a.orchestrator
+        .streamStoredEventsFrom({
+          threadId: parentThreadId,
+          afterSequence: 0,
+          eventType: "message.updated",
+        })
+        .pipe(
+          Stream.filterMap(({ event }) =>
+            event.type === "message.updated" && event.payload.text.includes(question.id)
+              ? Result.succeed(event.payload)
+              : Result.failVoid,
+          ),
+          Stream.runHead,
+          Effect.map(Option.getOrThrow),
+        );
+      expect(wake.text).toContain(box.environmentId);
+      expect(wake.text).toContain(remoteThreadId);
+      expect(wake.notification?.sourceRunId).toBe(parentRunId);
+      expect(wake.notification?.source).toMatchObject({
+        kind: "delegated_task",
+        taskIds: [started],
+        remoteChild: { environmentId: box.environmentId, threadId: remoteThreadId, label: "Box" },
+      });
+      expect(JSON.stringify(wake)).not.toContain("question feedback secret");
+      const parentWithPending = yield* a.orchestrator.getThreadProjection(parentThreadId);
+      const pendingTask = parentWithPending.subagents.find((task) => task.id === started);
+      expect(pendingTask?.status).toBe("running");
+      expect(pendingTask?.remoteChild?.pendingRuntimeRequest).toMatchObject({
+        id: question.id,
+        kind: "user_input",
+        blocking: true,
+        runId: run.id,
+      });
+      expect(JSON.stringify(pendingTask?.remoteChild?.pendingRuntimeRequest)).not.toContain(
+        "question feedback secret",
+      );
+      expect(pendingTask?.remoteChild?.pendingRuntimeRequests).toEqual([
+        expect.objectContaining({
+          id: question.id,
+          kind: "user_input",
+          blocking: true,
+          runId: run.id,
+        }),
+      ]);
+      expect(JSON.stringify(pendingTask?.remoteChild?.pendingRuntimeRequests)).not.toContain(
+        "question feedback secret",
+      );
+      expect(
+        parentWithPending.turnItems.find(
+          (item) => item.type === "subagent" && item.subagentId === started,
+        ),
+      ).toMatchObject({
+        remoteChild: {
+          pendingRuntimeRequest: { id: question.id },
+          pendingRuntimeRequests: [{ id: question.id }],
+        },
+      });
+      const statusWhileAsked = yield* a.call("task_status", { taskId: started });
+      expect(statusWhileAsked.structuredContent).toMatchObject({
+        hasPendingQuestion: true,
+        pendingApproval: null,
+      });
+      expect(["starting", "running"]).toContain(
+        (statusWhileAsked.structuredContent as { status: string }).status,
+      );
+
+      const beforeAnswer = yield* a.orchestrator.getThreadEventSequence(parentThreadId);
+      yield* a.sink.write({
+        events: [
+          eventOf("event:answered", {
+            ...question,
+            status: "resolved",
+            resolvedAt: now,
+          }),
+        ],
+      });
+      const cleared = yield* a.orchestrator
+        .streamStoredEventsFrom({
+          threadId: parentThreadId,
+          afterSequence: beforeAnswer,
+          eventType: "subagent.updated",
+        })
+        .pipe(
+          Stream.filter(
+            ({ event }) =>
+              event.type === "subagent.updated" &&
+              event.payload.id === started &&
+              event.payload.remoteChild?.pendingRuntimeRequest === undefined,
+          ),
+          Stream.runHead,
+        );
+      expect(Option.isSome(cleared)).toBe(true);
+      const parentAfterAnswer = yield* a.orchestrator.getThreadProjection(parentThreadId);
+      expect(
+        parentAfterAnswer.messages.filter((message) => message.text.includes(question.id)),
+      ).toHaveLength(1);
+      expect(
+        parentAfterAnswer.runs.find((candidate) => candidate.userMessageId === wake.id)?.status,
+      ).toBe("cancelled");
+      expect(parentAfterAnswer.subagents.find((task) => task.id === started)?.result).toBeNull();
+      expect(
+        parentAfterAnswer.turnItems.find(
+          (item) => item.type === "subagent" && item.subagentId === started,
+        ),
+      ).toMatchObject({ remoteChild: {} });
+      const clearedTurnItem = parentAfterAnswer.turnItems.find(
+        (item) => item.type === "subagent" && item.subagentId === started,
+      ) as
+        | {
+            remoteChild?: {
+              pendingRuntimeRequest?: unknown;
+              pendingRuntimeRequests?: unknown;
+            };
+          }
+        | undefined;
+      expect(clearedTurnItem?.remoteChild?.pendingRuntimeRequest).toBeUndefined();
+      expect(clearedTurnItem?.remoteChild?.pendingRuntimeRequests).toBeUndefined();
+      const clearedTask = parentAfterAnswer.subagents.find((task) => task.id === started);
+      expect(clearedTask?.remoteChild?.pendingRuntimeRequest).toBeUndefined();
+      expect(clearedTask?.remoteChild?.pendingRuntimeRequests).toBeUndefined();
+
+      const beforeApproval = yield* a.orchestrator.getThreadEventSequence(parentThreadId);
+      const approval = {
+        ...question,
+        id: RuntimeRequestId.make("request:run-command"),
+        kind: "command",
+        feedback: "approval feedback secret",
+      } as const;
+      yield* a.sink.write({ events: [eventOf("event:approval", approval)] });
+      yield* a.orchestrator
+        .streamStoredEventsFrom({
+          threadId: parentThreadId,
+          afterSequence: beforeApproval,
+          eventType: "subagent.updated",
+        })
+        .pipe(
+          Stream.filter(
+            ({ event }) =>
+              event.type === "subagent.updated" &&
+              event.payload.id === started &&
+              event.payload.remoteChild?.pendingRuntimeRequest?.id === approval.id,
+          ),
+          Stream.runHead,
+        );
+      const parentWithApproval = yield* a.orchestrator.getThreadProjection(parentThreadId);
+      expect(
+        parentWithApproval.messages.filter((message) => message.text.includes(approval.id)),
+      ).toHaveLength(0);
+      expect(
+        JSON.stringify(
+          parentWithApproval.subagents.find((task) => task.id === started)?.remoteChild
+            ?.pendingRuntimeRequest,
+        ),
+      ).not.toContain("approval feedback secret");
+      expect(
+        parentWithApproval.subagents.find((task) => task.id === started)?.remoteChild
+          ?.pendingRuntimeRequests,
+      ).toEqual([expect.objectContaining({ id: approval.id, kind: "command", runId: run.id })]);
+      const statusWithApproval = yield* a.call("task_status", { taskId: started });
+      expect(statusWithApproval.structuredContent).toMatchObject({
+        hasPendingQuestion: false,
+        pendingApproval: { requestId: approval.id, kind: "command", runId: run.id },
+      });
+      expect(["starting", "running"]).toContain(
+        (statusWithApproval.structuredContent as { status: string }).status,
+      );
+      const beforeApprovalAnswer = yield* a.orchestrator.getThreadEventSequence(parentThreadId);
+      yield* a.sink.write({
+        events: [
+          eventOf("event:approval-answered", {
+            ...approval,
+            status: "resolved",
+            resolvedAt: now,
+          }),
+        ],
+      });
+      const approvalCleared = yield* a.orchestrator
+        .streamStoredEventsFrom({
+          threadId: parentThreadId,
+          afterSequence: beforeApprovalAnswer,
+          eventType: "subagent.updated",
+        })
+        .pipe(
+          Stream.filter(
+            ({ event }) =>
+              event.type === "subagent.updated" &&
+              event.payload.id === started &&
+              event.payload.remoteChild?.pendingRuntimeRequest === undefined,
+          ),
+          Stream.runHead,
+        );
+      expect(Option.isSome(approvalCleared)).toBe(true);
+      const parentAfterApproval = yield* a.orchestrator.getThreadProjection(parentThreadId);
+      const approvedTask = parentAfterApproval.subagents.find((task) => task.id === started);
+      expect(approvedTask?.remoteChild?.pendingRuntimeRequest).toBeUndefined();
+      expect(approvedTask?.remoteChild?.pendingRuntimeRequests).toBeUndefined();
+      const approvedTurnItem = parentAfterApproval.turnItems.find(
+        (item) => item.type === "subagent" && item.subagentId === started,
+      ) as
+        | {
+            remoteChild?: {
+              pendingRuntimeRequest?: unknown;
+              pendingRuntimeRequests?: unknown;
+            };
+          }
+        | undefined;
+      expect(approvedTurnItem?.remoteChild?.pendingRuntimeRequest).toBeUndefined();
+      expect(approvedTurnItem?.remoteChild?.pendingRuntimeRequests).toBeUndefined();
+
+      const beforeMessageQuestion = yield* a.orchestrator.getThreadEventSequence(parentThreadId);
+      const messageQuestion = {
+        ...question,
+        id: RuntimeRequestId.make("request:message-answerable"),
+        responseCapability: { type: "message" as const },
+        feedback: "message question feedback secret",
+      } as const;
+      yield* a.sink.write({
+        events: [eventOf("event:message-question", messageQuestion)],
+      });
+      const messageWake = yield* a.orchestrator
+        .streamStoredEventsFrom({
+          threadId: parentThreadId,
+          afterSequence: beforeMessageQuestion,
+          eventType: "message.updated",
+        })
+        .pipe(
+          Stream.filterMap(({ event }) =>
+            event.type === "message.updated" && event.payload.text.includes(messageQuestion.id)
+              ? Result.succeed(event.payload)
+              : Result.failVoid,
+          ),
+          Stream.runHead,
+          Effect.map(Option.getOrThrow),
+        );
+      expect(messageWake.text).toContain("asked a question and is still working");
+      expect(messageWake.text).not.toContain("blocked on");
+      expect(JSON.stringify(messageWake)).not.toContain("message question feedback secret");
+      const parentWithMessageQuestion = yield* a.orchestrator.getThreadProjection(parentThreadId);
+      const messageTask = parentWithMessageQuestion.subagents.find((task) => task.id === started);
+      expect(messageTask?.remoteChild?.pendingRuntimeRequest).toMatchObject({
+        id: messageQuestion.id,
+        kind: "user_input",
+        blocking: false,
+      });
+      expect(messageTask?.remoteChild?.pendingRuntimeRequests).toEqual([
+        expect.objectContaining({
+          id: messageQuestion.id,
+          kind: "user_input",
+          blocking: false,
+        }),
+      ]);
+      expect(
+        parentWithMessageQuestion.turnItems.find(
+          (item) => item.type === "subagent" && item.subagentId === started,
+        ),
+      ).toMatchObject({
+        remoteChild: {
+          pendingRuntimeRequest: { id: messageQuestion.id, blocking: false },
+          pendingRuntimeRequests: [{ id: messageQuestion.id, blocking: false }],
+        },
+      });
+      const statusWithMessageQuestion = yield* a.call("task_status", { taskId: started });
+      expect(statusWithMessageQuestion.structuredContent).toMatchObject({
+        hasPendingQuestion: true,
+        pendingApproval: null,
+      });
+      const beforeMessageAnswer = yield* a.orchestrator.getThreadEventSequence(parentThreadId);
+      yield* a.sink.write({
+        events: [
+          eventOf("event:message-question-answered", {
+            ...messageQuestion,
+            status: "resolved",
+            resolvedAt: now,
+          }),
+        ],
+      });
+      const messageCleared = yield* a.orchestrator
+        .streamStoredEventsFrom({
+          threadId: parentThreadId,
+          afterSequence: beforeMessageAnswer,
+          eventType: "subagent.updated",
+        })
+        .pipe(
+          Stream.filter(
+            ({ event }) =>
+              event.type === "subagent.updated" &&
+              event.payload.id === started &&
+              event.payload.remoteChild?.pendingRuntimeRequest === undefined,
+          ),
+          Stream.runHead,
+        );
+      expect(Option.isSome(messageCleared)).toBe(true);
+      const parentAfterMessage = yield* a.orchestrator.getThreadProjection(parentThreadId);
+      expect(
+        parentAfterMessage.subagents.find((task) => task.id === started)?.remoteChild
+          ?.pendingRuntimeRequests,
+      ).toBeUndefined();
+      expect(
+        parentAfterMessage.messages.filter((message) => message.text.includes(messageQuestion.id)),
+      ).toHaveLength(1);
+      const statusAfterMessage = yield* a.call("task_status", { taskId: started });
+      expect(statusAfterMessage.structuredContent).toMatchObject({
+        hasPendingQuestion: false,
+        pendingApproval: null,
+      });
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect(
+  "a pending linked question alongside an approval stays visible, safe, and clears independently",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { a, started, remoteThreadId } = yield* followUpsBehindEachOther(false, true);
+        const run = (yield* a.orchestrator.getThreadProjection(remoteThreadId)).runs[0]!;
+        const now = yield* DateTime.now;
+        const question = {
+          id: RuntimeRequestId.make("request:alongside-approval"),
+          nodeId: run.rootNodeId!,
+          providerTurnId: null,
+          nativeRequestRef: null,
+          kind: "user_input",
+          status: "pending",
+          responseCapability: {
+            type: "live",
+            providerSessionId: ProviderSessionId.make("session:box"),
+          },
+          createdAt: now,
+          resolvedAt: null,
+          feedback: "alongside question feedback secret",
+          answers: { "secret question": "secret answer" },
+        } as const;
+        const approval = {
+          ...question,
+          id: RuntimeRequestId.make("request:alongside-command"),
+          kind: "command",
+          feedback: "alongside approval feedback secret",
+          decision: "accept",
+        } as const;
+        const eventOf = (id: string, payload: OrchestrationV2RuntimeRequest) =>
+          ({
+            id: EventId.make(id),
+            type: "runtime-request.updated",
+            threadId: remoteThreadId,
+            runId: run.id,
+            occurredAt: now,
+            payload,
+          }) as const;
+        yield* a.sink.write({
+          events: [
+            eventOf("event:alongside-approval", approval),
+            eventOf("event:alongside-question", question),
+          ],
+        });
+
+        const wake = yield* a.orchestrator
+          .streamStoredEventsFrom({
+            threadId: parentThreadId,
+            afterSequence: 0,
+            eventType: "message.updated",
+          })
+          .pipe(
+            Stream.filterMap(({ event }) =>
+              event.type === "message.updated" && event.payload.text.includes(question.id)
+                ? Result.succeed(event.payload)
+                : Result.failVoid,
+            ),
+            Stream.runHead,
+            Effect.map(Option.getOrThrow),
+          );
+        expect(wake.text).toContain("is blocked on a question");
+        const parent = yield* a.orchestrator.getThreadProjection(parentThreadId);
+        const task = parent.subagents.find((candidate) => candidate.id === started);
+        expect(task?.remoteChild?.pendingRuntimeRequests).toEqual([
+          expect.objectContaining({ id: question.id, kind: "user_input", blocking: true }),
+          expect.objectContaining({ id: approval.id, kind: "command", runId: run.id }),
+        ]);
+        expect(task?.remoteChild?.pendingRuntimeRequest?.id).toBe(approval.id);
+        expect(
+          parent.turnItems.find((item) => item.type === "subagent" && item.subagentId === started),
+        ).toMatchObject({
+          remoteChild: {
+            pendingRuntimeRequest: { id: approval.id },
+            pendingRuntimeRequests: [{ id: question.id }, { id: approval.id }],
+          },
+        });
+        expect(JSON.stringify(task?.remoteChild)).not.toContain("secret");
+        expect(
+          parent.messages.filter((message) => message.text.includes(question.id)),
+        ).toHaveLength(1);
+        expect(
+          parent.messages.filter((message) => message.text.includes(approval.id)),
+        ).toHaveLength(0);
+        const statusBoth = yield* a.call("task_status", { taskId: started });
+        expect(statusBoth.structuredContent).toMatchObject({
+          hasPendingQuestion: true,
+          pendingApproval: { requestId: approval.id, kind: "command", runId: run.id },
+        });
+        expect(JSON.stringify(statusBoth.structuredContent)).not.toContain("secret");
+
+        const beforeApprovalCleared = yield* a.orchestrator.getThreadEventSequence(parentThreadId);
+        yield* a.sink.write({
+          events: [
+            eventOf("event:alongside-approval-answered", {
+              ...approval,
+              status: "resolved",
+              resolvedAt: now,
+            }),
+          ],
+        });
+        yield* a.orchestrator
+          .streamStoredEventsFrom({
+            threadId: parentThreadId,
+            afterSequence: beforeApprovalCleared,
+            eventType: "subagent.updated",
+          })
+          .pipe(
+            Stream.filter(
+              ({ event }) =>
+                event.type === "subagent.updated" &&
+                event.payload.id === started &&
+                event.payload.remoteChild?.pendingRuntimeRequests?.length === 1 &&
+                event.payload.remoteChild.pendingRuntimeRequests[0]?.id === question.id,
+            ),
+            Stream.runHead,
+          );
+        const parentQuestionOnly = yield* a.orchestrator.getThreadProjection(parentThreadId);
+        const questionOnlyTask = parentQuestionOnly.subagents.find(
+          (candidate) => candidate.id === started,
+        );
+        expect(questionOnlyTask?.remoteChild?.pendingRuntimeRequest?.id).toBe(question.id);
+        expect(questionOnlyTask?.remoteChild?.pendingRuntimeRequests).toEqual([
+          expect.objectContaining({ id: question.id, kind: "user_input", blocking: true }),
+        ]);
+        const statusQuestionOnly = yield* a.call("task_status", { taskId: started });
+        expect(statusQuestionOnly.structuredContent).toMatchObject({
+          hasPendingQuestion: true,
+          pendingApproval: null,
+        });
+
+        const beforeQuestionCleared = yield* a.orchestrator.getThreadEventSequence(parentThreadId);
+        yield* a.sink.write({
+          events: [
+            eventOf("event:alongside-question-answered", {
+              ...question,
+              status: "resolved",
+              resolvedAt: now,
+            }),
+          ],
+        });
+        yield* a.orchestrator
+          .streamStoredEventsFrom({
+            threadId: parentThreadId,
+            afterSequence: beforeQuestionCleared,
+            eventType: "subagent.updated",
+          })
+          .pipe(
+            Stream.filter(
+              ({ event }) =>
+                event.type === "subagent.updated" &&
+                event.payload.id === started &&
+                event.payload.remoteChild?.pendingRuntimeRequest === undefined,
+            ),
+            Stream.runHead,
+          );
+        const parentCleared = yield* a.orchestrator.getThreadProjection(parentThreadId);
+        const clearedTask = parentCleared.subagents.find((candidate) => candidate.id === started);
+        expect(clearedTask?.remoteChild?.pendingRuntimeRequest).toBeUndefined();
+        expect(clearedTask?.remoteChild?.pendingRuntimeRequests).toBeUndefined();
+        const clearedItem = parentCleared.turnItems.find(
+          (item) => item.type === "subagent" && item.subagentId === started,
+        ) as
+          | {
+              remoteChild?: {
+                pendingRuntimeRequest?: unknown;
+                pendingRuntimeRequests?: unknown;
+              };
+            }
+          | undefined;
+        expect(clearedItem?.remoteChild?.pendingRuntimeRequest).toBeUndefined();
+        expect(clearedItem?.remoteChild?.pendingRuntimeRequests).toBeUndefined();
+        expect(
+          parentCleared.messages.filter((message) => message.text.includes(question.id)),
+        ).toHaveLength(1);
+        expect(
+          parentCleared.messages.filter((message) => message.text.includes(approval.id)),
+        ).toHaveLength(0);
+        const statusCleared = yield* a.call("task_status", { taskId: started });
+        expect(statusCleared.structuredContent).toMatchObject({
+          hasPendingQuestion: false,
+          pendingApproval: null,
+        });
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect(
+  "a transient parent run projection failure retries before advancing pending state or waking",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const thread = yield* makeBoxThread;
+        const b = yield* serveBox(thread);
+        const offers = yield* SubscriptionRef.make<
+          ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+        >([]);
+        const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+        const retries = yield* steppedRetries;
+        const runReads = yield* Ref.make<
+          Array<{
+            readonly threadId: ThreadId;
+            readonly fields: ReadonlyArray<string>;
+            readonly filter: unknown;
+          }>
+        >([]);
+        const projectedFailures = yield* Ref.make(0);
+        const beforeThreadRecords = (
+          readThreadId: ThreadId,
+          fields: ReadonlyArray<string>,
+          filter: unknown,
+        ) =>
+          Effect.gen(function* () {
+            const runIds =
+              filter !== null && typeof filter === "object"
+                ? (filter as { readonly runIds?: unknown }).runIds
+                : undefined;
+            if (
+              readThreadId !== parentThreadId ||
+              !fields.includes("runs") ||
+              !Array.isArray(runIds)
+            ) {
+              return;
+            }
+            yield* Ref.update(runReads, (reads) => [
+              ...reads,
+              { threadId: readThreadId, fields, filter },
+            ]);
+            const shouldFail = yield* Ref.modify(projectedFailures, (count) => [
+              count === 0,
+              count + 1,
+            ]);
+            if (shouldFail) {
+              return yield* new Orchestrator.OrchestratorProjectionError({
+                threadId: parentThreadId,
+                cause: new Error("transient run projection read"),
+              });
+            }
+          });
+        const a = yield* makeLaptop(
+          database,
+          offers,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          beforeThreadRecords,
+        ).pipe(Effect.provideService(RemoteDelegation.FollowRetrySchedule, retries.schedule));
+        yield* linkTo(a.links, b, "full-access");
+        yield* seedParent(a);
+        yield* Ref.set(thread.real, a.threads);
+        const now = yield* DateTime.now;
+        const remoteThreadId = ThreadId.make("thread:box-settled");
+        yield* a.orchestrator.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make("command:create:settled-box"),
+          createdBy: "user",
+          creationSource: "web",
+          threadId: remoteThreadId,
+          projectId: boxProject,
+          title: "Settled suite on the box",
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+        });
+        const runId = RunId.make("run:box-settled");
+        const rootNodeId = NodeId.make("node:box-settled:root");
+        const providerThreadId = ProviderThreadId.make("provider-thread:box-settled");
+        yield* a.sink.write({
+          events: [
+            {
+              id: EventId.make("event:settled-provider-thread"),
+              type: "provider-thread.updated",
+              threadId: remoteThreadId,
+              driver,
+              providerInstanceId: modelSelection.instanceId,
+              occurredAt: now,
+              payload: {
+                id: providerThreadId,
+                driver,
+                providerInstanceId: modelSelection.instanceId,
+                providerSessionId: null,
+                appThreadId: remoteThreadId,
+                ownerNodeId: rootNodeId,
+                nativeThreadRef: { driver, nativeId: "native:box-settled", strength: "strong" },
+                nativeConversationHeadRef: null,
+                status: "active",
+                firstRunOrdinal: 1,
+                lastRunOrdinal: 1,
+                handoffIds: [],
+                forkedFrom: null,
+                createdAt: now,
+                updatedAt: now,
+              },
+            },
+            {
+              id: EventId.make("event:settled-node"),
+              type: "node.updated",
+              threadId: remoteThreadId,
+              runId,
+              nodeId: rootNodeId,
+              driver,
+              providerInstanceId: modelSelection.instanceId,
+              occurredAt: now,
+              payload: {
+                id: rootNodeId,
+                threadId: remoteThreadId,
+                runId,
+                parentNodeId: null,
+                rootNodeId,
+                kind: "root_turn",
+                status: "running",
+                countsForRun: true,
+                providerThreadId,
+                providerTurnId: null,
+                nativeItemRef: null,
+                runtimeRequestId: null,
+                checkpointScopeId: null,
+                startedAt: now,
+                completedAt: null,
+              },
+            },
+            {
+              id: EventId.make("event:settled-run"),
+              type: "run.updated",
+              threadId: remoteThreadId,
+              runId,
+              nodeId: rootNodeId,
+              providerInstanceId: modelSelection.instanceId,
+              occurredAt: now,
+              payload: {
+                id: runId,
+                threadId: remoteThreadId,
+                ordinal: 1,
+                providerInstanceId: modelSelection.instanceId,
+                modelSelection,
+                providerThreadId,
+                userMessageId: MessageId.make("message:seed-user:box-settled"),
+                rootNodeId,
+                activeAttemptId: null,
+                status: "running",
+                requestedAt: now,
+                startedAt: now,
+                completedAt: null,
+                checkpointId: null,
+                contextHandoffId: null,
+              },
+            },
+          ],
+        });
+        const recorded = yield* a.threads.dispatch({
+          type: "delegated_task.remote.request",
+          commandId: CommandId.make("command:remote:settled-box"),
+          parentThreadId,
+          parentRunId,
+          parentNodeId: parentRootNode,
+          task: "Run the full suite on the box.",
+          driver: ProviderDriverKind.make("remote"),
+          modelSelection,
+          remoteChild: {
+            environmentId: box.environmentId,
+            threadId: remoteThreadId,
+            label: "Box",
+            title: "Settled suite on the box",
+            runId,
+          },
+          completionWake: "settled_only",
+        });
+        const recordedTask = recorded.storedEvents.find(
+          (stored) => stored.event.type === "subagent.updated",
+        );
+        if (recordedTask?.event.type !== "subagent.updated") {
+          return yield* Effect.die("expected subagent.updated");
+        }
+        const delegated = { taskId: recordedTask.event.payload.id };
+        yield* a.remote.start();
+        const run = (yield* a.orchestrator.getThreadProjection(remoteThreadId)).runs[0]!;
+        const question = {
+          id: RuntimeRequestId.make("request:transient-parent-read"),
+          nodeId: run.rootNodeId!,
+          providerTurnId: null,
+          nativeRequestRef: null,
+          kind: "user_input",
+          status: "pending",
+          responseCapability: {
+            type: "live",
+            providerSessionId: ProviderSessionId.make("session:box"),
+          },
+          createdAt: now,
+          resolvedAt: null,
+          feedback: "private question feedback",
+        } as const;
+        yield* a.sink.write({
+          events: [
+            {
+              id: EventId.make("event:transient-question"),
+              type: "runtime-request.updated",
+              threadId: remoteThreadId,
+              runId: run.id,
+              occurredAt: now,
+              payload: question,
+            },
+          ],
+        });
+
+        yield* Queue.take(retries.failed);
+        const parentWhileFailed = yield* a.orchestrator.getThreadProjection(parentThreadId);
+        const taskWhileFailed = parentWhileFailed.subagents.find(
+          (task) => task.id === delegated.taskId,
+        );
+        expect(taskWhileFailed?.status).toBe("running");
+        expect(taskWhileFailed?.remoteChild?.pendingRuntimeRequest).toBeUndefined();
+        expect(taskWhileFailed?.remoteChild?.pendingRuntimeRequests).toBeUndefined();
+        expect(
+          parentWhileFailed.messages.filter((message) => message.text.includes(question.id)),
+        ).toHaveLength(0);
+        const readsWhileFailed = yield* Ref.get(runReads);
+        expect(readsWhileFailed).toEqual([
+          { threadId: parentThreadId, fields: ["runs"], filter: { runIds: [parentRunId] } },
+        ]);
+
+        yield* Queue.offer(retries.retry, undefined);
+        const projected = yield* a.orchestrator
+          .streamStoredEventsFrom({
+            threadId: parentThreadId,
+            afterSequence: 0,
+            eventType: "subagent.updated",
+          })
+          .pipe(
+            Stream.filter(
+              ({ event }) =>
+                event.type === "subagent.updated" &&
+                event.payload.id === delegated.taskId &&
+                event.payload.remoteChild?.pendingRuntimeRequest?.id === question.id,
+            ),
+            Stream.runHead,
+          );
+        expect(Option.isSome(projected)).toBe(true);
+        const readsAfterRetry = yield* Ref.get(runReads);
+        expect(readsAfterRetry.length).toBeGreaterThanOrEqual(2);
+        for (const read of readsAfterRetry) {
+          expect(read).toEqual({
+            threadId: parentThreadId,
+            fields: ["runs"],
+            filter: { runIds: [parentRunId] },
+          });
+        }
+        const parentAfter = yield* a.orchestrator.getThreadProjection(parentThreadId);
+        expect(
+          parentAfter.subagents.find((task) => task.id === delegated.taskId)?.remoteChild
+            ?.pendingRuntimeRequest,
+        ).toMatchObject({ id: question.id, kind: "user_input", blocking: true });
+        expect(
+          parentAfter.messages.filter((message) => message.text.includes(question.id)),
+        ).toHaveLength(0);
+        const status = yield* a.call("task_status", { taskId: delegated.taskId });
+        expect(status.structuredContent).toMatchObject({
+          hasPendingQuestion: true,
+          pendingApproval: null,
+        });
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+type LaptopEnv = Effect.Success<ReturnType<typeof makeLaptop>>;
+
+const runIdsInFilter = (filter: unknown): ReadonlyArray<string> => {
+  const value =
+    filter !== null && typeof filter === "object"
+      ? (filter as { readonly runIds?: unknown }).runIds
+      : undefined;
+  return Array.isArray(value)
+    ? value.filter((entry): entry is string => typeof entry === "string")
+    : [];
+};
+
+const seedSettledOnlyTask = Effect.fn("test.seedSettledOnlyTask")(function* (
+  laptopEnv: LaptopEnv,
+  remoteThreadId: ThreadId,
+  runId: RunId,
+  key: string,
+) {
+  const now = yield* DateTime.now;
+  yield* laptopEnv.orchestrator.dispatch({
+    type: "thread.create",
+    commandId: CommandId.make(`command:create:${key}`),
+    createdBy: "user",
+    creationSource: "web",
+    threadId: remoteThreadId,
+    projectId: boxProject,
+    title: `Task ${key}`,
+    modelSelection,
+    runtimeMode: "full-access",
+    interactionMode: "default",
+    branch: null,
+    worktreePath: null,
+  });
+  const rootNodeId = NodeId.make(`node:${key}:root`);
+  const providerThreadId = ProviderThreadId.make(`provider-thread:${key}`);
+  yield* laptopEnv.sink.write({
+    events: [
+      {
+        id: EventId.make(`event:provider-thread:${key}`),
+        type: "provider-thread.updated",
+        threadId: remoteThreadId,
+        driver,
+        providerInstanceId: modelSelection.instanceId,
+        occurredAt: now,
+        payload: {
+          id: providerThreadId,
+          driver,
+          providerInstanceId: modelSelection.instanceId,
+          providerSessionId: null,
+          appThreadId: remoteThreadId,
+          ownerNodeId: rootNodeId,
+          nativeThreadRef: { driver, nativeId: `native:${key}`, strength: "strong" },
+          nativeConversationHeadRef: null,
+          status: "active",
+          firstRunOrdinal: 1,
+          lastRunOrdinal: 1,
+          handoffIds: [],
+          forkedFrom: null,
+          createdAt: now,
+          updatedAt: now,
+        },
+      },
+      {
+        id: EventId.make(`event:node:${key}`),
+        type: "node.updated",
+        threadId: remoteThreadId,
+        runId,
+        nodeId: rootNodeId,
+        driver,
+        providerInstanceId: modelSelection.instanceId,
+        occurredAt: now,
+        payload: {
+          id: rootNodeId,
+          threadId: remoteThreadId,
+          runId,
+          parentNodeId: null,
+          rootNodeId,
+          kind: "root_turn",
+          status: "running",
+          countsForRun: true,
+          providerThreadId,
+          providerTurnId: null,
+          nativeItemRef: null,
+          runtimeRequestId: null,
+          checkpointScopeId: null,
+          startedAt: now,
+          completedAt: null,
+        },
+      },
+      {
+        id: EventId.make(`event:run:${key}`),
+        type: "run.updated",
+        threadId: remoteThreadId,
+        runId,
+        nodeId: rootNodeId,
+        providerInstanceId: modelSelection.instanceId,
+        occurredAt: now,
+        payload: {
+          id: runId,
+          threadId: remoteThreadId,
+          ordinal: 1,
+          providerInstanceId: modelSelection.instanceId,
+          modelSelection,
+          providerThreadId,
+          userMessageId: MessageId.make(`message:seed-user:${key}`),
+          rootNodeId,
+          activeAttemptId: null,
+          status: "running",
+          requestedAt: now,
+          startedAt: now,
+          completedAt: null,
+          checkpointId: null,
+          contextHandoffId: null,
+        },
+      },
+    ],
+  });
+  const recorded = yield* laptopEnv.threads.dispatch({
+    type: "delegated_task.remote.request",
+    commandId: CommandId.make(`command:remote:${key}`),
+    parentThreadId,
+    parentRunId,
+    parentNodeId: parentRootNode,
+    task: `Run task ${key} on the box.`,
+    driver: ProviderDriverKind.make("remote"),
+    modelSelection,
+    remoteChild: {
+      environmentId: box.environmentId,
+      threadId: remoteThreadId,
+      label: "Box",
+      title: `Task ${key}`,
+      runId,
+    },
+    completionWake: "settled_only",
+  });
+  const taskEvent = recorded.storedEvents.find(
+    (stored) => stored.event.type === "subagent.updated",
+  );
+  if (taskEvent?.event.type !== "subagent.updated") {
+    return yield* Effect.die("expected subagent.updated");
+  }
+  const run = (yield* laptopEnv.orchestrator.getThreadProjection(remoteThreadId)).runs.find(
+    (candidate) => candidate.id === runId,
+  );
+  if (run === undefined) return yield* Effect.die("expected seeded remote run");
+  return { taskId: taskEvent.event.payload.id, remoteThreadId, runId, run };
+});
+
+const questionRequest = (
+  run: OrchestrationV2Run,
+  id: RuntimeRequestId,
+  createdAt: DateTime.Utc,
+  feedback = "private question feedback",
+): OrchestrationV2RuntimeRequest => ({
+  id,
+  nodeId: run.rootNodeId!,
+  providerTurnId: null,
+  nativeRequestRef: null,
+  kind: "user_input",
+  status: "pending",
+  responseCapability: {
+    type: "live",
+    providerSessionId: ProviderSessionId.make("session:box"),
+  },
+  createdAt,
+  resolvedAt: null,
+  feedback,
+});
+
+const runtimeRequestEvent = (
+  remoteThreadId: ThreadId,
+  runId: RunId,
+  key: string,
+  request: OrchestrationV2RuntimeRequest,
+) => ({
+  id: EventId.make(`event:${key}`),
+  type: "runtime-request.updated" as const,
+  threadId: remoteThreadId,
+  runId,
+  occurredAt: request.createdAt,
+  payload: request,
+});
+
+const readParentRun = (laptopEnv: LaptopEnv) =>
+  laptopEnv.orchestrator
+    .getThreadProjection(parentThreadId)
+    .pipe(Effect.map((projection) => projection.runs.find((run) => run.id === parentRunId)));
+
+const settleParentRun = Effect.fn("test.settleParentRun")(function* (
+  laptopEnv: LaptopEnv,
+  run: OrchestrationV2Run,
+  key: string,
+) {
+  const now = yield* DateTime.now;
+  yield* laptopEnv.sink.write({
+    events: [
+      {
+        id: EventId.make(`event:settle-parent:${key}`),
+        type: "run.updated",
+        threadId: parentThreadId,
+        runId: parentRunId,
+        nodeId: parentRootNode,
+        providerInstanceId: instanceId,
+        occurredAt: now,
+        payload: { ...run, status: "completed", completedAt: now },
+      },
+    ],
+  });
+});
+
+const withWaitSignal = (
+  service: ThreadManagement.ThreadManagementService["Service"],
+  normalWait: Deferred.Deferred<void>,
+  signalOnCall = 1,
+): ThreadManagement.ThreadManagementService["Service"] => {
+  let calls = 0;
+  return {
+    ...service,
+    waitForThread: (input) =>
+      Effect.gen(function* () {
+        if ((input.timeoutMs ?? 0) > 1) {
+          calls += 1;
+          if (calls === signalOnCall) yield* Deferred.succeed(normalWait, undefined);
+        }
+        return yield* service.waitForThread(input);
+      }),
+  };
+};
+
+it.effect(
+  "a settled_only parent settling between the active read and pending commit still wakes once",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const thread = yield* makeBoxThread;
+        const b = yield* serveBox(thread);
+        const offers = yield* SubscriptionRef.make<
+          ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+        >([]);
+        const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+        const laptopRef = yield* Ref.make<LaptopEnv | undefined>(undefined);
+        const parentRunRef = yield* Ref.make<OrchestrationV2Run | null>(null);
+        const settled = yield* Ref.make(false);
+        const afterThreadRecords = Effect.fnUntraced(function* (
+          readThreadId: ThreadId,
+          fields: ReadonlyArray<string>,
+          filter: unknown,
+        ) {
+          if (
+            readThreadId !== parentThreadId ||
+            !fields.includes("runs") ||
+            !runIdsInFilter(filter).includes(parentRunId)
+          ) {
+            return;
+          }
+          const firstRead = yield* Ref.modify(settled, (already) => [!already, true] as const);
+          if (!firstRead) return;
+          const laptopEnv = yield* Ref.get(laptopRef);
+          const run = yield* Ref.get(parentRunRef);
+          if (laptopEnv === undefined || run === null) return;
+          yield* settleParentRun(laptopEnv, run, "race");
+        });
+        const a = yield* makeLaptop(
+          database,
+          offers,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          afterThreadRecords,
+        );
+        yield* linkTo(a.links, b, "full-access");
+        yield* seedParent(a);
+        yield* Ref.set(laptopRef, a);
+        const initialParentRun = yield* readParentRun(a);
+        if (initialParentRun === undefined) return yield* Effect.die("expected parent run");
+        yield* Ref.set(parentRunRef, initialParentRun);
+        const remoteThreadId = ThreadId.make("thread:box-race-settle");
+        const remoteRunId = RunId.make("run:box-race-settle");
+        const seeded = yield* seedSettledOnlyTask(a, remoteThreadId, remoteRunId, "race-settle");
+        const now = yield* DateTime.now;
+        const question = questionRequest(
+          seeded.run,
+          RuntimeRequestId.make("request:race-settle"),
+          now,
+        );
+        yield* a.sink.write({
+          events: [
+            runtimeRequestEvent(remoteThreadId, remoteRunId, "race-settle:question", question),
+          ],
+        });
+        const normalWait = yield* Deferred.make<void>();
+        yield* Ref.set(thread.real, withWaitSignal(a.threads, normalWait, 2));
+        yield* a.remote.start();
+        yield* Deferred.await(normalWait);
+
+        const parent = yield* a.orchestrator.getThreadProjection(parentThreadId);
+        const wakes = parent.messages.filter((message) => message.text.includes(question.id));
+        expect(wakes).toHaveLength(1);
+        expect(JSON.stringify(wakes[0])).not.toContain("private question feedback");
+        expect(parent.runs.find((run) => run.id === parentRunId)?.status).toBe("completed");
+        const task = parent.subagents.find((candidate) => candidate.id === seeded.taskId);
+        expect(task?.status).toBe("running");
+        expect(task?.remoteChild?.pendingRuntimeRequest).toMatchObject({
+          id: question.id,
+          kind: "user_input",
+          blocking: true,
+        });
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.live.each(["none", "queued", "delivered"] as const)(
+  "restarting a settled_only parent with a pending question wakes once with %s prior wake",
+  (prior) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const thread = yield* makeBoxThread;
+        const b = yield* serveBox(thread);
+        const offers = yield* SubscriptionRef.make<
+          ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+        >([]);
+        const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+        const remoteThreadId = ThreadId.make(`thread:box-restart-${prior}`);
+        const remoteRunId = RunId.make(`run:box-restart-${prior}`);
+        const beforeResult = yield* Effect.scoped(
+          Effect.gen(function* () {
+            const before = yield* makeLaptop(database, offers);
+            yield* linkTo(before.links, b, "full-access");
+            yield* seedParent(before);
+            const parentRun = yield* readParentRun(before);
+            if (parentRun === undefined) return yield* Effect.die("expected parent run");
+            const seeded = yield* seedSettledOnlyTask(
+              before,
+              remoteThreadId,
+              remoteRunId,
+              `restart-${prior}`,
+            );
+            const now = yield* DateTime.now;
+            const question = questionRequest(
+              seeded.run,
+              RuntimeRequestId.make(`request:restart-${prior}`),
+              now,
+            );
+            yield* before.sink.write({
+              events: [
+                runtimeRequestEvent(
+                  remoteThreadId,
+                  remoteRunId,
+                  `restart-${prior}:question`,
+                  question,
+                ),
+              ],
+            });
+            yield* Ref.set(thread.real, before.threads);
+            yield* before.remote.start();
+            yield* before.orchestrator
+              .streamStoredEventsFrom({
+                threadId: parentThreadId,
+                afterSequence: 0,
+                eventType: "subagent.updated",
+              })
+              .pipe(
+                Stream.filter(
+                  ({ event }) =>
+                    event.type === "subagent.updated" &&
+                    event.payload.id === seeded.taskId &&
+                    event.payload.remoteChild?.pendingRuntimeRequest?.id === question.id,
+                ),
+                Stream.runHead,
+              );
+            const whileActive = yield* before.orchestrator.getThreadProjection(parentThreadId);
+            expect(
+              whileActive.messages.filter((message) => message.text.includes(question.id)),
+            ).toHaveLength(0);
+
+            const ids = remoteQuestionIds({
+              parentThreadId,
+              environmentId: box.environmentId,
+              threadId: remoteThreadId,
+              taskId: seeded.taskId,
+              requestId: question.id,
+            });
+            const messageId = MessageId.make(ids.messageId);
+            if (prior !== "none") {
+              yield* before.orchestrator.dispatch({
+                type: "message.dispatch",
+                commandId: CommandId.make(`command:prior-wake:${prior}`),
+                threadId: parentThreadId,
+                messageId,
+                text: `Prior wake for ${question.id}`,
+                attachments: [],
+                dispatchMode: { type: "queue_after_active" },
+                createdBy: "agent",
+                creationSource: "server",
+              });
+              if (prior === "delivered") {
+                const delivered = yield* before.orchestrator.getThreadProjection(parentThreadId);
+                const wakeRun = delivered.runs.find((run) => run.userMessageId === messageId);
+                if (wakeRun === undefined) return yield* Effect.die("expected prior wake run");
+                yield* before.sink.write({
+                  events: [
+                    {
+                      id: EventId.make(`event:prior-wake-delivered:${prior}`),
+                      type: "run.updated",
+                      threadId: parentThreadId,
+                      runId: wakeRun.id,
+                      nodeId: wakeRun.rootNodeId ?? parentRootNode,
+                      providerInstanceId: wakeRun.providerInstanceId ?? instanceId,
+                      occurredAt: now,
+                      payload: {
+                        ...wakeRun,
+                        status: "completed",
+                        startedAt: wakeRun.startedAt ?? now,
+                        completedAt: now,
+                      },
+                    },
+                  ],
+                });
+              }
+            }
+            yield* settleParentRun(before, parentRun, `restart-${prior}`);
+            return { taskId: seeded.taskId, question, ids };
+          }),
+        );
+
+        const after = yield* makeLaptop(database, offers);
+        yield* linkTo(after.links, b, "full-access");
+        const normalWait = yield* Deferred.make<void>();
+        yield* Ref.set(thread.real, withWaitSignal(after.threads, normalWait));
+        yield* after.remote.start();
+        yield* Deferred.await(normalWait);
+
+        const parent = yield* after.orchestrator.getThreadProjection(parentThreadId);
+        const messageId = MessageId.make(beforeResult.ids.messageId);
+        const wakes = parent.messages.filter((message) =>
+          message.text.includes(beforeResult.question.id),
+        );
+        expect(wakes).toHaveLength(1);
+        expect(parent.messages.filter((message) => message.id === messageId)).toHaveLength(1);
+        expect(parent.runs.filter((run) => run.userMessageId === messageId)).toHaveLength(1);
+        if (prior === "none") {
+          expect(wakes[0]?.text).toContain("blocked on a question");
+        } else {
+          expect(wakes[0]?.text).toBe(`Prior wake for ${beforeResult.question.id}`);
+        }
+        const task = parent.subagents.find((candidate) => candidate.id === beforeResult.taskId);
+        expect(task?.status).toBe("running");
+        expect(task?.remoteChild?.pendingRuntimeRequest).toMatchObject({
+          id: beforeResult.question.id,
+          kind: "user_input",
+          blocking: true,
+        });
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect(
+  "two concurrent blocking questions settling during the pending write wake once each without approving anything",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const thread = yield* makeBoxThread;
+        const b = yield* serveBox(thread);
+        const offers = yield* SubscriptionRef.make<
+          ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+        >([]);
+        const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+        const laptopRef = yield* Ref.make<LaptopEnv | undefined>(undefined);
+        const parentRunRef = yield* Ref.make<OrchestrationV2Run | null>(null);
+        const settled = yield* Ref.make(false);
+        const afterThreadRecords = Effect.fnUntraced(function* (
+          readThreadId: ThreadId,
+          fields: ReadonlyArray<string>,
+          filter: unknown,
+        ) {
+          if (
+            readThreadId !== parentThreadId ||
+            !fields.includes("runs") ||
+            !runIdsInFilter(filter).includes(parentRunId)
+          ) {
+            return;
+          }
+          const firstRead = yield* Ref.modify(settled, (already) => [!already, true] as const);
+          if (!firstRead) return;
+          const laptopEnv = yield* Ref.get(laptopRef);
+          const run = yield* Ref.get(parentRunRef);
+          if (laptopEnv === undefined || run === null) return;
+          yield* settleParentRun(laptopEnv, run, "two-questions");
+        });
+        const a = yield* makeLaptop(
+          database,
+          offers,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          afterThreadRecords,
+        );
+        yield* linkTo(a.links, b, "full-access");
+        yield* seedParent(a);
+        yield* Ref.set(laptopRef, a);
+        const initialParentRun = yield* readParentRun(a);
+        if (initialParentRun === undefined) return yield* Effect.die("expected parent run");
+        yield* Ref.set(parentRunRef, initialParentRun);
+        const remoteThreadId = ThreadId.make("thread:box-two-questions");
+        const remoteRunId = RunId.make("run:box-two-questions");
+        const seeded = yield* seedSettledOnlyTask(a, remoteThreadId, remoteRunId, "two-questions");
+        const now = yield* DateTime.now;
+        const first = questionRequest(
+          seeded.run,
+          RuntimeRequestId.make("request:two-questions:first"),
+          now,
+        );
+        const second = questionRequest(
+          seeded.run,
+          RuntimeRequestId.make("request:two-questions:second"),
+          now,
+        );
+        const approval: OrchestrationV2RuntimeRequest = {
+          ...questionRequest(
+            seeded.run,
+            RuntimeRequestId.make("request:two-questions:approval"),
+            now,
+            "private approval feedback",
+          ),
+          kind: "command",
+        };
+        yield* a.sink.write({
+          events: [
+            runtimeRequestEvent(remoteThreadId, remoteRunId, "two-questions:first", first),
+            runtimeRequestEvent(remoteThreadId, remoteRunId, "two-questions:second", second),
+            runtimeRequestEvent(remoteThreadId, remoteRunId, "two-questions:approval", approval),
+          ],
+        });
+        const normalWait = yield* Deferred.make<void>();
+        yield* Ref.set(thread.real, withWaitSignal(a.threads, normalWait, 2));
+        yield* a.remote.start();
+        yield* Deferred.await(normalWait);
+
+        const parent = yield* a.orchestrator.getThreadProjection(parentThreadId);
+        expect(parent.messages.filter((message) => message.text.includes(first.id))).toHaveLength(
+          1,
+        );
+        expect(parent.messages.filter((message) => message.text.includes(second.id))).toHaveLength(
+          1,
+        );
+        expect(
+          parent.messages.filter((message) => message.text.includes(approval.id)),
+        ).toHaveLength(0);
+        const task = parent.subagents.find((candidate) => candidate.id === seeded.taskId);
+        expect(task?.status).toBe("running");
+        expect(
+          (task?.remoteChild?.pendingRuntimeRequests ?? []).map((request) => request.id).toSorted(),
+        ).toEqual([approval.id, first.id, second.id].toSorted());
+
+        const remote = yield* a.orchestrator.getThreadProjection(remoteThreadId);
+        expect(remote.runtimeRequests.find((request) => request.id === first.id)?.status).toBe(
+          "pending",
+        );
+        expect(remote.runtimeRequests.find((request) => request.id === second.id)?.status).toBe(
+          "pending",
+        );
+        expect(remote.runtimeRequests.find((request) => request.id === approval.id)?.status).toBe(
+          "pending",
+        );
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
 it.effect(
   "cancelling a queued remote task leaves the rest of the queue unheld after a failed read",
   () =>
@@ -3996,6 +5554,141 @@ it.effect(
 );
 
 it.effect(
+  "a compute result keyed by the fork lands when the project record's stale identity names only the upstream",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const root = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "t3-remote-compute-fork-",
+        });
+        const origin = path.join(root, "origin.git");
+        const seed = path.join(root, "seed");
+        const hostRepo = path.join(root, "host");
+        const boxRepo = path.join(root, "box");
+        const outDir = path.join(root, "out");
+        yield* fileSystem.makeDirectory(seed);
+        yield* fileSystem.makeDirectory(outDir);
+        const hostEnv = yield* makeComputeEnv(
+          "t3-laptop-compute-fork-",
+          laptop.environmentId,
+          "Laptop",
+        );
+        const workerEnv = yield* makeComputeEnv("t3-box-compute-fork-", box.environmentId, "Box");
+        yield* computeGit(hostEnv, root, [
+          "init",
+          "--quiet",
+          "--bare",
+          "--initial-branch=main",
+          origin,
+        ]);
+        yield* computeGit(hostEnv, seed, ["init", "--quiet", "--initial-branch=main"]);
+        yield* fileSystem.writeFileString(path.join(seed, "app.ts"), "export const v = 1;\n");
+        yield* computeGit(hostEnv, seed, ["add", "."]);
+        yield* computeGit(hostEnv, seed, ["commit", "--quiet", "-m", "base"]);
+        yield* computeGit(hostEnv, seed, ["remote", "add", "origin", origin]);
+        yield* computeGit(hostEnv, seed, ["push", "--quiet", "origin", "main"]);
+        yield* computeGit(hostEnv, root, ["clone", "--quiet", origin, hostRepo]);
+        yield* computeGit(hostEnv, root, ["clone", "--quiet", origin, boxRepo]);
+        const basePacked = yield* hostEnv.handoffGit.pack({
+          cwd: hostRepo,
+          handoffId: "compute-base-fork",
+          outDir,
+        });
+        const computeId = "computed-fork";
+        const resultBranch = "remote/box/computed-fork";
+        const taskThreadId = ThreadId.make("thread:box-compute-fork-task");
+        const worktreePath = path.join(root, "box-compute-fork-worktree");
+        yield* workerEnv.handoffGit.applyCommit({
+          repoRoot: boxRepo,
+          worktreePath,
+          branch: `compute/${computeId}`,
+          bundlePath: basePacked.bundlePath,
+          tip: basePacked.tip,
+        });
+        yield* fileSystem.writeFileString(
+          path.join(worktreePath, ".tess-compute-worktree"),
+          `${computeId}\n`,
+        );
+        yield* fileSystem.writeFileString(
+          path.join(worktreePath, "app.ts"),
+          "export const v = 3;\n",
+        );
+        yield* computeGit(workerEnv, worktreePath, ["commit", "--quiet", "-am", "worker v3"]);
+        const record: ComputeService.ComputeForkRecord = {
+          computeId,
+          threadId: taskThreadId,
+          projectId: boxProject,
+          repoRoot: boxRepo,
+          worktreePath,
+          branch: `compute/${computeId}`,
+          baseCommit: basePacked.tip,
+          baseBranch: "main",
+          hostEnvironmentId: laptop.environmentId,
+          hostThreadId: parentThreadId,
+          resultBranch,
+          createdAt: "2026-01-01T00:00:00.000Z",
+        };
+        yield* workerEnv.compute.registerFork(record);
+        const prepared = yield* workerEnv.compute.prepareResult(
+          record,
+          "completed",
+          "worker summary",
+        );
+        yield* hostEnv.compute.registerDelegation({
+          computeId,
+          environmentId: box.environmentId,
+          resultBranch,
+        });
+        const thread = yield* makeBoxThread;
+        const b = yield* serveBox(thread, "always", [boxClaude], workerEnv.compute);
+        const offers = yield* SubscriptionRef.make<
+          ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+        >([]);
+        const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+        const a = yield* makeLaptop(database, offers, undefined, Effect.void, undefined, {
+          compute: hostEnv.compute,
+          handoffGit: hostEnv.handoffGit,
+          projectWorkspaceRoot: hostRepo,
+          repositoryKey: "github.com/acme/app",
+          // The project record's cached identity predates the fork's origin
+          // remote: it names only the upstream, never the fork the worker keys by.
+          storedRepositoryIdentity: {
+            canonicalKey: "github.com/upstream/app",
+            locator: {
+              source: "git-remote",
+              remoteName: "upstream",
+              remoteUrl: "https://github.com/upstream/app.git",
+            },
+          },
+        });
+        yield* linkTo(a.links, b, "full-access");
+        yield* seedParent(a);
+        yield* Ref.set(thread.launched, taskThreadId);
+        yield* Ref.set(thread.reply, "Worker done.");
+        yield* Ref.set(thread.status, "completed");
+        yield* Deferred.succeed(thread.finished, undefined);
+        const taskId = yield* seedRemoteComputeTask(a, {
+          threadId: taskThreadId,
+          commandId: "command:seed-compute-task-fork",
+          computeId,
+          resultBranch,
+        });
+        yield* a.remote.start();
+        const task = yield* taskResult(a, taskId);
+        expect(task?.status).toBe("completed");
+        expect(task?.result).toContain(`Landed on this machine as ${resultBranch} (from Box).`);
+        expect(task?.remoteChild?.resultNotDelivered).toBeUndefined();
+        expect(
+          yield* computeGit(hostEnv, hostRepo, ["rev-parse", `refs/heads/${resultBranch}`]),
+        ).toBe(prepared.snapshot);
+        expect(yield* workerEnv.compute.listOutbox()).toEqual([]);
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect(
   "a finished run whose compute result cannot be pulled stays completed, with the delivery failure recorded",
   () =>
     Effect.scoped(
@@ -4167,6 +5860,433 @@ it.effect(
     ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
+it.effect("pull rescues a stale resolver only when refresh runs for the originating root", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: "t3-remote-compute-pull-refresh-",
+      });
+      const origin = path.join(root, "origin.git");
+      const seed = path.join(root, "seed");
+      const hostRepo = path.join(root, "host");
+      const boxRepo = path.join(root, "box");
+      const outDir = path.join(root, "out");
+      yield* fileSystem.makeDirectory(seed);
+      yield* fileSystem.makeDirectory(outDir);
+      const hostEnv = yield* makeComputeEnv(
+        "t3-laptop-compute-pull-refresh-",
+        laptop.environmentId,
+        "Laptop",
+      );
+      const workerEnv = yield* makeComputeEnv(
+        "t3-box-compute-pull-refresh-",
+        box.environmentId,
+        "Box",
+      );
+      yield* computeGit(hostEnv, root, [
+        "init",
+        "--quiet",
+        "--bare",
+        "--initial-branch=main",
+        origin,
+      ]);
+      yield* computeGit(hostEnv, seed, ["init", "--quiet", "--initial-branch=main"]);
+      yield* fileSystem.writeFileString(path.join(seed, "app.ts"), "export const v = 1;\n");
+      yield* computeGit(hostEnv, seed, ["add", "."]);
+      yield* computeGit(hostEnv, seed, ["commit", "--quiet", "-m", "base"]);
+      yield* computeGit(hostEnv, seed, ["remote", "add", "origin", origin]);
+      yield* computeGit(hostEnv, seed, ["push", "--quiet", "origin", "main"]);
+      yield* computeGit(hostEnv, root, ["clone", "--quiet", origin, hostRepo]);
+      yield* computeGit(hostEnv, root, ["clone", "--quiet", origin, boxRepo]);
+      const basePacked = yield* hostEnv.handoffGit.pack({
+        cwd: hostRepo,
+        handoffId: "compute-base-pull-refresh",
+        outDir,
+      });
+      const computeId = "computed-pull-refresh";
+      const resultBranch = "remote/box/computed-pull-refresh";
+      const taskThreadId = ThreadId.make("thread:box-compute-pull-refresh-task");
+      const worktreePath = path.join(root, "box-compute-pull-refresh-worktree");
+      yield* workerEnv.handoffGit.applyCommit({
+        repoRoot: boxRepo,
+        worktreePath,
+        branch: `compute/${computeId}`,
+        bundlePath: basePacked.bundlePath,
+        tip: basePacked.tip,
+      });
+      yield* fileSystem.writeFileString(
+        path.join(worktreePath, ".tess-compute-worktree"),
+        `${computeId}\n`,
+      );
+      yield* fileSystem.writeFileString(path.join(worktreePath, "app.ts"), "export const v = 4;\n");
+      yield* computeGit(workerEnv, worktreePath, ["commit", "--quiet", "-am", "worker v4"]);
+      const record: ComputeService.ComputeForkRecord = {
+        computeId,
+        threadId: taskThreadId,
+        projectId: boxProject,
+        repoRoot: boxRepo,
+        worktreePath,
+        branch: `compute/${computeId}`,
+        baseCommit: basePacked.tip,
+        baseBranch: "main",
+        hostEnvironmentId: laptop.environmentId,
+        hostThreadId: parentThreadId,
+        resultBranch,
+        createdAt: "2026-01-01T00:00:00.000Z",
+      };
+      yield* workerEnv.compute.registerFork(record);
+      const prepared = yield* workerEnv.compute.prepareResult(
+        record,
+        "completed",
+        "worker summary",
+      );
+      yield* hostEnv.compute.registerDelegation({
+        computeId,
+        environmentId: box.environmentId,
+        resultBranch,
+      });
+      const staleIdentity: RepositoryIdentity = {
+        canonicalKey: "github.com/upstream/app",
+        locator: {
+          source: "git-remote",
+          remoteName: "upstream",
+          remoteUrl: "https://github.com/upstream/app.git",
+        },
+      };
+      const freshIdentity: RepositoryIdentity = {
+        ...staleIdentity,
+        origin: {
+          canonicalKey: "github.com/acme/app",
+          remoteUrl: "https://github.com/acme/app.git",
+        },
+      };
+      const calls: Array<{ readonly cwd: string; readonly refresh: boolean }> = [];
+      const thread = yield* makeBoxThread;
+      const b = yield* serveBox(thread, "always", [boxClaude], workerEnv.compute);
+      const offers = yield* SubscriptionRef.make<
+        ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+      >([]);
+      const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+      const a = yield* makeLaptop(database, offers, undefined, Effect.void, undefined, {
+        compute: hostEnv.compute,
+        handoffGit: hostEnv.handoffGit,
+        projectWorkspaceRoot: hostRepo,
+        repositoryKey: "github.com/acme/app",
+        storedRepositoryIdentity: staleIdentity,
+        resolveRepositoryIdentity: (cwd, opts) => {
+          calls.push({ cwd, refresh: opts?.refresh === true });
+          return Effect.succeed(opts?.refresh === true ? freshIdentity : staleIdentity);
+        },
+      });
+      yield* linkTo(a.links, b, "full-access");
+      yield* seedParent(a);
+      yield* Ref.set(thread.launched, taskThreadId);
+      yield* Ref.set(thread.reply, "Worker done.");
+      yield* Ref.set(thread.status, "completed");
+      yield* Deferred.succeed(thread.finished, undefined);
+      const taskId = yield* seedRemoteComputeTask(a, {
+        threadId: taskThreadId,
+        commandId: "command:seed-compute-task-pull-refresh",
+        computeId,
+        resultBranch,
+      });
+      yield* a.remote.start();
+      const task = yield* taskResult(a, taskId);
+      expect(task?.status).toBe("completed");
+      expect(task?.result).toContain(`Landed on this machine as ${resultBranch} (from Box).`);
+      expect(calls.some((call) => call.cwd === hostRepo && call.refresh)).toBe(true);
+      expect(
+        yield* computeGit(hostEnv, hostRepo, ["rev-parse", `refs/heads/${resultBranch}`]),
+      ).toBe(prepared.snapshot);
+      expect(yield* workerEnv.compute.listOutbox()).toEqual([]);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("pull rejects a sibling fork without acknowledging the worker outbox", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: "t3-remote-compute-sibling-",
+      });
+      const origin = path.join(root, "origin.git");
+      const seed = path.join(root, "seed");
+      const hostRepo = path.join(root, "host");
+      const boxRepo = path.join(root, "box");
+      const outDir = path.join(root, "out");
+      yield* fileSystem.makeDirectory(seed);
+      yield* fileSystem.makeDirectory(outDir);
+      const hostEnv = yield* makeComputeEnv(
+        "t3-laptop-compute-sibling-",
+        laptop.environmentId,
+        "Laptop",
+      );
+      const workerEnv = yield* makeComputeEnv("t3-box-compute-sibling-", box.environmentId, "Box");
+      yield* computeGit(hostEnv, root, [
+        "init",
+        "--quiet",
+        "--bare",
+        "--initial-branch=main",
+        origin,
+      ]);
+      yield* computeGit(hostEnv, seed, ["init", "--quiet", "--initial-branch=main"]);
+      yield* fileSystem.writeFileString(path.join(seed, "app.ts"), "export const v = 1;\n");
+      yield* computeGit(hostEnv, seed, ["add", "."]);
+      yield* computeGit(hostEnv, seed, ["commit", "--quiet", "-m", "base"]);
+      yield* computeGit(hostEnv, seed, ["remote", "add", "origin", origin]);
+      yield* computeGit(hostEnv, seed, ["push", "--quiet", "origin", "main"]);
+      yield* computeGit(hostEnv, root, ["clone", "--quiet", origin, hostRepo]);
+      yield* computeGit(hostEnv, root, ["clone", "--quiet", origin, boxRepo]);
+      const basePacked = yield* hostEnv.handoffGit.pack({
+        cwd: hostRepo,
+        handoffId: "compute-base-sibling",
+        outDir,
+      });
+      const computeId = "computed-sibling";
+      const resultBranch = "remote/box/computed-sibling";
+      const taskThreadId = ThreadId.make("thread:box-compute-sibling-task");
+      const worktreePath = path.join(root, "box-compute-sibling-worktree");
+      yield* workerEnv.handoffGit.applyCommit({
+        repoRoot: boxRepo,
+        worktreePath,
+        branch: `compute/${computeId}`,
+        bundlePath: basePacked.bundlePath,
+        tip: basePacked.tip,
+      });
+      yield* fileSystem.writeFileString(
+        path.join(worktreePath, ".tess-compute-worktree"),
+        `${computeId}\n`,
+      );
+      yield* fileSystem.writeFileString(path.join(worktreePath, "app.ts"), "export const v = 9;\n");
+      yield* computeGit(workerEnv, worktreePath, ["commit", "--quiet", "-am", "sibling v9"]);
+      const record: ComputeService.ComputeForkRecord = {
+        computeId,
+        threadId: taskThreadId,
+        projectId: boxProject,
+        repoRoot: boxRepo,
+        worktreePath,
+        branch: `compute/${computeId}`,
+        baseCommit: basePacked.tip,
+        baseBranch: "main",
+        hostEnvironmentId: laptop.environmentId,
+        hostThreadId: parentThreadId,
+        resultBranch,
+        createdAt: "2026-01-01T00:00:00.000Z",
+      };
+      yield* workerEnv.compute.registerFork(record);
+      yield* workerEnv.compute.prepareResult(record, "completed", "sibling summary");
+      yield* hostEnv.compute.registerDelegation({
+        computeId,
+        environmentId: box.environmentId,
+        resultBranch,
+      });
+      const stalePositive: RepositoryIdentity = {
+        canonicalKey: "github.com/upstream/app",
+        locator: {
+          source: "git-remote",
+          remoteName: "upstream",
+          remoteUrl: "https://github.com/upstream/app.git",
+        },
+        origin: {
+          canonicalKey: "github.com/acme/app",
+          remoteUrl: "https://github.com/acme/app.git",
+        },
+      };
+      const siblingCurrent: RepositoryIdentity = {
+        ...stalePositive,
+        origin: {
+          canonicalKey: "github.com/sibling/app",
+          remoteUrl: "https://github.com/sibling/app.git",
+        },
+      };
+      const ackAttempts = yield* Ref.make(0);
+      const thread = yield* makeBoxThread;
+      const b = yield* serveBox(thread, "always", [boxClaude], {
+        ...workerEnv.compute,
+        ackOutboxEntry: (input) =>
+          Ref.update(ackAttempts, (n) => n + 1).pipe(
+            Effect.andThen(workerEnv.compute.ackOutboxEntry(input)),
+          ),
+      });
+      const offers = yield* SubscriptionRef.make<
+        ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+      >([]);
+      const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+      const a = yield* makeLaptop(database, offers, undefined, Effect.void, undefined, {
+        compute: hostEnv.compute,
+        handoffGit: hostEnv.handoffGit,
+        projectWorkspaceRoot: hostRepo,
+        repositoryKey: "github.com/acme/app",
+        storedRepositoryIdentity: stalePositive,
+        resolveRepositoryIdentity: (_cwd, opts) =>
+          Effect.succeed(opts?.localOnly ? siblingCurrent : stalePositive),
+      });
+      yield* linkTo(a.links, b, "full-access");
+      yield* seedParent(a);
+      yield* Ref.set(thread.launched, taskThreadId);
+      yield* Ref.set(thread.reply, "Worker done.");
+      yield* Ref.set(thread.status, "completed");
+      yield* Deferred.succeed(thread.finished, undefined);
+      const taskId = yield* seedRemoteComputeTask(a, {
+        threadId: taskThreadId,
+        commandId: "command:seed-compute-task-sibling",
+        computeId,
+        resultBranch,
+      });
+      yield* a.remote.start();
+      const task = yield* taskResult(a, taskId);
+      expect(task?.status).toBe("completed");
+      expect(task?.remoteChild?.resultNotDelivered).toContain(
+        "No project here has this repository (github.com/acme/app)",
+      );
+      expect(yield* Ref.get(ackAttempts)).toBe(0);
+      expect((yield* workerEnv.compute.listOutbox()).map((entry) => entry.resultId)).toEqual([
+        computeId,
+      ]);
+      expect(yield* computeGit(hostEnv, hostRepo, ["branch", "--list", resultBranch])).toBe("");
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect(
+  "an empty advice-only result is still delivered and acked away under a stale repository mismatch",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const root = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "t3-remote-compute-empty-stale-",
+        });
+        const origin = path.join(root, "origin.git");
+        const seed = path.join(root, "seed");
+        const hostRepo = path.join(root, "host");
+        const boxRepo = path.join(root, "box");
+        const outDir = path.join(root, "out");
+        yield* fileSystem.makeDirectory(seed);
+        yield* fileSystem.makeDirectory(outDir);
+        const hostEnv = yield* makeComputeEnv(
+          "t3-laptop-compute-empty-stale-",
+          laptop.environmentId,
+          "Laptop",
+        );
+        const workerEnv = yield* makeComputeEnv(
+          "t3-box-compute-empty-stale-",
+          box.environmentId,
+          "Box",
+        );
+        yield* computeGit(hostEnv, root, [
+          "init",
+          "--quiet",
+          "--bare",
+          "--initial-branch=main",
+          origin,
+        ]);
+        yield* computeGit(hostEnv, seed, ["init", "--quiet", "--initial-branch=main"]);
+        yield* fileSystem.writeFileString(path.join(seed, "app.ts"), "export const v = 1;\n");
+        yield* computeGit(hostEnv, seed, ["add", "."]);
+        yield* computeGit(hostEnv, seed, ["commit", "--quiet", "-m", "base"]);
+        yield* computeGit(hostEnv, seed, ["remote", "add", "origin", origin]);
+        yield* computeGit(hostEnv, seed, ["push", "--quiet", "origin", "main"]);
+        yield* computeGit(hostEnv, root, ["clone", "--quiet", origin, hostRepo]);
+        yield* computeGit(hostEnv, root, ["clone", "--quiet", origin, boxRepo]);
+        const basePacked = yield* hostEnv.handoffGit.pack({
+          cwd: hostRepo,
+          handoffId: "compute-base-empty-stale",
+          outDir,
+        });
+        const computeId = "computed-empty-stale";
+        const resultBranch = "remote/box/computed-empty-stale";
+        const taskThreadId = ThreadId.make("thread:box-compute-empty-stale-task");
+        const worktreePath = path.join(root, "box-compute-empty-stale-worktree");
+        yield* workerEnv.handoffGit.applyCommit({
+          repoRoot: boxRepo,
+          worktreePath,
+          branch: `compute/${computeId}`,
+          bundlePath: basePacked.bundlePath,
+          tip: basePacked.tip,
+        });
+        yield* fileSystem.writeFileString(
+          path.join(worktreePath, ".tess-compute-worktree"),
+          `${computeId}\n`,
+        );
+        const record: ComputeService.ComputeForkRecord = {
+          computeId,
+          threadId: taskThreadId,
+          projectId: boxProject,
+          repoRoot: boxRepo,
+          worktreePath,
+          branch: `compute/${computeId}`,
+          baseCommit: basePacked.tip,
+          baseBranch: "main",
+          hostEnvironmentId: laptop.environmentId,
+          hostThreadId: parentThreadId,
+          resultBranch,
+          createdAt: "2026-01-01T00:00:00.000Z",
+        };
+        yield* workerEnv.compute.registerFork(record);
+        yield* workerEnv.compute.prepareResult(record, "completed", "advice only");
+        yield* hostEnv.compute.registerDelegation({
+          computeId,
+          environmentId: box.environmentId,
+          resultBranch,
+        });
+        const staleIdentity: RepositoryIdentity = {
+          canonicalKey: "github.com/upstream/app",
+          locator: {
+            source: "git-remote",
+            remoteName: "upstream",
+            remoteUrl: "https://github.com/upstream/app.git",
+          },
+        };
+        const otherIdentity: RepositoryIdentity = {
+          canonicalKey: "github.com/other/repo",
+          locator: {
+            source: "git-remote",
+            remoteName: "origin",
+            remoteUrl: "https://github.com/other/repo.git",
+          },
+        };
+        const thread = yield* makeBoxThread;
+        const b = yield* serveBox(thread, "always", [boxClaude], workerEnv.compute);
+        const offers = yield* SubscriptionRef.make<
+          ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+        >([]);
+        const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+        const a = yield* makeLaptop(database, offers, undefined, Effect.void, undefined, {
+          compute: hostEnv.compute,
+          handoffGit: hostEnv.handoffGit,
+          projectWorkspaceRoot: hostRepo,
+          repositoryKey: "github.com/acme/app",
+          storedRepositoryIdentity: staleIdentity,
+          resolveRepositoryIdentity: () => Effect.succeed(otherIdentity),
+        });
+        yield* linkTo(a.links, b, "full-access");
+        yield* seedParent(a);
+        yield* Ref.set(thread.launched, taskThreadId);
+        yield* Ref.set(thread.reply, "Advice given.");
+        yield* Ref.set(thread.status, "completed");
+        yield* Deferred.succeed(thread.finished, undefined);
+        const taskId = yield* seedRemoteComputeTask(a, {
+          threadId: taskThreadId,
+          commandId: "command:seed-compute-task-empty-stale",
+          computeId,
+          resultBranch,
+        });
+        yield* a.remote.start();
+        const task = yield* taskResult(a, taskId);
+        expect(task?.status).toBe("completed");
+        expect(task?.result).toContain("no changes to bring back");
+        expect(task?.remoteChild?.resultNotDelivered).toBeUndefined();
+        expect(yield* workerEnv.compute.listOutbox()).toEqual([]);
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
 it.effect(
   "an empty result whose acknowledgement is rejected as changed is re-pulled, not reported delivered",
   () =>
@@ -4293,6 +6413,263 @@ it.effect(
         expect(task?.remoteChild?.resultNotDelivered).toBeUndefined();
         expect(yield* Ref.get(ackAttempts)).toBe(2);
         expect(yield* workerEnv.compute.listOutbox()).toEqual([]);
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+// A user start from the app on an idle parent: the parent's latest run is settled history
+// (its provider may not be the composer's current one), and may carry a past Stop.
+const userSwitchedInstanceId = ProviderInstanceId.make("claude");
+const userScopeSwitched: McpInvocationContext.McpThreadInvocationScope = {
+  ...parentScope,
+  userInitiated: true,
+  thread: { ...parentScope.thread, providerInstanceId: userSwitchedInstanceId },
+};
+const delegateUserToBox = (
+  laptopEnv: Effect.Success<ReturnType<typeof makeLaptop>>,
+  scope: McpInvocationContext.McpThreadInvocationScope,
+  clientRequestId: string,
+) =>
+  laptopEnv.remote.delegate(scope, {
+    task: "Run the full suite on the box.",
+    mode: "async",
+    clientRequestId,
+    target: { environmentId: box.environmentId, providerInstanceId: instanceId, model: "gpt-5.4" },
+  });
+
+/** Writes the parent run's later events as the sink saw them: a stop item, then its end. */
+const setLaunchParentState = (
+  laptopEnv: Effect.Success<ReturnType<typeof makeLaptop>>,
+  input: { readonly status: "completed" | "interrupted"; readonly stopped?: boolean },
+) =>
+  Effect.gen(function* () {
+    const now = yield* DateTime.now;
+    const providerThreadId = ProviderThreadId.make("provider-thread:laptop-parent");
+    yield* laptopEnv.sink
+      .write({
+        commandId: CommandId.make(`command:settle-parent:${input.status}`),
+        events: [
+          ...(input.stopped === true
+            ? [
+                {
+                  id: EventId.make("event:settle-parent-stop"),
+                  type: "turn-item.updated" as const,
+                  threadId: parentThreadId,
+                  runId: parentRunId,
+                  nodeId: parentRootNode,
+                  providerInstanceId: instanceId,
+                  occurredAt: now,
+                  payload: {
+                    id: TurnItemId.make("turn-item:laptop-parent-stop"),
+                    threadId: parentThreadId,
+                    runId: parentRunId,
+                    nodeId: parentRootNode,
+                    providerThreadId,
+                    providerTurnId: null,
+                    nativeItemRef: null,
+                    parentItemId: null,
+                    ordinal: 99,
+                    status: "completed" as const,
+                    title: "Interrupt requested",
+                    startedAt: now,
+                    completedAt: now,
+                    updatedAt: now,
+                    type: "run_interrupt_request" as const,
+                    message: "Stopped by the user.",
+                  },
+                },
+              ]
+            : []),
+          {
+            id: EventId.make(`event:settle-parent-run:${input.status}`),
+            type: "run.updated" as const,
+            threadId: parentThreadId,
+            runId: parentRunId,
+            nodeId: parentRootNode,
+            providerInstanceId: instanceId,
+            occurredAt: now,
+            payload: {
+              id: parentRunId,
+              threadId: parentThreadId,
+              ordinal: 1,
+              providerInstanceId: instanceId,
+              modelSelection,
+              providerThreadId,
+              userMessageId: MessageId.make("message:seed-user:laptop-parent"),
+              rootNodeId: parentRootNode,
+              activeAttemptId: null,
+              status: input.status,
+              requestedAt: now,
+              startedAt: now,
+              completedAt: now,
+              checkpointId: null,
+              contextHandoffId: null,
+            },
+          },
+        ],
+      })
+      .pipe(Effect.orDie);
+  });
+
+/** The composer was switched to another provider since the parent's last turn. */
+const switchParentComposer = (laptopEnv: Effect.Success<ReturnType<typeof makeLaptop>>) =>
+  Effect.gen(function* () {
+    const now = yield* DateTime.now;
+    const { thread } = yield* laptopEnv.orchestrator.getThreadProjection(parentThreadId);
+    yield* laptopEnv.sink.write({
+      commandId: CommandId.make("command:switch-parent-composer"),
+      events: [
+        {
+          id: EventId.make("event:switch-parent-composer"),
+          type: "thread.model-selection-updated" as const,
+          threadId: parentThreadId,
+          providerInstanceId: userSwitchedInstanceId,
+          occurredAt: now,
+          payload: {
+            ...thread,
+            providerInstanceId: userSwitchedInstanceId,
+            modelSelection: { instanceId: userSwitchedInstanceId, model: "claude-opus" },
+          },
+        },
+      ],
+    });
+  });
+
+it.effect("a user-started linked task attaches to an idle parent after a provider switch", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const thread = yield* makeBoxThread;
+      const b = yield* serveBox(thread);
+      const offers = yield* SubscriptionRef.make<
+        ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+      >([]);
+      const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+      const a = yield* makeLaptop(database, offers);
+      yield* linkTo(a.links, b, "full-access");
+      yield* seedParent(a);
+      yield* setLaunchParentState(a, { status: "completed" });
+      yield* switchParentComposer(a);
+
+      // An agent scope on the switched provider still needs a live run of its own.
+      const agentError = yield* delegateUserToBox(
+        a,
+        {
+          ...parentScope,
+          thread: { ...parentScope.thread, providerInstanceId: userSwitchedInstanceId },
+        },
+        "user-suite-on-box",
+      ).pipe(Effect.flip);
+      expect(agentError.code).toBe("parent_not_active");
+
+      const delegated = yield* delegateUserToBox(a, userScopeSwitched, "user-suite-on-box");
+      const recorded = (yield* a.projections.getThreadRecords(parentThreadId, ["subagents"], {
+        subagentIds: [delegated.taskId],
+      })).subagents[0];
+      expect(recorded).toMatchObject({
+        createdBy: "user",
+        completionWake: "always",
+        status: "running",
+      });
+      expect(recorded?.remoteChild?.environmentId).toBe(box.environmentId);
+
+      // A retry with the same key records nothing new.
+      const retried = yield* delegateUserToBox(a, userScopeSwitched, "user-suite-on-box");
+      expect(retried.taskId).toBe(delegated.taskId);
+      expect((yield* a.orchestrator.getThreadProjection(parentThreadId)).subagents).toHaveLength(1);
+
+      yield* Ref.set(thread.reply, "All 412 tests pass on the box.");
+      yield* Ref.set(thread.status, "completed");
+      yield* Deferred.succeed(thread.finished, undefined);
+      expect(yield* taskResult(a, delegated.taskId)).toMatchObject({
+        status: "completed",
+        result: "All 412 tests pass on the box.",
+      });
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("a user-started linked task attaches after the parent's last turn was stopped", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const thread = yield* makeBoxThread;
+      const b = yield* serveBox(thread);
+      const offers = yield* SubscriptionRef.make<
+        ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+      >([]);
+      const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+      const a = yield* makeLaptop(database, offers);
+      yield* linkTo(a.links, b, "full-access");
+      yield* seedParent(a);
+      // The last turn was stopped by the user: its interrupt request is history, not a
+      // stop still in flight, so the user's next start must not be refused for it.
+      yield* setLaunchParentState(a, { status: "interrupted", stopped: true });
+      yield* switchParentComposer(a);
+
+      const delegated = yield* delegateUserToBox(a, userScopeSwitched, "user-suite-after-stop");
+      const recorded = (yield* a.projections.getThreadRecords(parentThreadId, ["subagents"], {
+        subagentIds: [delegated.taskId],
+      })).subagents[0];
+      expect(recorded).toMatchObject({ createdBy: "user", status: "running" });
+      expect(yield* Ref.get(thread.interrupted)).toBe(0);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("a stop landing while a linked launch is in flight stops the untracked child", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const thread = yield* makeBoxThread;
+      const b = yield* serveBox(thread);
+      const offers = yield* SubscriptionRef.make<
+        ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+      >([]);
+      const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+      const a = yield* makeLaptop(database, offers);
+      yield* linkTo(a.links, b, "full-access");
+      yield* seedParent(a);
+      // The parent is stopped after the box launched the child but before the laptop
+      // records the task: recording must refuse, and the child must be stopped there.
+      yield* Ref.set(
+        thread.afterLaunch,
+        setLaunchParentState(a, { status: "running" as never, stopped: true }),
+      );
+      const error = yield* delegateUserToBox(a, parentScope, "suite-stopped-inflight").pipe(
+        Effect.flip,
+      );
+      expect(error.code).toBe("orchestration_error");
+      expect((yield* a.orchestrator.getThreadProjection(parentThreadId)).subagents).toEqual([]);
+      expect(yield* Ref.get(thread.interrupted)).toBe(1);
+      // The stop itself is untouched: the parent run was not settled by the compensation.
+      const parentRun = (yield* a.orchestrator.getThreadProjection(parentThreadId)).runs.find(
+        (run) => run.id === parentRunId,
+      );
+      expect(parentRun?.status).toBe("running");
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect(
+  "the parent turn ending while a linked launch is in flight stops the untracked child",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const thread = yield* makeBoxThread;
+        const b = yield* serveBox(thread);
+        const offers = yield* SubscriptionRef.make<
+          ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+        >([]);
+        const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+        const a = yield* makeLaptop(database, offers);
+        yield* linkTo(a.links, b, "full-access");
+        yield* seedParent(a);
+        // The old turn settles before the laptop records the task.
+        yield* Ref.set(thread.afterLaunch, setLaunchParentState(a, { status: "completed" }));
+        const error = yield* delegateUserToBox(a, parentScope, "suite-new-turn-inflight").pipe(
+          Effect.flip,
+        );
+        expect(error.code).toBe("orchestration_error");
+        expect((yield* a.orchestrator.getThreadProjection(parentThreadId)).subagents).toEqual([]);
+        expect(yield* Ref.get(thread.interrupted)).toBe(1);
       }),
     ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

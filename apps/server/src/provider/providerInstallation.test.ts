@@ -303,6 +303,24 @@ describe("provider installation routing", () => {
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
+  it.effect("refuses to report a custom-executable instance as installable", () =>
+    Effect.gen(function* () {
+      const custom = yield* makeHarness({
+        settings: {
+          providerInstances: {
+            [ProviderInstanceId.make("antigravity")]: {
+              driver: ProviderDriverKind.make("antigravity"),
+              config: { binaryPath: "/external/agy" },
+            },
+          },
+        },
+      });
+      assert.isFalse(yield* custom.router.canInstall(instanceId));
+      const managed = yield* makeHarness({});
+      assert.isTrue(yield* managed.router.canInstall(instanceId));
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
   it.effect("protects another instance's binary found through its own PATH", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;

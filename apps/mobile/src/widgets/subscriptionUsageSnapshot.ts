@@ -3,6 +3,7 @@ import {
   collectLimitAccounts,
   collectLimitPools,
   remainingPercent,
+  visibleLimitWindows,
   type LimitAccount,
   type LimitPoolWindow,
   type LimitPresentations,
@@ -217,6 +218,7 @@ function subscriptionUsageProps(
   configuredDrivers: ReadonlySet<string>,
   maxWindowsPerProvider: number,
   resolve: MessageResolver,
+  visibility: import("@t3tools/contracts").UsageLimitWindowVisibilityByDriver | undefined,
 ): SubscriptionUsageSnapshot {
   const pools = collectLimitPools(accounts, now);
   const checked = accounts
@@ -251,7 +253,7 @@ function subscriptionUsageProps(
           ),
         );
         const fresh = Number.isFinite(expiresAt) && expiresAt > now;
-        const sortedWindows = [...pool.windows].sort(
+        const sortedWindows = [...visibleLimitWindows(pool.driver, pool.windows, visibility)].sort(
           (a, b) => a.remainingPercent - b.remainingPercent,
         );
         const selectedWindows = [
@@ -281,7 +283,7 @@ function subscriptionUsageProps(
                 )
               : resolve(msg("Subscription remaining")),
           expiresAt: fresh ? expiresAt : 0,
-          totalWindows: fresh ? pool.windows.length : 0,
+          totalWindows: fresh ? sortedWindows.length : 0,
           windows: fresh
             ? selectedWindows.map((window) => ({
                 kind: window.kind,
@@ -325,6 +327,8 @@ export function buildSubscriptionUsageSnapshot(
     configuredDrivers,
     maxWindowsPerProvider,
     resolve,
+    [...presentations.values()].find((p) => p.serverConfig?.settings)?.serverConfig?.settings
+      ?.usageLimitWindowVisibility,
   );
   return {
     ...props,

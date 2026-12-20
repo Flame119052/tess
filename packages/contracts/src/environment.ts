@@ -338,12 +338,48 @@ export function repositoryIdentityKeysOf(
     : [identity.canonicalKey, origin];
 }
 
+/**
+ * 0 when the identity's own key is `key`, 1 when only its `origin` remote records it, else null.
+ * A checkout of the repository itself outranks a fork that names it.
+ */
+export function repositoryIdentityMatchRank(
+  identity: Pick<RepositoryIdentity, "canonicalKey" | "origin">,
+  key: string,
+): 0 | 1 | null {
+  if (identity.canonicalKey === key) return 0;
+  return identity.origin?.canonicalKey === key ? 1 : null;
+}
+
 /** Whether an identity names `key` as its own repository or as its `origin` remote. */
 export function repositoryIdentityNamesKey(
   identity: Pick<RepositoryIdentity, "canonicalKey" | "origin">,
   key: string,
 ): boolean {
-  return repositoryIdentityKeysOf(identity).includes(key);
+  return repositoryIdentityMatchRank(identity, key) !== null;
+}
+
+/**
+ * The candidates naming one of `keys`. Exactly one checkout whose own key is one of them wins
+ * over forks that only record it as their origin, so a machine holding the repository and a fork
+ * resolves work keyed by either; without such a checkout, any single either-key match wins.
+ */
+export function selectRepositoryIdentityMatches<T>(
+  candidates: ReadonlyArray<T>,
+  identityOf: (
+    candidate: T,
+  ) => Pick<RepositoryIdentity, "canonicalKey" | "origin"> | null | undefined,
+  keys: ReadonlyArray<string>,
+): ReadonlyArray<T> {
+  const exact: Array<T> = [];
+  const either: Array<T> = [];
+  for (const candidate of candidates) {
+    const identity = identityOf(candidate);
+    if (identity == null || !keys.some((key) => repositoryIdentityNamesKey(identity, key)))
+      continue;
+    either.push(candidate);
+    if (keys.includes(identity.canonicalKey)) exact.push(candidate);
+  }
+  return exact.length === 1 ? exact : either;
 }
 
 export function repositoryGroupingDisplayNameOf(identity: RepositoryIdentity): string | undefined {

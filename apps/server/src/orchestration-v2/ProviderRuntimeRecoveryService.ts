@@ -9,6 +9,7 @@ import {
   type OrchestrationV2Subagent,
   type OrchestrationV2ThreadProjection,
   isOrchestrationV2WorkActive,
+  messageIsAgentWork,
   ThreadId,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
@@ -434,7 +435,7 @@ export const make = Effect.gen(function* () {
           .filter(
             (message) =>
               message.createdBy === "user" &&
-              message.scheduledTaskId === undefined &&
+              !messageIsAgentWork(message) &&
               message.notification === undefined &&
               message.delegatedCompletion === undefined,
           )
@@ -473,9 +474,77 @@ export const make = Effect.gen(function* () {
             ),
           )
         : [];
+      // A run the user already asked to start now keeps that choice across the restart, whoever
+      // sent its message: it stays starting and gets a fresh start below. The commit below
+      // cancels its old start like every process-bound effect, so the choice must be re-applied
+      // here, where the startup order can still see it.
+      const preservedStartRunIds = new Set(
+        unstartedRuns.length === 0
+          ? []
+          : yield* outbox.listUnsettledUserRequestedStartRunIds(projection.thread.id).pipe(
+              Effect.mapError(
+                (cause) =>
+                  new ProviderRuntimeRecoveryError({
+                    operation: "reconcile",
+                    threadId: projection.thread.id,
+                    cause,
+                  }),
+              ),
+            ),
+      );
+      const preservedRuns: Array<OrchestrationV2ThreadProjection["runs"][number]> = [];
+      const preservedStarts: Array<EffectOutbox.PendingOrchestrationEffectV2> = [];
+      for (const run of unstartedRuns) {
+        if (!preservedStartRunIds.has(run.id)) continue;
+        // Retryable runs already passed the stop check above; the rest get the resend gates.
+        if (
+          !retryableRuns.includes(run) &&
+          (restartContinuationBlocked(projection, run, now, false) ||
+            (yield* restartStopRequested(projections.getThreadRecords, projection.thread, run).pipe(
+              Effect.mapError(
+                (cause) =>
+                  new ProviderRuntimeRecoveryError({
+                    operation: "read-projections",
+                    threadId: projection.thread.id,
+                    cause,
+                  }),
+              ),
+            )))
+        ) {
+          continue;
+        }
+        const startCommandId = CommandId.make(`command:restart-preserved-start:${run.id}`);
+        const earlierStarts = yield* outbox.listByCommandId(startCommandId).pipe(
+          Effect.mapError(
+            (cause) =>
+              new ProviderRuntimeRecoveryError({
+                operation: "reconcile",
+                threadId: projection.thread.id,
+                cause,
+              }),
+          ),
+        );
+        // Count writes, not attempts: a crash before the worker claims still wrote a start.
+        if (earlierStarts.length >= MAX_RESENDS) {
+          yield* Effect.logWarning(
+            "Not preserving a user-requested start that restarts cut too many times",
+            { threadId: projection.thread.id, runId: run.id },
+          );
+          continue;
+        }
+        preservedRuns.push(run);
+        preservedStarts.push({
+          id: `effect:restart-preserved-start:${run.id}:${commandId}`,
+          commandId: startCommandId,
+          threadId: projection.thread.id,
+          request: { type: "provider-turn.start", runId: run.id, startNow: true },
+        });
+      }
+      const heldRetryableRuns = retryableRuns.filter((run) => !preservedRuns.includes(run));
       const resentRuns: Array<OrchestrationV2ThreadProjection["runs"][number]> = [];
       const resends: Array<EffectOutbox.PendingOrchestrationEffectV2> = [];
       for (const run of unattendedRuns) {
+        if (preservedRuns.includes(run)) continue;
         if (
           restartContinuationBlocked(projection, run, now, false) ||
           (yield* restartStopRequested(projections.getThreadRecords, projection.thread, run).pipe(
@@ -517,7 +586,7 @@ export const make = Effect.gen(function* () {
           request: { type: "provider-turn.start", runId: run.id },
         });
       }
-      for (const run of resentRuns) {
+      for (const run of [...resentRuns, ...preservedRuns]) {
         events.push({
           id: yield* allocateEventId(),
           type: "run.updated",
@@ -560,12 +629,12 @@ export const make = Effect.gen(function* () {
         }
       }
       const retryableItems =
-        retryableRuns.length === 0
+        heldRetryableRuns.length === 0
           ? []
           : (yield* projections
               .getThreadRecords(projection.thread.id, ["turnItems"], {
                 turnItemTypes: ["user_message"],
-                turnItemRunIds: retryableRuns.map((run) => run.id),
+                turnItemRunIds: heldRetryableRuns.map((run) => run.id),
               })
               .pipe(
                 Effect.mapError(
@@ -597,7 +666,7 @@ export const make = Effect.gen(function* () {
       }
       runs = runs.filter((run) => !keptRuns.some((kept) => kept.id === run.id));
       const heldRuns = [
-        ...retryableRuns,
+        ...heldRetryableRuns,
         ...queuedRunsInDeliveryOrder({ runs: queuedRuns, messages: queuedMessages }),
       ];
       for (const [index, run] of heldRuns.entries()) {
@@ -1123,6 +1192,7 @@ export const make = Effect.gen(function* () {
         retiredEffects,
         cancelledEffectIds,
         resends,
+        preservedStarts,
       };
     },
   );
@@ -1143,6 +1213,7 @@ export const make = Effect.gen(function* () {
     let closedRequests = 0;
     let retiredEffects = 0;
     const resends: Array<EffectOutbox.PendingOrchestrationEffectV2> = [];
+    const preservedStarts: Array<EffectOutbox.PendingOrchestrationEffectV2> = [];
     const stoppedThisPass = new Map<string, RecoverySession>();
     const grouped = trigger === "shutdown" && threadIds.length > 1;
     const groupSize = grouped ? 32 : 1;
@@ -1173,6 +1244,7 @@ export const make = Effect.gen(function* () {
           }
           cancelledEffectIds.push(...result.cancelledEffectIds);
           resends.push(...result.resends);
+          preservedStarts.push(...result.preservedStarts);
           terminalizedRuns += result.terminalizedRuns;
           stoppedSessions += result.stoppedSessions;
           closedRequests += result.closedRequests;
@@ -1195,10 +1267,11 @@ export const make = Effect.gen(function* () {
       ),
     );
     // After the drain, which cancels every unsettled provider start. A crash before this write
-    // leaves the run unstarted, so the next recovery sends it again.
-    if (resends.length > 0) {
+    // drops these starts: the next recovery resends the unattended runs again, while a preserved
+    // start-now choice falls back to the held queue instead of being sent.
+    if (resends.length > 0 || preservedStarts.length > 0) {
       yield* eventSink
-        .writeWithEffects({ events: [], effects: resends })
+        .writeWithEffects({ events: [], effects: [...resends, ...preservedStarts] })
         .pipe(
           Effect.mapError(
             (cause) => new ProviderRuntimeRecoveryError({ operation: "reconcile", cause }),

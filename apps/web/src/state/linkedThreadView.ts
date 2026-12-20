@@ -3,8 +3,9 @@ import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environ
 import type { SideThreadOpenIntent } from "@t3tools/client-runtime/side-thread";
 import {
   connectLinkedEnvironment,
-  type LinkedThreadOpen,
+  resolveChildThreadOpen,
   resolveLinkedThreadOpen,
+  type LinkedThreadOpen,
 } from "@t3tools/client-runtime/linked-thread";
 import type { EnvironmentId, ScopedThreadRef, ThreadId } from "@t3tools/contracts";
 import { useNavigate, useRouter } from "@tanstack/react-router";
@@ -12,12 +13,15 @@ import { AsyncResult, Atom } from "effect/reactivity";
 
 import type { TurnItemSource } from "../components/chat/timelineRowContext";
 import {
+  rightPanelHostRef,
   selectActiveRightPanelSurface,
   selectThreadRightPanelState,
   useRightPanelStore,
 } from "../rightPanelStore";
 import { connectPairing, reachesEnvironment } from "../connection/onboarding";
-import { openLinkedThreadRead } from "../lib/sideChatPane";
+import { getClientSettings } from "../hooks/useSettings";
+import { openLinkedThreadRead, openSideThread } from "../lib/sideChatPane";
+import { useThreadPopout } from "../threadPopoutStore";
 import type { LinkedThreadSurface } from "../linkedThreadSurface";
 import { buildThreadRouteParams } from "../threadRoutes";
 import { useEnvironment } from "./environments";
@@ -26,9 +30,8 @@ import { useEnvironmentQuery } from "./query";
 import { useAtomCommand } from "./use-atom-command";
 
 /**
- * How a click opens a thread `panelRef` says is on a linked environment: in place when this client
- * is connected there, else read-only through `panelRef`'s environment, in its right panel or on
- * the main screen as the click asks. A saved environment whose link is gone opens in place.
+ * How a click opens a thread on another environment: beside its parent where the click asks,
+ * through `panelRef`'s link when the panel cannot show it directly, else in place.
  */
 export function useLinkedThreadOpener(
   panelRef: ScopedThreadRef,
@@ -42,6 +45,8 @@ export function useLinkedThreadOpener(
   title: string | null,
 ): {
   readonly mode: Exclude<LinkedThreadOpen, "unavailable">;
+  /** Whether the panel beside the parent can show this thread. */
+  readonly panel: boolean;
   readonly open: (intent: SideThreadOpenIntent) => void;
 } | null {
   const navigate = useNavigate();
@@ -49,21 +54,42 @@ export function useLinkedThreadOpener(
   const own = useEnvironment(thread?.environmentId ?? null);
   const connected = own?.connection.phase === "connected";
   const links = useLinkedEnvironments(
-    thread === undefined || connected ? null : viaEnvironmentId,
+    thread === undefined ? null : viaEnvironmentId,
     thread?.environmentId,
   );
+  const panelHost = rightPanelHostRef(panelRef);
+  const panelHostPoppedOut = useThreadPopout(panelHost) !== undefined;
   if (thread === undefined) return null;
+  const linked = links.has(thread.environmentId);
   const resolved = resolveLinkedThreadOpen({
     environmentId: thread.environmentId,
     viaEnvironmentId,
     own: own === null ? undefined : { connected },
-    linked: links.has(thread.environmentId),
+    linked,
   });
   const mode = resolved === "direct" ? "direct" : "linked";
+  const childOpen = (intent: SideThreadOpenIntent) =>
+    resolveChildThreadOpen({
+      environmentId: thread.environmentId,
+      viaEnvironmentId,
+      own: own === null ? undefined : { connected },
+      linked,
+      threadId: thread.threadId,
+      panelHost,
+      panelHostPoppedOut,
+      preference: getClientSettings().sideThreadOpenTarget,
+      intent,
+    });
+  const navigateDirect = (ref: ScopedThreadRef) =>
+    void navigate({
+      to: "/$environmentId/$threadId",
+      params: buildThreadRouteParams(ref),
+    });
   return {
     mode,
+    panel: childOpen("primary").panelAvailable,
     open: (intent) => {
-      if (mode === "linked") {
+      if (childOpen(intent).transport === "linked") {
         openLinkedThreadRead({
           panelRef,
           target: {
@@ -78,9 +104,11 @@ export function useLinkedThreadOpener(
         });
         return;
       }
-      void navigate({
-        to: "/$environmentId/$threadId",
-        params: buildThreadRouteParams(scopeThreadRef(thread.environmentId, thread.threadId)),
+      openSideThread({
+        threadRef: scopeThreadRef(thread.environmentId, thread.threadId),
+        panelRef,
+        intent,
+        navigate: navigateDirect,
       });
     },
   };

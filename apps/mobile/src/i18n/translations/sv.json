@@ -1,4 +1,24 @@
 {
+  "e6bafdb96658abd3": "Den här uppgiften kan inte startas där. Kontrollera dator, projekt och leverantör och försök igen.",
+  "ebad96f43f82e6bc": "Ingen dator kan ta den här uppgiften just nu. Kontrollera datorerna nedan eller försök igen om en stund.",
+  "8395dc8f84b0af3c": "Det gick inte att starta uppgiften. Försök igen eller välj en annan dator eller leverantör.",
+  "8e263710cdebf3d1": "Den här agenten har redan stoppats.",
+  "c611c34ffd904e12": "Den här agenten kan inte stoppas härifrån.",
+  "48d58aed975f6402": "Det gick inte att stoppa den här agenten. Försök igen.",
+  "e1d03b0d988a60e0": "Skicka ett meddelande i den här tråden först och starta sedan en agent därifrån.",
+  "17bfecc7fb44db73": "Beskriv uppgiften först.",
+  "ae3499201bbbc9fc": "Letar efter datorer…",
+  "4fa9cc9d50ba6c2e": "Det gick inte att lista datorer just nu.",
+  "89357c56c45a78bb": "Ingen länkad dator kan ta den här uppgiften just nu.",
+  "8dfead3c3cd6c294": ["Välj ett projekt på ", ["machine"], "."],
+  "380d75f88662a491": ["Ingen användbar leverantör på ", ["machine"], "."],
+  "cdbbc78cde2b4c99": "samma projekt",
+  "c14ea010038fe0f1": "Upptagen, så uppgiften köar där tills det blir ledigt.",
+  "80d58a3fd4e4212a": "Projekt",
+  "2c9f15303f6643dd": "Leverantör",
+  "c53d8798022ebee5": "Serverstandard",
+  "8257030da7a4ad4e": "Modell",
+  "bda18a074f6b103c": "Körs som underagent till den här tråden. Resultatet kommer tillbaka hit när den är klar.",
   "58340a699c9ec941": "Sidochatt",
   "ee478f4526b4ca8f": "Tråd",
   "e059497cb4d3306a": ["Tråd på ", ["machine"]],
@@ -3258,8 +3278,8 @@
   "bea831d808c58a30": "Serveruppdateringen misslyckades:",
   "7d58eea9b7b3617b": "Kunde inte synkronisera miljöns data.",
   "0a4b7360680d94a4": "Väntar på stopp",
-  "f06beb46d1a15f10": "Klart · resultatet hämtades inte",
   "e18334a9fb549712": "Stoppad · resultatet hämtades inte",
+  "f06beb46d1a15f10": "Klart · resultatet hämtades inte",
   "1f18ce565b54190e": [
     [
       "count",
@@ -3315,6 +3335,7 @@
   "f5655e9e3559a718": "Arbetar",
   "5fd3e9d8430ef53c": "Köad",
   "8f87dd57633cf866": "Behöver godkännande",
+  "ab3eb29c2afd79f9": "Behöver indata",
   "775c4a4f12684201": "Behöver din input",
   "0a85b907cb9dc873": "Klar",
   "7648cd8201317d85": "Misslyckades",
@@ -3327,6 +3348,7 @@
   "8d197b81c6f5e184": ["Ansluter till ", ["provider"]],
   "050c92d7ab3abe95": ["Startar ", ["provider"]],
   "f000b56920d8deae": "Startar",
+  "977cfc4547402d7d": "I kö: den här datorn är upptagen",
   "552052a11ae4c14c": "Inaktiv",
   "522d9cf03359e241": "Väntar",
   "a9085ba0260e7e7b": "Slutförd",
@@ -3609,7 +3631,7 @@
   "89e943b7b71b1bef": "Den här anslutningen har inte åtkomst till diagnostik och användning.",
   "9f57a1daf0a75a15": "Sessionshistorik och inloggning",
   "a8c1a1e41c6653b5": "Användningsdatabas och Go-nyckel",
-  "38d3b175ee996092": "Kontots användning från Cursor",
+  "ecd9aae1a8d3b727": "Kontots användning från Grok Build",
   "991b6ef93df44316": "Sessionshistorik",
   "ffe2543835965fb9": ["Uppdaterar ", ["provider"], "…"],
   "5bf4e4a7d3901fc7": ["Uppdaterar ", ["count"], " leverantörer…"],
@@ -5703,7 +5725,7 @@
   "0104ebdbc1ec7df1": [["hour"], " i går"],
   "d940d01c67aba38b": "Totalt",
   "94edf69eaf5edc87": "All användning i din plan under den här faktureringsperioden.",
-  "9de99270831274a7": "Cursor-modeller",
+  "a91d12710dedbbd0": "Grok Build-modeller",
   "897828fd7229e34a": "Grok, Composer och Auto använder den här kvoten.",
   "d434264a12bbb47c": "Andra modeller",
   "8fd193dc021bfb86": "Användningskvot för tredjepartsmodeller som Claude, GPT och Gemini.",
@@ -10694,9 +10716,10 @@
   "58b0fc94f12291c9": "Diskutrymmet börjar ta slut. Det startar när det finns mer utrymme.",
   "73c37ee5171d2989": ["Disk: ", ["reading"], " free. It starts when space frees up."],
   "7780d276b7778d92": "Den här datorn kör så många hjälpare som du tillåter. En startar när en annan är klar.",
-  "977cfc4547402d7d": "I kö: den här datorn är upptagen",
   "2eeb2777b4b59949": "Starta ändå nu",
   "07738a0c196148f6": ["Start now anyway. ", ["cause"]],
+  "2cb6cab3ae540c9e": "Turn off queue bypass",
+  "a98eabb7007c895a": "Bypass queue for thread",
   "182f9f0359f6e72d": [["denial"], " Byt trådens läge för att fortsätta."],
   "15fbf832826c8bb5": ["Byt till ", ["mode"]],
   "191fbce0f977ee6b": "App",
@@ -10962,6 +10985,10 @@
   "7a107d22578ec4fd": ["Referens för ", ["label"], " i ", ["source"]],
   "22aa380db6f12f31": "Spara säkert",
   "11635de46626cc0f": "Avböj",
+  "faccc68f2b645483": "Could not start the agent",
+  "17f6859713cf0bff": "What should this agent do?",
+  "7649181bd2173f19": "Automatic",
+  "26ae99e654c28a70": "This machine",
   "7a101aceb8045610": [
     [
       "count",
@@ -10975,6 +11002,8 @@
   "721cb639ea5ceb9c": "Leverantörshanterad agent. Dess arbete visas i transkriptet.",
   "80c7d5ba3fa1bc47": "Öppnar agentens tråd",
   "1d6d80b2f96bbc4e": ["Öppnar en skrivskyddad vy av den här agentens tråd på ", ["label"]],
+  "d15d4ce9981708e9": "Cancel",
+  "1027d24c8c710d37": "Start agent",
   "2a61b633ec5035a5": "Inga agenter än",
   "f633934087f0e639": "Fästa",
   "ea787f86d6102a07": "Aktiva",
@@ -11385,6 +11414,7 @@
   "db2eeccf47a34fa3": "Stoppa agenten?",
   "fac83bd7643624dd": ["Stoppa ", ["label"], "?"],
   "dbdf2bf688ab29ef": "Stoppa",
+  "a7a0926f4299d081": "Bypassing queue",
   "c3967f4e21c92a87": "Refresh for rate",
   "8b55896cd9047cf2": "Free",
   "506fbefcb746e86f": ["Off-peak ", ["hours"]],
@@ -11703,6 +11733,9 @@
   "662e3aee2fab6995": "Beteende för automatisk markering som klar",
   "b342eb56e62beedd": "Följ inställningarna",
   "14d96e3d6fdce978": "Aldrig",
+  "0ec34af7a8f4843d": "Bypass resource queue",
+  "608a03e18b0d0a59": "Off (normal queue)",
+  "da9cf53518d59b63": "On (bypass queue)",
   "e94e473de6830d10": "Grupp",
   "f5abe37d221769d7": "Ny grupp…",
   "78b96e6088c4cb45": "Ta bort från grupp",
@@ -12100,6 +12133,14 @@
   "c0ff8136cc11a08f": [["remaining"], " credits left"],
   "fb2fe827fc0ce688": "Inloggad",
   "689e6589f69aad05": "Källa",
+  "8e407b1d55d46b15": [
+    "Show all limits (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")"
+  ],
   "ef6f24ec951d5f6b": [
     {
       "i": 1,
@@ -12154,6 +12195,8 @@
     },
     " % av poolen"
   ],
+  "e695b17d72b19354": "Hide this limit",
+  "dc5e3992451ff342": "Show this limit",
   "427c46cf712e8cb6": "Återställningskrediter",
   "3511278d5dd9baa7": "före takten",
   "0917c826a5fdee5a": "i takt",
@@ -12899,5 +12942,35 @@
   "729aee320c60dae6": "Dölj alla",
   "85e05be6a9ae3c23": "Zen",
   "9ef3a733ac26bb62": "Verktygsanrop i chatten",
-  "8d545d54c0a9e950": "Dölj kommandon, redigeringar och sökningar som agenter kör. Dölj lyckade behåller misslyckanden. Zen visar bara slutliga svar. Godkännanden, frågor och fel visas alltid."
+  "8d545d54c0a9e950": "Dölj kommandon, redigeringar och sökningar som agenter kör. Dölj lyckade behåller misslyckanden. Zen visar bara slutliga svar. Godkännanden, frågor och fel visas alltid.",
+  "1f94a1b393ddd01f": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Nekade ", ["count"], " kommando"],
+        "other": ["Nekade ", ["count"], " kommandon"]
+      }
+    ]
+  ],
+  "bed26b237b83ee5a": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Misslyckade ", ["count"], " kommando"],
+        "other": ["Misslyckade ", ["count"], " kommandon"]
+      }
+    ]
+  ],
+  "91d36fe7583c01f2": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Stoppade ", ["count"], " kommando"],
+        "other": ["Stoppade ", ["count"], " kommandon"]
+      }
+    ]
+  ]
 }

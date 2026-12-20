@@ -1,7 +1,11 @@
 import * as Schema from "effect/Schema";
 import { describe, expect, it } from "vite-plus/test";
 
-import { ExecutionEnvironmentDescriptor } from "./environment.ts";
+import {
+  ExecutionEnvironmentDescriptor,
+  repositoryIdentityMatchRank,
+  selectRepositoryIdentityMatches,
+} from "./environment.ts";
 
 const decodeDescriptor = Schema.decodeUnknownSync(ExecutionEnvironmentDescriptor);
 
@@ -47,5 +51,51 @@ describe("ExecutionEnvironmentDescriptor", () => {
         }).capabilities.serverInstallation,
       ).toBeUndefined();
     }
+  });
+});
+
+describe("repository identity matching", () => {
+  const identity = (canonicalKey: string, origin?: string) => ({
+    canonicalKey,
+    ...(origin === undefined ? {} : { origin: { canonicalKey: origin } }),
+  });
+
+  it("ranks the identity's own key above a fork that names it as its origin", () => {
+    expect(
+      repositoryIdentityMatchRank(identity("github.com/acme/app"), "github.com/acme/app"),
+    ).toBe(0);
+    expect(
+      repositoryIdentityMatchRank(
+        identity("github.com/me/app", "github.com/acme/app"),
+        "github.com/acme/app",
+      ),
+    ).toBe(1);
+    expect(
+      repositoryIdentityMatchRank(identity("github.com/me/app"), "github.com/acme/app"),
+    ).toBeNull();
+  });
+
+  it("picks the one checkout whose own key matches when a fork also names it", () => {
+    const candidates = [
+      { name: "fork", identity: identity("github.com/me/app", "github.com/acme/app") },
+      { name: "upstream", identity: identity("github.com/acme/app") },
+    ];
+    expect(
+      selectRepositoryIdentityMatches(candidates, ({ identity }) => identity, [
+        "github.com/acme/app",
+      ]).map(({ name }) => name),
+    ).toEqual(["upstream"]);
+  });
+
+  it("keeps both forks when neither checkout is the repository itself", () => {
+    const candidates = [
+      { name: "one", identity: identity("github.com/one/app", "github.com/acme/app") },
+      { name: "two", identity: identity("github.com/two/app", "github.com/acme/app") },
+    ];
+    expect(
+      selectRepositoryIdentityMatches(candidates, ({ identity }) => identity, [
+        "github.com/acme/app",
+      ]).map(({ name }) => name),
+    ).toEqual(["one", "two"]);
   });
 });

@@ -114,4 +114,25 @@ describe("buildSidebarThreadMenuItems", () => {
       "delete",
     ]);
   });
+
+  it("shows Bypass resource queue only when the host supports it", () => {
+    const unsupported = buildThreadActionMenuItems({
+      ...baseState,
+      autoSettleEnabled: true,
+      supports: { ...baseState.supports, autoSettleOptOut: false, resourceBypass: false },
+    });
+    expect(unsupported.some((item) => item.id === "resource-bypass")).toBe(false);
+
+    const supported = buildThreadActionMenuItems({
+      ...baseState,
+      autoSettleEnabled: true,
+      bypassResourceQueue: true,
+      supports: { ...baseState.supports, autoSettleOptOut: false, resourceBypass: true },
+    });
+    const entry = supported.find((item) => item.id === "resource-bypass");
+    expect(entry?.children).toEqual([
+      expect.objectContaining({ id: "resource-bypass:off", checked: false }),
+      expect.objectContaining({ id: "resource-bypass:on", checked: true }),
+    ]);
+  });
 });

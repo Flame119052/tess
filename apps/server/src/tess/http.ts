@@ -138,8 +138,10 @@ import {
   PROVIDER_SYNC_PEER_PREPARE_PATH,
   PROVIDER_SYNC_PEER_REQUEST_PATH,
   PROVIDER_SYNC_PEER_REQUEST_INSTANCE_PATH,
+  PROVIDER_SYNC_PEER_GATHER_PATH,
   ProviderSyncInstancePullRequest,
   ProviderSyncEnvelope,
+  ProviderSyncPrepareRequest,
   ProviderDriverKind,
   TessRuntimeAbortRequest,
   TessIntentDecisionRequest,
@@ -3301,8 +3303,9 @@ const entityPeerHeartbeatRoute = (
         Schema.decodeEffect(Schema.fromJsonString(TessEntityHeartbeat)),
       );
       if (signed === null) return refusal(403, "peer_signature_required");
-      const { sender, body } = signed;
+      const { sender, body, status } = signed;
       if (body.host.hostId !== sender) return refusal(403, "peer_sender_mismatch");
+      if (!status.membership?.voters.includes(sender)) return refusal(403, "peer_member_required");
       return yield* entity.peerHeartbeat(body, sender).pipe(
         Effect.map((receipt) => HttpServerResponse.jsonUnsafe(receipt, { headers: NO_STORE })),
         Effect.catchTags({
@@ -3742,6 +3745,8 @@ const entityPeerEnrollDeviceRoute = (
     }).pipe(Effect.provide(hostServices)),
   );
 
+const decodeProviderSyncPrepareRequest = Schema.decodeUnknownOption(ProviderSyncPrepareRequest);
+
 /** A linked full-access machine prepares an encrypted provider-credential handoff here. */
 const providerSyncPeerPrepareRoute = (
   sync: ProviderCredentialSyncService.ProviderCredentialSync["Service"],
@@ -3755,7 +3760,10 @@ const providerSyncPeerPrepareRoute = (
       if (session.peerEnvironmentId === undefined) return refusal(403, "peer_link_required");
       const body = yield* readJsonWithLimit(16_384);
       if (body === undefined) return refusal(400, "invalid_request");
-      return yield* sync.peerPrepare(session.peerEnvironmentId).pipe(
+      // An older sender sends `{}`; a body this build cannot read must not widen what it takes.
+      const prepare = decodeProviderSyncPrepareRequest(body);
+      if (Option.isNone(prepare)) return refusal(400, "invalid_request");
+      return yield* sync.peerPrepare(session.peerEnvironmentId, prepare.value).pipe(
         Effect.map((prepared) => HttpServerResponse.jsonUnsafe(prepared, { headers: NO_STORE })),
         Effect.catchTags({
           ProviderCredentialSyncError: (error) =>
@@ -3840,6 +3848,22 @@ const providerSyncPeerRequestInstanceRoute = (
       if (Option.isNone(body)) return invalidBody("invalid_request");
       const result = yield* sync.handlePeerSyncRequest(session.peerEnvironmentId, body.value);
       return HttpServerResponse.jsonUnsafe(result, { headers: NO_STORE });
+    }),
+  );
+
+/** The main home asks a linked machine which sign-ins it holds; digests and timestamps only. */
+const providerSyncPeerGatherRoute = (
+  sync: ProviderCredentialSyncService.ProviderCredentialSync["Service"],
+) =>
+  HttpRouter.add(
+    "POST",
+    PROVIDER_SYNC_PEER_GATHER_PATH,
+    Effect.gen(function* () {
+      const session = yield* fullAccessPeerSession;
+      if (!("sessionId" in session)) return session;
+      if (session.peerEnvironmentId === undefined) return refusal(403, "peer_link_required");
+      const inventory = yield* sync.handlePeerGatherRequest(session.peerEnvironmentId);
+      return HttpServerResponse.jsonUnsafe(inventory, { headers: NO_STORE });
     }),
   );
 
@@ -4009,6 +4033,7 @@ const entityRoutes = Layer.unwrap(
             providerSyncPeerApplyRoute(providerSync.value),
             providerSyncPeerRequestRoute,
             providerSyncPeerRequestInstanceRoute(providerSync.value),
+            providerSyncPeerGatherRoute(providerSync.value),
           ]
         : []),
     );

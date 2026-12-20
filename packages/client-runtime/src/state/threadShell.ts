@@ -162,6 +162,95 @@ const requestOf = (thread: OrchestrationV2ThreadShell): PendingSubagentRequest |
   return kind === "user_input" ? "user_input" : "approval";
 };
 
+const REMOTE_APPROVAL_KINDS = new Set([
+  "command",
+  "file-read",
+  "file-change",
+  "mcp-elicitation",
+  "permission",
+  "dynamic_tool_call",
+]);
+
+interface RemotePendingEntry {
+  readonly id: string;
+  readonly kind: PendingSubagentRequest;
+  readonly blocking: boolean;
+}
+
+function remotePendingEntry(value: unknown): RemotePendingEntry | null {
+  if (typeof value !== "object" || value === null) return null;
+  const request = value as Readonly<Record<string, unknown>>;
+  if (typeof request.id !== "string" || request.id.length === 0) return null;
+  const createdAt = request.createdAt;
+  if (!(
+    (typeof createdAt === "string" && Number.isFinite(Date.parse(createdAt))) ||
+    (typeof createdAt === "number" && Number.isFinite(createdAt)) ||
+    DateTime.isDateTime(createdAt)
+  )) {
+    return null;
+  }
+  const kind =
+    request.kind === "user_input"
+      ? "user_input"
+      : typeof request.kind === "string" && REMOTE_APPROVAL_KINDS.has(request.kind)
+        ? "approval"
+        : null;
+  if (kind === null) return null;
+  return { id: request.id, kind, blocking: request.blocking !== false };
+}
+
+export interface RemoteChildPendingRequests {
+  /** The singular primary newer servers also send alone for older peers, else the first listed. */
+  readonly primary: PendingSubagentRequest | null;
+  readonly approval: boolean;
+  readonly userInput: boolean;
+  /** A question the run waits on; a non-blocking one is answerable while it keeps working. */
+  readonly blockingUserInput: boolean;
+}
+
+const NO_REMOTE_PENDING: RemoteChildPendingRequests = {
+  primary: null,
+  approval: false,
+  userInput: false,
+  blockingUserInput: false,
+};
+
+// Older peers only send the primary. Never count it twice when the full list is present.
+export function remoteChildPendingRequests(remoteChild: unknown): RemoteChildPendingRequests {
+  if (typeof remoteChild !== "object" || remoteChild === null) return NO_REMOTE_PENDING;
+  const record = remoteChild as Readonly<Record<string, unknown>>;
+  const primary = remotePendingEntry(record.pendingRuntimeRequest);
+  const listed = Array.isArray(record.pendingRuntimeRequests)
+    ? record.pendingRuntimeRequests
+        .map(remotePendingEntry)
+        .filter((entry): entry is RemotePendingEntry => entry !== null)
+    : [];
+  const seen = new Set<string>();
+  let approval = false;
+  let userInput = false;
+  let blockingUserInput = false;
+  for (const entry of [primary, ...listed]) {
+    if (entry === null || seen.has(entry.id)) continue;
+    seen.add(entry.id);
+    if (entry.kind === "approval") approval = true;
+    else {
+      userInput = true;
+      if (entry.blocking) blockingUserInput = true;
+    }
+  }
+  return {
+    primary: primary?.kind ?? listed[0]?.kind ?? null,
+    approval,
+    userInput,
+    blockingUserInput,
+  };
+}
+
+/** The primary wait only, for single-cue surfaces like the parent thread's badge. */
+export function remoteChildPendingRequest(remoteChild: unknown): PendingSubagentRequest | null {
+  return remoteChildPendingRequests(remoteChild).primary;
+}
+
 // A wait only the user can end has no card and outlives the child's run; its end wakes the child.
 const waitsOnUser = (thread: OrchestrationV2ThreadShell) =>
   backgroundWorkNeedsUserAction(thread.pendingBackgroundTasks ?? []);

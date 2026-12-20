@@ -159,6 +159,61 @@ describe("LoadGuardQueue", () => {
     },
   );
 
+  it.effect("starts a queued run the user asked to start now while the machine is busy", () => {
+    const started: string[] = [];
+    return Effect.gen(function* () {
+      const pressure = yield* Ref.make<HostPressure>(SEVERE_MEMORY);
+      return yield* Effect.gen(function* () {
+        const queue = yield* EffectOutbox.EffectOutboxV2;
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        const guard = yield* LoadGuard.LoadGuard;
+
+        yield* TestClock.adjust("10 seconds");
+        yield* queue.enqueue([
+          {
+            ...first,
+            request: { type: "provider-turn.start", runId: first.request.runId, startNow: true },
+          },
+        ]);
+        yield* worker.runOnce();
+
+        assert.deepStrictEqual(started, [first.request.runId]);
+        assert.deepStrictEqual((yield* guard.state).held, []);
+      }).pipe(Effect.provide(makeHarness(pressure, started, { loadGuard: { scope: "all" } })));
+    });
+  });
+
+  it.effect("forgets start-now intent when the start is cancelled before it asks", () => {
+    const started: string[] = [];
+    return Effect.gen(function* () {
+      const pressure = yield* Ref.make<HostPressure>(SEVERE_MEMORY);
+      return yield* Effect.gen(function* () {
+        const queue = yield* EffectOutbox.EffectOutboxV2;
+        const guard = yield* LoadGuard.LoadGuard;
+
+        yield* TestClock.adjust("10 seconds");
+        yield* guard.startNow(first.request.runId);
+        yield* queue.enqueue([
+          {
+            ...first,
+            request: { type: "provider-turn.start", runId: first.request.runId, startNow: true },
+          },
+        ]);
+        const cancelled = yield* queue.cancelUnsettled({
+          threadId: first.threadId,
+          effectTypes: ["provider-turn.start"],
+          reason: "test cancellation",
+        });
+        yield* queue.signalCancellations(cancelled);
+
+        assert.strictEqual(
+          yield* guard.request({ threadId: first.threadId, runId: first.request.runId }),
+          "hold",
+        );
+      }).pipe(Effect.provide(makeHarness(pressure, started, { loadGuard: { scope: "all" } })));
+    });
+  });
+
   it.effect("queued tasks start oldest first, one per spacing, as the load stays low", () => {
     const started: string[] = [];
     return Effect.gen(function* () {

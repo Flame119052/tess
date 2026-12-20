@@ -2155,6 +2155,14 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:provider:install-remove",
       tag: WS_METHODS.providerInstallRemove,
     }),
+    describeProviderLifecycle: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:provider:lifecycle-describe",
+      tag: WS_METHODS.providerLifecycleDescribe,
+    }),
+    removeProviderLifecycle: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:provider:lifecycle-remove",
+      tag: WS_METHODS.providerLifecycleRemove,
+    }),
     // Short-lived so opening a mode picker shows a setting changed a moment ago.
     providerRuntimeModeLimits: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:server:provider-runtime-mode-limits",

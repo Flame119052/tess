@@ -66,7 +66,7 @@ import {
   deriveProactiveSubagentsKey,
   hasActiveFamilySubagents,
 } from "./chat/threadSubagentsPanel.logic";
-import { subagentRequest } from "@t3tools/client-runtime/state/threads";
+import { remoteChildPendingRequest, subagentRequest } from "@t3tools/client-runtime/state/threads";
 import { usePendingThreadRequests } from "./chat/usePendingThreadRequests";
 import { isScratchProject } from "@t3tools/client-runtime/state/projects";
 import { resolveWorktreeRepositorySelection } from "@t3tools/client-runtime/state/thread-repositories";
@@ -130,6 +130,7 @@ import {
   limitRecoveryOwnsSnooze,
 } from "@t3tools/client-runtime/state/thread-execution";
 import {
+  isActiveSubagentStatus,
   resolveWorkflowOpening,
   workflowOpeningParentThreadId,
 } from "@t3tools/client-runtime/state/subagentRuntime";
@@ -2452,7 +2453,8 @@ export default function ChatView(props: ChatViewProps) {
   const subagentsSurfaceAvailable =
     isServerThread &&
     activeThreadId !== null &&
-    (pendingSubagentTasks.length > 0 ||
+    (canOperateThread ||
+      pendingSubagentTasks.length > 0 ||
       (activeThreadShell?.runningSubagentCount ?? 0) > 0 ||
       hasAnyThreadSubagents({
         currentThreadId: activeThreadId,
@@ -2463,6 +2465,15 @@ export default function ChatView(props: ChatViewProps) {
   for (const shell of childSubagentShells) {
     const request = subagentRequest(shell);
     if (request) subagentRequests.set(shell.id, request);
+  }
+  // A linked child seen only through this thread's projection still badges the tab while
+  // it waits; its own shell, when connected directly, already set the same cue above.
+  for (const subagent of projectedSubagents) {
+    if (subagent.remoteChild === undefined || !isActiveSubagentStatus(subagent.status)) continue;
+    const request = remoteChildPendingRequest(subagent.remoteChild);
+    if (request && !subagentRequests.has(subagent.remoteChild.threadId)) {
+      subagentRequests.set(subagent.remoteChild.threadId, request);
+    }
   }
   const subagentsTabStatus = [...subagentRequests.values()].includes("approval")
     ? ("approval" as const)

@@ -103,6 +103,7 @@ export interface ProviderProbeResult {
   readonly status: Exclude<ServerProviderState, "disabled">;
   readonly auth: ServerProviderAuth;
   readonly message?: string;
+  readonly checkIssue?: "transient" | "invalid";
   readonly usageLimits?: ServerProviderUsageLimits;
 }
 
@@ -128,6 +129,59 @@ export function isCommandMissingCause(error: unknown): boolean {
   if (isProviderCommandNotFoundError(error)) return true;
   return error instanceof PlatformError.PlatformError && error.reason._tag === "NotFound";
 }
+
+export type ProviderProbeFailureKind = "missing" | "permission" | "transient" | "other";
+
+const TRANSIENT_CODES = new Set([
+  "EAGAIN",
+  "ENOMEM",
+  "EMFILE",
+  "ENFILE",
+  "ETIMEDOUT",
+  "EWOULDBLOCK",
+  "EPIPE",
+  "EINTR",
+]);
+
+/**
+ * Why a probe or spawn failed, from the evidence the failure itself carries. Only positive
+ * evidence counts as missing or permission; resource and timeout failures are transient, and
+ * anything unrecognized stays "other" so callers never claim a CLI is absent without proof.
+ */
+export function classifyProviderProbeFailure(error: unknown): ProviderProbeFailureKind {
+  if (error === null || error === undefined) return "other";
+  if (isCommandMissingCause(error)) return "missing";
+  if (typeof error === "object") {
+    const tag = (error as { _tag?: unknown })._tag;
+    if (tag === "TimeoutException") return "transient";
+    const reason = (error as { reason?: { _tag?: unknown } }).reason?._tag;
+    if (reason === "PermissionDenied") return "permission";
+    if (reason === "Busy") return "transient";
+    const code = (error as { code?: unknown }).code;
+    if (typeof code === "string") {
+      if (code === "ENOENT" || code === "ENOTDIR") return "missing";
+      if (code === "EACCES" || code === "EPERM") return "permission";
+      if (TRANSIENT_CODES.has(code)) return "transient";
+    }
+    const nested = (error as { cause?: unknown }).cause;
+    if (nested !== undefined && nested !== error) {
+      const fromCause = classifyProviderProbeFailure(nested);
+      if (fromCause !== "other") return fromCause;
+    }
+    if (error instanceof Error) {
+      const match =
+        /\b(ENOENT|ENOTDIR|EACCES|EPERM|EAGAIN|ENOMEM|EMFILE|ENFILE|ETIMEDOUT|EWOULDBLOCK)\b/u.exec(
+          error.message,
+        );
+      if (match) return classifyProviderProbeFailure({ code: match[1] });
+      if (/timed out|timeout/iu.test(error.message)) return "transient";
+    }
+  }
+  return "other";
+}
+
+export const transientCheckMessage = (providerName: string): string =>
+  `Couldn't check ${providerName} just now. The machine may be busy. Refresh to try again.`;
 
 /**
  * Environment for background status probes. A mise shim for a missing tool would otherwise
@@ -330,6 +384,7 @@ export function buildServerProvider(input: {
     setup: { canAuthenticate: false, canInstall: false },
     checkedAt: input.checkedAt,
     ...(input.probe.message ? { message: input.probe.message } : {}),
+    ...(input.probe.checkIssue ? { checkIssue: input.probe.checkIssue } : {}),
     models: input.models,
     ...(input.updateRequiredModels?.length
       ? { updateRequiredModels: input.updateRequiredModels }

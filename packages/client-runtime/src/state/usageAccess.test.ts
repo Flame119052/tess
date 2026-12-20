@@ -103,3 +103,7 @@ describe("unansweredUsageAccessRequests", () => {
 it("describes sign-in checks in the Muse permission prompt", () => {
   expect(usageAccessReadsLabel("muse")).toBe("Session history and sign-in");
 });
+
+it("names Grok Build, not Cursor, for the cursor driver's account usage", () => {
+  expect(usageAccessReadsLabel("cursor")).toBe("Account usage from Grok Build");
+});

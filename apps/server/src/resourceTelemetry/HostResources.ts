@@ -45,6 +45,15 @@ export class HostResources extends Context.Service<
     /** Share of memory still available, 0 to 1; absent on partial implementations. */
     readonly readMemoryFreeShare?: Effect.Effect<number | null>;
     /**
+     * Free and total memory in GB plus idle CPU cores, for the load guard's
+     * reserve check; absent on partial implementations.
+     */
+    readonly readMemoryGb?: Effect.Effect<{
+      readonly availableGb: number;
+      readonly totalGb: number;
+      readonly cpuFreeCores: number | null;
+    } | null>;
+    /**
      * One-minute load average per CPU and the share of CPU time idle since the previous
      * reading; absent on partial implementations. Load can far exceed busy CPUs (it counts
      * disk waits), so callers grade it only while the CPUs are nearly all busy.
@@ -1249,6 +1258,16 @@ const make = Effect.fn("makeHostResources")(function* () {
           ? null
           : snapshot.availableMemoryBytes / snapshot.totalMemoryBytes,
       ),
+    ),
+    readMemoryGb: Cache.get(cache, "host").pipe(
+      Effect.map((snapshot) => ({
+        availableGb: snapshot.availableMemoryBytes / GiB,
+        totalGb: snapshot.totalMemoryBytes / GiB,
+        cpuFreeCores:
+          snapshot.cpuUtilization === null
+            ? null
+            : snapshot.cpuCount * (1 - snapshot.cpuUtilization),
+      })),
     ),
   });
 });

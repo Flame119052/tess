@@ -62,6 +62,10 @@ import {
   ProviderSyncInstancePullRequest,
   ProviderSyncInstancePushRequest,
   ProviderSyncInstancePushResult,
+  ProviderSyncMachineResults,
+  ProviderSyncGatherResult,
+  ProviderRemovalMachineResults,
+  ProviderRemovalRequest,
 } from "./providerSync.ts";
 import {
   SandboxOperationError,
@@ -111,6 +115,12 @@ import {
   ProviderSetupError,
   ProviderSetupInput,
 } from "./providerSetup.ts";
+import {
+  ProviderLifecycleDescribeInput,
+  ProviderLifecycleDescribeResult,
+  ProviderLifecycleRemoveInput,
+  ProviderLifecycleRemoveResult,
+} from "./providerLifecycle.ts";
 
 import {
   AcpRegistryAcceptUrlAuthInput,
@@ -385,6 +395,9 @@ import {
   ORCHESTRATION_V2_WS_METHODS,
   OrchestrationGetWorkflowScriptError,
   OrchestrationV2GetNativeChildWorkError,
+  OrchestrationV2CancelTaskError,
+  OrchestrationV2DelegateTaskError,
+  OrchestrationV2ListDelegationTargetsError,
   OrchestrationV2StopWorkflowError,
   OrchestrationV2ForceStopThreadError,
   OrchestrationV2DispatchCommandError,
@@ -687,6 +700,8 @@ export const WS_METHODS = {
   providerInstallCancel: "provider.install.cancel",
   providerInstallSubscribe: "provider.install.subscribe",
   providerInstallRemove: "provider.install.remove",
+  providerLifecycleDescribe: "provider.lifecycle.describe",
+  providerLifecycleRemove: "provider.lifecycle.remove",
 
   vcsPull: "vcs.pull",
   vcsRefreshStatus: "vcs.refreshStatus",
@@ -1127,6 +1142,18 @@ const WsProviderInstallRemoveRpc = Rpc.make(WS_METHODS.providerInstallRemove, {
   error: ProviderSetupRpcError,
 });
 
+const WsProviderLifecycleDescribeRpc = Rpc.make(WS_METHODS.providerLifecycleDescribe, {
+  payload: ProviderLifecycleDescribeInput,
+  success: ProviderLifecycleDescribeResult,
+  error: ProviderSetupRpcError,
+});
+
+const WsProviderLifecycleRemoveRpc = Rpc.make(WS_METHODS.providerLifecycleRemove, {
+  payload: ProviderLifecycleRemoveInput,
+  success: ProviderLifecycleRemoveResult,
+  error: ProviderSetupRpcError,
+});
+
 const WsServerGetNpmReleaseRpc = Rpc.make(WS_METHODS.serverGetNpmRelease, {
   payload: ServerNpmReleaseInput,
   success: Schema.NullOr(ServerNpmRelease),
@@ -1254,13 +1281,24 @@ const WsPeerLinksListRpc = Rpc.make(WS_METHODS.peerLinksList, {
 
 const WsProviderCredentialSyncStatusRpc = Rpc.make(WS_METHODS.providerCredentialSyncStatus, {
   payload: Schema.Struct({}),
-  success: Schema.Struct({ providers: ProviderCredentialSyncStatus }),
+  success: Schema.Struct({
+    providers: ProviderCredentialSyncStatus,
+    /** Per provider and linked machine, the last outcome this machine recorded. */
+    machines: Schema.optionalKey(ProviderSyncMachineResults),
+    /** Removals a linked machine has not confirmed yet, so Settings can keep showing them. */
+    pendingRemovals: Schema.optionalKey(ProviderRemovalMachineResults),
+  }),
   error: Schema.Union([EnvironmentAuthorizationError]),
 });
 
 const WsProviderCredentialSyncNowRpc = Rpc.make(WS_METHODS.providerCredentialSyncNow, {
   payload: Schema.Struct({}),
-  success: Schema.Struct({ providersSynced: Schema.Int }),
+  success: Schema.Struct({
+    providersSynced: Schema.Int,
+    machines: Schema.optionalKey(ProviderSyncMachineResults),
+    /** Present only on an explicit sync that took sign-ins from linked machines. */
+    gathered: Schema.optionalKey(Schema.Array(ProviderSyncGatherResult)),
+  }),
   error: Schema.Union([EnvironmentAuthorizationError]),
 });
 
@@ -1297,8 +1335,13 @@ const WsProviderCredentialSyncPushToLinkedMachineRpc = Rpc.make(
 );
 
 const WsProviderCredentialSyncRemoveRpc = Rpc.make(WS_METHODS.providerCredentialSyncRemove, {
-  payload: Schema.Struct({ instanceId: ProviderInstanceId }),
-  success: Schema.Struct({ removedFromMachines: Schema.Int }),
+  payload: ProviderRemovalRequest,
+  success: Schema.Struct({
+    /** Machines that took the sign-in back; kept for hosts that predate `machines`. */
+    removedFromMachines: Schema.Int,
+    /** One row per linked machine; a `pending` row is retried on the next sync. */
+    machines: Schema.optionalKey(ProviderRemovalMachineResults),
+  }),
   error: Schema.Union([EnvironmentAuthorizationError]),
 });
 
@@ -2847,6 +2890,27 @@ const WsOrchestrationV2StopWorkflowRpc = Rpc.make(ORCHESTRATION_V2_WS_METHODS.st
   error: Schema.Union([OrchestrationV2StopWorkflowError, EnvironmentAuthorizationError]),
 });
 
+const WsOrchestrationV2CancelTaskRpc = Rpc.make(ORCHESTRATION_V2_WS_METHODS.cancelTask, {
+  payload: OrchestrationV2RpcSchemas.cancelTask.input,
+  success: OrchestrationV2RpcSchemas.cancelTask.output,
+  error: Schema.Union([OrchestrationV2CancelTaskError, EnvironmentAuthorizationError]),
+});
+
+const WsOrchestrationV2DelegateTaskRpc = Rpc.make(ORCHESTRATION_V2_WS_METHODS.delegateTask, {
+  payload: OrchestrationV2RpcSchemas.delegateTask.input,
+  success: OrchestrationV2RpcSchemas.delegateTask.output,
+  error: Schema.Union([OrchestrationV2DelegateTaskError, EnvironmentAuthorizationError]),
+});
+
+const WsOrchestrationV2ListDelegationTargetsRpc = Rpc.make(
+  ORCHESTRATION_V2_WS_METHODS.listDelegationTargets,
+  {
+    payload: OrchestrationV2RpcSchemas.listDelegationTargets.input,
+    success: OrchestrationV2RpcSchemas.listDelegationTargets.output,
+    error: Schema.Union([OrchestrationV2ListDelegationTargetsError, EnvironmentAuthorizationError]),
+  },
+);
+
 const WsOrchestrationV2ForceStopThreadRpc = Rpc.make(ORCHESTRATION_V2_WS_METHODS.forceStopThread, {
   payload: OrchestrationV2RpcSchemas.forceStopThread.input,
   success: OrchestrationV2RpcSchemas.forceStopThread.output,
@@ -3168,6 +3232,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsProviderInstallCancelRpc,
   WsProviderInstallSubscribeRpc,
   WsProviderInstallRemoveRpc,
+  WsProviderLifecycleDescribeRpc,
+  WsProviderLifecycleRemoveRpc,
   WsServerUpdateServerRpc,
   WsServerGetNpmReleaseRpc,
   WsServerUpdateServerWithProgressRpc,
@@ -3424,6 +3490,9 @@ export const WsRpcGroup = RpcGroup.make(
   WsOrchestrationV2DispatchCommandRpc,
   WsOrchestrationV2GetWorkflowScriptRpc,
   WsOrchestrationV2GetNativeChildWorkRpc,
+  WsOrchestrationV2CancelTaskRpc,
+  WsOrchestrationV2DelegateTaskRpc,
+  WsOrchestrationV2ListDelegationTargetsRpc,
   WsOrchestrationV2StopWorkflowRpc,
   WsOrchestrationV2ForceStopThreadRpc,
   WsOrchestrationV2GetTurnItemRpc,

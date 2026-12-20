@@ -39,7 +39,26 @@ import {
 } from "@t3tools/provider-core/server/driver";
 import { codexContinuationIdentity } from "./CodexHomeLayout.ts";
 import { withInstanceIdentity } from "@t3tools/provider-core/server/instanceIdentity";
+import {
+  classifyProviderProbeFailure,
+  transientCheckMessage,
+} from "@t3tools/provider-core/server/snapshotProbe";
 import { HttpClient } from "effect/http";
+
+/**
+ * Why managed resolution failed: absent only with positive evidence nothing is installed,
+ * transient when the machine could not answer (busy, timeout, resource failure), and invalid
+ * for a recorded install that is broken or unsupported, where setup is the remedy.
+ */
+export const managedResolveFailureKind = (
+  error: CodexInstallationError,
+): "missing" | "transient" | "invalid" => {
+  if (/couldn't verify/iu.test(error.detail)) return "transient";
+  const classified = classifyProviderProbeFailure(error.cause);
+  if (classified === "missing") return "missing";
+  if (classified === "transient") return "transient";
+  return "invalid";
+};
 const DRIVER = ProviderDriverKind.make("codex");
 const INSTALLING_PHASES: ReadonlySet<ProviderInstallState["phase"]> = new Set([
   "downloading",
@@ -154,8 +173,36 @@ export const makeManagedCodexProvider = Effect.fn("makeManagedCodexProvider")(fu
   const check = Effect.gen(function* () {
     const base = yield* pending;
     if (!enabled) return base;
-    const executable = yield* runtime.installation.resolve().pipe(Effect.option);
-    if (Option.isNone(executable))
+    const resolved = yield* runtime.installation.resolve().pipe(Effect.result);
+    if (resolved._tag === "Failure") {
+      const failure = resolved.failure;
+      const kind = managedResolveFailureKind(failure);
+      if (kind === "transient")
+        return {
+          ...base,
+          installed: true,
+          version: null,
+          models: [],
+          status: "warning" as const,
+          auth: { status: "unknown" as const },
+          checkIssue: "transient" as const,
+          message: transientCheckMessage("Codex"),
+        };
+      if (kind === "invalid")
+        return {
+          ...base,
+          installed: true,
+          status: "error" as const,
+          checkIssue: "invalid" as const,
+          models: [],
+          message:
+            classifyProviderProbeFailure(failure.cause) === "permission"
+              ? "Permission denied while reading or running Codex. Check executable and installation directory permissions."
+              : failure.detail.startsWith("Codex is not installed")
+                ? "Could not verify the configured Codex installation. Check the executable and installation directory."
+                : failure.detail,
+          auth: { status: "unknown" as const },
+        };
       return {
         ...base,
         installed: false,
@@ -163,15 +210,17 @@ export const makeManagedCodexProvider = Effect.fn("makeManagedCodexProvider")(fu
         message: "Set up Codex to get started.",
         auth: { status: "unauthenticated" as const },
       };
-    if (executable.value.source === "managed" && (yield* updateChecksEnabled))
+    }
+    const executable = resolved.success;
+    if (executable.source === "managed" && (yield* updateChecksEnabled))
       yield* Effect.forkIn(installation.checkForUpdate, providerScope);
-    const advise = withVersionAdvisory(executable.value);
+    const advise = withVersionAdvisory(executable);
     const saved = yield* runtime.auth.read.pipe(Effect.orElseSucceed(() => Option.none()));
     if (Option.isSome(saved) && !saved.value.scopes.includes("chatgpt.tokens.use.direct"))
       return yield* advise({
         ...base,
         installed: true,
-        version: executable.value.version,
+        version: executable.version,
         models: [],
         message:
           "Signed in with ChatGPT, but token sharing is disabled. Sign in again and enable token sharing, or use another provider.",
@@ -185,7 +234,7 @@ export const makeManagedCodexProvider = Effect.fn("makeManagedCodexProvider")(fu
       return yield* advise({
         ...base,
         installed: true,
-        version: executable.value.version,
+        version: executable.version,
         models: [],
         message: "Sign in with ChatGPT to use Codex.",
         auth: { status: "unauthenticated" as const },
@@ -239,7 +288,7 @@ export const makeManagedCodexProvider = Effect.fn("makeManagedCodexProvider")(fu
         stamp({
           ...draft,
           auth: managedAuth,
-          version: draft.version ?? executable.value.version,
+          version: draft.version ?? executable.version,
           usageLimits,
           models: draft.models.map((model) => ({
             ...model,
@@ -269,7 +318,7 @@ export const makeManagedCodexProvider = Effect.fn("makeManagedCodexProvider")(fu
           Effect.map((current) => ({
             ...base,
             installed: true,
-            version: executable.value.version,
+            version: executable.version,
             models: [],
             auth: {
               status:

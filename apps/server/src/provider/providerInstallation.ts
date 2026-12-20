@@ -48,6 +48,8 @@ export class ProviderInstallation extends Context.Service<
     readonly start: (
       input: ProviderSetupInput,
     ) => Effect.Effect<ProviderInstallState, ProviderSetupError>;
+    /** True when this machine's own install route can install the instance. */
+    readonly canInstall: (instanceId: ProviderInstanceId) => Effect.Effect<boolean>;
     readonly cancel: (
       input: ProviderInstallCancelInput,
     ) => Effect.Effect<ProviderInstallState, ProviderSetupError>;
@@ -57,6 +59,8 @@ export class ProviderInstallation extends Context.Service<
     readonly remove: (
       input: ProviderSetupInput,
     ) => Effect.Effect<ProviderInstallState, ProviderSetupError>;
+    /** Whether Tess installed this instance's CLI and can remove it. */
+    readonly canRemove: (input: ProviderSetupInput) => Effect.Effect<boolean>;
   }
 >()("t3/provider/providerInstallation") {}
 
@@ -327,6 +331,12 @@ const make = Effect.fn("makeProviderInstallation")(function* () {
     return yield* route.start.pipe(Effect.mapError(failure(input.instanceId)));
   });
 
+  const canInstall = (instanceId: ProviderInstanceId) =>
+    requireRoute(instanceId, "install", true).pipe(
+      Effect.as(true),
+      Effect.catchTags({ ProviderSetupError: () => Effect.succeed(false) }),
+    );
+
   const cancel = Effect.fn("ProviderInstallation.cancel")(function* (
     input: ProviderInstallCancelInput,
   ) {
@@ -387,7 +397,13 @@ const make = Effect.fn("makeProviderInstallation")(function* () {
     return state;
   });
 
-  return { start, cancel, subscribe, remove };
+  const canRemove = (input: ProviderSetupInput) =>
+    requireRoute(input.instanceId, "remove-install", true).pipe(
+      Effect.map(({ route }) => route.remove !== undefined),
+      Effect.orElseSucceed(() => false),
+    );
+
+  return { start, canInstall, cancel, subscribe, remove, canRemove };
 });
 
 export const layer = Layer.effect(ProviderInstallation, make());

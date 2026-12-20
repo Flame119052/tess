@@ -5225,6 +5225,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           );
           assert.deepStrictEqual((yield* opened()).env, {
             PATH: "/usr/bin",
+            GIT_NO_LAZY_FETCH: "1",
             CLAUDE_CODE_ENABLE_CFC: "1",
           });
           assert.deepStrictEqual(sharedEnvironment, { PATH: "/usr/bin" });

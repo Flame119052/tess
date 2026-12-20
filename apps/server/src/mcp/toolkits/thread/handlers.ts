@@ -26,7 +26,7 @@ import {
 import { providerOptionDescriptors, refuseAgentModePick } from "../../delegatedTaskModes.ts";
 import { firstLineTitle } from "../../firstLineTitle.ts";
 import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
-import type * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
+import * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as ThreadMessageIntake from "../../../orchestration-v2/ThreadMessageIntake.ts";
 import * as ThreadSearch from "../../../orchestration-v2/ThreadSearch.ts";
 import * as ScheduledTasks from "../../../scheduledTasks/ScheduledTaskService.ts";
@@ -192,6 +192,48 @@ const threadGroupsOn = McpInvocationContext.McpInvocationContext.pipe(
         ),
   ),
 );
+
+export function authorizeResourceBypassChange(input: {
+  readonly thread: {
+    readonly lineage: { readonly parentThreadId: ThreadId | null };
+    readonly launchedByThreadId?: ThreadId | null | undefined;
+    readonly delegatedFrom?: unknown;
+    readonly workflowRun?: unknown;
+    readonly creationSource: string;
+  };
+  readonly runs: ReadonlyArray<{ readonly status: string }>;
+}): OrchestratorMcpFailure | null {
+  if (
+    input.thread.lineage.parentThreadId !== null ||
+    input.thread.launchedByThreadId != null ||
+    input.thread.delegatedFrom != null
+  ) {
+    return new OrchestratorMcpFailure({
+      code: "capability_denied",
+      message:
+        "Child and delegated threads cannot change resource queue bypass; the owner controls it on the root thread.",
+    });
+  }
+  if (input.thread.workflowRun != null) {
+    return new OrchestratorMcpFailure({
+      code: "capability_denied",
+      message: "Workflow task threads cannot change resource queue bypass.",
+    });
+  }
+  if (input.thread.creationSource === "server") {
+    return new OrchestratorMcpFailure({
+      code: "capability_denied",
+      message: "Server-created threads cannot change resource queue bypass.",
+    });
+  }
+  if (!input.runs.some((run) => run.status === "running")) {
+    return new OrchestratorMcpFailure({
+      code: "capability_denied",
+      message: "Only an active agent on this thread can change its resource queue bypass.",
+    });
+  }
+  return null;
+}
 
 export const layer = McpToolAccess.toLayer(ThreadToolkit, {
   run_scheduled_task_now: McpToolAccess.writesEnvironment((input) =>
@@ -538,6 +580,37 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
           command = { ...common, type: `thread.${input.action}` };
       }
       const result = yield* threads.dispatch(command).pipe(Effect.mapError(dispatchFailure));
+      return { sequence: result.sequence };
+    }),
+  ),
+  t3_thread_resource_bypass: McpToolAccess.actsAsCaller((input) =>
+    Effect.gen(function* () {
+      const { scope, threads } = yield* readCaller();
+      if (scope.thread === undefined) return yield* unavailable();
+      const { thread, runs } = yield* threads
+        .getThreadRecords(scope.thread.threadId, input.action === "read" ? [] : ["runs"], {
+          runStatuses: ThreadManagement.ACTIVE_RUN_STATUSES,
+        })
+        .pipe(Effect.mapError(unavailable));
+      if (input.action === "read") {
+        return {
+          threadId: thread.id,
+          bypassResourceQueue: thread.bypassResourceQueue === true,
+          resourceBypassReason: thread.resourceBypassReason,
+        };
+      }
+      const enabled = yield* required(input.enabled, "enabled");
+      const denial = authorizeResourceBypassChange({ thread, runs });
+      if (denial !== null) return yield* denial;
+      const result = yield* threads
+        .dispatch({
+          type: "thread.resource-bypass.set",
+          ...(enabled ? { resourceBypassReason: yield* required(input.reason, "reason") } : {}),
+          commandId: yield* newCommandId(),
+          threadId: thread.id,
+          enabled,
+        })
+        .pipe(Effect.mapError(dispatchFailure));
       return { sequence: result.sequence };
     }),
   ),

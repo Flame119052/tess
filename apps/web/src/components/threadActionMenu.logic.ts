@@ -17,6 +17,9 @@ export type ThreadActionMenuId =
   | "auto-settle"
   | "auto-settle:enabled"
   | "auto-settle:disabled"
+  | "resource-bypass"
+  | "resource-bypass:on"
+  | "resource-bypass:off"
   | "snooze"
   | `snooze:${string}`
   | "unsnooze"
@@ -118,6 +121,7 @@ export interface ThreadActionMenuState {
   readonly isPinned: boolean;
   readonly isSettled: boolean;
   readonly autoSettleEnabled: boolean;
+  readonly bypassResourceQueue?: boolean;
   readonly isSnoozed: boolean;
   readonly canSnoozeNow: boolean;
   readonly isRegeneratingTitle: boolean;
@@ -128,6 +132,7 @@ export interface ThreadActionMenuState {
   readonly supports: {
     readonly settlement: boolean;
     readonly autoSettleOptOut: boolean;
+    readonly resourceBypass?: boolean;
     readonly snooze: boolean;
     readonly pinning: boolean;
     readonly titleRegeneration: boolean;
@@ -673,6 +678,27 @@ export function buildThreadActionMenuItems(
                 id: "auto-settle:disabled" as const,
                 label: resolve(msg({ context: "auto-settle never" })`Never`),
                 checked: !state.autoSettleEnabled,
+              },
+            ],
+          },
+        ]
+      : []),
+    ...(state.supports.resourceBypass === true
+      ? [
+          {
+            id: "resource-bypass" as const,
+            label: resolve(msg("Bypass resource queue")),
+            icon: "zap",
+            children: [
+              {
+                id: "resource-bypass:off" as const,
+                label: resolve(msg("Off (normal queue)")),
+                checked: state.bypassResourceQueue !== true,
+              },
+              {
+                id: "resource-bypass:on" as const,
+                label: resolve(msg("On (bypass queue)")),
+                checked: state.bypassResourceQueue === true,
               },
             ],
           },

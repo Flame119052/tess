@@ -14,6 +14,8 @@ export const PROVIDER_SYNC_PEER_APPLY_PATH = "/api/links/provider-sync/apply";
 export const PROVIDER_SYNC_PEER_REQUEST_PATH = "/api/links/provider-sync/request";
 /** Exact-instance pull: a peer without this route never receives the request, so it cannot answer a driver-wide pull by ignoring an identity field. */
 export const PROVIDER_SYNC_PEER_REQUEST_INSTANCE_PATH = "/api/links/provider-sync/request-instance";
+/** What a machine offers when its main home gathers: which sign-ins it holds, never the sign-ins. */
+export const PROVIDER_SYNC_PEER_GATHER_PATH = "/api/links/provider-sync/gather";
 
 export const ProviderSyncPrepareResponse = Schema.Struct({
   handoffId: TrimmedNonEmptyString.check(Schema.isMaxLength(160)),
@@ -36,6 +38,19 @@ export const ProviderSyncPrepareResponse = Schema.Struct({
   reclaim: Schema.optionalKey(Schema.Boolean),
 });
 export type ProviderSyncPrepareResponse = typeof ProviderSyncPrepareResponse.Type;
+
+/** What the sender is about to push, so a receiver that expects a gather can answer per instance. */
+export const ProviderSyncPrepareRequest = Schema.Struct({
+  instances: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        instanceId: ProviderInstanceId,
+        driver: ProviderDriverKind,
+      }),
+    ),
+  ),
+});
+export type ProviderSyncPrepareRequest = typeof ProviderSyncPrepareRequest.Type;
 
 export const ProviderSyncEnvelope = Schema.Struct({
   handoffId: TrimmedNonEmptyString.check(Schema.isMaxLength(160)),
@@ -166,10 +181,16 @@ const PROVIDER_SYNC_REASONS = [
   "changed-during-setup",
   "write-failed",
   "keychain-failed",
+  // A different account held the sign-in here and the source's account replaced it.
+  "account-replaced",
+  // The main home took this sign-in from a linked machine on an explicit sync.
+  "gathered-from",
   // The sender's side.
   "needs-update",
   "declined-earlier",
   "outside-fleet",
+  "unreachable",
+  "source-signed-out",
   // Primary and backup homes.
   "primary-active",
   "backup-changed",
@@ -189,6 +210,49 @@ export const ProviderSyncDeliveryItem = Schema.Struct({
 });
 export type ProviderSyncDeliveryItem = typeof ProviderSyncDeliveryItem.Type;
 
+/**
+ * The last outcome of one provider on one linked machine, kept by the source so
+ * Settings can show every machine at once after a sync or a restart. Never
+ * carries account or secret detail.
+ */
+export const ProviderSyncMachineResult = Schema.Struct({
+  environmentId: EnvironmentId,
+  label: TrimmedNonEmptyString,
+  instanceId: ProviderInstanceId,
+  driver: ProviderDriverKind,
+  /** `skipped` means the machine's own choice kept the sign-in away, not a failure. */
+  outcome: Schema.Literals(["synced", "installing", "failed", "skipped"]),
+  /** A `ProviderSyncReason`; any string decodes so newer reasons never fail an older reader. */
+  reason: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(64))),
+  updatedAt: TrimmedNonEmptyString,
+});
+export type ProviderSyncMachineResult = typeof ProviderSyncMachineResult.Type;
+
+export const ProviderSyncMachineResults = Schema.Array(ProviderSyncMachineResult);
+export type ProviderSyncMachineResults = typeof ProviderSyncMachineResults.Type;
+
+/**
+ * The last outcome of one provider removal on one linked machine. `pending` means the
+ * machine was not reached; the source keeps the removal and sends it again next sync.
+ */
+export const ProviderRemovalMachineResult = Schema.Struct({
+  environmentId: EnvironmentId,
+  label: TrimmedNonEmptyString,
+  instanceId: ProviderInstanceId,
+  driver: ProviderDriverKind,
+  outcome: Schema.Literals(["removed", "pending"]),
+  reason: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(64))),
+  updatedAt: TrimmedNonEmptyString,
+});
+export type ProviderRemovalMachineResult = typeof ProviderRemovalMachineResult.Type;
+
+export const ProviderRemovalMachineResults = Schema.Array(ProviderRemovalMachineResult);
+export type ProviderRemovalMachineResults = typeof ProviderRemovalMachineResults.Type;
+
+/** One provider's copied sign-in, taken back from every linked machine. */
+export const ProviderRemovalRequest = Schema.Struct({ instanceId: ProviderInstanceId });
+export type ProviderRemovalRequest = typeof ProviderRemovalRequest.Type;
+
 export const ProviderSyncApplyResponse = Schema.Struct({
   results: Schema.Array(ProviderSyncDriverResult),
 });
@@ -200,6 +264,37 @@ export const ProviderSyncInstancePullRequest = Schema.Struct({
   driver: ProviderDriverKind,
 });
 export type ProviderSyncInstancePullRequest = typeof ProviderSyncInstancePullRequest.Type;
+
+/**
+ * One signed-in provider a linked machine offers to the main home that asked. It names the
+ * account only by its digest; the sign-in itself travels on the ordinary encrypted push.
+ */
+export const ProviderSyncGatherEntry = Schema.Struct({
+  instanceId: ProviderInstanceId,
+  driver: ProviderDriverKind,
+  /** A one-way digest of the signed-in account; absent when the machine cannot say. */
+  accountKey: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u))),
+  /** Newest credential timestamp here, so a tie among sources favours the newest sign-in. */
+  signedInAtMs: NonNegativeInt,
+});
+export type ProviderSyncGatherEntry = typeof ProviderSyncGatherEntry.Type;
+
+/** What one machine offers a gathering main home; empty when it holds nothing it may share. */
+export const ProviderSyncGatherInventory = Schema.Struct({
+  instances: Schema.Array(ProviderSyncGatherEntry),
+});
+export type ProviderSyncGatherInventory = typeof ProviderSyncGatherInventory.Type;
+
+/** One machine's part in a gather: what arrived from it, what was kept here, what conflicted. */
+export const ProviderSyncGatherResult = Schema.Struct({
+  environmentId: EnvironmentId,
+  label: TrimmedNonEmptyString,
+  instanceId: Schema.optionalKey(ProviderInstanceId),
+  driver: Schema.optionalKey(ProviderDriverKind),
+  outcome: Schema.Literals(["gathered", "kept-local", "conflict", "unreachable", "skipped"]),
+  reason: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(64))),
+});
+export type ProviderSyncGatherResult = typeof ProviderSyncGatherResult.Type;
 
 /** One exact sign-in this machine may send to one linked machine, and nowhere else. */
 export const ProviderSyncInstancePushRequest = Schema.Struct({

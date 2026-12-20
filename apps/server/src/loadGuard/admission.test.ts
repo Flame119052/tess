@@ -5,6 +5,7 @@ import {
   admits,
   busiedLoadRatio,
   gradeLoad,
+  reserveBlocked,
   sustainedLoadRatio,
   type LoadSignals,
 } from "./admission.ts";
@@ -176,6 +177,38 @@ describe("admission", () => {
     assert.strictEqual(sustainedLoadRatio(samples, 20_000, 30_000), 3);
     assert.strictEqual(sustainedLoadRatio(samples.slice(0, 1), 20_000, 30_000), null);
     assert.strictEqual(sustainedLoadRatio(samples, 20_000, 5_000), null);
+  });
+
+  it("holds a run that would dip into this machine's own reserve", () => {
+    const signals: LoadSignals = {
+      ...calm,
+      memoryAvailableGb: 3,
+      memoryTotalGb: 16,
+      cpuFreeCores: 4,
+    };
+    const reserved = { ...settings, reserve: { memoryGb: 2.5, cpu: 1 } };
+    // 3 GB free leaves 0.5 GB above the reserve: heavy (4 GB) and medium (1.5 GB) dip in, light fits.
+    assert.strictEqual(reserveBlocked(signals, reserved, "heavy")?.reason, "memory");
+    assert.strictEqual(reserveBlocked(signals, reserved, "medium")?.reason, "memory");
+    assert.strictEqual(reserveBlocked(signals, reserved, "light"), null);
+    // CPU: 1.2 free cores leaves 0.2 above a 1-CPU reserve; light needs 0.25.
+    assert.strictEqual(
+      reserveBlocked({ ...signals, memoryAvailableGb: 32, cpuFreeCores: 1.2 }, reserved, "light")
+        ?.reason,
+      "cpu",
+    );
+    // No reserve setting: the machine default keeps 15% of RAM (2.4 GB of 16).
+    assert.strictEqual(reserveBlocked(signals, settings, "medium")?.reason, "memory");
+    assert.strictEqual(reserveBlocked(signals, settings, "light"), null);
+    // Unknown free resources prove nothing; admission stays with the other grades.
+    assert.strictEqual(
+      reserveBlocked(
+        { ...signals, memoryAvailableGb: null, cpuFreeCores: null },
+        reserved,
+        "heavy",
+      ),
+      null,
+    );
   });
 
   it("counts a load average only while the CPUs are actually busy", () => {

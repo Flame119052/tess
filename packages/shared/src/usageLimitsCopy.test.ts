@@ -10,9 +10,10 @@ import {
 } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
-import type { LimitPresentations } from "./usageLimits.ts";
+import type { LimitPool, LimitPresentations } from "./usageLimits.ts";
 import {
   collectLimitNoticeEntries,
+  cursorUsageWindowDetails,
   collectLimitNotices,
   isVisibleLimitNoticeKind,
   limitsNotice,
@@ -78,6 +79,31 @@ const oneWindow = {
 };
 
 describe("usage limit notices copy", () => {
+  it("names the first-party window for Grok Build, not Cursor", () => {
+    const pool = {
+      driver: ProviderDriverKind.make("cursor"),
+      accounts: [],
+      windows: [
+        {
+          id: "autoPercentUsed",
+          kind: "weekly",
+          label: "Grok Build Models",
+          members: [],
+          columns: [],
+          remainingPercent: 90,
+          usedPercent: 10,
+          pace: null,
+          paceRemainingPercent: null,
+          resets: [],
+        },
+      ],
+    } as unknown as LimitPool;
+    expect(cursorUsageWindowDetails("autoPercentUsed", pool)).toMatchObject({
+      label: "Grok Build Models",
+      description: "Grok, Composer, and Auto use this allowance.",
+    });
+  });
+
   it("distinguishes allowing usage access, sign-in, missing CLI, check failure, and no limits", () => {
     expect(limitsNotice(limits({ needsUsageAccess: true }))).toBe(
       "Allow usage access to show this agent's limits.",

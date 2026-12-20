@@ -2,6 +2,7 @@ import {
   CommandId,
   MessageId,
   type OrchestrationV2DomainEvent,
+  type OrchestrationV2PendingRuntimeRequestSummary,
   type OrchestrationV2RuntimeRequest,
   type OrchestrationV2Subagent,
   type RuntimeRequestId,
@@ -13,12 +14,17 @@ import * as Layer from "effect/Layer";
 import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 
-import { reportLabel } from "@t3tools/provider-core/server/notification";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 
+import {
+  remoteQuestionIds,
+  remoteQuestionNotice,
+  remoteQuestionSummary,
+} from "../peer/remoteQuestion.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import { pendingRequestsOf, remoteChildWithoutPendingRequests } from "./remotePending.ts";
 
 export class DelegatedTaskQuestionReactor extends Context.Service<
   DelegatedTaskQuestionReactor,
@@ -38,7 +44,6 @@ const make = Effect.gen(function* () {
   ) {
     if (task.childThreadId === null) return;
     const key = `${task.threadId}:${request.id}`;
-    const label = reportLabel(task.title?.trim() || task.prompt);
     const situation =
       request.responseCapability.type === "message"
         ? `Delegated task ${task.id} asked a question and is still working.`
@@ -52,7 +57,46 @@ const make = Effect.gen(function* () {
       notification: {
         source: { kind: "delegated_task", taskIds: [task.id], childThreadId: task.childThreadId },
         outcome: "updated",
-        summary: `Delegated task${label === undefined ? "" : ` "${label}"`} has a question`,
+        summary: remoteQuestionSummary(task),
+      },
+      attachments: [],
+      dispatchMode: { type: "queue_after_active" },
+      createdBy: "agent",
+      creationSource: "server",
+    });
+  });
+
+  const wakeRemoteParent = Effect.fnUntraced(function* (
+    task: OrchestrationV2Subagent,
+    request: OrchestrationV2PendingRuntimeRequestSummary,
+  ) {
+    const remote = task.remoteChild;
+    if (remote === undefined || request.kind !== "user_input") return;
+    const ids = remoteQuestionIds({
+      parentThreadId: task.threadId,
+      environmentId: remote.environmentId,
+      threadId: remote.threadId,
+      taskId: task.id,
+      requestId: request.id,
+    });
+    const visible = remoteChildWithoutPendingRequests(remote);
+    yield* engine.dispatch({
+      type: "message.dispatch",
+      commandId: CommandId.make(ids.commandId),
+      threadId: task.threadId,
+      messageId: MessageId.make(ids.messageId),
+      text: remoteQuestionNotice(
+        task.id,
+        remote.environmentId,
+        remote.threadId,
+        request.id,
+        request.blocking !== false,
+      ),
+      notification: {
+        source: { kind: "delegated_task", taskIds: [task.id], remoteChild: visible },
+        ...(task.runId === null ? {} : { sourceRunId: task.runId }),
+        outcome: "updated",
+        summary: remoteQuestionSummary(task),
       },
       attachments: [],
       dispatchMode: { type: "queue_after_active" },
@@ -106,9 +150,29 @@ const make = Effect.gen(function* () {
           if (
             task.origin !== "app_owned" ||
             task.completionWake !== "settled_only" ||
-            task.completionDelivery?.state === "disposed" ||
-            task.childThreadId === null
+            task.completionDelivery?.state === "disposed"
           ) {
+            continue;
+          }
+          if (task.childThreadId === null) {
+            for (const pending of pendingRequestsOf(task.remoteChild)) {
+              if (
+                pending.kind !== "user_input" ||
+                pending.userOnly === true ||
+                pending.blocking === false
+              ) {
+                continue;
+              }
+              yield* wakeRemoteParent(task, pending).pipe(
+                Effect.catchCause((cause) =>
+                  Effect.logWarning("catching up a remote delegated task question failed", {
+                    taskId: task.id,
+                    requestId: pending.id,
+                    cause,
+                  }),
+                ),
+              );
+            }
             continue;
           }
           // A question can arrive after the parent read, so check each child separately.

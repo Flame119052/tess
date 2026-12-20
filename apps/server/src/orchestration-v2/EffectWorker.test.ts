@@ -736,6 +736,41 @@ it.effect("holds a turn start while the machine is busy and starts nothing", () 
   }),
 );
 
+it.effect("passes the run's job class to admission so the reserve check sees it", () =>
+  Effect.gen(function* () {
+    const now = yield* DateTime.now;
+    const events = yield* Ref.make<ReadonlyArray<string>>([]);
+    const asked = yield* Ref.make<ReadonlyArray<unknown>>([]);
+    const layer = layerExecutorFor({
+      events,
+      loadGuardRequest: (input) =>
+        (input.jobClass ?? Effect.undefined).pipe(
+          Effect.flatMap((jobClass) => Ref.update(asked, (entries) => [...entries, jobClass])),
+          Effect.as("admit" as const),
+        ),
+      projectionStore: {
+        getRun: () =>
+          Effect.succeed({
+            id: runId,
+            userMessageId: MessageId.make("message:job-class"),
+            status: "queued",
+            jobClass: "heavy",
+          } as never),
+        getMessagesById: () => Effect.succeed(new Map()),
+      },
+    });
+    yield* Effect.gen(function* () {
+      const executor = yield* EffectWorker.OrchestrationEffectExecutorV2;
+      yield* executor.execute({
+        ...restartEffect(now, { type: "detach" }),
+        request: { type: "provider-turn.start", runId },
+      });
+    }).pipe(Effect.provide(layer));
+    assert.deepEqual(yield* Ref.get(asked), ["heavy"]);
+    assert.deepEqual(yield* Ref.get(events), ["start"]);
+  }),
+);
+
 const exemptionParentThreadId = ThreadId.make("thread:effect-worker-parent");
 const exemptionParentRunId = RunId.make("run:effect-worker-parent");
 const exemptionEarlierParentRunId = RunId.make("run:effect-worker-parent-earlier");
@@ -1059,6 +1094,7 @@ it.effect("releases held starts when the outbox reports cancellation", () =>
     let listener: ((ids: ReadonlyArray<string>) => Effect.Effect<void>) | undefined;
     let unsubscribed = false;
     const released = yield* Ref.make<ReadonlyArray<string>>([]);
+    const releasedRuns = yield* Ref.make<ReadonlyArray<RunId>>([]);
     const guard = yield* LoadGuard.LoadGuard;
     const layerOutbox = Layer.mock(EffectOutbox.EffectOutboxV2)({
       onCancellations: (callback) => {
@@ -1067,6 +1103,15 @@ it.effect("releases held starts when the outbox reports cancellation", () =>
           unsubscribed = true;
         };
       },
+      get: (effectId) =>
+        Effect.succeed(
+          effectId === "effect:cancelled"
+            ? Option.some({
+                id: effectId,
+                request: { type: "provider-turn.start", runId },
+              } as EffectOutbox.OrchestrationEffectV2)
+            : Option.none(),
+        ),
     });
     const layerExecutor = Layer.succeed(EffectWorker.OrchestrationEffectExecutorV2, {
       execute: () => Effect.void,
@@ -1074,6 +1119,7 @@ it.effect("releases held starts when the outbox reports cancellation", () =>
     const layerGuard = Layer.succeed(LoadGuard.LoadGuard, {
       ...guard,
       releaseEffects: (ids) => Ref.set(released, ids),
+      release: (releasedRunId) => Ref.update(releasedRuns, (runs) => [...runs, releasedRunId]),
     });
     const layerWorker = EffectWorker.layerWithOptions().pipe(
       Layer.provide(Layer.mergeAll(layerOutbox, layerExecutor, layerGuard)),
@@ -1083,6 +1129,7 @@ it.effect("releases held starts when the outbox reports cancellation", () =>
       assert.isDefined(listener);
       if (listener) yield* listener(["effect:cancelled"]);
       assert.deepEqual(yield* Ref.get(released), ["effect:cancelled"]);
+      assert.deepEqual(yield* Ref.get(releasedRuns), [runId]);
     }).pipe(Effect.provide(layerWorker));
     assert.isTrue(unsubscribed);
   }),

@@ -1,6 +1,7 @@
 import {
   EnvironmentId,
   ProjectId,
+  ProviderInstanceId,
   RunId,
   RuntimeRequestId,
   ThreadId,
@@ -24,7 +25,12 @@ import { canSnooze, effectiveSnoozed } from "./threadSettled.ts";
 import { isThreadWorking } from "./threadInbox.ts";
 import { filterVisibleThreadListThreads } from "./threadList.ts";
 import { resolveThreadListStatus } from "./threadStatus.ts";
-import { childThreadInputsTitle, createEnvironmentThreadShellAtoms } from "./threadShell.ts";
+import {
+  childThreadInputsTitle,
+  createEnvironmentThreadShellAtoms,
+  remoteChildPendingRequest,
+  remoteChildPendingRequests,
+} from "./threadShell.ts";
 
 const environmentId = EnvironmentId.make("environment-v2");
 const remoteEnvironmentId = EnvironmentId.make("remote-environment-v2");
@@ -86,6 +92,96 @@ function makeHarness(environmentIds: ReadonlyArray<EnvironmentId> = [environment
     }),
   };
 }
+
+describe("remoteChildPendingRequest", () => {
+  it("preserves both approval and async input across decoded and legacy linked tasks", () => {
+    const createdAt = DateTime.makeUnsafe("2026-12-20T00:00:00Z");
+    const approval = { id: "a1", kind: "command", createdAt };
+    const question = { id: "q1", kind: "user_input", createdAt, blocking: false };
+    expect(
+      remoteChildPendingRequests({
+        pendingRuntimeRequest: approval,
+        pendingRuntimeRequests: [approval, question],
+      }),
+    ).toEqual({
+      primary: "approval",
+      approval: true,
+      userInput: true,
+      blockingUserInput: false,
+    });
+    expect(remoteChildPendingRequests({ pendingRuntimeRequest: question })).toEqual({
+      primary: "user_input",
+      approval: false,
+      userInput: true,
+      blockingUserInput: false,
+    });
+    expect(
+      remoteChildPendingRequests({ pendingRuntimeRequests: [{ ...question, blocking: true }] })
+        .blockingUserInput,
+    ).toBe(true);
+  });
+  const remoteChild = (pendingRuntimeRequest: unknown) =>
+    JSON.parse(
+      JSON.stringify({
+        environmentId: "env-box",
+        threadId: "thread-remote",
+        label: "Box",
+        ...(pendingRuntimeRequest === undefined ? {} : { pendingRuntimeRequest }),
+      }),
+    ) as unknown;
+
+  it("reads a waiting question and approval off a linked task", () => {
+    expect(
+      remoteChildPendingRequest(
+        remoteChild({
+          id: "request-1",
+          kind: "user_input",
+          createdAt: "2026-12-20T00:00:00Z",
+          blocking: true,
+        }),
+      ),
+    ).toBe("user_input");
+    for (const kind of [
+      "command",
+      "file-read",
+      "file-change",
+      "mcp-elicitation",
+      "permission",
+      "dynamic_tool_call",
+    ]) {
+      expect(
+        remoteChildPendingRequest(
+          remoteChild({ id: "request-1", kind, createdAt: "2026-12-20T00:00:00Z" }),
+        ),
+      ).toBe("approval");
+    }
+  });
+
+  it("reads no wait for an older peer, a cleared wait, or a malformed one", () => {
+    // Older peers and cleared/terminal waits simply omit the field.
+    expect(remoteChildPendingRequest(remoteChild(undefined))).toBeNull();
+    expect(remoteChildPendingRequest(remoteChild(null))).toBeNull();
+    expect(remoteChildPendingRequest(undefined)).toBeNull();
+    expect(remoteChildPendingRequest("thread-remote")).toBeNull();
+    // auth_refresh never asks the parent for attention.
+    expect(
+      remoteChildPendingRequest(
+        remoteChild({ id: "request-1", kind: "auth_refresh", createdAt: "2026-12-20T00:00:00Z" }),
+      ),
+    ).toBeNull();
+    // Malformed waits fall back to no cue instead of a guessed one.
+    for (const pending of [
+      { kind: "user_input", createdAt: "2026-12-20T00:00:00Z" },
+      { id: "", kind: "user_input", createdAt: "2026-12-20T00:00:00Z" },
+      { id: "request-1", kind: "user_input" },
+      { id: "request-1", kind: "user_input", createdAt: "not-a-date" },
+      { id: "request-1", kind: "something-else", createdAt: "2026-12-20T00:00:00Z" },
+      "user_input",
+    ]) {
+      expect(remoteChildPendingRequest(remoteChild(pending))).toBeNull();
+    }
+  });
+});
 
 describe("v2 thread shell lists", () => {
   it("reads a machine's threads as ungrouped while its Thread groups setting is off", () => {
@@ -1343,6 +1439,46 @@ describe("targeted thread shell dispatch", () => {
     expect(registry.get(targetQuiet)?.title).toBe("Patched title");
 
     for (const unsubscribe of unsubscribers) unsubscribe();
+    for (const unmount of unmounts) unmount();
+    registry.dispose();
+  });
+
+  it("follows the provider a running thread is set to when a configure lands live", () => {
+    const { registry, snapshotAtom, threads } = makeHarness();
+    const mused = ProviderInstanceId.make("muse");
+    const configured = ProviderInstanceId.make("opendesign");
+    const running: OrchestrationV2ThreadShell = {
+      ...v2ThreadShell,
+      providerInstanceId: mused,
+      modelSelection: { instanceId: mused, model: "muse-ember" },
+      providerInstanceHistory: [mused],
+      latestRunId: RunId.make("run-configure-live"),
+      activeRunId: RunId.make("run-configure-live"),
+      activityRunStatus: "running",
+      status: "running",
+    };
+    const ref = { environmentId, threadId: running.id };
+    let snapshot: OrchestrationV2ShellSnapshot = { ...v2ShellSnapshot, threads: [running] };
+    registry.set(snapshotAtom(environmentId), snapshot);
+    const shell = threads.threadShellAtom(ref);
+    const quiet = threads.quietThreadShellAtom(ref);
+    const unmounts = [registry.mount(shell), registry.mount(quiet)];
+    expect(registry.get(shell)?.runtime?.providerInstanceId).toBe(mused);
+
+    snapshot = patchThreads(
+      snapshot,
+      running.id,
+      {
+        modelSelection: { instanceId: configured, model: "deepseek-v4.1-flash" },
+        updatedAt: DateTime.makeUnsafe("2026-06-20T00:00:03.000Z"),
+      },
+      1,
+    );
+    registry.set(snapshotAtom(environmentId), snapshot);
+
+    // The live row and the quiet one a list keeps both name the provider now set.
+    expect(registry.get(shell)?.runtime?.providerInstanceId).toBe(configured);
+    expect(registry.get(quiet)?.runtime?.providerInstanceId).toBe(configured);
     for (const unmount of unmounts) unmount();
     registry.dispose();
   });

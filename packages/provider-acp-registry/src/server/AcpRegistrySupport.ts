@@ -554,6 +554,10 @@ export class AcpRegistryCatalog extends Context.Service<
     readonly uninstallManagedBinary: (
       input: AcpRegistryManagedBinaryUninstallInput,
     ) => Effect.Effect<AcpRegistryManagedBinaryUninstallResult, AcpRegistryError>;
+    /** Whether Tess downloaded this agent's binary, so removing the agent can also free it. */
+    readonly hasManagedBinary: (
+      input: Pick<AcpRegistryManagedBinaryUninstallInput, "agentId">,
+    ) => Effect.Effect<boolean, AcpRegistryError>;
     /** How T3 Code installs the newest registry version of a managed agent, if it manages it. */
     readonly updateAction: (
       settings: AcpRegistrySettings,
@@ -2494,6 +2498,30 @@ export const makeAcpRegistryCatalog = Effect.fn("AcpRegistryCatalog.make")(funct
         }),
       );
 
+  const hasManagedBinary: AcpRegistryCatalog["Service"]["hasManagedBinary"] = (input) =>
+    decodeBoundedAgentId(input.agentId).pipe(
+      Effect.mapError(
+        (cause) =>
+          new AcpRegistryError({
+            reason: "install_failed",
+            detail: "ACP Registry managed binary lookup received an invalid agent ID.",
+            cause,
+          }),
+      ),
+      Effect.flatMap((safeAgentId) =>
+        fileSystem.exists(path.join(installsDirectory, safeAgentId)).pipe(
+          Effect.mapError(
+            (cause) =>
+              new AcpRegistryError({
+                reason: "install_failed",
+                detail: `Could not look up the managed binary for ACP Registry agent ${safeAgentId}.`,
+                cause,
+              }),
+          ),
+        ),
+      ),
+    );
+
   return AcpRegistryCatalog.of({
     search,
     prepare,
@@ -2502,6 +2530,7 @@ export const makeAcpRegistryCatalog = Effect.fn("AcpRegistryCatalog.make")(funct
     inspect,
     resolve,
     uninstallManagedBinary,
+    hasManagedBinary,
     updateAction,
   });
 });

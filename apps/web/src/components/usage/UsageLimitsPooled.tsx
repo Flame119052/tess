@@ -5,6 +5,8 @@ import {
   collectLimitAccounts,
   collectLimitPools,
   displayLimitWindows,
+  setUsageLimitWindowShown,
+  shownUsageLimitWindowKeys,
   type LimitAccount,
   type LimitPool,
   type LimitPoolMember,
@@ -37,7 +39,11 @@ import {
 } from "react";
 
 import { ensureLocalApi } from "../../localApi";
-import { useClientSettings, usePrimarySettings } from "../../hooks/useSettings";
+import {
+  useClientSettings,
+  usePrimarySettings,
+  useUpdatePrimarySettings,
+} from "../../hooks/useSettings";
 import { useEnvironmentsWithScope } from "../../state/session";
 import { cn } from "../../lib/utils";
 import { formatFullTimestamp, formatUpcomingTimestamp } from "../../timestampFormat";
@@ -196,6 +202,8 @@ function SegmentPopover({
   now,
   redeem,
   onRedeem,
+  shown,
+  onToggleShown,
 }: {
   readonly account: LimitAccount;
   readonly window: LimitPoolMember["window"];
@@ -203,6 +211,8 @@ function SegmentPopover({
   readonly now: number;
   readonly redeem: ReturnType<typeof useResetCredit> | null;
   readonly onRedeem: (choice: ResetCreditChoice) => void;
+  readonly shown: boolean;
+  readonly onToggleShown: () => void;
 }) {
   const showUsed = useClientSettings((settings) => settings.usageLimitsShowUsed);
   const timestampFormat = usePrimarySettings((settings) => settings.timestampFormat);
@@ -286,6 +296,11 @@ function SegmentPopover({
           </Row>
         ) : null}
       </div>
+      <div className="border-t border-border/60 pt-2.5">
+        <Button size="xs" variant="outline" onClick={onToggleShown}>
+          {shown ? gt`Hide this limit` : gt`Show this limit`}
+        </Button>
+      </div>
       {choices.length > 0 && redeem ? (
         <div className="flex flex-col gap-1.5 border-t border-border/60 pt-2.5 text-muted-foreground">
           {choices.map((choice) => (
@@ -362,6 +377,10 @@ function ActiveSegmentPopover({
           handle.close();
           payload.redeem?.confirm(choice);
         }}
+        onToggleShown={() => {
+          handle.close();
+          payload.onToggleShown();
+        }}
       />
     </PopoverPopup>
   );
@@ -382,6 +401,8 @@ function PoolSegment({
   readonly now: number;
   readonly label: string;
   readonly description?: string | undefined;
+  readonly shown: boolean;
+  readonly onToggleShown: () => void;
 }) {
   return account.redeem ? (
     <RedeemableSegment account={account} redeemAt={account.redeem} {...props} />
@@ -428,6 +449,8 @@ function SegmentTriggers({
   now,
   label,
   description,
+  shown,
+  onToggleShown,
 }: SegmentPayload & {
   readonly color: string;
   readonly now: number;
@@ -436,7 +459,7 @@ function SegmentTriggers({
 }) {
   const showUsed = useClientSettings((settings) => settings.usageLimitsShowUsed);
   const popover = use(SegmentPopoverContext) ?? undefined;
-  const payload: SegmentPayload = { account, window, reset, redeem };
+  const payload: SegmentPayload = { account, window, reset, redeem, shown, onToggleShown };
   const remaining = remainingPercent(window);
   const displayed = usageLimitDisplayPercent(remaining, showUsed);
   const timeLeft = paceRemainingPercent(window, now);
@@ -676,6 +699,8 @@ function PoolSection({
   const label = providerClients.get(pool.driver)?.label ?? String(pool.driver);
   const gt = useGT();
   const m = useMessages();
+  const visibility = usePrimarySettings((settings) => settings.usageLimitWindowVisibility);
+  const updateSettings = useUpdatePrimarySettings();
   const limitedCount = pool.accounts.filter((account) => accountIsLimited(account, now)).length;
 
   const windows = displayLimitWindows(pool).map((window) => {
@@ -689,6 +714,16 @@ function PoolSection({
       resets: new Map(window.resets.map((reset) => [reset.member.account.key, reset])),
     };
   });
+  const shownKeys = shownUsageLimitWindowKeys(
+    pool.driver,
+    windows.map(({ window }) => window),
+    visibility,
+  );
+  const setShown = (window: LimitPoolWindow, shown: boolean) => {
+    updateSettings({
+      usageLimitWindowVisibility: setUsageLimitWindowShown(visibility, pool.driver, window, shown),
+    });
+  };
   const ordered = [...pool.accounts].sort(
     (a, b) => Number(accountIsLimited(b, now)) - Number(accountIsLimited(a, now)),
   );
@@ -705,15 +740,17 @@ function PoolSection({
   const summaries = count > 1 && (
     <CollapsiblePanel animate={false}>
       <div className="space-y-2 rounded-lg bg-muted/40 px-3 py-2.5">
-        {windows.map(({ window, key, details }) => (
-          <PoolSummary
-            key={key}
-            pool={window}
-            now={now}
-            label={details?.label}
-            description={details?.description}
-          />
-        ))}
+        {windows
+          .filter(({ key }) => shownKeys.has(key))
+          .map(({ window, key, details }) => (
+            <PoolSummary
+              key={key}
+              pool={window}
+              now={now}
+              label={details?.label}
+              description={details?.description}
+            />
+          ))}
       </div>
     </CollapsiblePanel>
   );
@@ -769,15 +806,11 @@ function PoolSection({
               ) ?? member.window;
             return [{ window, key, details, reported, reset: resets.get(account.key) }];
           });
-          // A spent window that already reset must not displace a current allowance.
-          if (allowances.length > 1)
-            allowances.sort(
-              (a, b) =>
-                Number(expiredReport(a.reported, now)) - Number(expiredReport(b.reported, now)) ||
-                remainingPercent(a.reported) - remainingPercent(b.reported) ||
-                (a.reset?.at ?? Infinity) - (b.reset?.at ?? Infinity),
-            );
-          const cells = allowances.map(({ window, key, details, reported, reset }) => (
+          // The pool already orders windows by kind, so the first limit stays the plan allowance.
+          const cellFor = (
+            { window, key, details, reported, reset }: (typeof allowances)[number],
+            shown: boolean,
+          ) => (
             <PoolSegment
               key={key}
               account={account}
@@ -787,8 +820,16 @@ function PoolSection({
               label={details?.label ?? window.label}
               description={details?.description}
               now={now}
+              shown={shown}
+              onToggleShown={() => setShown(window, !shown)}
             />
-          ));
+          );
+          const shownCells = allowances
+            .filter((allowance) => shownKeys.has(allowance.key))
+            .map((allowance) => cellFor(allowance, true));
+          const hiddenCells = allowances
+            .filter((allowance) => !shownKeys.has(allowance.key))
+            .map((allowance) => cellFor(allowance, false));
           const name = cleanAccountName(account);
           const plan = accountPlan(account);
           const title = name ?? plan;
@@ -844,14 +885,12 @@ function PoolSection({
                 ) : null}
               </div>
               <div className="min-w-0">
-                <div className="flex min-w-0 items-center gap-x-3">
-                  <div className="min-w-0 flex-1">{cells[0]}</div>
-                  {account.limits.zeroSpendCap &&
-                  !allowances.some(({ window }) => window.kind === "monthly") ? (
-                    <span className="shrink-0 px-2 text-xs text-muted-foreground">{gt`$0 cap`}</span>
-                  ) : null}
-                </div>
-                {cells.length > 1 ? (
+                {shownCells}
+                {account.limits.zeroSpendCap &&
+                !allowances.some(({ window }) => window.kind === "monthly") ? (
+                  <span className="block px-2 text-xs text-muted-foreground">{gt`$0 cap`}</span>
+                ) : null}
+                {hiddenCells.length > 0 ? (
                   <Collapsible>
                     <CollapsibleTrigger className="group flex cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-xs text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">
                       <ChevronRightIcon
@@ -859,11 +898,11 @@ function PoolSection({
                         aria-hidden
                       />
                       <span className="group-data-panel-open:hidden">
-                        {gt`Show all limits (${{ count: cells.length }})`}
+                        {gt`Show all limits (${{ count: hiddenCells.length }})`}
                       </span>
                       <span className="hidden group-data-panel-open:inline">{gt`Show less`}</span>
                     </CollapsibleTrigger>
-                    <CollapsiblePanel animate={false}>{cells.slice(1)}</CollapsiblePanel>
+                    <CollapsiblePanel animate={false}>{hiddenCells}</CollapsiblePanel>
                   </Collapsible>
                 ) : null}
               </div>
