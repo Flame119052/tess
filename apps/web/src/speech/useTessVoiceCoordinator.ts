@@ -652,6 +652,8 @@ export function useTessVoiceCoordinator() {
   const attemptPasskeyFallback = useStableCallback(
     (connection: PreparedConnection, input: { confirmationId: string; action: string }) => {
       if (typeof PublicKeyCredential === "undefined") return;
+      // Never start a ceremony for a confirmation the user already resolved or cancelled.
+      if (fastConfirmationRef.current?.confirmationId !== input.confirmationId) return;
       if (passkeyAttemptsRef.current.has(input.confirmationId)) return;
       passkeyAttemptsRef.current.add(input.confirmationId);
       void confirmTessActionWithPasskey(connection, input).catch(() => undefined);
@@ -822,6 +824,7 @@ export function useTessVoiceCoordinator() {
         if (decision !== null && runtimeConnection !== null) {
           fastConfirmationRef.current = null;
           dispatch({ type: "CONFIRMATION_RESOLVED" });
+          if (decision === "deny") abortFastTurn();
           dispatch({ type: "COMMAND_CAPTURED", command });
           void confirmTessRuntimeAction(runtimeConnection, {
             confirmationId: awaitingConfirmation.confirmationId,
@@ -1038,6 +1041,9 @@ export function useTessVoiceCoordinator() {
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- manages the always-listening Silero-VAD wake-word microphone stream
   useEffect(() => {
+    // Retry is a restart, not just a re-render: each attempt tears the old listener
+    // down (cleanup below) and starts a fresh one, recovering from a blocked mic.
+    const wakeAttempt = hudState.wakeAttempt;
     const shouldListenForWake =
       settings.tessWakeWordEnabled && !hudState.muted && prepared !== null;
     if (!shouldListenForWake) {
@@ -1059,7 +1065,13 @@ export function useTessVoiceCoordinator() {
         stateRef.current.phase === "thinking",
       onLevel: () => undefined,
       onWake: (match) => {
-        if (disposed || stateRef.current.muted || stateRef.current.micBlocked) return;
+        if (
+          disposed ||
+          stateRef.current.muted ||
+          stateRef.current.micBlocked ||
+          stateRef.current.wakeAttempt !== wakeAttempt
+        )
+          return;
         // Instant barge-in cancellation on wake word!
         getTtsController().cancel();
         playWakeChime();
@@ -1071,7 +1083,9 @@ export function useTessVoiceCoordinator() {
         }
       },
       onError: (message) => {
-        if (!disposed) dispatch({ type: "MIC_BLOCKED", message });
+        if (!disposed && stateRef.current.wakeAttempt === wakeAttempt) {
+          dispatch({ type: "MIC_BLOCKED", message });
+        }
       },
     })
       .then((handle) => {
@@ -1082,7 +1096,7 @@ export function useTessVoiceCoordinator() {
         wakeListenerRef.current = handle;
       })
       .catch((error: unknown) => {
-        if (!disposed) {
+        if (!disposed && stateRef.current.wakeAttempt === wakeAttempt) {
           dispatch({
             type: "MIC_BLOCKED",
             message:
@@ -1285,6 +1299,9 @@ export function useTessVoiceCoordinator() {
     if (awaiting === null) return;
     fastConfirmationRef.current = null;
     dispatch({ type: "CONFIRMATION_RESOLVED" });
+    // A cancel ends the server generation first, so a late approval (e.g. a passkey
+    // ceremony already in flight) can never complete the action afterwards.
+    if (!approved) abortFastTurn();
     if (runtimeConnection !== null) {
       void confirmTessRuntimeAction(runtimeConnection, {
         confirmationId: awaiting.confirmationId,

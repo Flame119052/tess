@@ -78,8 +78,10 @@ describe("createPartialTranscriptionScheduler", () => {
     scheduler.maybeRun();
     scheduler.reset();
     gate.resolve("stale");
-    await vi.waitFor(() => expect(onPartial).not.toHaveBeenCalled());
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    // The scheduler's reaction was attached before this await, so it has run by now:
+    // a stale partial would already have been reported if the generation guard broke.
+    await gate.promise;
+    await Promise.resolve();
     expect(onPartial).not.toHaveBeenCalled();
   });
 

@@ -192,6 +192,7 @@ export function transitionTessHudState(state: TessHudState, event: TessHudEvent)
       return {
         ...state,
         error: event.message,
+        partialCommand: "",
         phase: restingPhase(state),
       };
     case "CLEAR_ERROR":

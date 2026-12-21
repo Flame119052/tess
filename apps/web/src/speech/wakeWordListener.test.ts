@@ -147,7 +147,7 @@ function installMicrophoneWithTrackListener() {
     },
   } as unknown as Navigator);
   const fireEnded = () => {
-    for (const listener of [...(listeners.get("ended") ?? [])]) listener();
+    for (const listener of listeners.get("ended") ?? []) listener();
   };
   return { stop, fireEnded };
 }

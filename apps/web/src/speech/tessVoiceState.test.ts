@@ -115,6 +115,12 @@ describe("transitionTessHudState", () => {
     // Late partials after capture ends are dropped.
     state = transitionTessHudState(state, { type: "PARTIAL_COMMAND", text: "stale" });
     expect(state.partialCommand).toBe("");
+
+    // An error mid-capture never leaves the interim text behind to resurface later.
+    state = transitionTessHudState(state, { type: "START_LISTENING" });
+    state = transitionTessHudState(state, { type: "PARTIAL_COMMAND", text: "half heard" });
+    state = transitionTessHudState(state, { type: "ERROR", message: "capture failed" });
+    expect(state.partialCommand).toBe("");
   });
 
   it("surfaces a pending confirmation as visible state until it is resolved", () => {

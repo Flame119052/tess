@@ -208,6 +208,31 @@ export function TessVoiceHud({ hidden = false }: { readonly hidden?: boolean }) 
     };
   }, [barMode, hidden, popout]);
 
+  // A dismissed bar stays dismissed, but live microphone capture is never invisible:
+  // while hidden, wake-initiated listening still shows a minimal pill with Stop.
+  if (barMode === "hidden" && phase === "listening" && !popout) {
+    return (
+      <div
+        data-slot="tess-voice-listening-pill"
+        className="fixed right-4 bottom-4 z-90 flex max-w-[min(22rem,calc(100vw-2rem))] items-center gap-1.5 rounded-full border border-border/80 bg-popover/95 py-1 pr-1 pl-3 shadow-lg backdrop-blur-md [-webkit-app-region:no-drag]"
+      >
+        <MicIcon aria-hidden className="size-3.5 shrink-0 text-destructive" />
+        <span className="truncate text-xs font-medium">
+          {tess.state.partialCommand || gt`Listening…`}
+        </span>
+        <Button
+          type="button"
+          size="icon-xs"
+          variant="ghost"
+          aria-label={gt`Stop listening`}
+          onClick={tess.cancelCommandCapture}
+        >
+          <SquareIcon />
+        </Button>
+      </div>
+    );
+  }
+
   if (barMode === "hidden" || (!popout && hidden)) return null;
 
   const micLive = !tess.state.micBlocked && (phase === "standby" || phase === "listening");
@@ -565,26 +590,24 @@ export function TessVoiceHud({ hidden = false }: { readonly hidden?: boolean }) 
           label={expanded ? gt`Collapse Tess Voice` : gt`Expand Tess Voice`}
         />
       )}
-      {barMode !== "hidden" ? (
-        <SharedTooltipTrigger
-          render={
-            <Button
-              type="button"
-              size="icon-xs"
-              variant="ghost"
-              aria-label={gt`Hide voice bar`}
-              onClick={() => setBarVisible(false)}
-            >
-              <XIcon />
-            </Button>
-          }
-          label={
-            settings.tessWakeWordEnabled
-              ? gt`Hide voice bar. The wake word stays on.`
-              : gt`Hide voice bar`
-          }
-        />
-      ) : null}
+      <SharedTooltipTrigger
+        render={
+          <Button
+            type="button"
+            size="icon-xs"
+            variant="ghost"
+            aria-label={gt`Hide voice bar`}
+            onClick={() => setBarVisible(false)}
+          >
+            <XIcon />
+          </Button>
+        }
+        label={
+          settings.tessWakeWordEnabled
+            ? gt`Hide voice bar. The wake word stays on.`
+            : gt`Hide voice bar`
+        }
+      />
     </>
   );
 
