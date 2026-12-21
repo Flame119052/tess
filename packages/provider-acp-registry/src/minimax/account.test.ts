@@ -1,8 +1,4 @@
-import {
-  ProviderDriverKind,
-  ProviderInstanceId,
-  type ServerProvider,
-} from "@t3tools/contracts";
+import { ProviderDriverKind, ProviderInstanceId, type ServerProvider } from "@t3tools/contracts";
 import { describe, expect, it } from "@effect/vitest";
 import * as Schema from "effect/Schema";
 import {
@@ -69,7 +65,11 @@ describe("MiniMax Code accounts", () => {
   it("gives the status probe the same region and key-free account as login and run", () => {
     const variable = (name: string, value: string) => ({ name, value, sensitive: false });
     const global = accountInstanceEnvironment(
-      [variable("MINIMAX_API_KEY", "ambient"), variable("MAVIS_REGION", "cn"), variable("OTHER", "kept")],
+      [
+        variable("MINIMAX_API_KEY", "ambient"),
+        variable("MAVIS_REGION", "cn"),
+        variable("OTHER", "kept"),
+      ],
       decode({ region: "global" }),
     );
     expect(global.filter((entry) => entry.name === "MAVIS_REGION")).toEqual([

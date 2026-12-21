@@ -33,7 +33,11 @@ export function loginArgs(settings: MiniMaxCodeSettings, methodId?: string) {
 }
 
 const AMBIENT_KEY_PATTERN = /^(?:MCODE_PROVIDER_API_KEY|MINIMAX_API_KEY|MINIMAX_TOKEN_PLAN_KEY)$/i;
-const AMBIENT_KEYS = ["MCODE_PROVIDER_API_KEY", "MINIMAX_API_KEY", "MINIMAX_TOKEN_PLAN_KEY"] as const;
+const AMBIENT_KEYS = [
+  "MCODE_PROVIDER_API_KEY",
+  "MINIMAX_API_KEY",
+  "MINIMAX_TOKEN_PLAN_KEY",
+] as const;
 
 /**
  * The instance variables the status probe must run with so it sees the same
@@ -82,13 +86,7 @@ function signInGuidance(settings: MiniMaxCodeSettings): string {
   return `Sign in to MiniMax Code (${region}) in provider settings, then refresh.`;
 }
 
-/**
- * Only positive login-required evidence may call a snapshot signed out. A
- * missing exact listing after a timeout, permission failure, incomplete
- * catalog, or failed probe keeps the snapshot's health, auth, and failure
- * detail untouched; the one refusal made without such evidence is a
- * synthetic-default "ready", downgraded without inventing an auth result.
- */
+// Only positive login-required evidence may call a snapshot signed out.
 export function applyMiniMaxSnapshotGuards(
   snapshot: ServerProvider,
   settings: MiniMaxCodeSettings,
@@ -115,7 +113,8 @@ export function applyMiniMaxSnapshotGuards(
     ...snapshot,
     models,
     status: "warning",
-    message: snapshot.message ?? "MiniMax Code reported no usable model yet. Refresh to check again.",
+    message:
+      snapshot.message ?? "MiniMax Code reported no usable model yet. Refresh to check again.",
   };
 }
 
