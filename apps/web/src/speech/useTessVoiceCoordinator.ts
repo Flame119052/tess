@@ -94,6 +94,7 @@ import { useVoiceTranscriptionDestination } from "./useEnvironmentSpeechInput";
 import { chooseAudioDestination, useAudioChoice } from "./voiceConsent";
 import {
   startWakeWordListener,
+  wasReportedMicrophoneStartupLoss,
   watchMicrophoneTracks,
   type WakeWordListenerHandle,
 } from "./wakeWordListener";
@@ -1110,6 +1111,8 @@ export function useTessVoiceCoordinator() {
         dispatch({ type: "WAKE_LISTENER_STARTED" });
       })
       .catch((error: unknown) => {
+        // Startup track loss already reported once via the listener's onError.
+        if (wasReportedMicrophoneStartupLoss(error)) return;
         if (!disposed && stateRef.current.wakeAttempt === wakeAttempt) {
           dispatch({
             type: "WAKE_MIC_FAILED",

@@ -46,6 +46,26 @@ export function watchMicrophoneTracks(stream: MediaStream, onEnded: () => void):
   };
 }
 
+/**
+ * Startup microphone loss already reported through the capture's onError callback;
+ * callers must not report it a second time when the start promise rejects.
+ */
+export function wasReportedMicrophoneStartupLoss(error: unknown): boolean {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "alreadyReported" in error &&
+    (error as { readonly alreadyReported?: unknown }).alreadyReported === true
+  );
+}
+
+function microphoneStartupLostError(): Error & { readonly alreadyReported: true } {
+  return Object.assign(
+    new Error(m(msg("Microphone permission was revoked or the device disconnected."))),
+    { alreadyReported: true as const },
+  );
+}
+
 export type Utterance = { readonly pcm: Float32Array; readonly peakLevel: number };
 
 export type UtteranceCaptureHandle = { readonly stop: () => void };
@@ -187,15 +207,23 @@ export async function startUtteranceCapture(input: {
   // Zero gain keeps the worklet clocked through destination without routing mic audio to speakers.
   node.connect(gain);
   gain.connect(context.destination);
-  if (paused) {
-    discardBufferedAudio();
-    if (context.state === "running") await context.suspend().catch(() => undefined);
-  } else {
-    await context.resume().catch(() => undefined);
+  try {
+    if (paused) {
+      discardBufferedAudio();
+      if (context.state === "running") await context.suspend().catch(() => undefined);
+    } else {
+      await context.resume();
+    }
+  } catch (error) {
+    stopCapture();
+    // Track loss already reported once via onError; a close-induced resume
+    // rejection after that must not surface as a second failure signal.
+    throw stopped ? microphoneStartupLostError() : error;
   }
-  // Track loss during startup already ran stopCapture; never start the worklet
-  // or create the pause interval for a capture that is already stopped.
-  if (stopped) return { stop: stopCapture };
+  // Track loss during startup already ran stopCapture and reported via onError.
+  // Reject instead of resolving a dead handle, so no caller can mistake this
+  // failed capture for a working listener or clear the failure it just showed.
+  if (stopped) throw microphoneStartupLostError();
   pauseTimer = setInterval(syncPaused, PAUSE_POLL_MS);
   // oxlint-disable-next-line unicorn/require-post-message-target-origin -- AudioWorklet MessagePorts do not accept a target origin
   node.port.postMessage("start");
@@ -332,18 +360,24 @@ export async function startWakeWordListener(input: {
     }
   };
 
-  const capture = await startUtteranceCapture({
-    getGate: input.getGate,
-    isPaused: input.isPaused,
-    onLevel: input.onLevel,
-    onPcm: (pcm) => wakeStream?.feed(pcm),
-    onError: input.onError,
-    onUtterance: ({ pcm }) => {
-      if (signal.aborted || input.isPaused()) return;
-      if (evaluating) pending = pcm;
-      else void evaluate(pcm);
-    },
-  });
+  let capture: Awaited<ReturnType<typeof startUtteranceCapture>>;
+  try {
+    capture = await startUtteranceCapture({
+      getGate: input.getGate,
+      isPaused: input.isPaused,
+      onLevel: input.onLevel,
+      onPcm: (pcm) => wakeStream?.feed(pcm),
+      onError: input.onError,
+      onUtterance: ({ pcm }) => {
+        if (signal.aborted || input.isPaused()) return;
+        if (evaluating) pending = pcm;
+        else void evaluate(pcm);
+      },
+    });
+  } catch (error) {
+    wakeStream?.close();
+    throw error;
+  }
 
   return {
     stop: () => {
