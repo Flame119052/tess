@@ -110,7 +110,7 @@ export function ProviderDeliveryDetails({
           <summary className="w-fit cursor-pointer hover:text-foreground">{gt`Skipped (${{ count: skipped.length }})`}</summary>
           {skipped.map((item) => (
             <p className="ps-4" key={item.instanceId}>
-              {label(item)} · {deliveryExplanation(gt, item)}
+              {linkedNames([item])} · {deliveryExplanation(gt, item)}
             </p>
           ))}
         </details>

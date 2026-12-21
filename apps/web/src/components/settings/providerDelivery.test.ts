@@ -117,6 +117,17 @@ describe("delivery destination state", () => {
     expect(
       deliveryDestinationState(item("codex", "synced"), destination({ providers: undefined })),
     ).toBe("unknown");
+    // A configured instance under another driver is a collision even before
+    // that machine has reported its providers here.
+    expect(
+      deliveryDestinationState(
+        item("codex", "synced"),
+        destination({
+          providers: undefined,
+          instances: { codex: { driver: ProviderDriverKind.make("cursor") } },
+        }),
+      ),
+    ).toBe("collision");
   });
 
   it("deep-links only to a confirmed exact instance, never to a colliding or missing one", () => {
@@ -165,5 +176,30 @@ describe("live delivery groups", () => {
     const groups = groupDeliveryLive([declined], () => "ready");
     expect(groups.verified).toEqual([]);
     expect(groups.skipped).toEqual([declined]);
+  });
+
+  it("does not let a ready destination settle policy receipts or unknown future reasons", () => {
+    for (const reason of [
+      "not-a-home",
+      "needs-update",
+      "source-signed-out",
+      "backup-changed",
+      "primary-unknown",
+    ]) {
+      const blocked = item("codex", "pending", reason);
+      const groups = groupDeliveryLive([blocked], () => "ready");
+      expect(groups.verified).toEqual([]);
+      expect(groups.issues).toEqual([blocked]);
+    }
+    // A reason this build does not know may be identity- or policy-shaped, so
+    // a pending receipt fails closed; only an already-synced landing upgrades.
+    const future = item("codex", "pending", "some-future-reason");
+    expect(groupDeliveryLive([future], () => "ready").issues).toEqual([future]);
+    const futureSynced = item("codex", "synced", "some-future-reason");
+    expect(groupDeliveryLive([futureSynced], () => "ready").verified).toEqual([futureSynced]);
+    // No reason at all on a pending receipt is the plain "no confirmation"
+    // case, which a ready destination now contradicts.
+    const unconfirmed = item("codex", "pending");
+    expect(groupDeliveryLive([unconfirmed], () => "ready").verified).toEqual([unconfirmed]);
   });
 });

@@ -151,9 +151,14 @@ describe("Sign-in sources", () => {
     expect(screen.getByRole("status").element().textContent).toContain("Codex");
     expect(screen.getByRole("status").element().textContent).toContain("Synced earlier");
     expect(screen.getByRole("status").element().textContent).toContain("Keychain");
-    expect(screen.getByRole("status").element().querySelectorAll("a")).toHaveLength(2);
+    // Synced-earlier, failed and skipped names all link to the machine.
+    expect(screen.getByRole("status").element().querySelectorAll("a")).toHaveLength(3);
     await userEvent.click(screen.getByText("Skipped (1)"));
     await expect.element(screen.getByText(/removed there/)).toBeVisible();
+    const skippedLink = screen.getByRole("link", { name: /OpenCode/ });
+    const skippedUrl = new URL(skippedLink.element().getAttribute("href")!, window.location.origin);
+    expect(skippedUrl.searchParams.get("environmentId")).toBe("worker");
+    expect(skippedUrl.searchParams.get("instanceId")).toBeNull();
   });
   it("stops saying sign in there once the destination verifies, and never deep-links a collision", async () => {
     const receipt = (driver: string): ProviderSyncDeliveryItem => ({

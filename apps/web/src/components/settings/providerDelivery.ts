@@ -176,7 +176,13 @@ export function deliveryDestinationState(
   item: ProviderSyncDeliveryItem,
   destination: DeliveryDestinationSnapshot | null,
 ): DeliveryDestinationState {
-  if (!destination?.connected || destination.providers === undefined) return "unknown";
+  if (!destination?.connected) return "unknown";
+  if (destination.providers === undefined) {
+    // No live provider report yet, but a configured instance under a different
+    // driver is already a collision: never link or settle through it.
+    const configured = destination.instances?.[item.instanceId];
+    return configured !== undefined && configured.driver !== item.driver ? "collision" : "unknown";
+  }
   const provider = destination.providers.find((entry) => entry.instanceId === item.instanceId);
   if (provider) {
     if (provider.driver !== item.driver) return "collision";
@@ -218,6 +224,31 @@ const IDENTITY_REASONS: ReadonlySet<ProviderSyncReason> = new Set([
   "instance-mismatch",
 ]);
 
+// Source-side and sharing-policy receipts a sign-in on the destination does
+// not resolve: the account still has to land through the sharing setup.
+const POLICY_REASONS: ReadonlySet<ProviderSyncReason> = new Set([
+  "not-a-home",
+  "needs-update",
+  "source-signed-out",
+  "backup-changed",
+  "primary-unknown",
+]);
+
+// Failure receipts the destination's own current state can supersede: the
+// exact instance is now installed, enabled and signed in there.
+const SETTLEABLE_REASONS: ReadonlySet<ProviderSyncReason> = new Set([
+  "sign-in-here",
+  "installing",
+  "install-failed",
+  "setup-failed",
+  "changed-during-setup",
+  "write-failed",
+  "keychain-failed",
+  "unreachable",
+  "account-replaced",
+  "gathered-from",
+]);
+
 export function groupDeliveryLive(
   providers: ReadonlyArray<ProviderSyncDeliveryItem>,
   stateOf: (item: ProviderSyncDeliveryItem) => DeliveryDestinationState,
@@ -232,11 +263,19 @@ export function groupDeliveryLive(
   for (const item of providers) {
     const reason = deliveryReason(item);
     const state = stateOf(item);
+    // An unrecognized future reason fails closed: only a synced outcome, whose
+    // landing the receipt itself proves, may be upgraded by a ready destination.
+    const unknownReason = item.reason !== undefined && reason === undefined;
     const settledHere =
       state === "ready" &&
       !(reason !== undefined && IDENTITY_REASONS.has(reason)) &&
-      (item.outcome === "synced" || deliveryNeedsAction(item) || reason === "installing") &&
-      !(reason !== undefined && CHOSEN_REASONS.has(reason));
+      !(reason !== undefined && CHOSEN_REASONS.has(reason)) &&
+      !(reason !== undefined && POLICY_REASONS.has(reason)) &&
+      (item.outcome === "synced" ||
+        (!unknownReason &&
+          (reason === undefined
+            ? item.outcome === "pending"
+            : SETTLEABLE_REASONS.has(reason))));
     if (settledHere) groups.verified.push(item);
     else if (reason === "installing") groups.installing.push(item);
     else if (deliveryNeedsAction(item)) groups.issues.push(item);
