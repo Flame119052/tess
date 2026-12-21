@@ -1,9 +1,11 @@
 import {
+  type NexusMachineOpencodeRouting,
   type NexusMachineReason,
   type NexusMachineSignInFlow,
   type NexusMachineSignInStartResult,
   type NexusMachineStatus,
 } from "@t3tools/contracts";
+import { evaluateNexusRoute, NexusStatusCapture } from "@t3tools/provider-opencode/server";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -51,8 +53,12 @@ const NexusStatusJson = Schema.fromJsonString(
       signedIn: Schema.NullOr(Schema.Boolean),
       reason: Schema.String,
     }),
+    activeKeySource: Schema.optional(Schema.Unknown),
     keyExpiresAt: Schema.optional(Schema.NullOr(Schema.String)),
     backendLabel: Schema.optional(Schema.String),
+    perHarness: Schema.optional(Schema.Unknown),
+    unsupportedResidency: Schema.optional(Schema.Unknown),
+    creditStanding: Schema.optional(Schema.Unknown),
     environment: Schema.Struct({
       cliVersion: Schema.String,
     }),
@@ -118,6 +124,29 @@ const nexusGuidance = (state: NexusMachineStatus["state"], reason?: NexusMachine
   }
 };
 
+const decodeRoute = Schema.decodeUnknownOption(NexusStatusCapture);
+const opencodeRoutingFromSnapshot = (
+  snapshot: NexusStatusSnapshot,
+  checkedAt: string,
+): NexusMachineOpencodeRouting => {
+  const capture = decodeRoute(snapshot);
+  if (Option.isNone(capture) || !capture.value.perHarness) return "unknown";
+  const verdict = evaluateNexusRoute(capture.value, Date.parse(checkedAt));
+  if (verdict.ok) return "current";
+  switch (verdict.reason) {
+    case "harness-not-enabled":
+      return "missing-or-disabled";
+    case "harness-key-stale":
+      return "stale-key";
+    case "residency-unsupported":
+      return "unsupported-residency";
+    case "plan-exhausted":
+      return "exhausted";
+    default:
+      return "unknown";
+  }
+};
+
 const statusFromSnapshot = (
   snapshot: NexusStatusSnapshot,
   checkedAt: string,
@@ -152,6 +181,7 @@ const statusFromSnapshot = (
     ...(cliVersion ? { cliVersion } : {}),
     ...(validExpiresAt ? { keyExpiresAt: validExpiresAt } : {}),
     ...(backendLabel ? { backendLabel } : {}),
+    opencodeRouting: opencodeRoutingFromSnapshot(snapshot, checkedAt),
     checkedAt,
     ...nexusGuidance(state, effectiveReason),
   };

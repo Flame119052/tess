@@ -22,6 +22,18 @@ export const NexusMachineReason = Schema.Literals([
 ]);
 export type NexusMachineReason = typeof NexusMachineReason.Type;
 
+/** OpenCode routing through Nexus on this machine, from the CLI's own harness report.
+ * Carries no key material, URLs, account detail, or other harnesses. */
+export const NexusMachineOpencodeRouting = Schema.Literals([
+  "current",
+  "missing-or-disabled",
+  "stale-key",
+  "unsupported-residency",
+  "exhausted",
+  "unknown",
+]);
+export type NexusMachineOpencodeRouting = typeof NexusMachineOpencodeRouting.Type;
+
 /** A browser sign-in this server started on this machine, still in flight. */
 export const NexusMachineSignInFlow = Schema.Struct({
   phase: Schema.Literals(["waiting", "succeeded", "failed"]),
@@ -42,6 +54,8 @@ export const NexusMachineStatus = Schema.Struct({
   keyExpiresAt: Schema.optionalKey(TrimmedNonEmptyString),
   /** Secret-storage backend label (for example "macOS Keychain"); never a key location with secrets. */
   backendLabel: Schema.optionalKey(TrimmedNonEmptyString),
+  /** OpenCode routing through Nexus, when the CLI reported harness status. Absent on older CLIs and unreadable probes. */
+  opencodeRouting: Schema.optionalKey(NexusMachineOpencodeRouting),
   checkedAt: TrimmedNonEmptyString,
   /** The in-flight browser sign-in this server started, when there is one. */
   signIn: Schema.optionalKey(NexusMachineSignInFlow),

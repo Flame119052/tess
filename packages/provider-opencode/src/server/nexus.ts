@@ -85,7 +85,7 @@ export const nexusRouteBlockDetail = (reason: NexusRouteBlockReason): string => 
 };
 
 /** Loose capture of `nexus status --json`: only these fields are read, everything else is dropped at decode. */
-const NexusStatusCapture = Schema.Struct({
+export const NexusStatusCapture = Schema.Struct({
   auth: Schema.Struct({
     signedIn: Schema.NullOr(Schema.Boolean),
   }),

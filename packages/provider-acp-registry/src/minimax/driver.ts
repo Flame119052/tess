@@ -7,13 +7,17 @@ import {
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { resolveSelfInvocation } from "@t3tools/shared/nodeRuntime";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as Schema from "effect/Schema";
 import { AcpRequestError } from "effect-acp/errors";
 
-import { makeAcpAdapterV2 } from "@t3tools/provider-acp/server/adapter";
+import { makeAcpAdapterV2, type AcpAdapterV2Flavor } from "@t3tools/provider-acp/server/adapter";
+import { findModelConfigOption } from "@t3tools/provider-acp/server/runtimeModel";
+import { isAcpThoughtLevelOption } from "@t3tools/provider-acp/server/sessionConfig";
+import type * as Acp from "effect-acp/compat";
 import { ProviderAgentUsageLimitsReaders } from "@t3tools/provider-core/server/agentUsageLimits";
 import { makeMiniMaxCodeUsageLimitsReader, readMiniMaxProviderList } from "./usage.ts";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
@@ -44,7 +48,13 @@ import {
   loginMethods,
 } from "./account.ts";
 import { miniMaxUsageReader, type MiniMaxUsageReaderEnv } from "./history.ts";
-import { makeMiniMaxFlavor } from "./adapter.ts";
+import { makeMiniMaxFlavor, miniMaxModels, scopeMiniMaxModel } from "./adapter.ts";
+import * as AcpRegistryRuntimeCoordinator from "../server/AcpRegistryRuntimeCoordinator.ts";
+import {
+  acpRegistryLiveCatalogKey,
+  normalizeAcpRegistryCommands,
+  type AcpRegistryLiveConfiguration,
+} from "../server/probe.ts";
 import { MiniMaxCodeSettings } from "./settings.ts";
 
 const DRIVER_KIND = ProviderDriverKind.make("minimaxCode");
@@ -166,6 +176,71 @@ function makeAuth(input: {
   });
 }
 
+export function miniMaxLiveConfiguration(
+  settings: MiniMaxCodeSettings,
+  configOptions: ReadonlyArray<Acp.SessionConfigOption>,
+  modelState?: Acp.SessionModelState | null,
+): AcpRegistryLiveConfiguration {
+  const models = miniMaxModels(settings, configOptions, modelState);
+  const current = models.find((model) => model.isDefault === true);
+  const descriptors = current?.capabilities?.optionDescriptors ?? [];
+  const modelOptionIds = new Set(
+    configOptions
+      .filter(
+        (option) =>
+          isAcpThoughtLevelOption(option) ||
+          option.category === "model_config" ||
+          option.id === "advisor",
+      )
+      .map((option) => option.id),
+  );
+  return {
+    models: models.map((model) => ({ id: model.slug, name: model.name, description: null })),
+    currentModelId: current?.slug ?? null,
+    configOptions: descriptors,
+    modelOptionIds: descriptors
+      .filter((descriptor) => modelOptionIds.has(descriptor.id))
+      .map((descriptor) => descriptor.id),
+    modelsFromModelSelect: models.length > 0 && findModelConfigOption(configOptions) !== undefined,
+  };
+}
+
+export function makeMiniMaxLiveHooks(input: {
+  readonly instanceId: ProviderInstance["instanceId"];
+  readonly settings: MiniMaxCodeSettings;
+  readonly coordinator:
+    | AcpRegistryRuntimeCoordinator.AcpRegistryRuntimeCoordinator["Service"]
+    | undefined;
+}): {
+  readonly onAvailableCommandsUpdate: NonNullable<AcpAdapterV2Flavor["onAvailableCommandsUpdate"]>;
+  readonly onSessionConfigurationUpdate: NonNullable<
+    AcpAdapterV2Flavor["onSessionConfigurationUpdate"]
+  >;
+} {
+  const { coordinator, instanceId, settings } = input;
+  return {
+    onAvailableCommandsUpdate: (commands) =>
+      coordinator === undefined
+        ? Effect.void
+        : coordinator.publishAvailableCommands(instanceId, normalizeAcpRegistryCommands(commands)),
+    onSessionConfigurationUpdate: Effect.fn("MiniMax.onSessionConfigurationUpdate")(function* (
+      ...[configOptions, , modelState, updateOptions]: Parameters<
+        NonNullable<AcpAdapterV2Flavor["onSessionConfigurationUpdate"]>
+      >
+    ) {
+      if (coordinator === undefined) return null;
+      const configuration = miniMaxLiveConfiguration(settings, configOptions, modelState);
+      const catalogKey = acpRegistryLiveCatalogKey(configuration);
+      const includeCatalog = catalogKey.length > 0 && catalogKey !== updateOptions?.lastCatalogKey;
+      const published = includeCatalog
+        ? configuration
+        : { ...configuration, models: [], currentModelId: null, modelsFromModelSelect: false };
+      yield* coordinator.publishLiveConfiguration(instanceId, published);
+      return catalogKey || null;
+    }),
+  };
+}
+
 export const MiniMaxCodeDriver: ProviderDriver<
   MiniMaxCodeSettings,
   MiniMaxCodeDriverEnv,
@@ -252,6 +327,7 @@ export const MiniMaxCodeDriver: ProviderDriver<
           models: providerModelsFromSettings(
             snapshot.models
               .filter((model) => isBuiltInMiniMaxModel(model.slug))
+              .map(scopeMiniMaxModel)
               .map((model) => ({ ...model, isCustom: false })),
             effectiveConfig.customModels,
             null,
@@ -289,6 +365,14 @@ export const MiniMaxCodeDriver: ProviderDriver<
       const problem = billingProblem(yield* providerList(cwd), effectiveConfig.billing);
       if (problem) return yield* AcpRequestError.invalidRequest(problem);
     });
+    const runtimeCoordinator = Option.getOrUndefined(
+      yield* Effect.serviceOption(AcpRegistryRuntimeCoordinator.AcpRegistryRuntimeCoordinator),
+    );
+    const liveHooks = makeMiniMaxLiveHooks({
+      instanceId,
+      settings: effectiveConfig,
+      coordinator: runtimeCoordinator,
+    });
     const orchestrationAdapter = yield* makeAcpAdapterV2({
       instanceId,
       selfInvocation,
@@ -299,8 +383,8 @@ export const MiniMaxCodeDriver: ProviderDriver<
         settings: effectiveConfig,
         verifyBilling,
         onSignedOut: snapshot.refresh.pipe(Effect.asVoid),
-        onSessionConfigurationUpdate: () => Effect.succeed(null),
-        onAvailableCommandsUpdate: () => Effect.void,
+        onSessionConfigurationUpdate: liveHooks.onSessionConfigurationUpdate,
+        onAvailableCommandsUpdate: liveHooks.onAvailableCommandsUpdate,
       }),
     }).pipe(
       Effect.mapError(

@@ -65,6 +65,13 @@ const statusJson = (auth: Record<string, unknown>, fields: Record<string, unknow
     ...fields,
   });
 
+const currentOpencodeHarness = {
+  id: "opencode",
+  enabled: true,
+  keyCurrent: true,
+  residencyCurrent: true,
+};
+
 const loginLines = (...events: ReadonlyArray<Record<string, unknown>>) =>
   `${events.map((event) => JSON.stringify(event)).join("\n")}\n`;
 
@@ -200,6 +207,185 @@ describe("NexusMachineService status", () => {
       expect(serialized).not.toContain("keychain:fireworks-api-key");
       expect(serialized).not.toContain("perHarness");
       expect(invoked).toEqual(["status --json"]);
+    }),
+  );
+
+  it.effect("reports current OpenCode routing and drops every other harness field", () =>
+    Effect.gen(function* () {
+      const status = yield* runWithNexus(
+        {
+          statusStdout: () =>
+            statusJson(
+              { signedIn: true, reason: "" },
+              {
+                perHarness: [
+                  {
+                    id: "claude",
+                    enabled: true,
+                    apiKey: "fw_secret_claude",
+                    model: "claude-secret-model",
+                  },
+                  {
+                    ...currentOpencodeHarness,
+                    apiKey: "fw_secret_opencode",
+                    baseUrl: "https://secret.example.invalid",
+                    model: "opencode-secret-model",
+                  },
+                ],
+              },
+            ),
+        },
+        [],
+        (nexus) => nexus.status,
+      );
+      expect(status.opencodeRouting).toBe("current");
+      const serialized = JSON.stringify(status);
+      expect(serialized).not.toContain("fw_secret_claude");
+      expect(serialized).not.toContain("fw_secret_opencode");
+      expect(serialized).not.toContain("secret.example.invalid");
+      expect(serialized).not.toContain("secret-model");
+      expect(serialized).not.toContain("claude");
+    }),
+  );
+
+  it.effect("reports missing or disabled OpenCode routing", () =>
+    Effect.gen(function* () {
+      for (const perHarness of [
+        [{ id: "claude", enabled: true }],
+        [{ ...currentOpencodeHarness, enabled: false }],
+      ]) {
+        const status = yield* runWithNexus(
+          {
+            statusStdout: () => statusJson({ signedIn: true, reason: "" }, { perHarness }),
+          },
+          [],
+          (nexus) => nexus.status,
+        );
+        expect(status.opencodeRouting).toBe("missing-or-disabled");
+      }
+    }),
+  );
+
+  it.effect("reports a stale OpenCode key and unsupported residency", () =>
+    Effect.gen(function* () {
+      const stale = yield* runWithNexus(
+        {
+          statusStdout: () =>
+            statusJson(
+              { signedIn: true, reason: "" },
+              { perHarness: [{ ...currentOpencodeHarness, keyCurrent: false }] },
+            ),
+        },
+        [],
+        (nexus) => nexus.status,
+      );
+      expect(stale.opencodeRouting).toBe("stale-key");
+      const residency = yield* runWithNexus(
+        {
+          statusStdout: () =>
+            statusJson(
+              { signedIn: true, reason: "" },
+              {
+                perHarness: [{ ...currentOpencodeHarness, residencyCurrent: false }],
+              },
+            ),
+        },
+        [],
+        (nexus) => nexus.status,
+      );
+      expect(residency.opencodeRouting).toBe("unsupported-residency");
+    }),
+  );
+
+  it.effect("reports exhausted only for a known credit standing", () =>
+    Effect.gen(function* () {
+      const exhausted = yield* runWithNexus(
+        {
+          statusStdout: () =>
+            statusJson(
+              { signedIn: true, reason: "" },
+              {
+                perHarness: [currentOpencodeHarness],
+                creditStanding: { status: "depleted", limit: "monthly" },
+              },
+            ),
+        },
+        [],
+        (nexus) => nexus.status,
+      );
+      expect(exhausted.opencodeRouting).toBe("exhausted");
+      const malformed = yield* runWithNexus(
+        {
+          statusStdout: () =>
+            statusJson(
+              { signedIn: true, reason: "" },
+              {
+                perHarness: [currentOpencodeHarness],
+                creditStanding: { status: "unknown" },
+              },
+            ),
+        },
+        [],
+        (nexus) => nexus.status,
+      );
+      expect(malformed.opencodeRouting).toBe("unknown");
+    }),
+  );
+
+  it.effect("reports unknown routing when the CLI omits harness status", () =>
+    Effect.gen(function* () {
+      const raw = JSON.parse(statusJson({ signedIn: true, reason: "" })) as Record<string, unknown>;
+      delete raw.perHarness;
+      const status = yield* runWithNexus(
+        { statusStdout: () => JSON.stringify(raw) },
+        [],
+        (nexus) => nexus.status,
+      );
+      expect(status.opencodeRouting).toBe("unknown");
+      expect(status.state).toBe("signed-in");
+    }),
+  );
+
+  it.effect(
+    "keeps sign-in when routing is unreadable or the active key is not the stored one",
+    () =>
+      Effect.gen(function* () {
+        for (const fields of [
+          { perHarness: null },
+          { perHarness: {} },
+          { activeKeySource: {} },
+          {
+            activeKeySource: "platform",
+            perHarness: [currentOpencodeHarness],
+            creditStanding: { status: "available", limit: "monthly" },
+          },
+        ]) {
+          const status = yield* runWithNexus(
+            { statusStdout: () => statusJson({ signedIn: true, reason: "" }, fields) },
+            [],
+            (nexus) => nexus.status,
+          );
+          expect(status.state).toBe("signed-in");
+          expect(status.opencodeRouting).toBe("unknown");
+        }
+      }),
+  );
+
+  it.effect("does not claim current routing while signed out", () =>
+    Effect.gen(function* () {
+      const status = yield* runWithNexus(
+        {
+          statusStdout: () =>
+            statusJson(
+              { signedIn: false, reason: "no-key" },
+              { perHarness: [currentOpencodeHarness] },
+            ),
+          statusCode: 1,
+        },
+        [],
+        (nexus) => nexus.status,
+      );
+      expect(status.opencodeRouting).toBe("unknown");
     }),
   );
 

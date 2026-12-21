@@ -1,6 +1,12 @@
 import { describe, expect, it } from "@effect/vitest";
 import * as Schema from "effect/Schema";
-import { miniMaxModels, permissionMode, resolveModel } from "./adapter.ts";
+import {
+  miniMaxModels,
+  scopeMiniMaxModel,
+  validMiniMaxAdvisor,
+  permissionMode,
+  resolveModel,
+} from "./adapter.ts";
 import { MiniMaxCodeSettings } from "./settings.ts";
 
 const decodeSettings = Schema.decodeSync(MiniMaxCodeSettings);
@@ -42,10 +48,7 @@ describe("MiniMax Code ACP", () => {
     ]);
     expect(models[1]?.capabilities?.optionDescriptors).toEqual([]);
   });
-  it("never offers the CLI-only advisor switch over ACP", () => {
-    // mcode's `--advisor` is a TUI/run flag with the default unchanged; the ACP
-    // runner advertises no advisor config option, so Tess must not offer or
-    // spend on one by default.
+  it("scopes an advertised advisor select to MiniMax and offers none when absent", () => {
     const select = (id: string, category: string, currentValue: string, values: string[]) => ({
       id,
       category,
@@ -54,11 +57,55 @@ describe("MiniMax Code ACP", () => {
       currentValue,
       options: values.map((value) => ({ value, name: value })),
     });
+    const advisorValues = ["off", "minimax/example-advisor#high", "custom_provider:test/critic"];
     const models = miniMaxModels(decodeSettings({}), [
       select("model", "model", "minimax/example#thinking", offered),
-      select("advisor", "advisor", "off", ["off", "minimax/M4#high"]),
+      select("advisor", "advisor", "off", advisorValues),
     ]);
-    expect(models[0]?.capabilities?.optionDescriptors).toEqual([]);
+    const descriptors = models[0]?.capabilities?.optionDescriptors ?? [];
+    expect(descriptors).toHaveLength(1);
+    const advisor = descriptors[0];
+    expect(advisor?.type).toBe("select");
+    if (advisor?.type === "select") {
+      expect(advisor.options.map((choice) => choice.id)).toEqual(advisorValues.slice(0, 2));
+      expect(advisor.currentValue).toBe("off");
+    }
+    expect(models[1]?.capabilities?.optionDescriptors).toEqual([]);
+    const withoutAdvisor = miniMaxModels(decodeSettings({}), [
+      select("model", "model", "minimax/example#thinking", offered),
+    ]);
+    expect(
+      (withoutAdvisor[0]?.capabilities?.optionDescriptors ?? []).map((option) => option.id),
+    ).not.toContain("advisor");
+  });
+  it("protects the initial probe and non-current models from shared advisor choices", () => {
+    const option = {
+      id: "advisor",
+      type: "select" as const,
+      label: "Advisor",
+      currentValue: "off",
+      options: ["off", "minimax/critic", "external/critic", "unknown"].map((id) => ({
+        id,
+        label: id,
+      })),
+    };
+    const model = {
+      slug: "minimax/main",
+      name: "Main",
+      isCustom: false,
+      isDefault: true,
+      capabilities: { optionDescriptors: [option] },
+    };
+    const scoped = scopeMiniMaxModel(model);
+    expect(scoped.capabilities?.optionDescriptors?.[0]).toMatchObject({
+      options: option.options.slice(0, 2),
+    });
+    expect(
+      scopeMiniMaxModel({ ...model, isDefault: false }).capabilities?.optionDescriptors,
+    ).toEqual([]);
+    expect(validMiniMaxAdvisor("external/critic")).toBe(false);
+    expect(validMiniMaxAdvisor("unknown")).toBe(false);
+    expect(validMiniMaxAdvisor(true)).toBe(false);
   });
   it("uses native permissions without widening a ceiling or an explicit override", () => {
     const policy = { runtimeMode: "full-access", interactionMode: "default", cwd: null } as const;

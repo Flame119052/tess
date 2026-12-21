@@ -115,5 +115,70 @@ describe("NexusMachineStatusView", () => {
     expect(screen.getByText(/Signed in to Nexus on this machine/)).toBeVisible();
     expect(screen.getByText(/expires on 2026-12-28/)).toBeVisible();
     expect(screen.getByRole("button", { name: "Sign in" }).query()).toBeNull();
+    expect(screen.getByText(/OpenCode routing/).query()).toBeNull();
+  });
+
+  it("shows current routing with the off command as undo", async () => {
+    await using screen = await render(
+      view({
+        state: "signed-in",
+        checkedAt,
+        opencodeRouting: "current",
+        message: "Signed in on this machine. This alone does not prove an active Pro plan.",
+      }),
+    );
+    expect(
+      screen.getByText(
+        "Nexus is connected to OpenCode. To restore your previous settings, run this command.",
+      ),
+    ).toBeVisible();
+    expect(screen.getByText("nexus opencode off")).toBeVisible();
+  });
+
+  it("shows the enable command when routing is missing or stale", async () => {
+    for (const [routing, text] of [
+      ["missing-or-disabled", "Connect OpenCode on this machine, then refresh."],
+      ["stale-key", "OpenCode has an old Nexus key. Reconnect it, then refresh."],
+    ] as const) {
+      await using screen = await render(
+        view({
+          state: "signed-in",
+          checkedAt,
+          opencodeRouting: routing,
+          message: "Signed in on this machine. This alone does not prove an active Pro plan.",
+        }),
+      );
+      expect(screen.getByText(text)).toBeVisible();
+      expect(screen.getByText("nexus opencode")).toBeVisible();
+      expect(screen.getByText("nexus opencode off").query()).toBeNull();
+    }
+  });
+
+  it("shows exhausted and unknown routing without an enable command", async () => {
+    await using screen = await render(
+      view({
+        state: "signed-in",
+        checkedAt,
+        opencodeRouting: "exhausted",
+        message: "Signed in on this machine. This alone does not prove an active Pro plan.",
+      }),
+    );
+    expect(screen.getByText("Nexus reports that your included usage has run out.")).toBeVisible();
+    expect(screen.getByText("nexus opencode").query()).toBeNull();
+    expect(screen.getByText("nexus opencode off").query()).toBeNull();
+  });
+
+  it("shows unknown routing when it could not be checked", async () => {
+    await using screen = await render(
+      view({
+        state: "signed-in",
+        checkedAt,
+        opencodeRouting: "unknown",
+        message: "Signed in on this machine. This alone does not prove an active Pro plan.",
+      }),
+    );
+    expect(
+      screen.getByText("Check the Nexus connection in a terminal on this machine."),
+    ).toBeVisible();
   });
 });
