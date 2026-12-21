@@ -1,12 +1,29 @@
 import { useAtomValue } from "@effect/atom-react";
-import type {
-  EnvironmentId,
-  NexusMachineOpencodeRouting,
-  NexusMachineStatus,
+import { Link } from "@tanstack/react-router";
+import {
+  AuthProvidersManageScope,
+  type EnvironmentId,
+  isManagedDriverAllowed,
+  isManagedSettingPath,
+  type ManagedPolicySummary,
+  NEXUS_DRIVER_KIND,
+  type NexusMachineOpencodeRouting,
+  type NexusMachineStatus,
+  ProviderInstanceId,
+  type ProviderInstanceMutation,
+  providerInstanceConfigEnabledFlag,
+  resolveProviderInstanceEnabled,
+  type ServerSettings,
 } from "@t3tools/contracts";
 import { T, useGT } from "gt-react";
-import { useEffect, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 
+import {
+  useEnvironmentSettings,
+  usePersistEnvironmentProviderInstanceMutation,
+} from "~/hooks/useSettings";
+import { useEnvironment } from "~/state/environments";
+import { readEnvironmentScope } from "~/state/session";
 import { peerLinkEnvironment, useNexusMachineStatus } from "~/state/peerLinks";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { Button } from "../ui/button";
@@ -90,6 +107,128 @@ function NexusStatusDetails({ status }: { readonly status: NexusMachineStatus })
   );
 }
 
+function NexusProviderSetup({ environmentId }: { readonly environmentId: EnvironmentId }) {
+  const environment = useEnvironment(environmentId);
+  const settings = useEnvironmentSettings(environmentId);
+  const persist = usePersistEnvironmentProviderInstanceMutation(environmentId);
+  if (!environment?.serverConfig || environment.connection.phase !== "connected") return null;
+  return (
+    <NexusProviderAction
+      environmentId={environmentId}
+      machine={environment.label}
+      settings={settings}
+      policy={environment.serverConfig.managedPolicy}
+      save={async (change) => {
+        if (!readEnvironmentScope(environmentId, AuthProvidersManageScope)) return false;
+        const result = await persist(change);
+        if (result._tag !== "Success") return false;
+        const saved = result.value.providerInstances[change.instanceId];
+        return saved?.driver === NEXUS_DRIVER_KIND && resolveProviderInstanceEnabled(saved);
+      }}
+    />
+  );
+}
+
+export function NexusProviderAction({
+  machine,
+  environmentId,
+  settings,
+  policy,
+  save,
+}: {
+  readonly machine: string;
+  readonly environmentId: EnvironmentId;
+  readonly settings: Pick<ServerSettings, "providerInstances" | "removedProviderInstanceIds">;
+  readonly policy?: ManagedPolicySummary | undefined;
+  readonly save: (change: ProviderInstanceMutation) => Promise<boolean>;
+}) {
+  const gt = useGT();
+  const [saving, setSaving] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const [confirming, setConfirming] = useState<ProviderInstanceId | null>(null);
+  const profiles = Object.entries(settings.providerInstances).filter(
+    ([, profile]) => profile.driver === NEXUS_DRIVER_KIND,
+  );
+  const match = profiles.length === 1 ? profiles[0] : undefined;
+  const instanceId = ProviderInstanceId.make(match?.[0] ?? "nexus");
+  const profile = match?.[1];
+  const link = (
+    <Button
+      size="sm"
+      variant="link"
+      render={
+        <Link
+          to="/settings/providers"
+          search={match ? { environmentId, instanceId } : { environmentId }}
+        />
+      }
+    >{gt`Providers on ${{ machine }}`}</Button>
+  );
+  if (
+    !isManagedDriverAllowed(policy, NEXUS_DRIVER_KIND) ||
+    isManagedSettingPath(policy, `providerInstances.${instanceId}`) ||
+    profiles.length > 1 ||
+    settings.removedProviderInstanceIds.includes(instanceId) ||
+    (!profile && Object.hasOwn(settings.providerInstances, instanceId)) ||
+    profile?.environment?.length ||
+    providerInstanceConfigEnabledFlag(profile?.config) === false ||
+    (profile && resolveProviderInstanceEnabled(profile))
+  )
+    return link;
+
+  const confirm = !!profile && confirming === instanceId;
+  const enable = async () => {
+    if (saving) return;
+    if (profile && !confirm) {
+      setConfirming(instanceId);
+      return;
+    }
+    setSaving(true);
+    setFailed(false);
+    const success = await save(
+      profile
+        ? {
+            operation: "upsert",
+            instanceId,
+            instance: { ...profile, enabled: true },
+          }
+        : {
+            operation: "create",
+            instanceId,
+            instance: { driver: NEXUS_DRIVER_KIND, enabled: true, usageAccess: "allowed" },
+          },
+    );
+    setFailed(!success);
+    setSaving(false);
+    setConfirming(null);
+  };
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      {confirm ? (
+        <>
+          <p className="text-sm">{gt`Enable Nexus again on ${{ machine }}?`}</p>
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={saving}
+            onClick={() => setConfirming(null)}
+          >{gt`Cancel`}</Button>
+        </>
+      ) : null}
+      <Button size="sm" disabled={saving} onClick={() => void enable()}>
+        {saving ? gt`Saving…` : confirm ? gt`Enable` : gt`Enable Nexus on ${{ machine }}`}
+      </Button>
+      {failed ? (
+        <p
+          role="alert"
+          className="text-sm text-destructive"
+        >{gt`Could not update provider instance`}</p>
+      ) : null}
+      {failed || profile ? link : null}
+    </div>
+  );
+}
+
 /** Per-machine Nexus sign-in via the local CLI; the key stays on that machine, never copied.
  * Separate from Fireworks Platform API keys; signing in alone does not prove an active Pro plan. */
 export function NexusMachineSettings({ environmentId }: { readonly environmentId: EnvironmentId }) {
@@ -137,6 +276,7 @@ export function NexusMachineSettings({ environmentId }: { readonly environmentId
       isPending={query.isPending}
       canManage={canManage === true}
       commandPending={commandPending}
+      providerAction={<NexusProviderSetup environmentId={environmentId} />}
       onStart={runStartSignIn}
       onCancel={runCancelSignIn}
       onRefresh={refresh}
@@ -150,6 +290,7 @@ export function NexusMachineStatusView({
   isPending,
   canManage,
   commandPending,
+  providerAction,
   onStart,
   onCancel,
   onRefresh,
@@ -159,6 +300,7 @@ export function NexusMachineStatusView({
   readonly isPending: boolean;
   readonly canManage: boolean;
   readonly commandPending: boolean;
+  readonly providerAction?: ReactNode;
   readonly onStart: () => void;
   readonly onCancel: () => void;
   readonly onRefresh: () => void;
@@ -201,6 +343,13 @@ export function NexusMachineStatusView({
         ) : status ? (
           <>
             <NexusStatusDetails status={status} />
+            {canManage &&
+            !commandPending &&
+            !waiting &&
+            status.state === "signed-in" &&
+            status.opencodeRouting === "current"
+              ? providerAction
+              : null}
             {waiting ? (
               <div className="space-y-2">
                 <p className="text-sm">

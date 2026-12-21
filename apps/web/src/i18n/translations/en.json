@@ -1,4 +1,6 @@
 {
+  "163597346f7844ac": ["Enable Nexus on ", ["machine"]],
+  "57e88b3809cc3e31": ["Enable Nexus again on ", ["machine"], "?"],
   "c50959268be2b74e": "Microphone permission was revoked or the device disconnected.",
   "409f5cbc51af7553": "Microphone permission was denied. Allow it, then retry.",
   "7a6b813a934f9c2f": "Stop listening",

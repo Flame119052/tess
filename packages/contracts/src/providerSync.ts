@@ -87,6 +87,8 @@ export const ProviderSyncInstance = Schema.Struct({
   enabled: Schema.optionalKey(Schema.Boolean),
   syncToLinkedMachines: Schema.optionalKey(Schema.Boolean),
   usageAccess: Schema.optionalKey(ProviderUsageAccess),
+  /** A new MiniMax profile uses subscription billing. API billing requires a local choice. */
+  miniMaxRegion: Schema.optionalKey(Schema.Literals(["existing", "global", "cn"])),
   /** Registry agent identity for ACP registry instances; absent for first-party drivers. */
   agentId: Schema.optionalKey(TrimmedNonEmptyString),
   /**

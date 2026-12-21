@@ -19,6 +19,8 @@ import { findModelConfigOption } from "@t3tools/provider-acp/server/runtimeModel
 import { isAcpThoughtLevelOption } from "@t3tools/provider-acp/server/sessionConfig";
 import type * as Acp from "effect-acp/compat";
 import { ProviderAgentUsageLimitsReaders } from "@t3tools/provider-core/server/agentUsageLimits";
+import { withUsageAccess } from "@t3tools/provider-core/server/usageLimits";
+import { readMiniMaxAccount } from "./accountStatus.ts";
 import { makeMiniMaxCodeUsageLimitsReader, readMiniMaxProviderList } from "./usage.ts";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import {
@@ -155,6 +157,7 @@ function makeAuth(input: {
         );
       }
       yield* context.verifying;
+      yield* input.onChanged;
     }),
     logout: Effect.gen(function* () {
       const env = accountEnvironment(input.environment, input.settings);
@@ -262,6 +265,7 @@ export const MiniMaxCodeDriver: ProviderDriver<
     environment,
     enabled,
     config,
+    usageAccess = Effect.succeed(false),
   }) {
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
     const hostEnvironment = yield* HostProcess.Environment;
@@ -304,7 +308,8 @@ export const MiniMaxCodeDriver: ProviderDriver<
       config: acpConfig,
     }).pipe(
       Effect.provideService(ProviderAgentUsageLimitsReaders, {
-        forAgent: () => Effect.succeed(quota),
+        forAgent: () =>
+          Effect.succeed({ ...quota, read: withUsageAccess(usageAccess, quota.read) }),
       }),
       Effect.provideService(
         ProviderContinuationRequests.ProviderContinuationRequests,
@@ -320,10 +325,44 @@ export const MiniMaxCodeDriver: ProviderDriver<
           }),
       ),
     );
+    const [readAccount, invalidateAccount] = yield* Effect.cachedInvalidateWithTTL(
+      readMiniMaxAccount(command, host.paths.cwd, processEnvironment).pipe(
+        Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+      ),
+      "1 minute",
+    );
+    let accountStatus: "authenticated" | "unauthenticated" | undefined;
+    const checkAccount = Effect.fn("MiniMaxCode.checkAccount")(function* (
+      snapshot: ServerProvider,
+    ) {
+      if (
+        snapshot.enabled &&
+        snapshot.installed &&
+        effectiveConfig.billing === "subscription" &&
+        snapshot.status === "ready" &&
+        snapshot.auth.status === "unknown" &&
+        !snapshot.checkIssue
+      ) {
+        accountStatus = yield* readAccount;
+      }
+      return wrapSnapshot(snapshot);
+    });
     const wrapSnapshot = (snapshot: ServerProvider): ServerProvider => {
       const guarded = applyMiniMaxSnapshotGuards(
         {
           ...snapshot,
+          ...(accountStatus &&
+          snapshot.auth.status === "unknown" &&
+          snapshot.status === "ready" &&
+          !snapshot.checkIssue
+            ? {
+                auth: {
+                  ...snapshot.auth,
+                  status: accountStatus,
+                  canLogout: accountStatus === "authenticated",
+                },
+              }
+            : {}),
           models: providerModelsFromSettings(
             snapshot.models
               .filter((model) => isBuiltInMiniMaxModel(model.slug))
@@ -349,9 +388,16 @@ export const MiniMaxCodeDriver: ProviderDriver<
     const snapshot = {
       ...base.snapshot,
       getSnapshot: base.snapshot.getSnapshot.pipe(Effect.map(wrapSnapshot)),
-      refresh: base.snapshot.refresh.pipe(Effect.map(wrapSnapshot)),
-      streamChanges: base.snapshot.streamChanges.pipe(Stream.map(wrapSnapshot)),
+      refresh: invalidateAccount.pipe(
+        Effect.andThen(base.snapshot.refresh),
+        Effect.flatMap(checkAccount),
+      ),
+      streamChanges: base.snapshot.streamChanges.pipe(Stream.mapEffect(checkAccount)),
     };
+    const refreshAccount = Effect.suspend(() => {
+      accountStatus = undefined;
+      return snapshot.refresh;
+    }).pipe(Effect.asVoid);
     const auth = yield* makeAuth({
       instanceId,
       settings: effectiveConfig,
@@ -359,7 +405,7 @@ export const MiniMaxCodeDriver: ProviderDriver<
       environment: processEnvironment,
       cwd: host.paths.cwd,
       spawner,
-      onChanged: snapshot.refresh.pipe(Effect.asVoid),
+      onChanged: refreshAccount,
     });
     const verifyBilling = Effect.fn("MiniMaxCode.verifyBilling")(function* (cwd: string) {
       const problem = billingProblem(yield* providerList(cwd), effectiveConfig.billing);
@@ -382,7 +428,7 @@ export const MiniMaxCodeDriver: ProviderDriver<
         env: processEnvironment,
         settings: effectiveConfig,
         verifyBilling,
-        onSignedOut: snapshot.refresh.pipe(Effect.asVoid),
+        onSignedOut: refreshAccount,
         onSessionConfigurationUpdate: liveHooks.onSessionConfigurationUpdate,
         onAvailableCommandsUpdate: liveHooks.onAvailableCommandsUpdate,
       }),

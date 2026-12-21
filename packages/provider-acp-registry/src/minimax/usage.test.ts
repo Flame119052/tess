@@ -61,7 +61,10 @@ describe("MiniMax Code usage", () => {
     });
     expect(billingProblem(withQuota, "subscription")).toBeUndefined();
     // No quota fields (older CLI): no bars, never a fabricated percentage.
-    expect(miniMaxUsageLimits(payload({}), CHECKED_AT)).toBeUndefined();
+    expect(miniMaxUsageLimits(payload({}), CHECKED_AT)).toMatchObject({
+      windows: [],
+      unavailable: { reason: "unsupported", message: expect.stringContaining("/usage") },
+    });
     expect(miniMaxUsageLimits("invalid", CHECKED_AT)).toBeUndefined();
     expect(
       miniMaxUsageLimits(
@@ -127,7 +130,7 @@ describe("MiniMax Code usage", () => {
       ]);
       const failed = makeMiniMaxCodeUsageLimitsReader({
         billing: "subscription",
-        readProviderList: Effect.succeed(payload({})),
+        readProviderList: Effect.succeed(payload({ tokenPlanQuotaState: "unavailable" })),
       });
       expect((yield* failed.read).unavailable?.reason).toBe("probeFailed");
       const api = makeMiniMaxCodeUsageLimitsReader({

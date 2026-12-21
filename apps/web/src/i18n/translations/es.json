@@ -1,4 +1,6 @@
 {
+  "163597346f7844ac": ["Activar Nexus en ", ["machine"]],
+  "57e88b3809cc3e31": ["¿Volver a activar Nexus en ", ["machine"], "?"],
   "c50959268be2b74e": "Se revocó el permiso del micrófono o se desconectó el dispositivo.",
   "409f5cbc51af7553": "Se denegó el permiso del micrófono. Permite el acceso e inténtalo de nuevo.",
   "7a6b813a934f9c2f": "Dejar de escuchar",

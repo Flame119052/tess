@@ -7,7 +7,6 @@ import {
   type ServerProviderModel,
 } from "@t3tools/contracts";
 import {
-  AUTH_PROBE_TIMEOUT_MS,
   buildServerProvider,
   isCommandMissingCause,
   parseCliVersionResult,
@@ -29,7 +28,7 @@ import { ChildProcess, type ChildProcessSpawner } from "effect/process";
 
 import type { QoderSettings } from "../settings.ts";
 import { QODER_SUPPORTED_RUNTIME_MODES } from "./acpSupport.ts";
-import { parseQoderListModels, QODER_BUILT_IN_MODELS, qoderModelsFromIds } from "./models.ts";
+import { parseQoderListModels, qoderModelsFromIds } from "./models.ts";
 
 const QODER_DRIVER_KIND = ProviderDriverKind.make("qoder");
 const QODER_PRESENTATION = {
@@ -40,13 +39,13 @@ const QODER_PRESENTATION = {
 } as const;
 const QODER_TOKEN_ENV = "QODER_PERSONAL_ACCESS_TOKEN";
 const VERSION_PROBE_TIMEOUT_MS = 10_000;
+// The CLI checks the network for both account status and model discovery. On
+// an active account either request can take longer than the shared 10s limit.
+const QODER_ACCOUNT_TIMEOUT_MS = 30_000;
 const SIGN_IN_HINT =
   "Run `qodercli login`, or set a Qoder personal access token for this instance.";
 
-const qoderModels = (
-  settings: QoderSettings,
-  listed: ReadonlyArray<ServerProviderModel> = QODER_BUILT_IN_MODELS,
-) =>
+const qoderModels = (settings: QoderSettings, listed: ReadonlyArray<ServerProviderModel> = []) =>
   providerModelsFromSettings(
     listed,
     settings.customModels,
@@ -217,7 +216,7 @@ export const checkQoderProviderStatus = Effect.fn("checkQoderProviderStatus")(fu
   }
 
   const statusResult = yield* runQoderCli(command, ["status", "-o", "json"], probeEnvironment).pipe(
-    Effect.timeoutOption(timeout(AUTH_PROBE_TIMEOUT_MS)),
+    Effect.timeoutOption(timeout(QODER_ACCOUNT_TIMEOUT_MS)),
     Effect.result,
   );
   const result = Result.isSuccess(statusResult)
@@ -229,7 +228,7 @@ export const checkQoderProviderStatus = Effect.fn("checkQoderProviderStatus")(fu
   const modelOutput =
     tokenSet || cliAuth.status === "authenticated"
       ? yield* runQoderCli(command, ["--list-models"], probeEnvironment).pipe(
-          Effect.timeoutOption(timeout(20_000)),
+          Effect.timeoutOption(timeout(QODER_ACCOUNT_TIMEOUT_MS)),
           Effect.map(Option.getOrUndefined),
           Effect.orElseSucceed(() => undefined),
         )

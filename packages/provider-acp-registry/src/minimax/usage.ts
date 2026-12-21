@@ -24,8 +24,10 @@ export function readMiniMaxProviderList(input: {
     ChildProcess.make(input.command, ["provider", "list", "--json"], {
       cwd: input.cwd,
       env: input.env,
+      extendEnv: false,
       forceKillAfter: "2 seconds",
     }),
+    { maxStdoutBytes: 256 * 1024 },
   ).pipe(
     Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, input.spawner),
     Effect.timeout("10 seconds"),

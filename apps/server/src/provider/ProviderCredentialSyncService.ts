@@ -202,7 +202,11 @@ const DRIVERS_WITHOUT_DEFAULT_INSTANCE: ReadonlySet<string> = new Set([
   "opencode",
   "opendesign",
   "nexus",
+  "minimaxCode",
 ]);
+
+const requiresMachineSignIn = (driver: ProviderDriverKind) =>
+  driver === "minimaxCode" || driver === "nexus";
 
 type LogicalInstanceEntries = ReadonlyArray<readonly [ProviderInstanceId, ProviderInstanceConfig]>;
 
@@ -1204,9 +1208,11 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
   ) {
     const current = yield* settings.getSettings.pipe(Effect.option);
     const agentId = acpAgentId(instance);
-    const secretConfig = Option.isSome(current)
-      ? secretConfigSkeleton(current.value, instanceId)
-      : undefined;
+    const region = configString(instance, "region");
+    const secretConfig =
+      !requiresMachineSignIn(instance.driver) && Option.isSome(current)
+        ? secretConfigSkeleton(current.value, instanceId)
+        : undefined;
     const secretEnvironment = syncedEnvironmentNames(instance);
     return {
       instanceId,
@@ -1219,6 +1225,10 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
         : { syncToLinkedMachines: instance.syncToLinkedMachines }),
       ...(instance.usageAccess === undefined ? {} : { usageAccess: instance.usageAccess }),
       ...(agentId === undefined ? {} : { agentId }),
+      ...(instance.driver === "minimaxCode" &&
+      (region === "global" || region === "cn" || region === "existing")
+        ? { miniMaxRegion: region }
+        : {}),
       ...(secretConfig === undefined ? {} : { secretConfig }),
       ...(secretEnvironment.length === 0 ? {} : { secretEnvironment }),
     } satisfies ProviderSyncInstance;
@@ -1668,6 +1678,9 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
     const config = {
       ...secretConfig,
       ...(agentId === undefined ? {} : { agentId }),
+      ...(incoming.driver === "minimaxCode"
+        ? { region: incoming.miniMaxRegion ?? "existing", billing: "subscription" }
+        : {}),
     };
     return {
       driver: incoming.driver,
@@ -1693,6 +1706,14 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
       if (Option.isNone(current)) return undefined;
       if (incoming.driver !== "acpRegistry" && incoming.agentId !== undefined) return undefined;
 
+      if (
+        (incoming.driver !== "minimaxCode" && incoming.miniMaxRegion !== undefined) ||
+        (requiresMachineSignIn(incoming.driver) &&
+          (hasCredentials(credentials) ||
+            incoming.secretConfig !== undefined ||
+            incoming.secretEnvironment !== undefined))
+      )
+        return undefined;
       const existing = current.value.providerInstances[incoming.instanceId];
       if (existing !== undefined) {
         if (existing.driver !== incoming.driver) return undefined;
@@ -1724,6 +1745,12 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
       }
       if (!options.allowCreate) return undefined;
 
+      if (
+        requiresMachineSignIn(incoming.driver) &&
+        Object.hasOwn(PROVIDER_DISPLAY_NAMES, incoming.instanceId) &&
+        implicitDefaultInstanceForId(current.value, incoming.instanceId) !== undefined
+      )
+        return undefined;
       const candidate = instanceConfigFromSync(incoming);
       if (incoming.driver === "acpRegistry") {
         if (incoming.agentId === undefined) return undefined;
@@ -2559,9 +2586,12 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
       const hasCredentialMaterial = providers.some(
         (provider) => provider.files.length > 0 || provider.keychain.length > 0,
       );
-      // A manual transfer is a sign-in transfer, not an install-tell scan: an empty
-      // signed-out snapshot must fail honestly instead of letting the receiver report "synced".
-      if (!hasCredentialMaterial) return "no-credential" as const;
+      // Machine-local logins can transfer only the profile. Their receiver reports
+      // sign-in-here, never a successful credential transfer.
+      const localLogin =
+        requiresMachineSignIn(input.request.driver) ||
+        (input.request.driver === "qoder" && !hasCredentialMaterial);
+      if (!hasCredentialMaterial && !localLogin) return "no-credential" as const;
       const pushed = yield* pushToPeer({
         environmentId: input.environmentId,
         expectedLinkedAt: input.expectedLinkedAt,
@@ -2598,6 +2628,7 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
       updateExactPending(deliveriesPending, pushed.undelivered);
       const [delivery] = deliveryItems(providers, pushed);
       if (delivery?.reason !== undefined) return delivery;
+      if (localLogin) return "no-credential" as const;
       return pushed.providersSynced > 0 ? ("completed" as const) : ("delivery-failed" as const);
     },
   );
@@ -3927,7 +3958,10 @@ const make = Effect.fn("ProviderCredentialSync.make")(function* () {
             ? "install-failed"
             : undefined;
 
-      if (activeEntry.support !== "synced") {
+      if (
+        activeEntry.support !== "synced" ||
+        (credentials.driver === "qoder" && !offersCredentials)
+      ) {
         const unexpectedCredentials =
           credentials.files.length > 0 || credentials.keychain.length > 0;
         results.push({

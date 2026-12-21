@@ -1,11 +1,17 @@
-import type { NexusMachineStatus } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  NEXUS_DRIVER_KIND,
+  type NexusMachineStatus,
+  ProviderInstanceId,
+  ProviderDriverKind,
+} from "@t3tools/contracts";
 import { describe, expect, it, vi } from "vite-plus/test";
-import { page } from "vite-plus/test/browser";
+import { page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
 import { render } from "../../../test/render";
 
-import { NexusMachineStatusView } from "./NexusMachineSettings";
+import { NexusMachineStatusView, NexusProviderAction } from "./NexusMachineSettings";
 
 const checkedAt = "2026-12-21T00:00:00.000Z";
 
@@ -180,5 +186,110 @@ describe("NexusMachineStatusView", () => {
     expect(
       screen.getByText("Check the Nexus connection in a terminal on this machine."),
     ).toBeVisible();
+  });
+});
+
+describe("Nexus provider setup", () => {
+  const ready = {
+    state: "signed-in",
+    opencodeRouting: "current",
+    checkedAt,
+    message: "Ready",
+  } as const;
+  const instanceId = ProviderInstanceId.make("nexus");
+  const other = ProviderInstanceId.make("work");
+  const profile = {
+    driver: NEXUS_DRIVER_KIND,
+    enabled: false,
+    usageAccess: "denied",
+    config: { binaryPath: "/opt/opencode" },
+  } as const;
+  const props = {
+    machine: "Studio",
+    environmentId: EnvironmentId.make("worker"),
+    settings: { providerInstances: {}, removedProviderInstanceIds: [] },
+    save: async () => true,
+  };
+  it("offers creation only for a manager with a signed-in and current route", async () => {
+    const save = vi.fn(async () => true);
+    const providerAction = <NexusProviderAction {...props} save={save} />;
+    await using screen = await render(view(ready, { providerAction, canManage: false }));
+    const enable = screen.getByRole("button", { name: "Enable Nexus on Studio" });
+    expect(enable.query()).toBeNull();
+    await screen.rerender(view({ ...ready, opencodeRouting: "stale-key" }, { providerAction }));
+    expect(enable.query()).toBeNull();
+    await screen.rerender(view(ready, { providerAction }));
+    await userEvent.click(enable);
+    expect(save).toHaveBeenCalledExactlyOnceWith({
+      operation: "create",
+      instanceId,
+      instance: { driver: "nexus", enabled: true, usageAccess: "allowed" },
+    });
+  });
+  it("requires confirmation to re-enable a disabled instance and retains its preferences", async () => {
+    const save = vi.fn(async () => false);
+    await using screen = await render(
+      <NexusProviderAction
+        {...props}
+        save={save}
+        settings={{ ...props.settings, providerInstances: { [other]: profile } }}
+      />,
+    );
+    const enable = screen.getByRole("button", { name: "Enable Nexus on Studio" });
+    await userEvent.click(enable);
+    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(save).not.toHaveBeenCalled();
+    await userEvent.click(enable);
+    await userEvent.click(screen.getByRole("button", { name: "Enable", exact: true }));
+    expect(save).toHaveBeenCalledExactlyOnceWith({
+      operation: "upsert",
+      instanceId: other,
+      instance: { ...profile, enabled: true },
+    });
+    await expect
+      .element(screen.getByRole("alert"))
+      .toHaveTextContent("Could not update provider instance");
+    const url = new URL(
+      screen.getByRole("link").element().getAttribute("href")!,
+      window.location.href,
+    );
+    expect(url.pathname).toBe("/settings/providers");
+    expect(url.searchParams.get("environmentId")).toBe("worker");
+    expect(url.searchParams.get("instanceId")).toBe("work");
+  });
+  it("leaves active, ambiguous, removed, blocked and occupied profiles to Providers", async () => {
+    for (const override of [
+      {
+        settings: {
+          ...props.settings,
+          providerInstances: { [other]: { ...profile, enabled: true } },
+        },
+      },
+      {
+        settings: {
+          ...props.settings,
+          providerInstances: { [other]: profile, [instanceId]: profile },
+        },
+      },
+      { settings: { ...props.settings, removedProviderInstanceIds: [instanceId] } },
+      { policy: { organization: "Test", lockedSettings: ["providerInstances"] } },
+      {
+        policy: {
+          organization: "Test",
+          lockedSettings: [],
+          limits: { providers: { allowedDrivers: [ProviderDriverKind.make("opencode")] as const } },
+        },
+      },
+      {
+        settings: {
+          ...props.settings,
+          providerInstances: { [instanceId]: { driver: ProviderDriverKind.make("opencode") } },
+        },
+      },
+    ]) {
+      await using screen = await render(<NexusProviderAction {...props} {...override} />);
+      expect(screen.getByRole("button").query()).toBeNull();
+      expect(screen.getByRole("link", { name: "Providers on Studio" })).toBeVisible();
+    }
   });
 });

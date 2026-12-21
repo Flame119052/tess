@@ -21,6 +21,7 @@ import {
   ProviderInstanceId,
   providerInstanceConfigEnabledFlag,
   resolveProviderInstanceEnabled,
+  resolveProjectProviderInstanceEnabled,
   resolveProviderInstanceSyncToLinkedMachines,
   ResponseStreamingMode,
   SHARED_SERVER_SETTING_KEYS,
@@ -62,6 +63,7 @@ import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import { redactConfiguredUrl } from "@t3tools/shared/httpObservability";
+import { isNexusModel } from "@t3tools/shared/usageSubscription";
 import { resolveSymlinkTarget } from "@t3tools/shared/symlink";
 import { isAgentMcpServerOff } from "@t3tools/shared/agentTools";
 import * as ServerConfig from "./config.ts";
@@ -140,13 +142,56 @@ function migrateRetiredProviderInstances<T>(settings: T): T {
       return [[instanceId, instance]];
     }
     const config = isSettingsRecord(instance.config) ? instance.config : {};
-    const { agentId, commandPath } = config;
-    const driver = nativeDriverForAcpRegistryAgent(
+    const { agentId, commandPath, commandArgs, authMethodId } = config;
+    const binary = typeof commandPath === "string" ? commandPath.split(/[/\\]/).at(-1) : undefined;
+    const registered = nativeDriverForAcpRegistryAgent(
       agentId ||
         (instanceId.startsWith("acpRegistry_")
           ? instanceId.slice("acpRegistry_".length)
           : undefined),
     );
+    const localArg =
+      config.source === "local" && Array.isArray(commandArgs) && commandArgs.length === 1
+        ? commandArgs[0]
+        : undefined;
+    const localMiniMax =
+      localArg === "acp" &&
+      (!agentId || registered === "minimaxCode") &&
+      binary &&
+      /^mcode(?:\.cmd|\.exe)?$/.test(binary);
+    const localQoder =
+      localArg === "--acp" &&
+      (!agentId || registered === "qoder") &&
+      binary &&
+      /^qodercli(?:\.cmd|\.exe)?$/.test(binary);
+    const driver = localMiniMax ? "minimaxCode" : localQoder ? "qoder" : registered;
+    if (driver === "qoder" && config.source === "local" && !localQoder) {
+      return [[instanceId, instance]];
+    }
+    const hasVariable = (pattern: RegExp) =>
+      Array.isArray(instance.environment) &&
+      instance.environment.some(
+        (entry) =>
+          isPlainRecord(entry) && typeof entry.name === "string" && pattern.test(entry.name),
+      );
+    // The native launcher strips billing keys and cannot replay arbitrary ACP flags.
+    if (
+      driver === "minimaxCode" &&
+      config.source === "local" &&
+      (!localMiniMax ||
+        hasVariable(/^(?:MCODE_PROVIDER_API_KEY|MINIMAX_API_KEY|MINIMAX_TOKEN_PLAN_KEY)$/i))
+    ) {
+      return [[instanceId, instance]];
+    }
+    const region =
+      config.region ??
+      (driver === "minimaxCode" &&
+        !hasVariable(/^MAVIS_REGION$/i) &&
+        (authMethodId === "minimax-code-login-global"
+          ? "global"
+          : authMethodId === "minimax-code-login"
+            ? "cn"
+            : undefined));
     if (driver !== undefined) {
       changed = true;
       return [
@@ -161,8 +206,8 @@ function migrateRetiredProviderInstances<T>(settings: T): T {
                 ? { binaryPath: commandPath }
                 : {}),
               ...(driver === "minimaxCode" &&
-              (config.region === "existing" || config.region === "global" || config.region === "cn")
-                ? { region: config.region }
+              (region === "existing" || region === "global" || region === "cn")
+                ? { region }
                 : {}),
               ...(driver === "minimaxCode" &&
               (config.billing === "subscription" || config.billing === "api")
@@ -174,8 +219,6 @@ function migrateRetiredProviderInstances<T>(settings: T): T {
         ],
       ];
     }
-    const binary =
-      typeof commandPath === "string" ? commandPath.split(/[/\\\\]/).at(-1) : undefined;
     if (
       isRetiredAcpRegistryAgent(agentId) ||
       (binary && /^zcode(?:-acp)?(?:\.exe)?$/i.test(binary))
@@ -358,21 +401,57 @@ function foldProviderInstanceEntries<T>(settings: T): T {
   };
 }
 
-function foldSelection<Value extends { readonly instanceId: ProviderInstanceId }>(
-  selection: Value,
-): Value;
-function foldSelection<Value extends { readonly instanceId: ProviderInstanceId }>(
-  selection: Value | null,
-): Value | null;
-function foldSelection<Value extends { readonly instanceId: ProviderInstanceId }>(
-  selection: Value | null | undefined,
-): Value | null | undefined;
-function foldSelection<Value extends { readonly instanceId: ProviderInstanceId }>(
-  selection: Value | null | undefined,
-): Value | null | undefined {
-  if (selection === null || selection === undefined) return selection;
-  const instanceId = foldProviderInstanceId(selection.instanceId);
-  return instanceId === selection.instanceId ? selection : { ...selection, instanceId };
+function localOpenCodeBinary(instance: ProviderInstanceConfig) {
+  if (instance.environment?.length) return undefined;
+  const config = instance.config ?? {};
+  if (!isPlainRecord(config) || config.serverUrl || config.serverPassword) return undefined;
+  if (config.binaryPath === undefined || config.binaryPath === "") return "opencode";
+  return typeof config.binaryPath === "string" ? config.binaryPath : undefined;
+}
+
+function makeSelectionFolder(settings: ServerSettings) {
+  // OpenCode can hold multiple providers. Only an explicit Nexus slug can move to the
+  // same local harness, and only when there is one possible destination.
+  const candidates = Object.entries(settings.providerInstances).filter(
+    ([, instance]) => instance.driver === "nexus",
+  );
+  const target = candidates.length === 1 ? candidates[0] : undefined;
+  const targetId = target && ProviderInstanceId.make(target[0]);
+  const binary = target && localOpenCodeBinary(target[1]);
+  function foldSelection(selection: ModelSelection, projectId?: ProjectId): ModelSelection;
+  function foldSelection(
+    selection: ModelSelection | null,
+    projectId?: ProjectId,
+  ): ModelSelection | null;
+  function foldSelection(
+    selection: ModelSelection | null | undefined,
+    projectId?: ProjectId,
+  ): ModelSelection | null | undefined;
+  function foldSelection(
+    selection: ModelSelection | null | undefined,
+    projectId: ProjectId | null = null,
+  ) {
+    if (selection == null) return selection;
+    const instanceId = foldProviderInstanceId(selection.instanceId);
+    const source = settings.providerInstances[instanceId];
+    if (
+      binary &&
+      targetId &&
+      source?.driver === "opencode" &&
+      isNexusModel("opencode", selection.model) &&
+      localOpenCodeBinary(source) === binary &&
+      !settings.removedProviderInstanceIds.includes(instanceId) &&
+      !settings.removedProviderInstanceIds.includes(targetId) &&
+      !Object.hasOwn(settings.textGenerators, instanceId) &&
+      !Object.hasOwn(settings.textGenerators, targetId) &&
+      resolveProjectProviderInstanceEnabled(settings, projectId, instanceId) &&
+      resolveProjectProviderInstanceEnabled(settings, projectId, targetId)
+    ) {
+      return { ...selection, instanceId: targetId };
+    }
+    return instanceId === selection.instanceId ? selection : { ...selection, instanceId };
+  }
+  return foldSelection;
 }
 
 function foldKeyedRecord<Value>(record: Record<string, Value>): Record<string, Value>;
@@ -406,6 +485,7 @@ function foldKeyedRecord<Value>(
 
 const foldSelectionRecord = (
   record: ServerSettings["tessRuntime"]["roleModels"],
+  foldSelection: ReturnType<typeof makeSelectionFolder>,
 ): ServerSettings["tessRuntime"]["roleModels"] => {
   let changed = false;
   const folded = { ...record };
@@ -424,6 +504,7 @@ const foldSelectionRecord = (
  * choices, per-project switches and preferences do not go dead with the rename.
  */
 function migrateProviderInstanceReferences(settings: ServerSettings): ServerSettings {
+  const foldSelection = makeSelectionFolder(settings);
   const defaultModelSelection = foldSelection(settings.defaultModelSelection);
   const fallbackModelSelection = foldSelection(settings.fallbackModelSelection);
   const tessModelSelection = foldSelection(settings.tessModelSelection);
@@ -440,7 +521,7 @@ function migrateProviderInstanceReferences(settings: ServerSettings): ServerSett
   const reviewGuideModelSelection = foldSelection(settings.reviewGuideModelSelection);
   const providerModelPreferences = foldKeyedRecord(settings.providerModelPreferences);
   const textGenerators = foldKeyedRecord(settings.textGenerators);
-  const roleModels = foldSelectionRecord(settings.tessRuntime.roleModels);
+  const roleModels = foldSelectionRecord(settings.tessRuntime.roleModels, foldSelection);
   const subscriptionProviderInstanceId =
     settings.tessRuntime.subscriptionProviderInstanceId.length === 0
       ? settings.tessRuntime.subscriptionProviderInstanceId
@@ -450,10 +531,11 @@ function migrateProviderInstanceReferences(settings: ServerSettings): ServerSett
     Object.entries(settings.projectSettingsOverrides).map(([projectId, entry]) => {
       if (entry === undefined) return [projectId, entry] as const;
       const providerInstances = foldKeyedRecord(entry.providerInstances);
-      const projectDefaultSelection = foldSelection(entry.defaultModelSelection);
-      const projectTextGeneration = foldSelection(entry.textGenerationModelSelection);
-      const projectSourceControlWriter = foldSelection(entry.sourceControlWriterModelSelection);
-      const projectReviewGuide = foldSelection(entry.reviewGuideModelSelection);
+      const id = ProjectId.make(projectId);
+      const projectDefaultSelection = foldSelection(entry.defaultModelSelection, id);
+      const projectTextGeneration = foldSelection(entry.textGenerationModelSelection, id);
+      const projectSourceControlWriter = foldSelection(entry.sourceControlWriterModelSelection, id);
+      const projectReviewGuide = foldSelection(entry.reviewGuideModelSelection, id);
       const next = {
         ...entry,
         ...(providerInstances !== entry.providerInstances ? { providerInstances } : {}),
@@ -498,10 +580,7 @@ function migrateProviderInstanceReferences(settings: ServerSettings): ServerSett
 // These registry ids became native drivers under a new id. Fold the instance and every reference
 // to it once, so old selections keep pointing at a live provider.
 function migrateProviderInstanceAliases(settings: ServerSettings): ServerSettings {
-  // References are folded on every load, even after the entry fold ran, so a hand-edited or
-  // partially migrated file cannot keep a retired id in a selection.
-  const referenced = migrateProviderInstanceReferences(settings);
-  if (settings.providerInstanceAliasesFolded) return referenced;
+  if (settings.providerInstanceAliasesFolded) return settings;
   const providerInstances = { ...settings.providerInstances };
   const removedProviderInstanceIds = new Set(settings.removedProviderInstanceIds);
   for (const [legacyId, targetId] of FOLDED_PROVIDER_INSTANCE_ALIASES) {
@@ -517,12 +596,12 @@ function migrateProviderInstanceAliases(settings: ServerSettings): ServerSetting
       providerInstances[targetId],
     ) as ProviderInstanceConfig;
   }
-  return migrateProviderInstanceReferences({
-    ...referenced,
+  return {
+    ...settings,
     providerInstances,
     removedProviderInstanceIds: [...removedProviderInstanceIds],
     providerInstanceAliasesFolded: true,
-  });
+  };
 }
 
 const normalizeServerSettings = (
@@ -531,6 +610,7 @@ const normalizeServerSettings = (
   encodeServerSettings(migrateRetiredProviderInstances(settings)).pipe(
     Effect.flatMap(decodeServerSettings),
     Effect.map(normalizeProviderInstances),
+    Effect.map(migrateProviderInstanceReferences),
     Effect.map((next) => withIdleCompaction(next, globalIdleCompaction(next))),
     Effect.map((next) => ({ ...next, ...deriveLegacyProjectOverrides(next) })),
     Effect.mapError(
@@ -1682,7 +1762,7 @@ const make = Effect.gen(function* () {
       ),
     );
     const folded = settingsFileTrusted
-      ? foldLegacyProjectSettings(loaded, legacyProjectRows)
+      ? migrateProviderInstanceReferences(foldLegacyProjectSettings(loaded, legacyProjectRows))
       : loaded;
     // Remove retired keys only after copying secrets and writing the new file; failures retry on next load.
     const legacySecretsCopied = yield* Effect.forEach(

@@ -1553,6 +1553,151 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
     }).pipe(Effect.provide(layerServerSettings())),
   );
 
+  it.effect(
+    "upgrades exact local mcode and Qoder ACP profiles in place without losing account choices",
+    () =>
+      Effect.gen(function* () {
+        const config = yield* ServerConfig.ServerConfig;
+        const fs = yield* FileSystem.FileSystem;
+        const service = yield* ServerSettingsModule.ServerSettingsService;
+        const local = ProviderInstanceId.make("work_mini");
+        const qoder = ProviderInstanceId.make("work_qoder");
+        const other = ProviderInstanceId.make("custom_qoder");
+        const custom = ProviderInstanceId.make("acpRegistry_minimax_code");
+        const keyed = ProviderInstanceId.make("keyed");
+        const launcher = {
+          source: "local",
+          commandPath: "/opt/tools/mcode",
+          commandArgs: ["acp"],
+          authMethodId: "minimax-code-login-global",
+        };
+        const environment = [{ name: "MINIMAX_PROFILE", value: "work", sensitive: false }];
+        yield* fs.writeFileString(
+          config.settingsPath,
+          JSON.stringify({
+            projectSettingsFolded: true,
+            defaultModelSelection: { instanceId: local, model: "minimax/example" },
+            providerInstances: {
+              [local]: {
+                driver: "acpRegistry",
+                environment,
+                enabled: false,
+                usageAccess: "denied",
+                syncToLinkedMachines: false,
+                config: launcher,
+              },
+              [qoder]: {
+                driver: "acpRegistry",
+                enabled: true,
+                config: { source: "local", commandPath: "/tools/qodercli", commandArgs: ["--acp"] },
+              },
+              [other]: {
+                driver: "acpRegistry",
+                config: {
+                  source: "local",
+                  commandPath: "/tools/qodercli",
+                  commandArgs: ["--acp", "--profile", "other"],
+                },
+              },
+              [keyed]: {
+                driver: "acpRegistry",
+                config: launcher,
+                environment: [{ name: "MINIMAX_API_KEY", value: "fixture", sensitive: true }],
+              },
+              [custom]: {
+                driver: "acpRegistry",
+                config: { ...launcher, commandArgs: ["--profile", "other", "acp"] },
+              },
+            },
+          }),
+        );
+        yield* service.start;
+        const settings = yield* service.getSettings;
+        assert.deepEqual(settings.providerInstances[local], {
+          driver: ProviderDriverKind.make("minimaxCode"),
+          enabled: false,
+          usageAccess: "denied",
+          syncToLinkedMachines: false,
+          environment,
+          config: { binaryPath: launcher.commandPath, region: "global" },
+        });
+        assert.equal(settings.providerInstances[custom]?.driver, "acpRegistry");
+        assert.equal(settings.providerInstances[keyed]?.driver, "acpRegistry");
+        assert.equal(settings.providerInstances[qoder]?.driver, "qoder");
+        assert.deepEqual(settings.providerInstances[qoder]?.config, {
+          binaryPath: "/tools/qodercli",
+        });
+        assert.equal(settings.providerInstances[other]?.driver, "acpRegistry");
+        assert.equal(settings.defaultModelSelection?.instanceId, local);
+        const persisted = yield* decodeServerSettingsJson(
+          yield* fs.readFileString(config.settingsPath),
+        );
+        assert.deepEqual(persisted.providerInstances[local], settings.providerInstances[local]);
+      }).pipe(Effect.provide(layerServerSettings())),
+  );
+
+  it.effect("moves only local Nexus model choices to the matching enabled native provider", () =>
+    Effect.gen(function* () {
+      const config = yield* ServerConfig.ServerConfig;
+      const fs = yield* FileSystem.FileSystem;
+      const service = yield* ServerSettingsModule.ServerSettingsService;
+      const source = ProviderInstanceId.make("opencode");
+      const target = ProviderInstanceId.make("nexus_work");
+      const project = ProjectId.make("project:nexus");
+      const excluded = ProjectId.make("project:disabled");
+      const remote = ProviderInstanceId.make("remote");
+      const choice = {
+        instanceId: source,
+        model: "nexus-fireworks/accounts/example",
+        options: [{ id: "effort", value: "high" }],
+      };
+      const native = { ...choice, instanceId: target };
+      yield* fs.writeFileString(
+        config.settingsPath,
+        JSON.stringify({
+          projectSettingsFolded: true,
+          providerInstances: {
+            [source]: { driver: "opencode", enabled: true },
+            [remote]: {
+              driver: "opencode",
+              enabled: true,
+              config: { serverUrl: "https://example.com" },
+            },
+            [target]: { driver: "nexus", enabled: false },
+          },
+          defaultModelSelection: choice,
+          fallbackModelSelection: { instanceId: source, model: "opencode/example" },
+          reviewGuideModelSelection: { ...choice, instanceId: remote },
+          projectSettingsOverrides: {
+            [project]: { defaultModelSelection: choice },
+            [excluded]: {
+              defaultModelSelection: choice,
+              providerInstances: { [target]: { enabled: false } },
+            },
+          },
+        }),
+      );
+      yield* service.start;
+      assert.deepEqual((yield* service.getSettings).defaultModelSelection, choice);
+      const settings = yield* service.updateProviderInstance({
+        operation: "upsert",
+        instanceId: target,
+        instance: { driver: ProviderDriverKind.make("nexus"), enabled: true },
+      });
+      assert.deepEqual(settings.defaultModelSelection, native);
+      assert.deepEqual(settings.projectSettingsOverrides[project]?.defaultModelSelection, native);
+      assert.deepEqual(settings.projectSettingsOverrides[excluded]?.defaultModelSelection, choice);
+      assert.equal(settings.fallbackModelSelection?.instanceId, source);
+      assert.equal(settings.reviewGuideModelSelection?.instanceId, remote);
+      assert.equal(settings.providerInstances[source]?.driver, "opencode");
+      assert.deepEqual((yield* service.getSettings).defaultModelSelection, native);
+      const persisted = yield* decodeServerSettingsJson(
+        yield* fs.readFileString(config.settingsPath),
+      );
+      assert.deepEqual(persisted.defaultModelSelection, native);
+    }).pipe(Effect.provide(layerServerSettings())),
+  );
+
   it.effect("keeps a legacy-only Qoder CLI profile continuous on the native qoder instance", () =>
     Effect.gen(function* () {
       const config = yield* ServerConfig.ServerConfig;

@@ -59,7 +59,10 @@ import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAda
 import type { ProviderTextGeneration } from "@t3tools/provider-core/server/textGeneration";
 import { ProviderDriverError } from "@t3tools/provider-core/server/errors";
 import { openCodeUsageReader, nexusUsageReader, type OpenCodeUsageReaderEnv } from "./usage.ts";
-import { withUsageAccess } from "@t3tools/provider-core/server/usageLimits";
+import {
+  makeUnavailableUsageLimits,
+  withUsageAccess,
+} from "@t3tools/provider-core/server/usageLimits";
 import { readOpenCodeGoUsageLimits } from "./usageLimits.ts";
 import { loadOpenCode2Catalog, loadOpenCode2DirectoryCatalog } from "./openCode2Catalog.ts";
 import {
@@ -332,16 +335,42 @@ export const OpenCodeDriver = {
         >(undefined)
       : undefined;
     const nexusRouteLock = nexus ? Semaphore.makeUnsafe(1) : undefined;
-    const refreshNexusRoute = !nexus
-      ? Effect.succeed<NexusRouteVerdict>({ ok: true })
-      : probeNexusRoute(processEnv).pipe(
-          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
-          Effect.tap((verdict) =>
-            Clock.currentTimeMillis.pipe(
-              Effect.flatMap((checkedAtMs) => Ref.set(nexusRouteRef!, { verdict, checkedAtMs })),
+    const probeNexus = (readUsage: boolean) =>
+      !nexus
+        ? Effect.succeed<NexusRouteVerdict>({ ok: true })
+        : probeNexusRoute(processEnv, readUsage).pipe(
+            Effect.provideService(FileSystem.FileSystem, fileSystem),
+            Effect.provideService(Path.Path, pathService),
+            Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+            Effect.tap((verdict) =>
+              Clock.currentTimeMillis.pipe(
+                Effect.flatMap((checkedAtMs) => Ref.set(nexusRouteRef!, { verdict, checkedAtMs })),
+              ),
             ),
-          ),
-        );
+          );
+    const refreshNexusRoute = usageAccess.pipe(Effect.flatMap(probeNexus));
+    const checkNexus = Effect.gen(function* () {
+      const allowed = yield* usageAccess;
+      const verdict = yield* probeNexus(allowed);
+      const usageLimits = yield* withUsageAccess(
+        Effect.succeed(allowed),
+        Effect.map(
+          DateTime.now,
+          (now) =>
+            verdict.usageLimits ??
+            makeUnavailableUsageLimits({
+              checkedAt: DateTime.formatIso(now),
+              reason:
+                !verdict.ok &&
+                (verdict.reason === "signed-out" || verdict.reason === "key-not-stored")
+                  ? "unsupported"
+                  : "probeFailed",
+              message: "Could not verify Nexus plan usage on this machine.",
+            }),
+        ),
+      );
+      return { verdict, usageLimits };
+    });
     const currentNexusRoute: Effect.Effect<NexusRouteVerdict> = !nexus
       ? Effect.succeed({ ok: true })
       : Effect.gen(function* () {
@@ -780,17 +809,23 @@ export const OpenCodeDriver = {
           Effect.annotateSpans({ providerInstanceId: instanceId }),
         ),
         usageLimits: openDesign === undefined && !nexus ? checkUsageLimits : Effect.undefined,
+        nexusStatus: nexus && effectiveConfig.enabled ? checkNexus : Effect.undefined,
       },
       { concurrency: "unbounded" },
     ).pipe(
-      Effect.map(({ provider, usageLimits, installedVersion }) => ({
-        ...provider,
-        ...(usageLimits === undefined ? {} : { usageLimits }),
-        ...(installedVersion === undefined ? {} : { installedVersion }),
-      })),
-      Effect.zipWith(refreshNexusRoute, (draft, verdict) =>
-        nexus ? filterNexusSnapshot(draft, verdict) : scopeCatalogDraft(catalogScope, draft),
-      ),
+      Effect.map(({ provider, usageLimits, installedVersion, nexusStatus }) => {
+        const draft = {
+          ...provider,
+          ...(usageLimits === undefined ? {} : { usageLimits }),
+          ...(installedVersion === undefined ? {} : { installedVersion }),
+        };
+        return nexusStatus
+          ? filterNexusSnapshot(
+              { ...draft, usageLimits: nexusStatus.usageLimits },
+              nexusStatus.verdict,
+            )
+          : scopeCatalogDraft(catalogScope, draft);
+      }),
       Effect.map(stampIdentity),
       Effect.provideService(OpenCodeServerOwner.OpenCodeServerOwner, serverOwner),
       Effect.provideService(OpenCodeRuntime.OpenCodeRuntime, openCodeRuntime),
@@ -915,9 +950,14 @@ export const OpenCodeDriver = {
           Effect.map((draft) => stampIdentity(scopeCatalogDraft(catalogScope, draft))),
         ),
       checkProvider,
-      ...(openDesign === undefined && !nexus
+      ...(openDesign === undefined
         ? {
-            checkUsageLimits,
+            checkUsageLimits: nexus
+              ? withUsageAccess(
+                  usageAccess,
+                  checkNexus.pipe(Effect.map((status) => status.usageLimits)),
+                )
+              : checkUsageLimits,
             recoverUsageOnInterval: true,
           }
         : {}),

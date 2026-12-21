@@ -1,11 +1,15 @@
-import { ProviderDriverKind, TextGenerationError } from "@t3tools/contracts";
+import {
+  ProviderDriverKind,
+  TextGenerationError,
+  type ServerProviderUsageLimits,
+} from "@t3tools/contracts";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as ChildProcess from "effect/process/ChildProcess";
-import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import {
@@ -13,6 +17,7 @@ import {
   providerProbeEnvironment,
   spawnAndCollect,
 } from "@t3tools/provider-core/server/snapshotProbe";
+import { readNexusUsageLimits } from "./nexusUsageLimits.ts";
 import type { ProviderTextGeneration } from "@t3tools/provider-core/server/textGeneration";
 import {
   NEXUS_CATALOG_SCOPE,
@@ -53,9 +58,10 @@ export const NexusRouteBlockReason = Schema.Literals([
 ]);
 export type NexusRouteBlockReason = typeof NexusRouteBlockReason.Type;
 
-export type NexusRouteVerdict =
+export type NexusRouteVerdict = (
   | { readonly ok: true }
-  | { readonly ok: false; readonly reason: NexusRouteBlockReason };
+  | { readonly ok: false; readonly reason: NexusRouteBlockReason }
+) & { readonly usageLimits?: ServerProviderUsageLimits };
 
 const blocked = (reason: NexusRouteBlockReason): NexusRouteVerdict => ({ ok: false, reason });
 
@@ -165,13 +171,21 @@ const NEXUS_STATUS_MAX_STDOUT_BYTES = 64 * 1024;
 
 /**
  * Bounded `nexus status --json` (never `--verbose`) in the instance environment
- * stripped of ambient API credentials. Only the verdict crosses; raw status
- * output, URLs, and account details stay inside this probe.
+ * stripped of ambient API credentials. Only the verdict and usage windows
+ * cross the probe boundary.
  */
 export const probeNexusRoute = Effect.fn("Nexus.probeRoute")(function* (
   environment: NodeJS.ProcessEnv,
-): Effect.fn.Return<NexusRouteVerdict, never, ChildProcessSpawner.ChildProcessSpawner> {
+  readUsage = false,
+) {
   const probeEnvironment = nexusProbeEnvironment(environment);
+  const cache =
+    readUsage && probeEnvironment.NEXUS_CREDIT_STATUS !== "0"
+      ? yield* (yield* FileSystem.FileSystem)
+          .makeTempDirectoryScoped({ prefix: "tess-nexus-" })
+          .pipe(Effect.orElseSucceed(() => undefined))
+      : undefined;
+  if (cache !== undefined) probeEnvironment.NEXUS_CACHE_DIR = cache;
   const spawnCommand = yield* resolveSpawnCommand("nexus", ["status", "--json"], {
     env: probeEnvironment,
   }).pipe(Effect.option);
@@ -194,8 +208,21 @@ export const probeNexusRoute = Effect.fn("Nexus.probeRoute")(function* (
   const capture = Option.getOrUndefined(decodeNexusStatusCapture(result.success.value.stdout));
   if (capture === undefined) return blocked("status-unreadable");
   const nowMs = yield* Clock.currentTimeMillis;
-  return evaluateNexusRoute(capture, nowMs);
-});
+  const verdict = evaluateNexusRoute(capture, nowMs);
+  if (!readUsage || (!verdict.ok && verdict.reason !== "plan-exhausted")) return verdict;
+  const standing = capture.creditStanding;
+  const exhausted =
+    !verdict.ok &&
+    isRecord(standing) &&
+    (standing.limit === "monthly" || standing.limit === "session")
+      ? standing.limit
+      : undefined;
+  const usageLimits = yield* readNexusUsageLimits(cache, exhausted);
+  if (usageLimits.windows.some((window) => window.usedPercent >= 100)) {
+    return { ...blocked("plan-exhausted"), usageLimits };
+  }
+  return { ...verdict, usageLimits };
+}, Effect.scoped);
 
 /**
  * Scopes a snapshot to Nexus models. Listed Nexus models stay listed even
