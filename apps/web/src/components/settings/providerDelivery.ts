@@ -170,13 +170,7 @@ export type DeliveryDestinationState =
   | "collision"
   | "unknown";
 
-/**
- * What the destination itself says about this exact instance now. A receipt is
- * only a claim about the past; `ready` needs the same instance id and driver,
- * installed and enabled, the provider's own status actually `ready`, and an
- * authenticated check that actually ran. An authenticated check under an
- * `error` or `warning` status (or no status at all) is stale and unverified.
- */
+// A failed refresh can preserve an old authenticated account. Only a healthy live check verifies it.
 export function deliveryDestinationState(
   item: ProviderSyncDeliveryItem,
   destination: DeliveryDestinationSnapshot | null,
@@ -280,9 +274,7 @@ export function groupDeliveryLive(
       !(reason !== undefined && POLICY_REASONS.has(reason)) &&
       (item.outcome === "synced" ||
         (!unknownReason &&
-          (reason === undefined
-            ? item.outcome === "pending"
-            : SETTLEABLE_REASONS.has(reason))));
+          (reason === undefined ? item.outcome === "pending" : SETTLEABLE_REASONS.has(reason))));
     if (settledHere) groups.verified.push(item);
     else if (reason === "installing") groups.installing.push(item);
     else if (deliveryNeedsAction(item)) groups.issues.push(item);
