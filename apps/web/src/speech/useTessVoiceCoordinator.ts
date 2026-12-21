@@ -173,9 +173,7 @@ async function captureSpokenCommand(input: {
     cancelled = true;
     controller.abort();
     void finalize();
-    input.onMicLost?.(
-      m(msg("Microphone permission was revoked or the device disconnected.")),
-    );
+    input.onMicLost?.(m(msg("Microphone permission was revoked or the device disconnected.")));
   });
 
   const cleanup = () => {

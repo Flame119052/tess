@@ -1,4 +1,10 @@
 {
+  "c50959268be2b74e": "Microphone permission was revoked or the device disconnected.",
+  "409f5cbc51af7553": "Microphone permission was denied. Allow it, then retry.",
+  "7a6b813a934f9c2f": "Stop listening",
+  "08a13ff33c888b7e": "or say “yes” or “no”",
+  "66e24f42a8cd0348": "Microphone unavailable",
+  "db747e2ded97e2fb": "Retry microphone",
   "e6bafdb96658abd3": "This task cannot start there. Check the machine, project, and provider, then try again.",
   "ebad96f43f82e6bc": "No machine can take this task right now. Check the machines below, or try again shortly.",
   "8395dc8f84b0af3c": "Failed to start the task. Try again, or pick another machine or provider.",
