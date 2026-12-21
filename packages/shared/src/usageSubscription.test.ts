@@ -4,8 +4,7 @@ import {
   applyManualSubscriptionFees,
   BUILT_IN_USAGE_SUBSCRIPTION_PLANS,
   calendarMonthDays,
-  isNexusAutoModel,
-  NEXUS_AUTO_MODEL,
+  isNexusModel,
   NEXUS_PRO_SUGGESTED_MONTHLY_FEE_USD,
   parseManualMonthlyFee,
   summarizeUsageSubscriptions,
@@ -13,9 +12,11 @@ import {
   type UsageSubscriptionRow,
 } from "./usageSubscription.ts";
 
+const NEXUS_AUTO = "nexus-fireworks/auto";
+
 const row = (overrides: Partial<UsageSubscriptionRow>): UsageSubscriptionRow => ({
   provider: "opencode",
-  model: NEXUS_AUTO_MODEL,
+  model: NEXUS_AUTO,
   day: "2026-12-10",
   costUsd: 0,
   totalTokens: 1_000,
@@ -40,12 +41,103 @@ const minimaxRow = (overrides: Partial<UsageSubscriptionRow> = {}) =>
   });
 
 describe("usage subscription accounting", () => {
-  it("matches Nexus Auto only by the exact OpenCode model", () => {
-    expect(isNexusAutoModel("opencode", NEXUS_AUTO_MODEL)).toBe(true);
-    expect(isNexusAutoModel("opencode", ` ${NEXUS_AUTO_MODEL} `)).toBe(true);
-    expect(isNexusAutoModel("opencode", "auto")).toBe(false);
-    expect(isNexusAutoModel("opencode", "Nexus-Fireworks/Auto")).toBe(false);
-    expect(isNexusAutoModel("pi", NEXUS_AUTO_MODEL)).toBe(false);
+  it("matches every attested Nexus model by its exact namespace only", () => {
+    expect(isNexusModel("opencode", NEXUS_AUTO)).toBe(true);
+    expect(isNexusModel("opencode", ` ${NEXUS_AUTO} `)).toBe(true);
+    expect(isNexusModel("opencode", "nexus-fireworks/accounts/fireworks/models/glm-5")).toBe(true);
+    expect(isNexusModel("opencode", "nexus-fireworks/deepseek-v3")).toBe(true);
+    expect(isNexusModel("opencode", "auto")).toBe(false);
+    expect(isNexusModel("opencode", "nexus-fireworks")).toBe(false);
+    expect(isNexusModel("opencode", "nexus-fireworks/")).toBe(false);
+    expect(isNexusModel("opencode", "Nexus-Fireworks/Auto")).toBe(false);
+    expect(isNexusModel("opencode", "other/nexus-fireworks/auto")).toBe(false);
+    expect(isNexusModel("pi", NEXUS_AUTO)).toBe(false);
+  });
+
+  it("owns all Nexus models under Nexus Pro and never claims foreign spoofs", () => {
+    const plans = applyManualSubscriptionFees(BUILT_IN_USAGE_SUBSCRIPTION_PLANS, {
+      "nexus-pro": 8,
+    });
+    const summaries = summarizeUsageSubscriptions(
+      [
+        nexusRow({ model: NEXUS_AUTO, totalTokens: 1_000, records: 10 }),
+        nexusRow({
+          model: "nexus-fireworks/accounts/fireworks/models/glm-5",
+          totalTokens: 2_000,
+          records: 20,
+          unpricedRecords: 20,
+          unpricedTokens: 2_000,
+        }),
+        nexusRow({
+          model: "nexus-fireworks/deepseek-v3",
+          totalTokens: 500,
+          records: 5,
+          unpricedRecords: 5,
+          unpricedTokens: 500,
+        }),
+        // Foreign, empty or bare-name rows must never be claimed as Nexus usage.
+        nexusRow({ model: "nexus-fireworks/", totalTokens: 9000, records: 90 }),
+        nexusRow({ provider: "pi", model: NEXUS_AUTO, totalTokens: 9_000, records: 90 }),
+        nexusRow({ model: "auto", totalTokens: 9_000, records: 90 }),
+        nexusRow({ model: "other/auto", totalTokens: 9_000, records: 90 }),
+        nexusRow({ model: "nexus-fireworks", totalTokens: 9_000, records: 90 }),
+      ],
+      plans,
+      "2026-12",
+    );
+    const nexus = summaries.find((summary) => summary.planId === "nexus-pro")!;
+    expect(nexus).toMatchObject({
+      monthlyFeeUsd: 8,
+      feeSource: "manual",
+      suggestedMonthlyFeeUsd: 8,
+      totalTokens: 3_500,
+      records: 35,
+      coverage: "unknown",
+      // Unpriced Nexus usage is unknown value, never claimed as included $0.
+      includedValueUsd: null,
+    });
+    expect(nexus.models.map((model) => model.model).sort()).toEqual([
+      "nexus-fireworks/accounts/fireworks/models/glm-5",
+      "nexus-fireworks/auto",
+      "nexus-fireworks/deepseek-v3",
+    ]);
+    // The spoof rows belong to no plan: only the manual Nexus fee is counted.
+    expect(totalMonthlySubscriptionFees(summaries)).toBe(8);
+  });
+
+  it("keeps mixed-provider rows with their own plans only", () => {
+    const plans = applyManualSubscriptionFees(BUILT_IN_USAGE_SUBSCRIPTION_PLANS, {
+      "nexus-pro": 8,
+      "minimax-code": 20,
+    });
+    const summaries = summarizeUsageSubscriptions(
+      [
+        nexusRow({
+          model: "nexus-fireworks/glm-5",
+          costUsd: 3,
+          unpricedRecords: 0,
+          unpricedTokens: 0,
+        }),
+        minimaxRow(),
+        row({
+          provider: "opencode",
+          model: "claude-sonnet-4-5",
+          costUsd: 50,
+          totalTokens: 5_000,
+          records: 50,
+          unpricedRecords: 0,
+          unpricedTokens: 0,
+        }),
+      ],
+      plans,
+      "2026-12",
+    );
+    const nexus = summaries.find((summary) => summary.planId === "nexus-pro")!;
+    expect(nexus.models.map((model) => model.model)).toEqual(["nexus-fireworks/glm-5"]);
+    expect(nexus).toMatchObject({ includedValueUsd: 3, records: 10 });
+    const minimax = summaries.find((summary) => summary.planId === "minimax-code")!;
+    expect(minimax.models.map((model) => model.model)).toEqual(["MiniMax-M2.5"]);
+    expect(totalMonthlySubscriptionFees(summaries)).toBe(28);
   });
 
   it("does not assume a Nexus subscription fee from matching usage alone", () => {
@@ -117,7 +209,7 @@ describe("usage subscription accounting", () => {
     expect(totalMonthlySubscriptionFees(summaries)).toBe(28);
   });
 
-  it("uses a price override value for Nexus Auto like any other model", () => {
+  it("uses a price override value for a Nexus model like any other model", () => {
     const plans = applyManualSubscriptionFees(BUILT_IN_USAGE_SUBSCRIPTION_PLANS, {
       "nexus-pro": 8,
     });

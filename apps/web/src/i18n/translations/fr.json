@@ -24817,7 +24817,6 @@
   "2ac970a688ff6f2e": "sur cet appareil, puis terminez là-bas.",
   "12307b276913b1da": "Connexion terminée. Actualisez pour voir cet appareil connecté.",
   "7749004390aa75bd": "Vérification de cet appareil…",
-  "5f234e6ef5d6f16f": "La connexion Nexus est propre à chaque appareil et distincte de l'accès à la plateforme Fireworks. Tess ne copie pas la clé entre appareils. Nexus Pro inclut Nexus Auto, pas le choix direct du modèle.",
   "8cf65bffe6983f9d": "La connexion seule ne prouve pas un plan Pro actif.",
   "e43afa8b20962f0a": "Tarif mensuel",
   "9e7e7424ecc62e20": ["Tarif mensuel de ", ["label"], " en USD"],
@@ -24841,18 +24840,9 @@
     },
     " sont inclus."
   ],
-  "f826becfe698054f": "Valeur incluse",
   "b153f1661ebc8e43": "Valeur moins abonnement",
   "116bbbf742691ce9": "Jetons avec tarif",
   "adec2b590f3fcc3a": "Jetons sans tarif",
-  "b7bc4353dfadc741": [
-    "Définissez un tarif personnalisé pour ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " afin d’estimer son coût d’API."
-  ],
   "d3cd409be8803c43": [
     "Sur ",
     ["machine"],
@@ -24863,6 +24853,10 @@
     ["machine"],
     ", installez MiniMax Code si nécessaire, lancez « mcode login » et actualisez."
   ],
-  "d47a1acc187aede5": "Compte les tours de Nexus Auto dans l’historique d’OpenCode.",
-  "ea73326a9e20989d": "Lit le nombre de jetons et les noms de modèles de MiniMax Code."
+  "ea73326a9e20989d": "Lit le nombre de jetons et les noms de modèles de MiniMax Code.",
+  "3f37892096a855a2": "Connectez-vous à Nexus sur chaque machine. Certains modèles peuvent nécessiter une autre offre ou entraîner des frais sur un compte associé.",
+  "7422473c0cb813da": "Compte les échanges Nexus dans l’historique OpenCode.",
+  "88e6f46cb30993d2": "Définissez des tarifs personnalisés pour estimer le coût de l’API pour les modèles sans tarif.",
+  "44a248957343be43": "Valeur estimée de l’API",
+  "905ae7d64231a60b": "Utilisez un identifiant de modèle OpenCode commençant par opencode/ ou opencode-go/."
 }

@@ -5,7 +5,6 @@ import {
   applyManualSubscriptionFees,
   BUILT_IN_USAGE_SUBSCRIPTION_PLANS,
   calendarMonthDays,
-  NEXUS_AUTO_MODEL,
   parseManualMonthlyFee,
   summarizeUsageSubscriptions,
   type UsageSubscriptionSummary,
@@ -202,7 +201,7 @@ export function UsageSubscriptionPanel({
           <dl className="mt-2 grid grid-cols-2 gap-x-4 gap-y-1 text-sm sm:grid-cols-4">
             <div>
               <dt className="text-xs text-muted-foreground">
-                <T>Included value</T>
+                <T>Estimated API value</T>
               </dt>
               <dd className="tabular-nums">
                 {summary.includedValueUsd === null
@@ -246,9 +245,7 @@ export function UsageSubscriptionPanel({
           </div>
           {summary.planId === "nexus-pro" ? (
             <p className="mt-2 text-xs text-muted-foreground">
-              <T>
-                Set a custom price for <Var>{NEXUS_AUTO_MODEL}</Var> to estimate its API cost.
-              </T>
+              <T>Set custom prices to estimate API costs for unpriced models.</T>
             </p>
           ) : null}
           {summary.models.length > 0 ? (

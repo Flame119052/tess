@@ -6,7 +6,6 @@ import type {
 } from "@t3tools/contracts";
 
 import type { UsageRecord, UsageSpeed } from "@t3tools/provider-core/server/usage";
-import { NEXUS_AUTO_MODEL } from "@t3tools/shared/usageSubscription";
 
 export interface TokenRates {
   readonly inputCostPerToken: number;
@@ -344,12 +343,18 @@ export type PricedRecord = Pick<
 > &
   Partial<Pick<UsageRecord, "provider">>;
 
+// Attested Nexus rows carry the full `nexus-fireworks/<id>` slug; the route
+// guarantees no underlying model, so the catalog must not price them.
+const NEXUS_MODEL_PREFIX = "nexus-fireworks/";
+
 function recordRate(table: RateTable, record: PricedRecord): ModelRate | null {
   // The same model name can have an unrelated API price. Qoder meters native credits.
   if (record.provider === "qoder") return null;
-  // Nexus Auto routes to no guaranteed underlying model, so the catalog must
-  // not price it (not even by a bare alias). A user price override still can.
-  if (record.provider === "opencode" && record.model.trim() === NEXUS_AUTO_MODEL) return null;
+  // No Nexus model is priced from the catalog, neither by an exact entry nor
+  // by falling back to an unrelated model's bare suffix. A user price
+  // override keyed by the full model still can (see priceUsageWithCacheSavings).
+  if (record.provider === "opencode" && record.model.trim().startsWith(NEXUS_MODEL_PREFIX))
+    return null;
   const rate = record.rateModel === undefined ? null : lookupRate(table, record.rateModel);
   return rate ?? lookupRate(table, record.model);
 }

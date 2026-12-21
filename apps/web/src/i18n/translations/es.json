@@ -24723,7 +24723,6 @@
   "2ac970a688ff6f2e": "en este equipo y termina allí.",
   "12307b276913b1da": "Inicio de sesión terminado. Actualiza para ver este equipo con sesión iniciada.",
   "7749004390aa75bd": "Comprobando este equipo…",
-  "5f234e6ef5d6f16f": "El inicio de sesión en Nexus es por equipo y está separado del acceso a la plataforma de Fireworks. Tess no copia la clave entre equipos. Nexus Pro incluye Nexus Auto, no la elección directa de modelos.",
   "8cf65bffe6983f9d": "Iniciar sesión por sí solo no demuestra un plan Pro activo.",
   "e43afa8b20962f0a": "Cuota mensual",
   "9e7e7424ecc62e20": ["Cuota mensual de ", ["label"], " en USD"],
@@ -24747,18 +24746,9 @@
     },
     "."
   ],
-  "f826becfe698054f": "Valor incluido",
   "b153f1661ebc8e43": "Valor menos cuota",
   "116bbbf742691ce9": "Tokens con precio",
   "adec2b590f3fcc3a": "Tokens sin precio",
-  "b7bc4353dfadc741": [
-    "Define un precio personalizado para ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " para estimar su coste de API."
-  ],
   "d3cd409be8803c43": [
     "En ",
     ["machine"],
@@ -24769,6 +24759,10 @@
     ["machine"],
     ", instala MiniMax Code si es necesario, ejecuta «mcode login» y actualiza."
   ],
-  "d47a1acc187aede5": "Cuenta los turnos de Nexus Auto en el historial de OpenCode.",
-  "ea73326a9e20989d": "Lee el número de tokens y los nombres de modelos de MiniMax Code."
+  "ea73326a9e20989d": "Lee el número de tokens y los nombres de modelos de MiniMax Code.",
+  "3f37892096a855a2": "Inicia sesión en Nexus en cada equipo. Algunos modelos pueden requerir otro plan o generar cargos en una cuenta vinculada.",
+  "7422473c0cb813da": "Cuenta los turnos de Nexus en el historial de OpenCode.",
+  "88e6f46cb30993d2": "Define precios personalizados para estimar los costes de API de modelos sin precio.",
+  "44a248957343be43": "Valor estimado de API",
+  "905ae7d64231a60b": "Usa un ID de modelo de OpenCode que empiece por opencode/ u opencode-go/."
 }

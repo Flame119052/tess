@@ -21,7 +21,7 @@ Dollar figures estimate equivalent API costs. Your subscription invoice can diff
 
 The **Subscription plans** section on the Usage page compares a plan's monthly fee with the per-token value of the usage it covers for a selected calendar month. Enter a plan's monthly fee to enable it: matching usage alone never assumes you have a subscription. Nexus Pro's published $8/month is offered as a suggestion you can apply or replace. MiniMax Code fees are manual.
 
-Each plan shows known, partial, or unknown cost. Partial means some usage has no price, so the value shown is the known part only. Unknown means none of it is priced — for example Nexus Auto (`nexus-fireworks/auto`), which has no direct price and no guaranteed underlying model until you set a price for it under **Custom model prices**. A plan's fee and usage are counted once, however many machines the usage came from. Fees are stored in this browser.
+Each plan shows known, partial, or unknown cost. Partial means some usage has no price, so the value shown is the known part only. Unknown means none of it is priced. For Nexus, add your own estimates under **Custom model prices**. A model appearing in the list does not establish which charges your subscription covers. A plan's fee and usage are counted once, however many machines the usage came from. Fees are stored in this browser.
 
 ## Custom model prices and filtering
 

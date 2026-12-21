@@ -41,6 +41,23 @@ function text(value: unknown): string {
 const LITELLM_PREFIXES = new Map([["opencode-go", "opencode_go"]]);
 const OPENCODE_GATEWAYS = new Set(["opencode", "opencode-go"]);
 
+// A bare id can also belong to another provider. Preserve Nexus names only for matching history.
+const NEXUS_FIREWORKS_PROVIDER_ID = "nexus-fireworks";
+const NEXUS_FIREWORKS_MODEL_PREFIX = "nexus-fireworks/";
+
+function qualifyNexusModel(providerId: string, modelId: string): string {
+  if (modelId.length === 0) return modelId;
+  if (!modelId.startsWith(NEXUS_FIREWORKS_MODEL_PREFIX)) {
+    return providerId === NEXUS_FIREWORKS_PROVIDER_ID
+      ? `${NEXUS_FIREWORKS_MODEL_PREFIX}${modelId}`
+      : modelId;
+  }
+  if (modelId.length === NEXUS_FIREWORKS_MODEL_PREFIX.length) return "";
+  return providerId === NEXUS_FIREWORKS_PROVIDER_ID
+    ? modelId
+    : modelId.slice(NEXUS_FIREWORKS_MODEL_PREFIX.length);
+}
+
 function parseOpenCodeMessage(
   source: string,
   fallback: {
@@ -60,10 +77,13 @@ function parseOpenCodeMessage(
   const usage = object(message.tokens);
   const cache = object(usage.cache);
   const modelReference = object(message.model);
-  const modelId = text(modelReference.id) || text(modelReference.modelID) || text(message.modelID);
-  const providerId = text(modelReference.providerID) || text(message.providerID);
-  const model =
-    providerId === "nexus-fireworks" && modelId === "auto" ? "nexus-fireworks/auto" : modelId;
+  const modelId = (
+    text(modelReference.id) ||
+    text(modelReference.modelID) ||
+    text(message.modelID)
+  ).trim();
+  const providerId = (text(modelReference.providerID) || text(message.providerID)).trim();
+  const model = qualifyNexusModel(providerId, modelId);
   const timestampMs = object(message.time).created ?? fallback.timestampMs;
   if (!model || typeof timestampMs !== "number" || !Number.isFinite(timestampMs)) return null;
   const reasoningTokens = tokens(usage.reasoning);
@@ -127,7 +147,9 @@ interface CachedRootScan {
 }
 
 const OPENCODE_CACHE_FILE_NAME = "usage-opencode-cache-v1.json";
-const OPENCODE_CACHE_VERSION = 2 as const;
+// Version 3: Nexus rows are stored under their full nexus-fireworks/<id> slug;
+// version 2 snapshots kept bare ids and must be reparsed, never served.
+const OPENCODE_CACHE_VERSION = 3 as const;
 const OPENCODE_DB_NAME_PATTERN = /^opencode(?:-[a-zA-Z0-9_-]+)?\.db$/;
 const PERSIST_DEBOUNCE_MS = 2_000;
 
@@ -589,7 +611,8 @@ export const readOpenCodeUsage = Effect.fn("readOpenCodeUsage")(function* (
         const lineage =
           table === "session_message" && forks.size > 0 && columns.has("seq") ? "seq" : "NULL";
         // Without time_updated an in-place edit can keep the length, so any database write counts.
-        const version = updated === "NULL" ? fullStamp : identity;
+        // The cache version keeps rows parsed by older model-naming rules from being reused.
+        const version = `${OPENCODE_CACHE_VERSION}:${updated === "NULL" ? fullStamp : identity}`;
         // OpenCode 2 records a compaction request's spend on its compaction message.
         const predicates =
           table === "session_message" ? ["type IN ('assistant', 'compaction')"] : [];
@@ -991,8 +1014,9 @@ export const openCodeUsageReader: ProviderUsageReader<unknown, OpenCodeUsageRead
   }),
 };
 
-// Nexus shares OpenCode storage. Only Nexus Auto rows belong to a Nexus-only
-// grant. Retain OpenCode message IDs so overlapping grants count each turn once.
+// Nexus shares OpenCode storage. Only attested nexus-fireworks/* rows belong
+// to a Nexus-only grant; the ordinary OpenCode reader keeps every row. Retain
+// OpenCode message IDs so overlapping grants count each turn once.
 export const nexusUsageReader: ProviderUsageReader<NexusSettings, OpenCodeUsageReaderEnv> = {
   kind: "scan",
   provider: "opencode",
@@ -1005,7 +1029,9 @@ export const nexusUsageReader: ProviderUsageReader<NexusSettings, OpenCodeUsageR
       files:
         source.files?.map((file) => ({
           ...file,
-          records: file.records.filter((record) => record.model === "nexus-fireworks/auto"),
+          records: file.records.filter((record) =>
+            record.model.startsWith(NEXUS_FIREWORKS_MODEL_PREFIX),
+          ),
         })) ?? null,
     }));
   }),

@@ -1,3 +1,5 @@
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Match the production cache stamp at nanosecond precision.
+import * as NodeFSP from "node:fs/promises";
 import type * as NodeWorkerThreads from "node:worker_threads";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
@@ -105,22 +107,77 @@ const recordedForkDatabase = Effect.fn(function* (
 });
 
 describe("readOpenCodeUsage", () => {
-  it.effect("keeps Nexus Auto distinct from other providers' auto models", () =>
+  it.effect("qualifies every attested Nexus model and rejects foreign Nexus spoofs", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
       const dir = yield* fs.makeTempDirectoryScoped({ prefix: "usage-nexus-" });
       const db = yield* openDatabase(path.join(dir, "opencode.db"));
       yield* db.unsafe("CREATE TABLE message (id TEXT, session_id TEXT, data TEXT)");
-      for (const providerID of ["nexus-fireworks", "other"]) {
-        const data = JSON.stringify({
-          providerID,
-          modelID: "auto",
-          time: { created: 1780000000000 },
-          tokens: { input: 1, output: 1 },
-        });
-        yield* db.unsafe("INSERT INTO message VALUES (?, ?, ?)", [providerID, "test", data]);
+      const tokens = { input: 1, output: 1 };
+      const time = { created: 1780000000000 };
+      const rows: readonly [string, Record<string, unknown>][] = [
+        // Attested Nexus rows keep the full slug, nested ids included.
+        ["msg-nexus-auto", { providerID: "nexus-fireworks", modelID: "auto", time, tokens }],
+        [
+          "msg-nexus-nested",
+          {
+            providerID: "nexus-fireworks",
+            modelID: "accounts/fireworks/models/glm-5",
+            time,
+            tokens,
+          },
+        ],
+        // Already qualified: never double-prefixed.
+        [
+          "msg-nexus-qualified",
+          { providerID: "nexus-fireworks", modelID: "nexus-fireworks/deepseek-v3", time, tokens },
+        ],
+        [
+          "msg-nexus-model",
+          { model: { id: "qwen-x", providerID: "nexus-fireworks" }, time, tokens },
+        ],
+        // A namespace in a model id alone cannot identify the billing provider.
+        ["msg-unattested-qualified", { modelID: "nexus-fireworks/glm-5", time, tokens }],
+        // Foreign providerIDs can never claim the Nexus namespace.
+        ["msg-foreign-auto", { providerID: "other", modelID: "auto", time, tokens }],
+        [
+          "msg-foreign-spoof",
+          { providerID: "other", modelID: "nexus-fireworks/auto", time, tokens },
+        ],
+        [
+          "msg-foreign-nested-spoof",
+          { providerID: "anthropic", modelID: "nexus-fireworks/accounts/x", time, tokens },
+        ],
+        // Ordinary rows are preserved untouched.
+        ["msg-ordinary", { providerID: "anthropic", modelID: "claude-sonnet-4-5", time, tokens }],
+      ];
+      for (const [id, data] of rows) {
+        yield* db.unsafe("INSERT INTO message VALUES (?, ?, ?)", [
+          id,
+          "test",
+          JSON.stringify({ id, sessionID: "test", ...data }),
+        ]);
       }
+      const expectedByKey: Record<string, string> = {
+        "opencode:msg-nexus-auto": "nexus-fireworks/auto",
+        "opencode:msg-nexus-nested": "nexus-fireworks/accounts/fireworks/models/glm-5",
+        "opencode:msg-nexus-qualified": "nexus-fireworks/deepseek-v3",
+        "opencode:msg-nexus-model": "nexus-fireworks/qwen-x",
+        "opencode:msg-unattested-qualified": "glm-5",
+        "opencode:msg-foreign-auto": "auto",
+        "opencode:msg-foreign-spoof": "auto",
+        "opencode:msg-foreign-nested-spoof": "accounts/x",
+        "opencode:msg-ordinary": "claude-sonnet-4-5",
+      };
+      const result = yield* readOpenCodeUsage(dir, 0);
+      const byKey = Object.fromEntries(
+        result.files.flatMap((file) =>
+          file.records.map((record) => [record.dedupeKey ?? "", record.model]),
+        ),
+      );
+      assert.deepStrictEqual(byKey, expectedByKey);
+
       if (nexusUsageReader.kind !== "scan") throw new Error("scan reader expected");
       const nexus = yield* nexusUsageReader.scan({
         instances: [
@@ -141,14 +198,18 @@ describe("readOpenCodeUsage", () => {
       );
       assert.deepStrictEqual(
         nexusRows.map((row) => row.model),
-        ["nexus-fireworks/auto"],
+        [
+          "nexus-fireworks/auto",
+          "nexus-fireworks/accounts/fireworks/models/glm-5",
+          "nexus-fireworks/deepseek-v3",
+          "nexus-fireworks/qwen-x",
+        ],
       );
-      assert.strictEqual(nexusRows[0]?.dedupeKey, "opencode:nexus-fireworks");
-      const result = yield* readOpenCodeUsage(dir, 0);
-      assert.sameMembers(
-        result.files.flatMap((file) => file.records.map((row) => row.model)),
-        ["nexus-fireworks/auto", "auto"],
-      );
+      // Overlapping readers keep the same dedupe keys, so each turn counts once.
+      for (const row of nexusRows) {
+        const key = row.dedupeKey;
+        assert.strictEqual(key === null ? null : expectedByKey[key], row.model);
+      }
     }).pipe(Effect.provide(NodeServices.layer)),
   );
 
@@ -543,6 +604,96 @@ describe("openCodeUsageReader", () => {
         path.join(stateDir, "usage-opencode-cache-v1.json"),
       );
       assert.include(persisted, "msg-cache-1");
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("reparses databases whose persisted snapshot predates qualified Nexus models", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const rawDir = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: "opencode-stale-cache-",
+      });
+      const dir = yield* fileSystem.realPath(rawDir);
+      const stateDir = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: "opencode-stale-state-",
+      });
+      const dbPath = path.join(dir, "opencode.db");
+      const db = new NodeSqlite.DatabaseSync(dbPath);
+      try {
+        db.exec(
+          "CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, time_updated INTEGER, data TEXT)",
+        );
+        db.prepare(
+          "INSERT INTO message (id, session_id, time_created, time_updated, data) VALUES (?, ?, ?, ?, ?)",
+        ).run(
+          "msg-stale",
+          "ses-stale",
+          1780000000000,
+          1780000000000,
+          JSON.stringify({
+            id: "msg-stale",
+            sessionID: "ses-stale",
+            role: "assistant",
+            providerID: "nexus-fireworks",
+            modelID: "glm-5",
+            time: { created: 1780000000000 },
+            tokens: { input: 1, output: 1 },
+          }),
+        );
+      } finally {
+        db.close();
+      }
+      // A version-2 snapshot whose stamp still matches the untouched database:
+      // only the cache version may keep its bare model id from being served.
+      const main = yield* Effect.promise(() => NodeFSP.stat(dbPath, { bigint: true }));
+      const stamp =
+        `${main.dev}:${main.ino}:${main.birthtimeNs}` +
+        `/${main.size}:${main.mtimeNs}:${main.ctimeNs}/none`;
+      yield* fileSystem.writeFileString(
+        path.join(stateDir, "usage-opencode-cache-v1.json"),
+        JSON.stringify({
+          version: 2,
+          strings: ["glm-5", "ses-stale"],
+          databases: {
+            [dbPath]: {
+              s: stamp,
+              c: 0,
+              r: [[1780000000000, 0, null, 1, 1, 0, 0, 1, 0, null, "opencode:msg-stale"]],
+            },
+          },
+        }),
+      );
+      if (openCodeUsageReader.kind !== "scan") throw new Error("Expected an OpenCode scan reader");
+      const sources = yield* openCodeUsageReader
+        .scan({
+          instances: [
+            {
+              instanceId: ProviderInstanceId.make("opencode"),
+              config: undefined,
+              environment: { OPENCODE_DATA_DIR: dir },
+              configured: true,
+            },
+          ],
+          settings: DEFAULT_SERVER_SETTINGS,
+          windowStartMs: 0,
+          retentionCutoffMs: 0,
+          awaitRefresh: true,
+          stateDir,
+        })
+        .pipe(
+          Effect.provideService(HostProcess.Environment, {}),
+          Effect.provideService(HostProcess.HomeDirectory, dir),
+        );
+      assert.deepStrictEqual(
+        sources[0]?.files?.flatMap((file) => file.records.map((record) => record.model)),
+        ["nexus-fireworks/glm-5"],
+      );
+      yield* awaitOpenCodeUsageCachePersisted(stateDir);
+      const persisted = JSON.parse(
+        yield* fileSystem.readFileString(path.join(stateDir, "usage-opencode-cache-v1.json")),
+      ) as { readonly version?: unknown };
+      assert.strictEqual(persisted.version, 3);
     }).pipe(Effect.provide(NodeServices.layer)),
   );
 

@@ -24692,7 +24692,6 @@
   "2ac970a688ff6f2e": "nesta máquina e conclua lá.",
   "12307b276913b1da": "Login concluído. Atualize para ver esta máquina conectada.",
   "7749004390aa75bd": "Verificando esta máquina…",
-  "5f234e6ef5d6f16f": "O login no Nexus é por máquina e separado do acesso à plataforma Fireworks. O Tess não copia a chave entre máquinas. O Nexus Pro inclui o Nexus Auto, não a escolha direta de modelo.",
   "8cf65bffe6983f9d": "Entrar sozinho não prova um plano Pro ativo.",
   "e43afa8b20962f0a": "Mensalidade",
   "9e7e7424ecc62e20": ["Mensalidade de ", ["label"], " em USD"],
@@ -24716,18 +24715,9 @@
     },
     " estão incluídos."
   ],
-  "f826becfe698054f": "Valor incluído",
   "b153f1661ebc8e43": "Valor menos mensalidade",
   "116bbbf742691ce9": "Tokens com preço",
   "adec2b590f3fcc3a": "Tokens sem preço",
-  "b7bc4353dfadc741": [
-    "Defina um preço personalizado para ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " para estimar o custo da API."
-  ],
   "d3cd409be8803c43": [
     "Em ",
     ["machine"],
@@ -24738,6 +24728,10 @@
     ["machine"],
     ", instale o MiniMax Code se necessário, execute “mcode login” e atualize."
   ],
-  "d47a1acc187aede5": "Conta os turnos do Nexus Auto no histórico do OpenCode.",
-  "ea73326a9e20989d": "Lê a contagem de tokens e os nomes dos modelos do MiniMax Code."
+  "ea73326a9e20989d": "Lê a contagem de tokens e os nomes dos modelos do MiniMax Code.",
+  "3f37892096a855a2": "Entre no Nexus em cada máquina. Alguns modelos podem exigir outro plano ou gerar cobranças em uma conta vinculada.",
+  "7422473c0cb813da": "Conta os turnos do Nexus no histórico do OpenCode.",
+  "88e6f46cb30993d2": "Defina preços personalizados para estimar os custos de API dos modelos sem preço.",
+  "44a248957343be43": "Valor estimado da API",
+  "905ae7d64231a60b": "Use um ID de modelo do OpenCode que comece com opencode/ ou opencode-go/."
 }

@@ -24545,7 +24545,6 @@
   "2ac970a688ff6f2e": "på den här datorn och slutför där.",
   "12307b276913b1da": "Inloggningen är klar. Uppdatera för att se den här datorn som inloggad.",
   "7749004390aa75bd": "Kontrollerar den här datorn…",
-  "5f234e6ef5d6f16f": "Nexus-inloggning gäller per dator och är separat från åtkomst till Fireworks-plattformen. Tess kopierar inte nyckeln mellan datorer. Nexus Pro inkluderar Nexus Auto, inte direkt modellval.",
   "8cf65bffe6983f9d": "Att bara logga in bevisar inte en aktiv Pro-plan.",
   "e43afa8b20962f0a": "Månadsavgift",
   "9e7e7424ecc62e20": ["Månadsavgift för ", ["label"], " i USD"],
@@ -24569,18 +24568,9 @@
     },
     " ingår."
   ],
-  "f826becfe698054f": "Inkluderat värde",
   "b153f1661ebc8e43": "Värde minus avgift",
   "116bbbf742691ce9": "Token med pris",
   "adec2b590f3fcc3a": "Token utan pris",
-  "b7bc4353dfadc741": [
-    "Ange ett eget pris för ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " för att uppskatta API-kostnaden."
-  ],
   "d3cd409be8803c43": [
     "Installera OpenCode och Nexus CLI på ",
     ["machine"],
@@ -24591,6 +24581,10 @@
     ["machine"],
     " vid behov, kör ”mcode login” och uppdatera."
   ],
-  "d47a1acc187aede5": "Räknar Nexus Auto-turer i OpenCode-historiken.",
-  "ea73326a9e20989d": "Läser antalet token och modellnamn från MiniMax Code."
+  "ea73326a9e20989d": "Läser antalet token och modellnamn från MiniMax Code.",
+  "3f37892096a855a2": "Logga in på Nexus på varje dator. Vissa modeller i listan kan kräva ett annat abonnemang eller medföra avgifter på ett anslutet konto.",
+  "7422473c0cb813da": "Räknar Nexus-anrop i OpenCode-historiken.",
+  "88e6f46cb30993d2": "Ange egna priser för att uppskatta API-kostnader för modeller utan pris.",
+  "44a248957343be43": "Beräknat API-värde",
+  "905ae7d64231a60b": "Använd ett modell-ID för OpenCode som börjar med opencode/ eller opencode-go/."
 }

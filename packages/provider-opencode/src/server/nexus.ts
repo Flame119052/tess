@@ -13,29 +13,30 @@ import {
   providerProbeEnvironment,
   spawnAndCollect,
 } from "@t3tools/provider-core/server/snapshotProbe";
-import type { ServerProviderDraft } from "@t3tools/provider-core/server/snapshotProbe";
 import type { ProviderTextGeneration } from "@t3tools/provider-core/server/textGeneration";
+import {
+  NEXUS_CATALOG_SCOPE,
+  NEXUS_OPENCODE_PROVIDER_ID,
+  isCatalogModelInScope,
+  isModelSlugInScope,
+  scopeCatalogDraft,
+  type CatalogScopedDraft,
+  type CatalogScope,
+} from "./catalogScope.ts";
 
 /**
- * Nexus Auto via `nexus opencode`: the `nexus-fireworks/auto` route. Matching
- * that name proves nothing, so sends also require a current status verdict.
+ * Nexus via `nexus opencode`: every model listed under the `nexus-fireworks`
+ * OpenCode provider, nested `accounts/...` IDs included and unchanged. A
+ * matching provider ID proves nothing about the account, so sends also
+ * require a current status verdict.
  */
-const NEXUS_OPENCODE_PROVIDER_ID = "nexus-fireworks";
-const NEXUS_AUTO_MODEL_ID = "auto";
-export const NEXUS_AUTO_SLUG = `${NEXUS_OPENCODE_PROVIDER_ID}/${NEXUS_AUTO_MODEL_ID}`;
-
-/** Exact slug match: another provider (including `fireworks-ai` or a Foundry route), another model, a longer `accounts/...` path, or any case change is not Nexus Auto. */
-export const isNexusAutoSlug = (model: string | null | undefined): boolean => {
-  return model === NEXUS_AUTO_SLUG;
-};
+export const isNexusModelSlug = (model: string | null | undefined): boolean =>
+  isModelSlugInScope(NEXUS_CATALOG_SCOPE, model);
 
 export const isNexusCatalogModel = (model: {
   readonly providerID: string;
   readonly id: string;
-}): boolean => model.providerID === NEXUS_OPENCODE_PROVIDER_ID && model.id === NEXUS_AUTO_MODEL_ID;
-
-const NEXUS_ROUTE_GUIDANCE =
-  "Nexus Auto is not set up for OpenCode on this machine. Sign in to Nexus on this machine, run `nexus opencode`, then refresh provider status.";
+}): boolean => isCatalogModelInScope(NEXUS_CATALOG_SCOPE, model);
 
 /** Why a send was refused. Fixed reasons only; CLI output never crosses into messages. */
 export const NexusRouteBlockReason = Schema.Literals([
@@ -61,25 +62,25 @@ const blocked = (reason: NexusRouteBlockReason): NexusRouteVerdict => ({ ok: fal
 export const nexusRouteBlockDetail = (reason: NexusRouteBlockReason): string => {
   switch (reason) {
     case "cli-missing":
-      return `Nexus only runs Nexus Auto (${NEXUS_AUTO_SLUG}) through an active Nexus sign-in, but the Nexus CLI was not found on this machine, so nothing was sent. Install the Nexus CLI on this machine, sign in, run \`nexus opencode\`, then retry.`;
+      return "Nexus models run only through an active Nexus sign-in, but the Nexus CLI was not found on this machine, so nothing was sent. Install the Nexus CLI on this machine, sign in, run `nexus opencode`, then retry.";
     case "status-unreadable":
-      return `Nexus only runs Nexus Auto (${NEXUS_AUTO_SLUG}) through an active Nexus sign-in, but Nexus status could not be verified on this machine, so nothing was sent. Retry, or check \`nexus status\` in a terminal on this machine.`;
+      return "Nexus models run only through an active Nexus sign-in, but Nexus status could not be verified on this machine, so nothing was sent. Retry, or check `nexus status` in a terminal on this machine.";
     case "signed-out":
-      return `Nexus only runs Nexus Auto (${NEXUS_AUTO_SLUG}) through an active Nexus sign-in, but this machine is not signed in to Nexus, so nothing was sent. Sign in on this machine, run \`nexus opencode\`, then retry.`;
+      return "Nexus models run only through an active Nexus sign-in, but this machine is not signed in to Nexus, so nothing was sent. Sign in on this machine, run `nexus opencode`, then retry.";
     case "key-not-stored":
-      return `Nexus only runs Nexus Auto (${NEXUS_AUTO_SLUG}) through an active Nexus sign-in, but the active Nexus key on this machine is not the stored browser sign-in key, so nothing was sent. Sign in to Nexus on this machine, run \`nexus opencode\`, then retry.`;
+      return "Nexus models run only through an active Nexus sign-in, but the active Nexus key on this machine is not the stored browser sign-in key, so nothing was sent. Sign in to Nexus on this machine, run `nexus opencode`, then retry.";
     case "key-expiry-unknown":
-      return `Nexus only runs Nexus Auto (${NEXUS_AUTO_SLUG}) through an active Nexus sign-in, but this machine's Nexus key expiry could not be verified, so nothing was sent. Sign in to Nexus again on this machine, then retry.`;
+      return "Nexus models run only through an active Nexus sign-in, but this machine's Nexus key expiry could not be verified, so nothing was sent. Sign in to Nexus again on this machine, then retry.";
     case "key-expired":
-      return `Nexus only runs Nexus Auto (${NEXUS_AUTO_SLUG}) through an active Nexus sign-in, but this machine's Nexus key has expired, so nothing was sent. Sign in to Nexus again on this machine, then retry.`;
+      return "Nexus models run only through an active Nexus sign-in, but this machine's Nexus key has expired, so nothing was sent. Sign in to Nexus again on this machine, then retry.";
     case "harness-not-enabled":
-      return `Nexus only runs Nexus Auto (${NEXUS_AUTO_SLUG}) through an active Nexus sign-in, but OpenCode is not enabled for Nexus on this machine, so nothing was sent. Run \`nexus opencode\` on this machine, then retry.`;
+      return "Nexus models run only through an active Nexus sign-in, but OpenCode is not enabled for Nexus on this machine, so nothing was sent. Run `nexus opencode` on this machine, then retry.";
     case "harness-key-stale":
-      return `Nexus only runs Nexus Auto (${NEXUS_AUTO_SLUG}) through an active Nexus sign-in, but OpenCode's Nexus key on this machine is out of date, so nothing was sent. Run \`nexus opencode\` on this machine, then retry.`;
+      return "Nexus models run only through an active Nexus sign-in, but OpenCode's Nexus key on this machine is out of date, so nothing was sent. Run `nexus opencode` on this machine, then retry.";
     case "residency-unsupported":
-      return `Nexus Auto (${NEXUS_AUTO_SLUG}) is not available for this account's residency on this machine, so nothing was sent.`;
+      return "Nexus models are not available for this account's residency on this machine, so nothing was sent.";
     case "plan-exhausted":
-      return `Nexus Auto (${NEXUS_AUTO_SLUG}) is included usage only, and this account's included Nexus usage is exhausted, so nothing was sent. Wait for the usage window to reset or change plan in your Nexus account.`;
+      return "Nexus models on this machine use included Nexus usage only, and this account's included Nexus usage is exhausted, so nothing was sent. Wait for the usage window to reset or change plan in your Nexus account.";
   }
 };
 
@@ -196,26 +197,25 @@ export const probeNexusRoute = Effect.fn("Nexus.probeRoute")(function* (
   return evaluateNexusRoute(capture, nowMs);
 });
 
-/** Keeps only Nexus Auto in a snapshot, and only when the route verdict allows spending. */
-export function filterNexusSnapshot(
-  draft: ServerProviderDraft,
+/**
+ * Scopes a snapshot to Nexus models. Listed Nexus models stay listed even
+ * when the route verdict blocks spending; a ready snapshot then warns why
+ * sends will be refused, and the send guards below enforce the verdict.
+ */
+export function filterNexusSnapshot<D extends CatalogScopedDraft>(
+  draft: D,
   verdict: NexusRouteVerdict,
-): ServerProviderDraft {
-  const models = verdict.ok ? draft.models.filter((model) => isNexusAutoSlug(model.slug)) : [];
-  const blockedNow = models.length === 0 && draft.status === "ready";
-  return {
-    ...draft,
-    models,
-    ...(blockedNow
-      ? {
-          status: "warning" as const,
-          message: verdict.ok ? NEXUS_ROUTE_GUIDANCE : nexusRouteBlockDetail(verdict.reason),
-        }
-      : {}),
-  };
+): D {
+  const scoped = scopeCatalogDraft(NEXUS_CATALOG_SCOPE, draft);
+  return verdict.ok || draft.status !== "ready"
+    ? scoped
+    : { ...scoped, status: "warning" as const, message: nexusRouteBlockDetail(verdict.reason) };
 }
 
-const slugRefusalDetail = `Nexus only runs Nexus Auto (${NEXUS_AUTO_SLUG}); that selection is not Nexus Auto, so nothing was sent. ${NEXUS_ROUTE_GUIDANCE}`;
+const slugRefusalDetail = (scope: CatalogScope) =>
+  scope.key !== "nexus"
+    ? "This model belongs to another provider. Choose a model listed for this provider."
+    : `Nexus only runs models under its ${NEXUS_OPENCODE_PROVIDER_ID} OpenCode provider; that selection is not a Nexus model, so nothing was sent. Sign in to Nexus on this machine, run \`nexus opencode\`, then retry.`;
 
 const protocolError = (
   driver: ProviderDriverKind,
@@ -227,21 +227,22 @@ const protocolError = (
   });
 
 const slugProtocolError = (
+  scope: CatalogScope,
   driver: ProviderDriverKind,
 ): ProviderAdapter.ProviderAdapterProtocolError =>
-  new ProviderAdapter.ProviderAdapterProtocolError({ driver, detail: slugRefusalDetail });
+  new ProviderAdapter.ProviderAdapterProtocolError({ driver, detail: slugRefusalDetail(scope) });
 
-/** Refuses any send unless the slug is exact and the scoped route probe allows spending. */
-export function guardNexusTextGeneration(
+export function guardScopedTextGeneration(
   inner: ProviderTextGeneration,
   checkRoute: Effect.Effect<NexusRouteVerdict>,
+  scope: CatalogScope = NEXUS_CATALOG_SCOPE,
 ): ProviderTextGeneration {
   const guard = <A>(
     operation: string,
     model: string,
     effect: () => Effect.Effect<A, TextGenerationError>,
   ): Effect.Effect<A, TextGenerationError> =>
-    isNexusAutoSlug(model)
+    isModelSlugInScope(scope, model)
       ? checkRoute.pipe(
           Effect.flatMap((verdict) =>
             verdict.ok
@@ -254,7 +255,7 @@ export function guardNexusTextGeneration(
                 ),
           ),
         )
-      : Effect.fail(new TextGenerationError({ operation, detail: slugRefusalDetail }));
+      : Effect.fail(new TextGenerationError({ operation, detail: slugRefusalDetail(scope) }));
   return {
     generateCommitMessage: (input) =>
       guard("generateCommitMessage", input.modelSelection.model, () =>
@@ -281,21 +282,18 @@ export function guardNexusTextGeneration(
   };
 }
 
-/**
- * Every model-carrying session entry point (including delegated workers, which
- * arrive as ordinary turns) requires the exact slug and an allowing verdict.
- */
-export function guardNexusSession(
+export function guardScopedSession(
   driver: ProviderDriverKind,
   session: ProviderAdapter.ProviderAdapterV2SessionRuntime,
   checkRoute: Effect.Effect<NexusRouteVerdict>,
+  scope: CatalogScope = NEXUS_CATALOG_SCOPE,
 ): ProviderAdapter.ProviderAdapterV2SessionRuntime {
   const send = <A, E, R>(
     model: string | undefined,
     effect: () => Effect.Effect<A, E, R>,
   ): Effect.Effect<A, ProviderAdapter.ProviderAdapterV2Error | E, R> =>
-    model !== undefined && !isNexusAutoSlug(model)
-      ? Effect.fail(slugProtocolError(driver))
+    model !== undefined && !isModelSlugInScope(scope, model)
+      ? Effect.fail(slugProtocolError(scope, driver))
       : checkRoute.pipe(
           Effect.flatMap(
             (verdict): Effect.Effect<A, ProviderAdapter.ProviderAdapterV2Error | E, R> =>
@@ -341,25 +339,29 @@ export function guardNexusSession(
   };
 }
 
-/** Guards session opens too: exact slug plus an allowing route verdict. */
-export function guardNexusAdapter(
+export function guardScopedAdapter(
   driver: ProviderDriverKind,
   adapter: ProviderAdapter.ProviderAdapterV2["Service"],
   checkRoute: Effect.Effect<NexusRouteVerdict>,
+  scope: CatalogScope = NEXUS_CATALOG_SCOPE,
 ): ProviderAdapter.ProviderAdapterV2["Service"] {
   return {
     ...adapter,
     openSession: (input) =>
-      isNexusAutoSlug(input.modelSelection.model)
+      isModelSlugInScope(scope, input.modelSelection.model)
         ? checkRoute.pipe(
             Effect.flatMap((verdict) =>
               verdict.ok
                 ? adapter
                     .openSession(input)
-                    .pipe(Effect.map((session) => guardNexusSession(driver, session, checkRoute)))
+                    .pipe(
+                      Effect.map((session) =>
+                        guardScopedSession(driver, session, checkRoute, scope),
+                      ),
+                    )
                 : Effect.fail(protocolError(driver, verdict.reason)),
             ),
           )
-        : Effect.fail(slugProtocolError(driver)),
+        : Effect.fail(slugProtocolError(scope, driver)),
   };
 }

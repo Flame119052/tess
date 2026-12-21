@@ -53,32 +53,69 @@ describe("usage pricing", () => {
     expect(cacheSavingsUsd(table, record("example-model"), overrides)).toBe(1.5);
   });
 
-  it("never prices Nexus Auto from the catalog, only from a user override", () => {
+  it("never prices attested Nexus models from the catalog, only from a full-model override", () => {
     const table = parseRateTable({
       "nexus-fireworks/auto": rate(1),
+      "nexus-fireworks/accounts/fireworks/models/glm-5": rate(1),
+      "nexus-fireworks/glm-5": rate(1),
       auto: rate(2),
+      "glm-5": rate(2),
     });
-    const nexus = { ...record("nexus-fireworks/auto"), provider: "opencode" as const };
-    expect(priceUsage(table, nexus)).toMatchObject({ costUsd: 0, costSource: "unpriced" });
-    expect(priceUsage(table, { ...nexus, reportedCostUsd: 4 })).toMatchObject({
-      costUsd: 4,
-      costSource: "providerReported",
-    });
+    const nexusModels = [
+      "nexus-fireworks/auto",
+      "nexus-fireworks/accounts/fireworks/models/glm-5",
+      "nexus-fireworks/glm-5",
+    ];
+    for (const model of nexusModels) {
+      const nexus = { ...record(model), provider: "opencode" as const };
+      // Neither an exact catalog entry nor a bare-suffix alias may price Nexus.
+      expect(priceUsage(table, nexus)).toMatchObject({ costUsd: 0, costSource: "unpriced" });
+      expect(cacheSavingsUsd(table, nexus)).toBe(0);
+      expect(priceUsage(table, { ...nexus, reportedCostUsd: 4 })).toMatchObject({
+        costUsd: 4,
+        costSource: "providerReported",
+      });
+    }
 
-    const overrides = createOverrideRateTable({
-      "nexus-fireworks/auto": {
+    // A bare-suffix override must not price a qualified Nexus model either.
+    const suffixOverrides = createOverrideRateTable({
+      "glm-5": {
         inputCostPerMillionTokens: 2,
         outputCostPerMillionTokens: 8,
         cacheReadCostPerMillionTokens: 0.5,
         cacheWriteCostPerMillionTokens: 3,
       },
     });
-    expect(priceUsage(table, nexus, overrides)).toMatchObject({
+    expect(
+      priceUsage(
+        table,
+        { ...record("nexus-fireworks/glm-5"), provider: "opencode" as const },
+        suffixOverrides,
+      ),
+    ).toMatchObject({ costUsd: 0, costSource: "unpriced" });
+
+    // An explicit override keyed by the full Nexus model still prices it.
+    const overrides = createOverrideRateTable({
+      "nexus-fireworks/glm-5": {
+        inputCostPerMillionTokens: 2,
+        outputCostPerMillionTokens: 8,
+        cacheReadCostPerMillionTokens: 0.5,
+        cacheWriteCostPerMillionTokens: 3,
+      },
+    });
+    const nexusGlm = { ...record("nexus-fireworks/glm-5"), provider: "opencode" as const };
+    expect(priceUsage(table, nexusGlm, overrides)).toMatchObject({
       costUsd: 13.5,
       costSource: "modelPriced",
     });
+    expect(cacheSavingsUsd(table, nexusGlm, overrides)).toBe(1.5);
 
-    // The guard is scoped to the exact OpenCode model, not the name alone.
+    // The same suffix under an ordinary OpenCode row still prices from the catalog.
+    expect(priceUsage(table, { ...record("glm-5"), provider: "opencode" as const })).toMatchObject({
+      costSource: "modelPriced",
+    });
+
+    // The guard is scoped to attested OpenCode Nexus rows, not the name alone.
     expect(priceUsage(table, { ...record("nexus-fireworks/auto"), provider: "pi" })).toMatchObject({
       costSource: "modelPriced",
     });

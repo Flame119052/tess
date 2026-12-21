@@ -26,7 +26,7 @@ const CUSTOM_MODEL_PLACEHOLDER_BY_KIND: Partial<Record<ProviderDriverKind, strin
   [ProviderDriverKind.make("codex")]: "gpt-6.7-codex-ultra-preview",
   [ProviderDriverKind.make("claudeAgent")]: "claude-sonnet-5",
   [ProviderDriverKind.make("cursor")]: "claude-sonnet-4-6",
-  [ProviderDriverKind.make("opencode")]: "openai/gpt-5",
+  [ProviderDriverKind.make("opencode")]: "opencode/…",
   [ProviderDriverKind.make("pi")]: "anthropic/claude-sonnet-5",
 };
 
@@ -219,6 +219,10 @@ export function ProviderModelsSection({
     const normalized = normalizeCustomModelSlug(input);
     if (!normalized) {
       setError(gt`Enter a model slug.`);
+      return;
+    }
+    if (driverKind === "opencode" && !/^opencode(?:-go)?\/[^/\s]/.test(normalized)) {
+      setError(gt`Use an OpenCode model ID starting with opencode/ or opencode-go/.`);
       return;
     }
     if (models.some((model) => !model.isCustom && model.slug === normalized)) {
