@@ -24532,5 +24532,19 @@
   "223833e0dab26f27": "svarar inte just nu. Försök igen",
   "38aaa96acb5714ed": "ingen är inloggad här, så det finns inget att skicka",
   "878b23a8b46b1e8d": "Inloggad där nu",
-  "a06c45df2ef1efa1": "Synkroniserades tidigare"
+  "a06c45df2ef1efa1": "Synkroniserades tidigare",
+  "31d08d53dc5ce236": "Inloggad på Nexus på den här datorn.",
+  "2c18382146d74b3b": [" Nexus CLI ", ["version"], "."],
+  "20549dd7adae6d7a": [" Nyckeln på den här datorn gick ut den ", ["day"], "."],
+  "5fb93fbbee8beb75": [" Nyckeln på den här datorn går ut den ", ["day"], "."],
+  "d4df68d269358ebb": [" Nyckeln lagras i ", ["backend"], "."],
+  "a785b02f1ae405b7": "Nexus-inloggning",
+  "a666ceef9a565762": "Om inloggningssidan öppnas någon annanstans godkänner du den där och klistrar sedan in koden i en terminal på den här datorn:",
+  "18789e363112e05a": "Väntar på inloggning på den här datorn.",
+  "0838429cb8f0c5f1": "Öppna inloggningssidan",
+  "2ac970a688ff6f2e": "på den här datorn och slutför där.",
+  "12307b276913b1da": "Inloggningen är klar. Uppdatera för att se den här datorn som inloggad.",
+  "7749004390aa75bd": "Kontrollerar den här datorn…",
+  "5f234e6ef5d6f16f": "Nexus-inloggning gäller per dator och är separat från åtkomst till Fireworks-plattformen. Tess kopierar inte nyckeln mellan datorer. Nexus Pro inkluderar Nexus Auto, inte direkt modellval.",
+  "8cf65bffe6983f9d": "Att bara logga in bevisar inte en aktiv Pro-plan."
 }

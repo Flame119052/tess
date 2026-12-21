@@ -168,6 +168,19 @@ export function createPeerLinkEnvironmentAtoms<R, E>(
     tag: WS_METHODS.providerCredentialSyncStatus,
     staleTimeMs: 10_000,
   });
+  /** This machine's local Nexus sign-in, read through its own Nexus CLI. */
+  const nexusMachineStatus = createEnvironmentRpcQueryAtomFamily(runtime, {
+    label: "environment-data:nexus-machine:status",
+    tag: WS_METHODS.nexusMachineStatus,
+    staleTimeMs: 10_000,
+  });
+  const refreshNexusMachineStatus = (
+    registry: AtomRegistry.AtomRegistry,
+    environmentId: EnvironmentId,
+  ) =>
+    Effect.sync(() => {
+      registry.refresh(nexusMachineStatus({ environmentId, input: {} }));
+    });
   const refreshProviderSyncStatus = (
     registry: AtomRegistry.AtomRegistry,
     environmentId: EnvironmentId,
@@ -233,6 +246,19 @@ export function createPeerLinkEnvironmentAtoms<R, E>(
     /** Rereads this environment's links and names after something changed them elsewhere. */
     refreshLinks,
     providerSyncStatus,
+    nexusMachineStatus,
+    startNexusSignIn: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:nexus-machine:start-sign-in",
+      tag: WS_METHODS.nexusMachineStartSignIn,
+      onSuccess: ({ environmentId }, registry) =>
+        refreshNexusMachineStatus(registry, environmentId),
+    }),
+    cancelNexusSignIn: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:nexus-machine:cancel-sign-in",
+      tag: WS_METHODS.nexusMachineCancelSignIn,
+      onSuccess: ({ environmentId }, registry) =>
+        refreshNexusMachineStatus(registry, environmentId),
+    }),
     syncToMachine: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:provider-sync:one-machine",
       tag: WS_METHODS.providerCredentialSyncToMachine,

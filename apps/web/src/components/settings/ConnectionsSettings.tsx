@@ -76,6 +76,7 @@ import { type AddEnvironmentPrefill, addEnvironmentPrefillAtom } from "~/state/l
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import { useMediaQuery } from "~/hooks/useMediaQuery";
 import { SignInSourceSettings } from "./SignInSourceSettings";
+import { NexusMachineSettings } from "./NexusMachineSettings";
 import { usePeerLinkHosts } from "~/state/peerLinks";
 import { LoadBalancingSettings } from "./LoadBalancingSettings";
 import { PullRequestRoutingSettings } from "./PullRequestRoutingSettings";
@@ -1317,6 +1318,7 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
       {renameDialog}
       {accessEnvironmentId !== null ? (
         <>
+          {showsAccess ? <NexusMachineSettings environmentId={accessEnvironmentId} /> : null}
           <SettingsSection
             {...searchableSetting("connections-environment")}
             title={

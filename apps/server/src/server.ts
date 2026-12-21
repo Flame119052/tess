@@ -224,6 +224,7 @@ import * as AntigravityInstallation from "./provider/AntigravityInstallation.ts"
 import * as ProviderInstallation from "./provider/providerInstallation.ts";
 import * as ProviderLifecycleService from "./provider/ProviderLifecycleService.ts";
 import * as ProviderCredentialSyncService from "./provider/ProviderCredentialSyncService.ts";
+import * as NexusMachineService from "./provider/NexusMachineService.ts";
 import * as VendorCliInstallation from "./provider/VendorCliInstallation.ts";
 import * as CodexInstallation from "./provider/CodexInstallation.ts";
 import * as ProviderInstallationGate from "./provider/ProviderInstallationGate.ts";
@@ -1358,6 +1359,7 @@ const layerMakeRoutes = Layer.mergeAll(
         PeerThreadRelay.layer,
         PeerClientPairing.layer,
         ProviderCredentialSyncService.layer,
+        NexusMachineService.layer,
       ).pipe(Layer.provideMerge(PeerMcpClient.layer), Layer.provideMerge(PeerLinks.layer)),
     ),
     Layer.provideMerge(layerSpeechServices),

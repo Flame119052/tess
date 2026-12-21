@@ -26344,5 +26344,19 @@
   "223833e0dab26f27": "brak odpowiedzi. Spróbuj ponownie",
   "38aaa96acb5714ed": "brak aktywnego logowania do wysłania",
   "878b23a8b46b1e8d": "Zalogowano na tamtym komputerze",
-  "a06c45df2ef1efa1": "Zsynchronizowano wcześniej"
+  "a06c45df2ef1efa1": "Zsynchronizowano wcześniej",
+  "31d08d53dc5ce236": "Zalogowano do Nexusa na tym urządzeniu.",
+  "2c18382146d74b3b": [" Nexus CLI ", ["version"], "."],
+  "20549dd7adae6d7a": [" Klucz tego urządzenia wygasł dnia ", ["day"], "."],
+  "5fb93fbbee8beb75": [" Klucz tego urządzenia wygasa dnia ", ["day"], "."],
+  "d4df68d269358ebb": [" Klucz zapisano w ", ["backend"], "."],
+  "a785b02f1ae405b7": "Logowanie do Nexusa",
+  "a666ceef9a565762": "Jeśli strona logowania otworzy się gdzie indziej, zatwierdź ją tam, a następnie wklej kod w terminalu na tym urządzeniu:",
+  "18789e363112e05a": "Oczekiwanie na logowanie na tym urządzeniu.",
+  "0838429cb8f0c5f1": "Otwórz stronę logowania",
+  "2ac970a688ff6f2e": "na tym urządzeniu i dokończ tam logowanie.",
+  "12307b276913b1da": "Logowanie zakończone. Odśwież, aby zobaczyć to urządzenie jako zalogowane.",
+  "7749004390aa75bd": "Sprawdzanie tego urządzenia…",
+  "5f234e6ef5d6f16f": "Logowanie do Nexusa działa osobno na każdym urządzeniu i jest niezależne od dostępu do platformy Fireworks. Tess nie kopiuje klucza między urządzeniami. Nexus Pro obejmuje Nexus Auto, a nie bezpośredni wybór modelu.",
+  "8cf65bffe6983f9d": "Samo zalogowanie nie dowodzi aktywnego planu Pro."
 }

@@ -24679,5 +24679,19 @@
   "223833e0dab26f27": "sem resposta no momento. Tentar novamente",
   "38aaa96acb5714ed": "nenhuma sessão iniciada aqui para enviar",
   "878b23a8b46b1e8d": "Conectado nessa máquina agora",
-  "a06c45df2ef1efa1": "Sincronizado antes"
+  "a06c45df2ef1efa1": "Sincronizado antes",
+  "31d08d53dc5ce236": "Conectado ao Nexus nesta máquina.",
+  "2c18382146d74b3b": [" Nexus CLI ", ["version"], "."],
+  "20549dd7adae6d7a": [" A chave desta máquina expirou em ", ["day"], "."],
+  "5fb93fbbee8beb75": [" A chave desta máquina expira em ", ["day"], "."],
+  "d4df68d269358ebb": [" Chave salva em ", ["backend"], "."],
+  "a785b02f1ae405b7": "Login no Nexus",
+  "a666ceef9a565762": "Se a página de login abrir em outro lugar, aprove-a lá e cole o código em um terminal nesta máquina:",
+  "18789e363112e05a": "Aguardando o login nesta máquina.",
+  "0838429cb8f0c5f1": "Abrir a página de login",
+  "2ac970a688ff6f2e": "nesta máquina e conclua lá.",
+  "12307b276913b1da": "Login concluído. Atualize para ver esta máquina conectada.",
+  "7749004390aa75bd": "Verificando esta máquina…",
+  "5f234e6ef5d6f16f": "O login no Nexus é por máquina e separado do acesso à plataforma Fireworks. O Tess não copia a chave entre máquinas. O Nexus Pro inclui o Nexus Auto, não a escolha direta de modelo.",
+  "8cf65bffe6983f9d": "Entrar sozinho não prova um plano Pro ativo."
 }

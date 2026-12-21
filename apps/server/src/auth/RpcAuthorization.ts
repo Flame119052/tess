@@ -126,6 +126,10 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.sandboxesAdopt]: AuthAccessWriteScope,
   [WS_METHODS.sandboxesForgetManaged]: AuthAccessWriteScope,
   [WS_METHODS.providerCredentialSyncStatus]: AuthOrchestrationReadScope,
+  // Read-only status for viewers; the RPC handler strips the sign-in page URL unless the caller can manage providers.
+  [WS_METHODS.nexusMachineStatus]: AuthOrchestrationReadScope,
+  [WS_METHODS.nexusMachineStartSignIn]: AuthProvidersManageScope,
+  [WS_METHODS.nexusMachineCancelSignIn]: AuthProvidersManageScope,
   [WS_METHODS.providerCredentialSyncNow]: AuthProvidersManageScope,
   [WS_METHODS.providerCredentialSyncToMachine]: AuthProvidersManageScope,
   [WS_METHODS.providerCredentialSyncRemove]: AuthProvidersManageScope,

@@ -17,6 +17,7 @@ export * from "./terminal.ts";
 export * from "./provider.ts";
 export * from "./providerInstance.ts";
 export * from "./providerSync.ts";
+export * from "./nexusMachine.ts";
 export * from "./providerLifecycle.ts";
 export * from "./providerSetup.ts";
 export * from "./providerRuntime.ts";

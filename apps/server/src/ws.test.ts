@@ -170,6 +170,7 @@ import * as ProjectCloneTracker from "./project/ProjectCloneTracker.ts";
 import * as ProjectSetupScriptRunner from "./project/ProjectSetupScriptRunner.ts";
 import * as ProviderAuthService from "./provider/ProviderAuthService.ts";
 import * as ProviderCredentialSyncService from "./provider/ProviderCredentialSyncService.ts";
+import * as NexusMachineService from "./provider/NexusMachineService.ts";
 import * as AcpRegistrySessions from "./provider/AcpRegistrySessions.ts";
 import * as ProviderInstanceRegistry from "./provider/ProviderInstanceRegistry.ts";
 import * as ProviderLatestVersions from "@t3tools/provider-core/server/ProviderLatestVersions";
@@ -1907,7 +1908,7 @@ const openTestSocket = Effect.fn("openTestSocket")(function* (subject: string, f
           sessionId: AuthSessionId.make("compression-test"),
           subject,
           method: "bearer-access-token",
-          scopes: [AuthProvidersManageScope],
+          scopes: [AuthProvidersManageScope, AuthOrchestrationReadScope],
         }),
     }),
     Layer.mock(SessionStore.SessionStore)({
@@ -1944,9 +1945,34 @@ const openTestSocket = Effect.fn("openTestSocket")(function* (subject: string, f
   // Production provides sync while building the routes, outside the upgraded request.
   const routes = Ws.layer.pipe(
     Layer.provide(
-      Layer.mock(ProviderCredentialSyncService.ProviderCredentialSync)({
-        syncNow: Effect.succeed({ providersSynced: 3, machines: [] }),
-      }),
+      Layer.mergeAll(
+        Layer.mock(ProviderCredentialSyncService.ProviderCredentialSync)({
+          syncNow: Effect.succeed({ providersSynced: 3, machines: [] }),
+        }),
+        Layer.mock(NexusMachineService.NexusMachine)({
+          status: Effect.succeed({
+            state: "signed-out",
+            reason: "no-key",
+            checkedAt: "1970-01-01T00:00:00.000Z",
+            signInCommand: "nexus login",
+            pasteCodeCommand: "nexus login --paste-code",
+            message: "Not signed in to Nexus on this machine.",
+          }),
+          startSignIn: Effect.succeed({
+            outcome: "guidance",
+            status: {
+              state: "signed-out",
+              checkedAt: "1970-01-01T00:00:00.000Z",
+              message: "Not signed in to Nexus on this machine.",
+            },
+          }),
+          cancelSignIn: Effect.succeed({
+            state: "signed-out",
+            checkedAt: "1970-01-01T00:00:00.000Z",
+            message: "Not signed in to Nexus on this machine.",
+          }),
+        }),
+      ),
     ),
   );
   const context = yield* Layer.build(
@@ -2010,6 +2036,46 @@ it.live("forwards sign-in sync over an upgraded WebSocket", () =>
       _tag: "Exit",
       requestId: "1",
       exit: { _tag: "Success", value: { providersSynced: 3, machines: [] } },
+    });
+  }).pipe(Effect.scoped),
+);
+
+it.live("forwards Nexus status over an upgraded WebSocket", () =>
+  Effect.gen(function* () {
+    const socket = yield* openTestSocket("desktop-bootstrap", false);
+    const response = yield* Effect.promise(
+      () =>
+        new Promise<string>((resolve, reject) => {
+          socket.once("message", (bytes) => resolve(bytes.toString()));
+          socket.once("error", reject);
+          socket.send(
+            JSON.stringify({
+              _tag: "Request",
+              id: "1",
+              tag: WS_METHODS.nexusMachineStatus,
+              payload: {},
+              headers: [],
+            }),
+          );
+        }),
+    );
+    const result = yield* decodeSocketResponse(response);
+    assert.deepEqual(result, {
+      _tag: "Exit",
+      requestId: "1",
+      exit: {
+        _tag: "Success",
+        value: {
+          status: {
+            state: "signed-out",
+            reason: "no-key",
+            checkedAt: "1970-01-01T00:00:00.000Z",
+            signInCommand: "nexus login",
+            pasteCodeCommand: "nexus login --paste-code",
+            message: "Not signed in to Nexus on this machine.",
+          },
+        },
+      },
     });
   }).pipe(Effect.scoped),
 );
