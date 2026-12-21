@@ -1,6 +1,6 @@
 ## Tess updates
 
-- **Provider sign-ins on other machines** After a sync, each provider links straight to its setup on that machine. Once you sign in there, the receipt says so instead of still telling you to sign in there.
+- **Provider sign-ins** Open a sync result to check whether the provider is ready on the other machine or go straight to its settings.
 
 ## How the receipt reads now
 
