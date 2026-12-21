@@ -218,10 +218,9 @@ release_lock() {
 }
 
 # zsh runs a trap set inside a function when that function returns, so the one EXIT trap lives at top level.
-OWN_LOCK=0 WAITER=0 RELEASE_DIR="" INSTALLED_CHANGED=0
+OWN_LOCK=0 WAITER=0 INSTALLED_CHANGED=0
 on_exit() {
   local code=$?
-  if [[ -n "$RELEASE_DIR" ]]; then rm -rf "$RELEASE_DIR"; fi
   if (( WAITER )); then
     if take_lock quiet && current_waiter; then
       rm -f "$STATE/waiter.pid" "$STATE/waiter.retryable"
@@ -278,12 +277,13 @@ stage_free_kb() { /bin/df -k "$STAGE_ROOT" 2>/dev/null | /usr/bin/awk 'NR == 2 {
 # Capacity scaled to the artifact: download + unpacked app + 1 GiB margin (3x the zip, min 1 GiB).
 # A roughly 1 GB update therefore needs about 4 GiB free, not a fixed 20 GiB floor. Once the zip
 # is downloaded it already occupies its bytes, so the second check asks only for what's left.
-stage_required_kb() { # $1=artifact bytes, $2=1 when the artifact is already downloaded
-  local kb=$(( ${1:-0} / 1024 ))
-  print $(( kb * 3 + 1048576 - ${2:-0} * kb ))
+stage_required_kb() { # $1=artifact bytes, $2=bytes already on disk
+  local kb=$(( ${1:-0} / 1024 )) saved=$(( ${2:-0} / 1024 ))
+  (( saved <= kb )) || saved=0
+  print $(( kb * 3 + 1048576 - saved ))
 }
 
-require_stage_capacity() { # $1=artifact bytes (0 when unknown), $2=already-downloaded flag
+require_stage_capacity() { # $1=artifact bytes (0 when unknown), $2=bytes already on disk
   require_local_stage_root
   local required_kb; required_kb=$(stage_required_kb "${1:-0}" "${2:-0}")
   local free_kb; free_kb=$(stage_free_kb)
@@ -458,23 +458,86 @@ commit=$commit" >"$STATE/last-release.new"
 }
 
 # Network calls live in their own functions so tests can stub them.
-api_releases() {
-  /usr/bin/curl -fsSL --max-time 30 "https://api.github.com/repos/$GH_REPO/releases?per_page=30"
+# Keep failed response bodies out of the JSON passed to the reader.
+public_release_api() {
+  /usr/bin/curl -fsSL --max-time 30 "https://api.github.com/repos/$GH_REPO/$1"
 }
-api_tag() {
-  /usr/bin/curl -fsSL --max-time 30 "https://api.github.com/repos/$GH_REPO/git/ref/tags/v$1"
+release_api() {
+  local response
+  if response=$(daily_github api "repos/$GH_REPO/$1" 2>/dev/null); then
+    print -r -- "$response"
+  else
+    public_release_api "$1"
+  fi
 }
-download_asset_pair() { # $1=asset $2=version $3=dir
-  /usr/bin/curl -fsSL --max-time 900 -o "$3/$1" "https://github.com/$GH_REPO/releases/download/v$2/$1" &&
-    /usr/bin/curl -fsSL --max-time 30 -o "$3/$1.sha256" "https://github.com/$GH_REPO/releases/download/v$2/$1.sha256"
+api_releases() { release_api 'releases?per_page=30'; }
+api_tag() { release_api "git/ref/tags/v$1"; }
+
+asset_curl() {
+  /usr/bin/curl -q -fsSL --proto '=https' --connect-timeout 10 \
+    --write-out '%{response_code} %{size_download}' "$@"
 }
 
-download_release() { # $1=version $2=dir
-  local asset
-  for asset in "Tess-$1-arm64.zip" "T3-Code-$1-arm64.zip"; do
-    if download_asset_pair "$asset" "$1" "$2"; then
+# DNS64 can take GitHub assets overseas even when native IPv4 works. Fall back to the
+# normal resolver if IPv4 cannot deliver bytes, including a stall after connecting.
+fetch_asset() {
+  local result rc
+  local -a route=(--ipv4)
+  while true; do
+    result=$(asset_curl "${route[@]}" "$@") && return 0
+    rc=$?
+    case "$rc" in
+      22)
+        [[ "$result" != '416 '* ]] || return 33
+        [[ "$result" == '404 '* ]] || return 1
+        return 22 ;;
+      23) die "could not write the update to disk. Check free space and permissions." ;;
+      5|6|7|28|35|52|56)
+        [[ ${#route} -gt 0 && "$result" == *' 0' ]] || return "$rc"
+        route=() ;;
+      *) return "$rc" ;;
+    esac
+  done
+}
+
+download_asset_pair() { # $1=asset, $2=version, $3=directory, $4=advertised size
+  local file="$3/$1" url="https://github.com/$GH_REPO/releases/download/v$2/$1" bytes="${4:-0}" rc
+  if fetch_asset --max-time 30 --output "$file.sha256" "$url.sha256"; then
+    :
+  else
+    rc=$?
+    (( rc != 22 )) || return 1
+    return 2
+  fi
+  if [[ -f "$file" ]]; then
+    if (( bytes > 0 )); then
+      [[ "$(stat -f %z "$file")" != "$bytes" ]] || return 0
+    elif (cd "$3" && /usr/bin/shasum -a 256 -c "$1.sha256") >/dev/null 2>&1; then
       return 0
     fi
+  fi
+  if fetch_asset --continue-at - --speed-time 45 --speed-limit 1024 --max-time 240 \
+      --output "$file" "$url"; then
+    return 0
+  else
+    rc=$?
+  fi
+  (( rc != 22 )) || return 1
+  # Discard an invalid offset, but retain useful bytes on a connection failure.
+  (( rc != 33 && rc != 36 )) || rm -f "$file"
+  return 2
+}
+
+download_release() { # $1=version $2=dir $3=advertised size
+  local asset rc
+  for asset in "Tess-$1-arm64.zip" "T3-Code-$1-arm64.zip"; do
+    if download_asset_pair "$asset" "$1" "$2" "${3:-0}"; then
+      return 0
+    else
+      rc=$?
+    fi
+    # A missing release name can use the old name. A slow zip is the same file under both.
+    (( rc != 2 )) || return 2
     rm -f "$2/$asset" "$2/$asset.sha256"
   done
   return 1
@@ -600,7 +663,7 @@ check_for_update() {
     die "neither Tess nor T3 Code was found in ${APP:h}."
   fi
   local candidate feed
-  feed=$(api_releases) || return 0
+  feed=$(api_releases) || { say "could not check GitHub releases. The next check will retry."; return 0; }
   candidate=$(print -r -- "$feed" | newest_release) || return 0
   [[ -n "$candidate" ]] || return 0
   newer "$candidate" "$installed" || return 0
@@ -610,15 +673,35 @@ check_for_update() {
   fi
   local staged_version; staged_version=$(kv "$STAGED/info" version)
   if [[ -n "$staged_version" ]] && ! newer "$candidate" "$staged_version"; then return 0; fi
+  take_lock quiet || return 0
   require_local_stage_root
-  require_stage_capacity "$(print -r -- "$feed" | release_asset_bytes "$candidate")" || return 0
+  local cache="$STAGE_ROOT/nightly-download" dir old bytes
+  bytes=$(print -r -- "$feed" | release_asset_bytes "$candidate") || bytes=0
+  dir="$cache/$candidate"
+  [[ ! -L "$cache" && ! -L "$dir" ]] || die "refusing a linked download directory."
+  for old in "$cache"/<->.<->.<->-nightly.<->.<->(N/); do
+    [[ "$old" == "$dir" ]] || rm -rf "$old"
+  done
+  local saved=0 partial
+  for partial in "$dir/Tess-$candidate-arm64.zip" "$dir/T3-Code-$candidate-arm64.zip"; do
+    if [[ -f "$partial" ]]; then
+      saved=$(stat -f %z "$partial" 2>/dev/null || print 0)
+      break
+    fi
+  done
+  require_stage_capacity "$bytes" "$saved" || return 0
+  mkdir -p -m 700 "$dir"
+  release_lock
 
-  local dir; dir=$(mktemp -d "$STAGE_ROOT/download.XXXXXXXX")
-  RELEASE_DIR="$dir"
-  local asset="" commit=""
-  # Every failure removes the download: a refused update leaves nothing behind.
-  if ! download_release "$candidate" "$dir"; then
-    rm -rf "$dir"; RELEASE_DIR=""
+  local asset="" commit="" rc
+  if download_release "$candidate" "$dir" "$bytes"; then
+    :
+  else
+    rc=$?
+    if (( rc == 2 )); then
+      say "download of $candidate interrupted. The next check retries with any saved bytes."
+      return 0
+    fi
     die "could not download $candidate; nothing was staged."
   fi
   if [[ -f "$dir/Tess-$candidate-arm64.zip" ]]; then
@@ -627,24 +710,35 @@ check_for_update() {
     asset="T3-Code-$candidate-arm64.zip"
   fi
   if [[ -z "$asset" ]]; then
-    rm -rf "$dir"; RELEASE_DIR=""
+    rm -rf "$dir"
     die "the download for $candidate had neither a Tess nor a T3 Code update zip; nothing was staged."
   fi
   if ! (cd "$dir" && /usr/bin/shasum -a 256 -c "$asset.sha256") >>"$LOG" 2>&1; then
-    rm -rf "$dir"; RELEASE_DIR=""
+    rm -rf "$dir"
     die "$candidate does not match its checksum; nothing was staged."
   fi
   commit=$(release_commit "$candidate" 2>/dev/null || true)
   if [[ -z "$commit" ]]; then
-    rm -rf "$dir"; RELEASE_DIR=""
     die "could not read the commit for $candidate; nothing was staged."
   fi
+  # The network transfer owns only the download lock. Check again before touching the stage.
+  take_lock quiet || return 0
+  if [[ -f "$STATE/hold" ]] || waiter_alive || dellssd_at_risk || [[ -d "$PENDING" ]]; then
+    return 0
+  fi
+  installed_bundle=$(installed_app) || return 0
+  installed=$(plist "$installed_bundle" CFBundleShortVersionString)
+  staged_version=$(kv "$STAGED/info" version)
+  if ! newer "$candidate" "$installed" || [[ "$(refused_version)" == "$candidate" ]] ||
+      { [[ -n "$staged_version" ]] && ! newer "$candidate" "$staged_version"; }; then
+    rm -rf "$dir"
+    return 0
+  fi
   if ! stage_zip "$dir/$asset" "$candidate" "$commit" "$feed"; then
-    rm -rf "$dir"; RELEASE_DIR=""
+    rm -rf "$dir"
     die "refused $candidate; nothing was staged."
   fi
   rm -rf "$dir"
-  RELEASE_DIR=""
 }
 
 daily_github() {
@@ -681,16 +775,22 @@ cmd_check() {
     check_daily_sync || say "Could not confirm the daily upstream sync. Checking again in five minutes."
   fi
   take_lock quiet || return 0
-  recover_pending
-  [[ -f "$STATE/hold" ]] && { say "updates are on hold; nothing was staged."; return 0; }
-  waiter_alive && return 0
-  # The 5-minute launchd check just waits out a wedge; the next run retries.
-  dellssd_at_risk && { say "DellSSD is at risk; skipping this check."; return 0; }
-  # Safety net: an install recorded before the hook existed (or by another
-  # path) still gets its sandboxes planted on the next check that sees the
-  # installed version change. The marker in the scheduler dedupes this.
-  maybe_schedule_instabox_plants || true
-  check_for_update
+  {
+    recover_pending
+    [[ -f "$STATE/hold" ]] && { say "updates are on hold; nothing was staged."; return 0; }
+    waiter_alive && return 0
+    dellssd_at_risk && { say "DellSSD is at risk; skipping this check."; return 0; }
+    maybe_schedule_instabox_plants || true
+    release_lock
+    local download_fd
+    zmodload zsh/system
+    : >>"$STATE/nightly-fetch.lock"
+    zsystem flock -t 0 -f download_fd "$STATE/nightly-fetch.lock" || return 0
+    check_for_update
+  } always {
+    [[ -z "${download_fd:-}" ]] || zsystem flock -u "$download_fd"
+    release_lock
+  }
 }
 
 cmd_hold() { mkdir -p "$STATE"; : >"$STATE/hold"; say "updates are on hold. Run 'tess-ship resume' to allow them again."; }
@@ -795,7 +895,8 @@ publish_directory() {
 
 # Verify the download and prepare the installable copy before publishing the ready manifest.
 stage_zip() {
-  require_stage_capacity "$(stat -f %z "$1" 2>/dev/null || print 0)" 1 || return 1
+  local bytes; bytes=$(stat -f %z "$1" 2>/dev/null || print 0)
+  require_stage_capacity "$bytes" "$bytes" || return 1
   local zip="$1" version="$2" commit="$3"
   rm -rf "$STAGED.new"
   mkdir -p "$STAGED.new"
