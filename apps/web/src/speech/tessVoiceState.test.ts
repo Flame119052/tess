@@ -14,10 +14,12 @@ describe("transitionTessHudState", () => {
     expect(state.wakeWordArmed).toBe(true);
     expect(tessVoiceBarMode(state.phase, true)).toBe("dismissible");
 
-    // Standalone "Tess" transitions to active listening.
+    // Standalone "Tess" transitions to active listening, but a dismissed bar stays
+    // dismissed: hiding is not muting, and wake must not resurrect the UI.
     state = transitionTessHudState(state, { type: "WAKE_TRIGGERED", command: "" });
     expect(state.phase).toBe("listening");
-    expect(tessVoiceBarMode(state.phase, false)).toBe("active");
+    expect(tessVoiceBarMode(state.phase, false)).toBe("hidden");
+    expect(tessVoiceBarMode(state.phase, true)).toBe("active");
 
     state = transitionTessHudState(state, {
       type: "COMMAND_CAPTURED",
@@ -32,7 +34,8 @@ describe("transitionTessHudState", () => {
       snippet: "You have two active threads.",
     });
     expect(state.phase).toBe("speaking");
-    expect(tessVoiceBarMode(state.phase, false)).toBe("active");
+    expect(tessVoiceBarMode(state.phase, false)).toBe("hidden");
+    expect(tessVoiceBarMode(state.phase, true)).toBe("active");
     expect(state.lastSpokenSnippet).toBe("You have two active threads.");
 
     state = transitionTessHudState(state, { type: "SPEAKING_FINISHED" });
@@ -73,6 +76,60 @@ describe("transitionTessHudState", () => {
     state = transitionTessHudState(state, { type: "UNMUTE" });
     expect(state.phase).toBe("standby");
     expect(state.muted).toBe(false);
+  });
+
+  it("tracks microphone loss as blocked-not-standby and retries via a fresh wake attempt", () => {
+    let state = transitionTessHudState(INITIAL_TESS_HUD_STATE, { type: "ARM_WAKE_WORD" });
+    state = transitionTessHudState(state, {
+      type: "MIC_BLOCKED",
+      message: "Microphone permission was denied. Allow it, then retry.",
+    });
+    expect(state.micBlocked).toBe(true);
+    expect(state.error).toContain("permission was denied");
+
+    // Wake triggers cannot fire through a blocked microphone.
+    const blocked = transitionTessHudState(state, { type: "WAKE_TRIGGERED", command: "hi" });
+    expect(blocked.phase).toBe("standby");
+    expect(blocked.micBlocked).toBe(true);
+
+    state = transitionTessHudState(state, { type: "RETRY_WAKE_WORD" });
+    expect(state.micBlocked).toBe(false);
+    expect(state.error).toBeNull();
+    expect(state.wakeAttempt).toBe(1);
+
+    // Re-arming wake word (Settings toggle) also clears the blocked flag.
+    state = transitionTessHudState(state, { type: "MIC_BLOCKED", message: "lost" });
+    state = transitionTessHudState(state, { type: "ARM_WAKE_WORD" });
+    expect(state.micBlocked).toBe(false);
+  });
+
+  it("carries partial transcripts only while listening and clears them when capture ends", () => {
+    let state = transitionTessHudState(INITIAL_TESS_HUD_STATE, { type: "START_LISTENING" });
+    state = transitionTessHudState(state, { type: "PARTIAL_COMMAND", text: "list my thr" });
+    expect(state.partialCommand).toBe("list my thr");
+
+    state = transitionTessHudState(state, { type: "COMMAND_CAPTURED", command: "list my threads" });
+    expect(state.partialCommand).toBe("");
+    expect(state.lastCommand).toBe("list my threads");
+
+    // Late partials after capture ends are dropped.
+    state = transitionTessHudState(state, { type: "PARTIAL_COMMAND", text: "stale" });
+    expect(state.partialCommand).toBe("");
+  });
+
+  it("surfaces a pending confirmation as visible state until it is resolved", () => {
+    let state = transitionTessHudState(INITIAL_TESS_HUD_STATE, {
+      type: "CONFIRMATION_REQUIRED",
+      summary: "Delete the file?",
+    });
+    expect(state.pendingConfirmation).toBe("Delete the file?");
+
+    state = transitionTessHudState(state, { type: "CONFIRMATION_RESOLVED" });
+    expect(state.pendingConfirmation).toBeNull();
+
+    // Resolving with nothing pending is a no-op.
+    state = transitionTessHudState(state, { type: "CONFIRMATION_RESOLVED" });
+    expect(state.pendingConfirmation).toBeNull();
   });
 
   it("keeps voice-bar dismissal distinct from wake detection and supports machine overrides + reverse toggle", () => {

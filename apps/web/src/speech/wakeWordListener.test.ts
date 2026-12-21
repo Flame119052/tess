@@ -124,6 +124,34 @@ function installFakeAudio(
   return { constructorCalls, contexts, worklets };
 }
 
+function installMicrophoneWithTrackListener() {
+  const stop = vi.fn();
+  const listeners = new Map<string, Set<() => void>>();
+  const track = {
+    stop,
+    addEventListener: (type: string, listener: () => void) => {
+      const set = listeners.get(type) ?? new Set();
+      set.add(listener);
+      listeners.set(type, set);
+    },
+    removeEventListener: (type: string, listener: () => void) => {
+      listeners.get(type)?.delete(listener);
+    },
+  };
+  const stream = { getTracks: () => [track] } as unknown as MediaStream;
+  const getUserMedia = vi.fn().mockResolvedValue(stream);
+  vi.spyOn(globalThis, "navigator", "get").mockReturnValue({
+    mediaDevices: {
+      enumerateDevices: async () => [],
+      getUserMedia,
+    },
+  } as unknown as Navigator);
+  const fireEnded = () => {
+    for (const listener of [...(listeners.get("ended") ?? [])]) listener();
+  };
+  return { stop, fireEnded };
+}
+
 function installMicrophone() {
   const stop = vi.fn();
   const stream = { getTracks: () => [{ stop }] } as unknown as MediaStream;
@@ -190,6 +218,28 @@ describe("startUtteranceCapture", () => {
     } finally {
       handle.stop();
     }
+  });
+
+  it("reports microphone loss once when the OS ends the track, and not after stop", async () => {
+    installFakeAudio();
+    const { fireEnded } = installMicrophoneWithTrackListener();
+    const onError = vi.fn();
+
+    const handle = await startUtteranceCapture({
+      getGate: () => 0.1,
+      isPaused: () => false,
+      onLevel: vi.fn(),
+      onUtterance: vi.fn(),
+      onError,
+    });
+    fireEnded();
+    fireEnded();
+    expect(onError).toHaveBeenCalledOnce();
+    expect(onError.mock.calls[0]?.[0]).toContain("revoked");
+
+    handle.stop();
+    fireEnded();
+    expect(onError).toHaveBeenCalledOnce();
   });
 
   it("suspends the audio context while paused, drops buffered audio, and resumes when unpaused", async () => {

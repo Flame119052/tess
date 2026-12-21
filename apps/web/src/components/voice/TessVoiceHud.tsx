@@ -124,6 +124,9 @@ export function TessVoiceHud({ hidden = false }: { readonly hidden?: boolean }) 
   const setBarVisible = useStableCallback((show: boolean) => {
     if (!show) {
       setExpanded(false);
+      // Hiding dismisses an in-flight manual capture; it never mutes the microphone
+      // or disables the wake word, which stay exactly as the user left them.
+      if (tess.state.phase === "listening") tess.cancelCommandCapture();
       if (popout) {
         popout.close();
         setPopout(null);
@@ -134,6 +137,8 @@ export function TessVoiceHud({ hidden = false }: { readonly hidden?: boolean }) 
     );
   });
 
+  const cancelListening = useStableCallback(() => tess.cancelCommandCapture());
+
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers Mod+Shift+V global toggle shortcut for the Tess Voice HUD
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -141,6 +146,10 @@ export function TessVoiceHud({ hidden = false }: { readonly hidden?: boolean }) 
       if ((event.metaKey || event.ctrlKey) && event.shiftKey && event.code === "KeyV") {
         event.preventDefault();
         setBarVisible(!settings.tessVoiceHudEnabled);
+        return;
+      }
+      if (event.key === "Escape" && phase === "listening") {
+        cancelListening();
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -149,7 +158,7 @@ export function TessVoiceHud({ hidden = false }: { readonly hidden?: boolean }) 
       window.removeEventListener("keydown", onKeyDown);
       popout?.removeEventListener("keydown", onKeyDown);
     };
-  }, [settings.tessVoiceHudEnabled, setBarVisible, popout]);
+  }, [settings.tessVoiceHudEnabled, setBarVisible, popout, phase, cancelListening]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- measures the chat composer so the floating bar stays clear of its controls
   useEffect(() => {
@@ -201,9 +210,10 @@ export function TessVoiceHud({ hidden = false }: { readonly hidden?: boolean }) 
 
   if (barMode === "hidden" || (!popout && hidden)) return null;
 
-  const micLive = phase === "standby" || phase === "listening";
-  const statusLabel =
-    phase === "listening"
+  const micLive = !tess.state.micBlocked && (phase === "standby" || phase === "listening");
+  const statusLabel = tess.state.micBlocked
+    ? gt`Microphone unavailable`
+    : phase === "listening"
       ? gt`Listening…`
       : phase === "thinking"
         ? gt`Tess is thinking…`
@@ -215,8 +225,9 @@ export function TessVoiceHud({ hidden = false }: { readonly hidden?: boolean }) 
               ? gt`Listening for “Tess”`
               : gt`Tess Voice`;
 
-  const statusDotClass =
-    phase === "listening"
+  const statusDotClass = tess.state.micBlocked
+    ? "bg-destructive"
+    : phase === "listening"
       ? "bg-destructive"
       : phase === "speaking"
         ? "bg-primary"
@@ -283,6 +294,11 @@ export function TessVoiceHud({ hidden = false }: { readonly hidden?: boolean }) 
       {tess.state.error ? (
         <div className="mt-2 flex items-start justify-between gap-2 rounded-md border border-destructive/30 bg-destructive/8 px-2.5 py-1.5 text-xs text-destructive">
           <span className="min-w-0 flex-1">{tess.state.error}</span>
+          {tess.state.micBlocked ? (
+            <Button type="button" size="xs" variant="outline" onClick={tess.retryWakeWord}>
+              <T>Retry microphone</T>
+            </Button>
+          ) : null}
           <Button
             type="button"
             size="icon-xs"
@@ -295,9 +311,41 @@ export function TessVoiceHud({ hidden = false }: { readonly hidden?: boolean }) 
         </div>
       ) : null}
 
+      {tess.state.pendingConfirmation ? (
+        <div className="mt-2 rounded-md border border-warning/40 bg-warning/10 px-2.5 py-1.5 text-xs">
+          <p className="line-clamp-2">{tess.state.pendingConfirmation}</p>
+          <div className="mt-1.5 flex items-center gap-1.5">
+            <Button
+              type="button"
+              size="xs"
+              variant="destructive"
+              onClick={() => tess.resolvePendingConfirmation(true)}
+            >
+              <T>Approve</T>
+            </Button>
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              onClick={() => tess.resolvePendingConfirmation(false)}
+            >
+              <T>Cancel</T>
+            </Button>
+            <span className="text-muted-foreground">
+              <T>or say “yes” or “no”</T>
+            </span>
+          </div>
+        </div>
+      ) : null}
+
       {phase === "listening" ? (
         <div className="mt-2.5 flex items-center gap-2 rounded-lg border border-border/60 bg-muted/40 px-2.5 py-2">
           <VoiceWaveform level={tess.level} />
+          {tess.state.partialCommand ? (
+            <span className="min-w-0 flex-1 truncate text-xs text-foreground/80">
+              {tess.state.partialCommand}
+            </span>
+          ) : null}
           <Button type="button" size="xs" variant="outline" onClick={tess.stopCommandCapture}>
             <T>Send</T>
           </Button>
@@ -517,7 +565,7 @@ export function TessVoiceHud({ hidden = false }: { readonly hidden?: boolean }) 
           label={expanded ? gt`Collapse Tess Voice` : gt`Expand Tess Voice`}
         />
       )}
-      {barMode === "dismissible" ? (
+      {barMode !== "hidden" ? (
         <SharedTooltipTrigger
           render={
             <Button
@@ -567,6 +615,37 @@ export function TessVoiceHud({ hidden = false }: { readonly hidden?: boolean }) 
       {expanded ? (
         <div className="pointer-events-auto w-80 max-w-full rounded-xl border border-border/80 bg-popover/95 p-3 shadow-xl backdrop-blur-md">
           {panelBody}
+        </div>
+      ) : tess.state.micBlocked || tess.state.pendingConfirmation ? (
+        <div className="pointer-events-auto flex max-w-full items-center gap-1.5 rounded-full border border-border/80 bg-popover/95 px-2.5 py-1 text-xs shadow-lg backdrop-blur-md">
+          {tess.state.micBlocked ? (
+            <>
+              <span className="truncate text-destructive">{tess.state.error}</span>
+              <Button type="button" size="xs" variant="outline" onClick={tess.retryWakeWord}>
+                <T>Retry microphone</T>
+              </Button>
+            </>
+          ) : (
+            <>
+              <span className="max-w-44 truncate">{tess.state.pendingConfirmation}</span>
+              <Button
+                type="button"
+                size="xs"
+                variant="destructive"
+                onClick={() => tess.resolvePendingConfirmation(true)}
+              >
+                <T>Approve</T>
+              </Button>
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                onClick={() => tess.resolvePendingConfirmation(false)}
+              >
+                <T>Cancel</T>
+              </Button>
+            </>
+          )}
         </div>
       ) : null}
       <div className="pointer-events-auto flex max-w-full items-center gap-1 rounded-full border border-border/80 bg-popover/95 p-1 shadow-lg backdrop-blur-md">

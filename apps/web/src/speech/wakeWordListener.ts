@@ -24,6 +24,28 @@ const MIN_UTTERANCE_SAMPLES = SAMPLE_RATE * 0.35;
 // Four half-second chunks keep two seconds of opt-in wake context plus the consonant that opened the gate.
 const PREROLL_CHUNKS = 4;
 
+/**
+ * Fires once if the OS ends a microphone track (permission revoked, device
+ * unplugged). Returns a cleanup that detaches the listeners.
+ */
+export function watchMicrophoneTracks(stream: MediaStream, onEnded: () => void): () => void {
+  let fired = false;
+  const cleanups: Array<() => void> = [];
+  for (const track of stream.getTracks()) {
+    if (typeof track.addEventListener !== "function") continue;
+    const listener = () => {
+      if (fired) return;
+      fired = true;
+      onEnded();
+    };
+    track.addEventListener("ended", listener);
+    cleanups.push(() => track.removeEventListener("ended", listener));
+  }
+  return () => {
+    for (const cleanup of cleanups) cleanup();
+  };
+}
+
 export type Utterance = { readonly pcm: Float32Array; readonly peakLevel: number };
 
 export type UtteranceCaptureHandle = { readonly stop: () => void };
@@ -149,6 +171,13 @@ export async function startUtteranceCapture(input: {
     input.onError(m(msg("Wake word microphone listener failed.")));
   };
 
+  let trackLossReported = false;
+  const stopWatchingTracks = watchMicrophoneTracks(stream, () => {
+    if (trackLossReported || stopped) return;
+    trackLossReported = true;
+    input.onError(m(msg("Microphone permission was revoked or the device disconnected.")));
+  });
+
   const source = context.createMediaStreamSource(stream);
   source.connect(node);
   // Zero gain keeps the worklet clocked through destination without routing mic audio to speakers.
@@ -167,6 +196,7 @@ export async function startUtteranceCapture(input: {
   return {
     stop: () => {
       stopped = true;
+      stopWatchingTracks();
       clearInterval(pauseTimer);
       controller.abort();
       source.disconnect();

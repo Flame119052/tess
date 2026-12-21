@@ -9,6 +9,14 @@ export type TessHudState = {
   readonly lastCommand: string;
   readonly lastSpokenSnippet: string;
   readonly error: string | null;
+  /** Latest interim transcript while a command is being captured; "" when none. */
+  readonly partialCommand: string;
+  /** Microphone is unavailable (denied/revoked); wake listening is not actually armed. */
+  readonly micBlocked: boolean;
+  /** Bumped to restart wake-word listening after the user asks to retry the microphone. */
+  readonly wakeAttempt: number;
+  /** Summary of a destructive/screen action waiting for approval; null when none is pending. */
+  readonly pendingConfirmation: string | null;
 };
 
 export type TessHudEvent =
@@ -18,11 +26,16 @@ export type TessHudEvent =
   | { readonly type: "UNMUTE" }
   | { readonly type: "WAKE_TRIGGERED"; readonly command: string }
   | { readonly type: "START_LISTENING" }
+  | { readonly type: "PARTIAL_COMMAND"; readonly text: string }
   | { readonly type: "COMMAND_CAPTURED"; readonly command: string }
   | { readonly type: "CANCEL_LISTENING" }
   | { readonly type: "RESPONSE_SPEAKING"; readonly snippet: string }
   | { readonly type: "SPEAKING_FINISHED" }
   | { readonly type: "BARGE_IN" }
+  | { readonly type: "CONFIRMATION_REQUIRED"; readonly summary: string }
+  | { readonly type: "CONFIRMATION_RESOLVED" }
+  | { readonly type: "MIC_BLOCKED"; readonly message: string }
+  | { readonly type: "RETRY_WAKE_WORD" }
   | { readonly type: "ERROR"; readonly message: string }
   | { readonly type: "CLEAR_ERROR" };
 
@@ -33,6 +46,10 @@ export const INITIAL_TESS_HUD_STATE: TessHudState = {
   lastCommand: "",
   lastSpokenSnippet: "",
   error: null,
+  partialCommand: "",
+  micBlocked: false,
+  wakeAttempt: 0,
+  pendingConfirmation: null,
 };
 
 export function tessVoiceTogglePatch(
@@ -47,9 +64,15 @@ export function tessVoiceTogglePatch(
   return { [key]: value };
 }
 
+/**
+ * Dismissal wins over activity: a hidden bar stays hidden across wake, listening, and
+ * speaking. Hiding is not muting — wake capture can still run invisibly — so nothing
+ * may resurrect the bar except the user re-enabling it (shortcut or Settings).
+ */
 export function tessVoiceBarMode(phase: TessHudPhase, enabled: boolean) {
+  if (!enabled) return "hidden";
   if (phase === "listening" || phase === "speaking") return "active";
-  return enabled ? "dismissible" : "hidden";
+  return "dismissible";
 }
 
 function restingPhase(state: Pick<TessHudState, "wakeWordArmed" | "muted">): TessHudPhase {
@@ -64,6 +87,7 @@ export function transitionTessHudState(state: TessHudState, event: TessHudEvent)
         ...state,
         wakeWordArmed: true,
         muted: false,
+        micBlocked: false,
         phase: state.phase === "idle" || state.phase === "muted" ? "standby" : state.phase,
         error: null,
       };
@@ -77,6 +101,7 @@ export function transitionTessHudState(state: TessHudState, event: TessHudEvent)
       return {
         ...state,
         muted: true,
+        partialCommand: "",
         phase: "muted",
       };
     case "UNMUTE":
@@ -86,10 +111,11 @@ export function transitionTessHudState(state: TessHudState, event: TessHudEvent)
         phase: state.wakeWordArmed ? "standby" : "idle",
       };
     case "WAKE_TRIGGERED":
-      if (state.muted) return state;
+      if (state.muted || state.micBlocked) return state;
       return {
         ...state,
         error: null,
+        partialCommand: "",
         lastCommand: event.command || state.lastCommand,
         phase: event.command.trim().length > 0 ? "thinking" : "listening",
       };
@@ -97,19 +123,26 @@ export function transitionTessHudState(state: TessHudState, event: TessHudEvent)
       return {
         ...state,
         muted: false,
+        micBlocked: false,
         error: null,
+        partialCommand: "",
         phase: "listening",
       };
+    case "PARTIAL_COMMAND":
+      if (state.phase !== "listening") return state;
+      return { ...state, partialCommand: event.text };
     case "COMMAND_CAPTURED":
       return {
         ...state,
         error: null,
+        partialCommand: "",
         lastCommand: event.command,
         phase: event.command.trim().length > 0 ? "thinking" : restingPhase(state),
       };
     case "CANCEL_LISTENING":
       return {
         ...state,
+        partialCommand: "",
         phase: restingPhase(state),
       };
     case "RESPONSE_SPEAKING":
@@ -128,8 +161,32 @@ export function transitionTessHudState(state: TessHudState, event: TessHudEvent)
       return {
         ...state,
         muted: false,
+        micBlocked: false,
         error: null,
+        partialCommand: "",
         phase: "listening",
+      };
+    case "CONFIRMATION_REQUIRED":
+      return { ...state, pendingConfirmation: event.summary };
+    case "CONFIRMATION_RESOLVED":
+      if (state.pendingConfirmation === null) return state;
+      return { ...state, pendingConfirmation: null };
+    case "MIC_BLOCKED":
+      return {
+        ...state,
+        micBlocked: true,
+        error: event.message,
+        partialCommand: "",
+        // A wake-stream failure landing mid-capture must not hide that capture is live.
+        phase: state.phase === "listening" ? "listening" : restingPhase(state),
+      };
+    case "RETRY_WAKE_WORD":
+      return {
+        ...state,
+        micBlocked: false,
+        error: null,
+        wakeAttempt: state.wakeAttempt + 1,
+        phase: restingPhase(state),
       };
     case "ERROR":
       return {
