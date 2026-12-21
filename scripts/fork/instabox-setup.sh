@@ -1,6 +1,6 @@
 #!/bin/bash
 # instabox-setup.sh — put this repo's Tess Linux server inside an instabox
-# sandbox, at the exact path InstaADE checks before it downloads anything.
+# sandbox, updating either Tess's native per-user server or the InstaADE service.
 #
 # Why: InstaADE (InsForge/instaADE) finds the local T3 CLI at ~/.t3/bin/t3,
 # reads its version, and on the sandbox downloads
@@ -80,6 +80,157 @@ if [ "$STATE" != "running" ]; then
 fi
 
 exec_box() { "$INSTABOX_BIN" exec "$SANDBOX" --timeout 30 -- "$1"; }
+
+# SandboxConnection runs an unsupervised server as the box user. Never switch
+# it to InstaADE's /opt install, re-pair it or stop a stranger on the same port.
+layout="$(exec_box 'if test -d "$HOME/.local/share/tess-sandbox" && test -d "$HOME/.t3-instabox/$(cat /etc/machine-id)/userdata"; then echo native; fi')"
+if [ "$layout" = native ]; then
+  box_id="$("$INSTABOX_BIN" get "$SANDBOX" --json | json_field "d['id']")"
+  [[ "$box_id" =~ ^(m_)?[a-z0-9-]+$ ]] || die "invalid Instabox ID"
+  [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+-nightly\.[0-9]+\.[0-9]+$ ]] || die "expected a Nightly version"
+  "$INSTABOX_BIN" exec "$box_id" --timeout 600 --stdin -- python3 -I - "$VERSION" "$box_id" <<'NATIVE'
+import fcntl, hashlib, json, os, re, select, signal, sqlite3, subprocess, sys, tempfile, time
+from pathlib import Path
+
+target, box = sys.argv[1:]
+origin = "https://3774-" + box.removeprefix("m_") + ".instabox.tech"
+workspace = Path("/data/workspace")
+root = Path.home() / ".local/share/tess-sandbox"
+identity = Path("/etc/machine-id").read_text().strip()
+base = Path.home() / ".t3-instabox" / identity
+db = base / "userdata/statev2.sqlite"
+args = ["serve", "--host", "0.0.0.0", "--port", "3774", "--base-dir", str(base), str(workspace)]
+os.umask(0o077)
+
+def require(ok, reason):
+    if not ok:
+        print("instabox-setup: " + reason, flush=True)
+        raise SystemExit(1)
+
+def version(v):
+    m = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)-nightly\.(\d+)\.(\d+)", v)
+    require(m, "unknown running version")
+    return tuple(map(int, m.groups()))
+
+def descriptor():
+    result = subprocess.check_output(["curl", "--noproxy", "*", "-fsS", "--max-time", "2",
+        "http://127.0.0.1:3774/.well-known/t3/environment"], stderr=subprocess.DEVNULL)
+    return json.loads(result)
+
+def listeners():
+    return subprocess.check_output(["ss", "-H", "-ltnp", "sport = :3774"], text=True).strip()
+
+def owner():
+    sockets = listeners()
+    ids = re.findall(r"pid=(\d+),", sockets)
+    return int(ids[0]) if len(ids) == 1 and len(sockets.splitlines()) == 1 else None
+
+def verify_owner(pid, v):
+    proc = Path("/proc") / str(pid)
+    exe = (proc / "exe").readlink()
+    argv = (proc / "cmdline").read_bytes().split(b"\0")
+    # Preserve the exact account and origin of this instance without sending its environment to the Mac.
+    env = dict(os.fsdecode(kv).split("=", 1) for kv in (proc / "environ").read_bytes().split(b"\0") if b"=" in kv)
+    for key in ("LISTEN_FDS","LISTEN_FDNAMES","LISTEN_PID","NODE_CHANNEL_FD","NOTIFY_SOCKET"):
+        env.pop(key, None)
+    expected = [os.fsencode(a) for a in [str(exe), *args, ""]]
+    require(proc.stat().st_uid == os.getuid() and (proc / "cwd").readlink() == workspace
+            and exe in (root/v/"tess", root/v/"t3") and argv == expected
+            and env.get("T3CODE_SANDBOX_PUBLIC_ORIGIN") == origin and env.get("HOME") == str(Path.home()),
+            "port owner does not match this Tess sandbox")
+    return exe, env
+
+def require_idle():
+    with sqlite3.connect(db.as_uri() + "?mode=ro", uri=True) as conn:
+        busy = conn.execute("""SELECT 1 FROM orchestration_v2_projection_runs
+            WHERE status NOT IN ('completed','failed','cancelled','interrupted','rolled_back','folded')
+            LIMIT 1""").fetchone()
+        if busy:
+            print("instabox-setup: sandbox has active work, retry when idle")
+            sys.exit(75)
+
+def install():
+    arch = {"x86_64": "x64", "aarch64": "arm64"}[os.uname().machine]
+    asset = f"tess-{target}-linux-{arch}.tar.gz"
+    url = f"https://github.com/Flame119052/tess/releases/download/v{target}"
+    curl = ["curl", "--proto", "=https", "--proto-redir", "=https", "-fsSL"]
+    with tempfile.TemporaryDirectory(dir=root) as d:
+        sums = subprocess.check_output([*curl, "--max-time", "30", url + "/SHA256SUMS"], text=True)
+        matches = [k[0] for line in sums.splitlines() if len(k := line.split()) == 2 and k[1].lstrip("*") == asset]
+        archive = Path(d)/"archive"
+        subprocess.run([*curl, "--max-time", "360", "-o", archive, url + "/" + asset], check=True)
+        with archive.open("rb") as f:
+            require(matches == [hashlib.file_digest(f, "sha256").hexdigest()], "archive checksum mismatch")
+        unpacked = Path(d)/"unpacked"
+        unpacked.mkdir()
+        subprocess.run(["tar","--no-same-owner","-xzf",archive,"--strip-components=1","-C",unpacked], check=True)
+        name = "tess" if (unpacked/"tess").exists() else "t3"
+        exe = unpacked/name
+        require(exe.is_file() and not exe.is_symlink() and os.access(exe, os.X_OK), "no executable")
+        dest = root/target
+        if dest.exists():
+            require(not dest.is_symlink() and not (dest/name).is_symlink() and os.access(dest/name, os.X_OK) and
+                    subprocess.run(["cmp", "-s", exe, dest/name]).returncode == 0,
+                    "different installation already present")
+        else:
+            unpacked.rename(dest)
+        return dest/name
+
+def launch(exe, v):
+    require(not listeners(), "port 3774 was claimed during shutdown, refusing parallel startup")
+    with (base/"sandbox.log").open("ab") as log:
+        proc = subprocess.Popen([exe, *args], env=original_env,
+            cwd=workspace, stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
+    deadline = time.monotonic() + 35
+    while proc.poll() is None and time.monotonic() < deadline:
+        try:
+            current = descriptor()
+            if current.get("serverVersion") == v and current.get("environmentId") == env_id and owner() == proc.pid:
+                print("instabox-setup: native sandbox running " + v, flush=True)
+                return True
+        except (OSError, subprocess.CalledProcessError, ValueError, AttributeError):
+            pass
+        time.sleep(0.5)
+    if proc.poll() is None:
+        proc.terminate()
+        proc.wait(timeout=15)
+    return False
+
+require(re.fullmatch("[a-fA-F0-9]{32}", identity) and db.is_file(), "unrecognized data directory")
+lock = (root / "setup.lock").open("a")
+fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+before = descriptor()
+old, env_id = before["serverVersion"], before["environmentId"]
+require(env_id and version(old) <= version(target), "refusing a downgrade")
+pid = owner()
+require(pid, "cannot confirm a single port owner")
+handle = os.pidfd_open(pid)
+previous, original_env = verify_owner(pid, old)
+if old == target:
+    print("instabox-setup: native sandbox already runs " + target)
+    sys.exit(0)
+require_idle()
+new = install()
+require(owner() == pid and verify_owner(pid, old) == (previous, original_env) and
+        descriptor().get("environmentId") == env_id, "sandbox changed during download")
+require_idle()
+watch = select.poll()
+watch.register(handle, select.POLLIN)
+signal.pidfd_send_signal(handle, signal.SIGTERM)
+while not (events := watch.poll(25000)):
+    print("instabox-setup: still waiting for the verified server to exit", flush=True)
+require(any(fd == handle and flags & (select.POLLIN | select.POLLHUP) for fd, flags in events),
+        "could not confirm exit of the old server")
+try:
+    if launch(new, target):
+        sys.exit(0)
+except OSError:
+    pass
+require(launch(previous, old), "failed to restart either server, check sandbox.log")
+require(False, "new startup failed, restored previous server")
+NATIVE
+  exit 0
+fi
 
 # Give /opt/t3/<version>/ both executable names, whichever the archive carried.
 ensure_both_names() {

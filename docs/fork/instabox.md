@@ -53,7 +53,15 @@ and settings stay.
 ## Planting one sandbox
 
 `tess-ship instabox [sandbox]` (or `scripts/fork/instabox-setup.sh [sandbox]`
-directly) plants the installed Mac version into one sandbox:
+directly) installs the Mac version in one sandbox.
+
+For a linked Tess sandbox, the updater verifies the owner of port 3774 and
+the downloaded release, then restarts the server under the existing account.
+It checks the version and the original environment identity before reporting
+success. A startup failure triggers a restart of the previous binary. Busy
+sandboxes wait until the next scheduled check.
+
+For InstaADE, the updater works as follows.
 
 1. Reads the version from the installed Tess CLI (`~/.tess/bin/tess
    --version`, or `TESS_VERSION` when set).
@@ -85,9 +93,8 @@ background plant runs append to `~/.tess-ship/instabox.log`.
 - **After every Mac update.** When `tess-ship` finishes installing a new
   version (the Update-button waiter, or `tess-ship recover`), it schedules
   the plant in the background for that version: every sandbox from
-  `instabox ls` that is running and has a `t3-instabox` service gets
-  planted. Stopped sandboxes and sandboxes without the service are
-  skipped. Scheduling is once per version (marker:
+  `instabox ls` that runs a linked Tess server or a `t3-instabox` service gets
+  updated. Other sandboxes are skipped. Scheduling is once per version (marker:
   `~/.tess-ship/instabox-planted-version`), output goes to
   `~/.tess-ship/instabox.log`, and a plant failure is only ever logged —
   it never blocks or fails the Mac update. As a safety net, the next
