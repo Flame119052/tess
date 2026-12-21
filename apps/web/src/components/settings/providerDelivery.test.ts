@@ -9,6 +9,7 @@ import {
   deliveryDestinationState,
   destinationInstanceLink,
   groupDeliveryLive,
+  type DeliveryDestinationProvider,
   type DeliveryDestinationSnapshot,
 } from "./providerDelivery";
 
@@ -31,14 +32,22 @@ const provider = (overrides: {
   readonly enabled?: boolean;
   readonly auth?: "authenticated" | "unauthenticated" | "unknown";
   readonly checkIssue?: "transient" | "invalid";
-}) => ({
-  instanceId: ProviderInstanceId.make(overrides.instanceId ?? "codex"),
-  driver: ProviderDriverKind.make(overrides.driver ?? "codex"),
-  installed: overrides.installed ?? true,
-  enabled: overrides.enabled ?? true,
-  auth: { status: overrides.auth ?? "authenticated" },
-  ...(overrides.checkIssue === undefined ? {} : { checkIssue: overrides.checkIssue }),
-});
+  // Production snapshots always carry the provider's own status; "absent"
+  // models an older snapshot that never reported one.
+  readonly status?: "ready" | "warning" | "error" | "disabled" | "absent";
+}) => {
+  const status: DeliveryDestinationProvider["status"] =
+    overrides.status === "absent" ? undefined : (overrides.status ?? "ready");
+  return {
+    instanceId: ProviderInstanceId.make(overrides.instanceId ?? "codex"),
+    driver: ProviderDriverKind.make(overrides.driver ?? "codex"),
+    installed: overrides.installed ?? true,
+    enabled: overrides.enabled ?? true,
+    auth: { status: overrides.auth ?? "authenticated" },
+    ...(overrides.checkIssue === undefined ? {} : { checkIssue: overrides.checkIssue }),
+    ...(status === undefined ? {} : { status }),
+  };
+};
 
 const destination = (
   overrides: Partial<DeliveryDestinationSnapshot> = {},
@@ -84,6 +93,17 @@ describe("delivery destination state", () => {
         destination({ providers: [provider({ auth: "unknown" })] }),
       ),
     ).toBe("unknown");
+    // Authenticated alone is a stale snapshot when the provider itself is not
+    // ready: warning, error and disabled all stay unverified, as does a
+    // snapshot that never reported a status.
+    for (const status of ["warning", "error", "disabled", "absent"] as const) {
+      expect(
+        deliveryDestinationState(
+          item("codex", "synced"),
+          destination({ providers: [provider({ status })] }),
+        ),
+      ).toBe("unknown");
+    }
   });
 
   it("never verifies an offline destination, a missing old instance, or a name collision", () => {
@@ -163,6 +183,17 @@ describe("live delivery groups", () => {
     expect(groupDeliveryLive([synced], () => "signed-out").syncedEarlier).toEqual([synced]);
     expect(groupDeliveryLive([synced], () => "unknown").syncedEarlier).toEqual([synced]);
     expect(groupDeliveryLive([synced], () => "ready").verified).toEqual([synced]);
+    // Against the destination's real state, an authenticated snapshot whose
+    // provider status is warning or error is stale: the receipt falls back
+    // to synced earlier instead of verified, and a stale sign-in-there
+    // failure stays an issue rather than settling.
+    for (const status of ["warning", "error"] as const) {
+      const live = destination({ providers: [provider({ status })] });
+      const stateOf = (entry: ProviderSyncDeliveryItem) => deliveryDestinationState(entry, live);
+      expect(groupDeliveryLive([synced], stateOf).syncedEarlier).toEqual([synced]);
+      const stale = item("codex", "pending", "sign-in-here");
+      expect(groupDeliveryLive([stale], stateOf).issues).toEqual([stale]);
+    }
   });
 
   it("does not let a ready destination settle an identity-blocked receipt", () => {

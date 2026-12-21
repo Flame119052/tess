@@ -172,6 +172,8 @@ describe("Sign-in sources", () => {
       driver: ProviderDriverKind.make(driver),
       installed: true,
       enabled: true,
+      // Production snapshots always carry the provider's own status.
+      status: "ready" as const,
       auth: { status: auth },
     });
     const details = (

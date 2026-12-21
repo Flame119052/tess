@@ -4,6 +4,7 @@ import {
   PROVIDER_DISPLAY_NAMES,
   type ProviderDriverKind,
   type ProviderInstanceId,
+  type ServerProviderState,
   type ProviderSyncDeliveryItem,
   type ProviderSyncInstancePushResult,
   type ProviderSyncReason,
@@ -140,6 +141,8 @@ export interface DeliveryDestinationProvider {
   readonly installed: boolean;
   readonly enabled: boolean;
   readonly checkIssue?: "transient" | "invalid";
+  /** The provider's own overall state; absent is unverified, as in older snapshots. */
+  readonly status?: ServerProviderState;
   readonly auth: { readonly status: "authenticated" | "unauthenticated" | "unknown" };
 }
 
@@ -170,7 +173,9 @@ export type DeliveryDestinationState =
 /**
  * What the destination itself says about this exact instance now. A receipt is
  * only a claim about the past; `ready` needs the same instance id and driver,
- * installed and enabled, with an authenticated check that actually ran.
+ * installed and enabled, the provider's own status actually `ready`, and an
+ * authenticated check that actually ran. An authenticated check under an
+ * `error` or `warning` status (or no status at all) is stale and unverified.
  */
 export function deliveryDestinationState(
   item: ProviderSyncDeliveryItem,
@@ -190,7 +195,9 @@ export function deliveryDestinationState(
     if (!provider.installed) return "not-installed";
     if (!provider.enabled) return "disabled";
     if (provider.auth.status === "unauthenticated") return "signed-out";
-    return provider.auth.status === "authenticated" ? "ready" : "unknown";
+    return provider.auth.status === "authenticated" && provider.status === "ready"
+      ? "ready"
+      : "unknown";
   }
   const instance = destination.instances?.[item.instanceId];
   if (instance) return instance.driver === item.driver ? "unknown" : "collision";
