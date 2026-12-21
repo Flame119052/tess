@@ -109,16 +109,18 @@ describe("MiniMax Code accounts", () => {
   });
   const model = (slug: string) => ({ slug, name: slug, isCustom: false, capabilities: null });
 
-  it("lets login-required beat a stale ready or synthetic default snapshot", () => {
+  it("lets only positive login-required evidence call a snapshot signed out", () => {
     const settings = decode({ region: "global" });
+    // Synthetic-default readiness is refused, but no auth result is invented.
     const synthetic = applyMiniMaxSnapshotGuards(
       snapshot({ models: [{ ...model("default"), isDefault: true }] }),
       settings,
     );
     expect(synthetic.status).toBe("warning");
-    expect(synthetic.auth.status).toBe("unauthenticated");
+    expect(synthetic.auth.status).toBe("unknown");
     expect(synthetic.models).toEqual([]);
-    expect(synthetic.message).toContain("International");
+    expect(synthetic.message).toContain("no usable model");
+    expect(synthetic.message).not.toContain("Sign in");
 
     const signedOut = applyMiniMaxSnapshotGuards(
       snapshot({
@@ -129,15 +131,72 @@ describe("MiniMax Code accounts", () => {
     );
     expect(signedOut.status).toBe("warning");
     expect(signedOut.auth.status).toBe("unauthenticated");
+    expect(signedOut.message).toContain("Sign in to MiniMax Code (International)");
     expect(signedOut.models.map((entry) => entry.slug)).toEqual(["minimax/M3"]);
+
+    const signedOutNoModels = applyMiniMaxSnapshotGuards(
+      snapshot({
+        auth: { status: "unauthenticated", canLogout: false },
+        models: [{ ...model("default"), isDefault: true }],
+      }),
+      decode({ region: "cn" }),
+    );
+    expect(signedOutNoModels.status).toBe("warning");
+    expect(signedOutNoModels.auth.status).toBe("unauthenticated");
+    expect(signedOutNoModels.message).toContain("China");
+    expect(signedOutNoModels.models).toEqual([]);
 
     const foreign = applyMiniMaxSnapshotGuards(
       snapshot({ models: [model("custom_provider:test/example")] }),
       decode({ region: "cn" }),
     );
     expect(foreign.status).toBe("warning");
-    expect(foreign.message).toContain("China");
+    expect(foreign.auth.status).toBe("unknown");
+    expect(foreign.message).not.toContain("Sign in");
     expect(foreign.models).toEqual([]);
+  });
+
+  it("preserves health, auth, and failure detail when a probe fails without models", () => {
+    const settings = decode({ region: "global" });
+    const timedOut = applyMiniMaxSnapshotGuards(
+      snapshot({
+        status: "warning",
+        checkIssue: "transient",
+        message: "Status check timed out. Try Refresh.",
+        models: [{ ...model("default"), isDefault: true }],
+      }),
+      settings,
+    );
+    expect(timedOut.status).toBe("warning");
+    expect(timedOut.checkIssue).toBe("transient");
+    expect(timedOut.message).toBe("Status check timed out. Try Refresh.");
+    expect(timedOut.auth.status).toBe("unknown");
+    expect(timedOut.models).toEqual([]);
+
+    const permission = applyMiniMaxSnapshotGuards(
+      snapshot({
+        status: "error",
+        checkIssue: "invalid",
+        message: "MiniMax Code could not run. Check its permissions.",
+        models: [],
+      }),
+      settings,
+    );
+    expect(permission.status).toBe("error");
+    expect(permission.checkIssue).toBe("invalid");
+    expect(permission.message).toContain("permissions");
+    expect(permission.auth.status).toBe("unknown");
+
+    const authenticatedNoModels = applyMiniMaxSnapshotGuards(
+      snapshot({
+        auth: { status: "authenticated", canLogout: true },
+        models: [model("custom_provider:test/example")],
+      }),
+      settings,
+    );
+    expect(authenticatedNoModels.status).toBe("warning");
+    expect(authenticatedNoModels.auth.status).toBe("authenticated");
+    expect(authenticatedNoModels.message).not.toContain("Sign in");
   });
 
   it("keeps an exact ready listing and leaves disabled or missing installs alone", () => {

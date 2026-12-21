@@ -66,7 +66,7 @@ export function accountInstanceEnvironment(
   ];
 }
 
-const isBuiltInModelSlug = (slug: string) =>
+export const isBuiltInMiniMaxModel = (slug: string) =>
   slug.startsWith("minimax/") && slug.length > "minimax/".length;
 
 function signInGuidance(settings: MiniMaxCodeSettings): string {
@@ -83,32 +83,39 @@ function signInGuidance(settings: MiniMaxCodeSettings): string {
 }
 
 /**
- * Login-required evidence beats a ready or synthetic-default snapshot: with
- * no exact `minimax/<model>` listing, or an unauthenticated probe, the
- * provider must not claim ready on the CLI's provisional default.
+ * Only positive login-required evidence may call a snapshot signed out. A
+ * missing exact listing after a timeout, permission failure, incomplete
+ * catalog, or failed probe keeps the snapshot's health, auth, and failure
+ * detail untouched; the one refusal made without such evidence is a
+ * synthetic-default "ready", downgraded without inventing an auth result.
  */
 export function applyMiniMaxSnapshotGuards(
   snapshot: ServerProvider,
   settings: MiniMaxCodeSettings,
 ): ServerProvider {
+  // Never present the CLI's synthetic "default" placeholder as a model.
   const models = snapshot.models.filter(
-    (model) => !model.isCustom && isBuiltInModelSlug(model.slug),
+    (model) => !model.isCustom && isBuiltInMiniMaxModel(model.slug),
   );
-  const exactPresent = models.length > 0;
   if (!snapshot.enabled || !snapshot.installed) {
     return { ...snapshot, models };
   }
-  const unauthenticated = snapshot.auth.status === "unauthenticated";
-  if (exactPresent && !unauthenticated) {
+  if (snapshot.auth.status === "unauthenticated") {
+    return {
+      ...snapshot,
+      models,
+      status: "warning",
+      message: signInGuidance(settings),
+    };
+  }
+  if (models.length > 0 || snapshot.status !== "ready") {
     return { ...snapshot, models };
   }
   return {
     ...snapshot,
-    // Never present the CLI's synthetic "default" placeholder as a model.
     models,
     status: "warning",
-    auth: unauthenticated ? snapshot.auth : { ...snapshot.auth, status: "unauthenticated" },
-    message: signInGuidance(settings),
+    message: snapshot.message ?? "MiniMax Code reported no usable model yet. Refresh to check again.",
   };
 }
 

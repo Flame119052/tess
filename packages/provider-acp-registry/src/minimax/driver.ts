@@ -37,6 +37,7 @@ import {
   accountInstanceEnvironment,
   applyMiniMaxSnapshotGuards,
   billingProblem,
+  isBuiltInMiniMaxModel,
   loginArgs,
   loginMethods,
 } from "./account.ts";
@@ -63,9 +64,6 @@ const unsupportedTextGeneration: ProviderTextGeneration = (() => {
     generateTranscriptionPostProcessing: () => unsupported("generateTranscriptionPostProcessing"),
   };
 })();
-
-const isBuiltInModel = (slug: string) =>
-  slug.startsWith("minimax/") && slug.length > "minimax/".length;
 
 export type MiniMaxCodeDriverEnv = AcpRegistryDriverEnv | ChildProcessSpawner.ChildProcessSpawner;
 
@@ -236,7 +234,7 @@ export const MiniMaxCodeDriver: ProviderDriver<MiniMaxCodeSettings, MiniMaxCodeD
           ...snapshot,
           models: providerModelsFromSettings(
             snapshot.models
-              .filter((model) => isBuiltInModel(model.slug))
+              .filter((model) => isBuiltInMiniMaxModel(model.slug))
               .map((model) => ({ ...model, isCustom: false })),
             effectiveConfig.customModels,
             null,
