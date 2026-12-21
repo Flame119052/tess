@@ -4,6 +4,7 @@ import {
   requestTessEntityAuthChallenge,
 } from "@t3tools/client-runtime/tess-runtime";
 import type { TessRuntimeConfirmResponse } from "@t3tools/contracts";
+import { postApprovalWhenOwned } from "./pendingConfirmation";
 
 const base64 = (buffer: ArrayBuffer): string =>
   btoa(String.fromCharCode(...new Uint8Array(buffer)));
@@ -16,7 +17,17 @@ const base64 = (buffer: ArrayBuffer): string =>
  */
 export const confirmTessActionWithPasskey = async (
   prepared: PreparedConnection,
-  input: { readonly confirmationId: string; readonly action: string },
+  input: {
+    readonly confirmationId: string;
+    readonly action: string;
+    /**
+     * Ownership check run immediately before the approval POST. It must atomically
+     * consume the pending confirmation and return false when the user cancelled,
+     * answered by voice, or a newer confirmation replaced this one — a ceremony
+     * that finishes after any of those must approve nothing.
+     */
+    readonly canApprove: () => boolean;
+  },
 ): Promise<TessRuntimeConfirmResponse> => {
   if (typeof PublicKeyCredential === "undefined") {
     throw new Error("This browser does not support passkeys.");
@@ -36,19 +47,23 @@ export const confirmTessActionWithPasskey = async (
   })) as PublicKeyCredential | null;
   if (credential === null) throw new Error("Passkey verification was cancelled.");
   const response = credential.response as AuthenticatorAssertionResponse;
-  return confirmTessRuntimeAction(prepared, {
-    confirmationId: input.confirmationId,
-    approved: true,
-    fallback: {
-      challengeId: challenge.challengeId,
-      method: "passkey",
-      relyingPartyId: window.location.hostname,
-      passkeyAssertion: {
-        credentialId: credential.id,
-        clientDataJSON: base64(response.clientDataJSON),
-        authenticatorData: base64(response.authenticatorData),
-        signature: base64(response.signature),
-      },
-    },
+  return postApprovalWhenOwned({
+    canApprove: input.canApprove,
+    post: () =>
+      confirmTessRuntimeAction(prepared, {
+        confirmationId: input.confirmationId,
+        approved: true,
+        fallback: {
+          challengeId: challenge.challengeId,
+          method: "passkey",
+          relyingPartyId: window.location.hostname,
+          passkeyAssertion: {
+            credentialId: credential.id,
+            clientDataJSON: base64(response.clientDataJSON),
+            authenticatorData: base64(response.authenticatorData),
+            signature: base64(response.signature),
+          },
+        },
+      }),
   });
 };

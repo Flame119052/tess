@@ -24,6 +24,48 @@ const MIN_UTTERANCE_SAMPLES = SAMPLE_RATE * 0.35;
 // Four half-second chunks keep two seconds of opt-in wake context plus the consonant that opened the gate.
 const PREROLL_CHUNKS = 4;
 
+/**
+ * Fires once if the OS ends a microphone track (permission revoked, device
+ * unplugged). Returns a cleanup that detaches the listeners.
+ */
+export function watchMicrophoneTracks(stream: MediaStream, onEnded: () => void): () => void {
+  let fired = false;
+  const cleanups: Array<() => void> = [];
+  for (const track of stream.getTracks()) {
+    if (typeof track.addEventListener !== "function") continue;
+    const listener = () => {
+      if (fired) return;
+      fired = true;
+      onEnded();
+    };
+    track.addEventListener("ended", listener);
+    cleanups.push(() => track.removeEventListener("ended", listener));
+  }
+  return () => {
+    for (const cleanup of cleanups) cleanup();
+  };
+}
+
+/**
+ * Startup microphone loss already reported through the capture's onError callback;
+ * callers must not report it a second time when the start promise rejects.
+ */
+export function wasReportedMicrophoneStartupLoss(error: unknown): boolean {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "alreadyReported" in error &&
+    (error as { readonly alreadyReported?: unknown }).alreadyReported === true
+  );
+}
+
+function microphoneStartupLostError(): Error & { readonly alreadyReported: true } {
+  return Object.assign(
+    new Error(m(msg("Microphone permission was revoked or the device disconnected."))),
+    { alreadyReported: true as const },
+  );
+}
+
 export type Utterance = { readonly pcm: Float32Array; readonly peakLevel: number };
 
 export type UtteranceCaptureHandle = { readonly stop: () => void };
@@ -149,35 +191,61 @@ export async function startUtteranceCapture(input: {
     input.onError(m(msg("Wake word microphone listener failed.")));
   };
 
+  let trackLossReported = false;
+  let pauseTimer: ReturnType<typeof setInterval> | undefined;
+  const stopWatchingTracks = watchMicrophoneTracks(stream, () => {
+    if (trackLossReported || stopped) return;
+    trackLossReported = true;
+    // A dead track ends the whole capture: context, stream, and pause timer all stop,
+    // so nothing keeps polling a microphone that no longer exists.
+    stopCapture();
+    input.onError(m(msg("Microphone permission was revoked or the device disconnected.")));
+  });
+
   const source = context.createMediaStreamSource(stream);
   source.connect(node);
   // Zero gain keeps the worklet clocked through destination without routing mic audio to speakers.
   node.connect(gain);
   gain.connect(context.destination);
-  if (paused) {
-    discardBufferedAudio();
-    if (context.state === "running") await context.suspend().catch(() => undefined);
-  } else {
-    await context.resume();
+  try {
+    if (paused) {
+      discardBufferedAudio();
+      if (context.state === "running") await context.suspend().catch(() => undefined);
+    } else {
+      await context.resume();
+    }
+  } catch (error) {
+    const lossReported = trackLossReported;
+    stopCapture();
+    // Track loss already reported once via onError; a close-induced resume
+    // rejection after that must not surface as a second failure signal. Keyed on
+    // trackLossReported, not stopped: stopCapture sets stopped unconditionally.
+    throw lossReported ? microphoneStartupLostError() : error;
   }
-  const pauseTimer = setInterval(syncPaused, PAUSE_POLL_MS);
+  // Track loss during startup already ran stopCapture and reported via onError.
+  // Reject instead of resolving a dead handle, so no caller can mistake this
+  // failed capture for a working listener or clear the failure it just showed.
+  if (stopped) throw microphoneStartupLostError();
+  pauseTimer = setInterval(syncPaused, PAUSE_POLL_MS);
   // oxlint-disable-next-line unicorn/require-post-message-target-origin -- AudioWorklet MessagePorts do not accept a target origin
   node.port.postMessage("start");
 
-  return {
-    stop: () => {
-      stopped = true;
-      clearInterval(pauseTimer);
-      controller.abort();
-      source.disconnect();
-      node.disconnect();
-      gain.disconnect();
-      node.port.close();
-      stream.getTracks().forEach((track) => track.stop());
-      void context.close().catch(() => undefined);
-      input.onLevel(0);
-    },
-  };
+  function stopCapture() {
+    if (stopped) return;
+    stopped = true;
+    stopWatchingTracks();
+    if (pauseTimer !== undefined) clearInterval(pauseTimer);
+    controller.abort();
+    source.disconnect();
+    node.disconnect();
+    gain.disconnect();
+    node.port.close();
+    stream.getTracks().forEach((track) => track.stop());
+    void context.close().catch(() => undefined);
+    input.onLevel(0);
+  }
+
+  return { stop: stopCapture };
 }
 
 /** Runs one captured segment through Silero VAD and Parakeet; null when it held no speech. */
@@ -294,18 +362,24 @@ export async function startWakeWordListener(input: {
     }
   };
 
-  const capture = await startUtteranceCapture({
-    getGate: input.getGate,
-    isPaused: input.isPaused,
-    onLevel: input.onLevel,
-    onPcm: (pcm) => wakeStream?.feed(pcm),
-    onError: input.onError,
-    onUtterance: ({ pcm }) => {
-      if (signal.aborted || input.isPaused()) return;
-      if (evaluating) pending = pcm;
-      else void evaluate(pcm);
-    },
-  });
+  let capture: Awaited<ReturnType<typeof startUtteranceCapture>>;
+  try {
+    capture = await startUtteranceCapture({
+      getGate: input.getGate,
+      isPaused: input.isPaused,
+      onLevel: input.onLevel,
+      onPcm: (pcm) => wakeStream?.feed(pcm),
+      onError: input.onError,
+      onUtterance: ({ pcm }) => {
+        if (signal.aborted || input.isPaused()) return;
+        if (evaluating) pending = pcm;
+        else void evaluate(pcm);
+      },
+    });
+  } catch (error) {
+    wakeStream?.close();
+    throw error;
+  }
 
   return {
     stop: () => {

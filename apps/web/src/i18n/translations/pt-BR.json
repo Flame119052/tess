@@ -1,4 +1,10 @@
 {
+  "c50959268be2b74e": "A permissão do microfone foi revogada ou o dispositivo foi desconectado.",
+  "409f5cbc51af7553": "O acesso ao microfone foi negado. Permita o acesso e tente novamente.",
+  "7a6b813a934f9c2f": "Parar de ouvir",
+  "08a13ff33c888b7e": "ou diga “yes” ou “no”",
+  "66e24f42a8cd0348": "Microfone indisponível",
+  "db747e2ded97e2fb": "Tentar usar o microfone novamente",
   "e6bafdb96658abd3": "Esta tarefa não pode começar aí. Verifique a máquina, o projeto e o provedor e tente novamente.",
   "ebad96f43f82e6bc": "Nenhuma máquina pode assumir esta tarefa agora. Verifique as máquinas abaixo ou tente novamente em breve.",
   "8395dc8f84b0af3c": "Falha ao iniciar a tarefa. Tente novamente ou escolha outra máquina ou provedor.",

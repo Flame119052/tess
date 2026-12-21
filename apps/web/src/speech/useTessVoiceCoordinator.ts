@@ -87,10 +87,17 @@ import {
   interpretTessSessionReply,
   requestPinsSessionOpen,
 } from "@t3tools/shared/tessSessionReply";
+import { createPartialTranscriptionScheduler } from "./partialTranscription";
+import { createPendingConfirmationOwnership } from "./pendingConfirmation";
 import { playWakeChime, TtsPlaybackController, type TtsSentenceStream } from "./ttsPlayback";
 import { useVoiceTranscriptionDestination } from "./useEnvironmentSpeechInput";
 import { chooseAudioDestination, useAudioChoice } from "./voiceConsent";
-import { startWakeWordListener, type WakeWordListenerHandle } from "./wakeWordListener";
+import {
+  startWakeWordListener,
+  wasReportedMicrophoneStartupLoss,
+  watchMicrophoneTracks,
+  type WakeWordListenerHandle,
+} from "./wakeWordListener";
 
 const TESS_THREAD_STORAGE_KEY = "t3code:tess-coordinator-thread:v1";
 
@@ -118,7 +125,9 @@ async function captureSpokenCommand(input: {
   readonly sensitivity: WakeWordSensitivity;
   readonly aliases: readonly string[];
   readonly onLevel: (level: number) => void;
+  readonly onPartial?: (text: string) => void;
   readonly onResult: (text: string, emotionCue?: string, speakerSubject?: string) => void;
+  readonly onMicLost?: (message: string) => void;
   readonly onError: (message: string) => void;
 }): Promise<CommandCaptureHandle> {
   const controller = new AbortController();
@@ -141,7 +150,37 @@ async function captureSpokenCommand(input: {
   let finished = false;
   let cancelled = false;
 
+  const partialScheduler = createPartialTranscriptionScheduler({
+    snapshot: () => {
+      const merged = new Float32Array(totalSamples);
+      let offset = 0;
+      for (const chunk of chunks) {
+        merged.set(chunk, offset);
+        offset += chunk.length;
+      }
+      return new Uint8Array(merged.buffer, merged.byteOffset, merged.byteLength);
+    },
+    transcribe: (pcm) =>
+      runEnvironmentSpeech(
+        transcribeEnvironmentPcm(input.prepared, pcm, input.options, () => !signal.aborted),
+        { signal },
+      ).then((result) => result.text),
+    onPartial: (text) => {
+      if (!cancelled && !finished) input.onPartial?.(text);
+    },
+  });
+
+  const stopWatchingTracks = watchMicrophoneTracks(stream, () => {
+    if (finished || cancelled) return;
+    cancelled = true;
+    controller.abort();
+    void finalize();
+    input.onMicLost?.(m(msg("Microphone permission was revoked or the device disconnected.")));
+  });
+
   const cleanup = () => {
+    stopWatchingTracks();
+    partialScheduler.reset();
     node.disconnect();
     node.port.close();
     stream.getTracks().forEach((track) => track.stop());
@@ -220,6 +259,8 @@ async function captureSpokenCommand(input: {
     if (data instanceof Float32Array) {
       chunks.push(data);
       totalSamples += data.length;
+      // Interim transcript so the user can see what was heard before sending.
+      if (input.onPartial) partialScheduler.maybeRun();
     }
   };
 
@@ -513,8 +554,15 @@ export function useTessVoiceCoordinator() {
   const pendingSessionEndRef = useRef<string | null>(null);
   const fastSpeechRef = useRef<TtsSentenceStream | null>(null);
   const fastStatusRef = useRef<TessRuntimeStatus | null>(null);
-  // A destructive action Tess asked about; the next yes or no answers it.
-  const fastConfirmationRef = useRef<{ readonly confirmationId: string } | null>(null);
+  // A destructive action Tess asked about; the next yes or no answers it. Ownership
+  // is claimed on arrival and must be consumed atomically before any approval POST,
+  // so delayed passkey/biometric completions cannot approve after a cancel.
+  const pendingConfirmationRef = useRef(createPendingConfirmationOwnership());
+  const consumePendingConfirmation = useStableCallback((confirmationId: string) => {
+    if (!pendingConfirmationRef.current.consume(confirmationId)) return false;
+    dispatch({ type: "CONFIRMATION_RESOLVED" });
+    return true;
+  });
   // One passkey prompt per pending confirmation — a cancelled ceremony must not re-pop on retry.
   const passkeyAttemptsRef = useRef<Set<string>>(new Set());
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- publishes latest HUD state and settings to async voice callbacks
@@ -611,9 +659,14 @@ export function useTessVoiceCoordinator() {
   const attemptPasskeyFallback = useStableCallback(
     (connection: PreparedConnection, input: { confirmationId: string; action: string }) => {
       if (typeof PublicKeyCredential === "undefined") return;
+      // Never start a ceremony for a confirmation the user already resolved or cancelled.
+      if (!pendingConfirmationRef.current.matches(input.confirmationId)) return;
       if (passkeyAttemptsRef.current.has(input.confirmationId)) return;
       passkeyAttemptsRef.current.add(input.confirmationId);
-      void confirmTessActionWithPasskey(connection, input).catch(() => undefined);
+      void confirmTessActionWithPasskey(connection, {
+        ...input,
+        canApprove: () => consumePendingConfirmation(input.confirmationId),
+      }).catch(() => undefined);
     },
   );
 
@@ -669,7 +722,8 @@ export function useTessVoiceCoordinator() {
         push: (sentence) => speech.push(sentence),
         direction: (direction) => speech.setDirection(direction),
         confirmation: (event) => {
-          fastConfirmationRef.current = { confirmationId: event.confirmationId };
+          pendingConfirmationRef.current.claim(event.confirmationId);
+          dispatch({ type: "CONFIRMATION_REQUIRED", summary: event.summary });
           const callerCanAttest =
             callingDevice?.face === true ||
             callingDevice?.camera === true ||
@@ -706,6 +760,7 @@ export function useTessVoiceCoordinator() {
             },
           }).then((result) => {
             if (result._tag === "Success" && result.value.verified) {
+              if (!consumePendingConfirmation(event.confirmationId)) return;
               void confirmTessRuntimeAction(connection, {
                 confirmationId: event.confirmationId,
                 approved: true,
@@ -774,14 +829,18 @@ export function useTessVoiceCoordinator() {
       }
 
       // A spoken yes or no answers the destructive action Tess paused on.
-      const awaitingConfirmation = fastConfirmationRef.current;
-      if (awaitingConfirmation !== null) {
+      const awaitingConfirmationId = pendingConfirmationRef.current.peek();
+      if (awaitingConfirmationId !== null) {
         const decision = matchTessConfirmation(command);
-        if (decision !== null && runtimeConnection !== null) {
-          fastConfirmationRef.current = null;
+        if (
+          decision !== null &&
+          runtimeConnection !== null &&
+          consumePendingConfirmation(awaitingConfirmationId)
+        ) {
+          if (decision === "deny") abortFastTurn();
           dispatch({ type: "COMMAND_CAPTURED", command });
           void confirmTessRuntimeAction(runtimeConnection, {
-            confirmationId: awaitingConfirmation.confirmationId,
+            confirmationId: awaitingConfirmationId,
             approved: decision === "approve",
           }).catch(() => undefined);
           return;
@@ -929,7 +988,8 @@ export function useTessVoiceCoordinator() {
       });
       return;
     }
-    // Instant barge-in: stop TTS playback immediately before listening.
+    // Instant barge-in: stop TTS playback and the server generation behind it.
+    abortFastTurn();
     getTtsController().cancel();
     commandCaptureRef.current?.cancel();
     commandCaptureRef.current = null;
@@ -943,6 +1003,11 @@ export function useTessVoiceCoordinator() {
       sensitivity: current.tessWakeWordSensitivity,
       aliases: tessWakeAliases(current),
       onLevel: setLevel,
+      onPartial: (text) => dispatch({ type: "PARTIAL_COMMAND", text }),
+      onMicLost: (message) => {
+        commandCaptureRef.current = null;
+        dispatch({ type: "COMMAND_MIC_LOST", message });
+      },
       onResult: (command, emotionCue, speakerSubject) => {
         commandCaptureRef.current = null;
         void sendCommandToTess(command, emotionCue, speakerSubject);
@@ -952,10 +1017,22 @@ export function useTessVoiceCoordinator() {
         dispatch({ type: "ERROR", message });
       },
     }).catch((error: unknown) => {
-      dispatch({
-        type: "ERROR",
-        message: error instanceof Error ? error.message : String(error),
-      });
+      const denied =
+        typeof error === "object" &&
+        error !== null &&
+        "name" in error &&
+        (error as { readonly name?: unknown }).name === "NotAllowedError";
+      if (denied) {
+        dispatch({
+          type: "COMMAND_MIC_LOST",
+          message: m(msg("Microphone permission was denied. Allow it, then retry.")),
+        });
+      } else {
+        dispatch({
+          type: "ERROR",
+          message: error instanceof Error ? error.message : String(error),
+        });
+      }
       return null;
     });
 
@@ -977,6 +1054,9 @@ export function useTessVoiceCoordinator() {
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- manages the always-listening Silero-VAD wake-word microphone stream
   useEffect(() => {
+    // Retry is a restart, not just a re-render: each attempt tears the old listener
+    // down (cleanup below) and starts a fresh one, recovering from a blocked mic.
+    const wakeAttempt = hudState.wakeAttempt;
     const shouldListenForWake =
       settings.tessWakeWordEnabled && !hudState.muted && prepared !== null;
     if (!shouldListenForWake) {
@@ -998,7 +1078,14 @@ export function useTessVoiceCoordinator() {
         stateRef.current.phase === "thinking",
       onLevel: () => undefined,
       onWake: (match) => {
-        if (disposed || stateRef.current.muted) return;
+        if (
+          disposed ||
+          stateRef.current.muted ||
+          stateRef.current.micBlocked ||
+          stateRef.current.wakeMicBlocked ||
+          stateRef.current.wakeAttempt !== wakeAttempt
+        )
+          return;
         // Instant barge-in cancellation on wake word!
         getTtsController().cancel();
         playWakeChime();
@@ -1010,7 +1097,9 @@ export function useTessVoiceCoordinator() {
         }
       },
       onError: (message) => {
-        if (!disposed) dispatch({ type: "ERROR", message });
+        if (!disposed && stateRef.current.wakeAttempt === wakeAttempt) {
+          dispatch({ type: "WAKE_MIC_FAILED", message });
+        }
       },
     })
       .then((handle) => {
@@ -1019,12 +1108,23 @@ export function useTessVoiceCoordinator() {
           return;
         }
         wakeListenerRef.current = handle;
+        dispatch({ type: "WAKE_LISTENER_STARTED" });
       })
       .catch((error: unknown) => {
-        if (!disposed) {
+        // Startup track loss already reported once via the listener's onError.
+        if (wasReportedMicrophoneStartupLoss(error)) return;
+        if (!disposed && stateRef.current.wakeAttempt === wakeAttempt) {
           dispatch({
-            type: "ERROR",
-            message: error instanceof Error ? error.message : String(error),
+            type: "WAKE_MIC_FAILED",
+            message:
+              typeof error === "object" &&
+              error !== null &&
+              "name" in error &&
+              (error as { readonly name?: unknown }).name === "NotAllowedError"
+                ? m(msg("Microphone permission was denied. Allow it, then retry."))
+                : error instanceof Error
+                  ? error.message
+                  : String(error),
           });
         }
       });
@@ -1037,6 +1137,7 @@ export function useTessVoiceCoordinator() {
   }, [
     getTtsController,
     hudState.muted,
+    hudState.wakeAttempt,
     prepared,
     sendCommandToTess,
     settings.tessWakeWordEnabled,
@@ -1205,6 +1306,35 @@ export function useTessVoiceCoordinator() {
     }
   });
 
+  /**
+   * Retry targets whichever microphone path actually failed: wake listening when only
+   * that failed (and the wake word is on), otherwise a fresh manual capture — retrying
+   * wake while it is off would silently do nothing.
+   */
+  const retryWakeWord = useStableCallback(() => {
+    if (settingsRef.current.tessWakeWordEnabled && stateRef.current.wakeMicBlocked) {
+      dispatch({ type: "RETRY_WAKE_WORD" });
+    } else {
+      void startCommandCapture();
+    }
+  });
+
+  // Visible cancel only — no visible approve bypassing passkey/biometric verification.
+  // Aborts the server turn first so a late in-flight approval cannot complete it.
+  const cancelPendingConfirmation = useStableCallback(() => {
+    const awaitingId = pendingConfirmationRef.current.peek();
+    if (awaitingId === null) return;
+    pendingConfirmationRef.current.cancel(awaitingId);
+    dispatch({ type: "CONFIRMATION_RESOLVED" });
+    abortFastTurn();
+    if (runtimeConnection !== null) {
+      void confirmTessRuntimeAction(runtimeConnection, {
+        confirmationId: awaitingId,
+        approved: false,
+      }).catch(() => undefined);
+    }
+  });
+
   const toggleWakeWord = useStableCallback(() => {
     const next = !settings.tessWakeWordEnabled;
     void updateTessSettings(
@@ -1253,6 +1383,8 @@ export function useTessVoiceCoordinator() {
     cancelCommandCapture,
     stopSpeaking,
     toggleMute,
+    retryWakeWord,
+    cancelPendingConfirmation,
     toggleWakeWord,
     openTessThread,
     selectCoordinatorThread,

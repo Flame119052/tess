@@ -1,4 +1,10 @@
 {
+  "c50959268be2b74e": "L’autorisation du microphone a été révoquée ou l’appareil a été déconnecté.",
+  "409f5cbc51af7553": "L’accès au microphone a été refusé. Autorisez-le, puis réessayez.",
+  "7a6b813a934f9c2f": "Arrêter l’écoute",
+  "08a13ff33c888b7e": "ou dites « yes » ou « no »",
+  "66e24f42a8cd0348": "Microphone indisponible",
+  "db747e2ded97e2fb": "Réessayer le microphone",
   "e6bafdb96658abd3": "Cette tâche ne peut pas démarrer là-bas. Vérifiez la machine, le projet et le fournisseur, puis réessayez.",
   "ebad96f43f82e6bc": "Aucune machine ne peut prendre cette tâche pour le moment. Vérifiez les machines ci-dessous ou réessayez dans un moment.",
   "8395dc8f84b0af3c": "Échec du démarrage de la tâche. Réessayez ou choisissez une autre machine ou un autre fournisseur.",
