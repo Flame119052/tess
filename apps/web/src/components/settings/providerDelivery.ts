@@ -2,6 +2,8 @@ import {
   defaultInstanceIdForDriver,
   isProviderSyncReason,
   PROVIDER_DISPLAY_NAMES,
+  type ProviderDriverKind,
+  type ProviderInstanceId,
   type ProviderSyncDeliveryItem,
   type ProviderSyncInstancePushResult,
   type ProviderSyncReason,
@@ -129,6 +131,119 @@ export function deliveryGroups(providers: ReadonlyArray<ProviderSyncDeliveryItem
 
 export function deliveryExplanation(gt: ReturnType<typeof useGT>, item: ProviderSyncDeliveryItem) {
   return deliveryReasonText(gt, deliveryReason(item), item.outcome);
+}
+
+/** The slice of a destination machine's live provider state a receipt can be checked against. */
+export interface DeliveryDestinationProvider {
+  readonly instanceId: ProviderInstanceId;
+  readonly driver: ProviderDriverKind;
+  readonly installed: boolean;
+  readonly enabled: boolean;
+  readonly checkIssue?: "transient" | "invalid";
+  readonly auth: { readonly status: "authenticated" | "unauthenticated" | "unknown" };
+}
+
+export interface DeliveryDestinationSnapshot {
+  /** False when the machine is not answering now, so nothing about it is verified. */
+  readonly connected: boolean;
+  /** Undefined while this machine has not reported its providers here yet. */
+  readonly providers: readonly DeliveryDestinationProvider[] | undefined;
+  readonly instances:
+    | Readonly<
+        Record<
+          string,
+          { readonly driver: ProviderDriverKind; readonly displayName?: string | undefined }
+        >
+      >
+    | undefined;
+}
+
+export type DeliveryDestinationState =
+  | "ready"
+  | "signed-out"
+  | "not-installed"
+  | "disabled"
+  | "missing"
+  | "collision"
+  | "unknown";
+
+/**
+ * What the destination itself says about this exact instance now. A receipt is
+ * only a claim about the past; `ready` needs the same instance id and driver,
+ * installed and enabled, with an authenticated check that actually ran.
+ */
+export function deliveryDestinationState(
+  item: ProviderSyncDeliveryItem,
+  destination: DeliveryDestinationSnapshot | null,
+): DeliveryDestinationState {
+  if (!destination?.connected || destination.providers === undefined) return "unknown";
+  const provider = destination.providers.find((entry) => entry.instanceId === item.instanceId);
+  if (provider) {
+    if (provider.driver !== item.driver) return "collision";
+    if (provider.checkIssue !== undefined) return "unknown";
+    if (!provider.installed) return "not-installed";
+    if (!provider.enabled) return "disabled";
+    if (provider.auth.status === "unauthenticated") return "signed-out";
+    return provider.auth.status === "authenticated" ? "ready" : "unknown";
+  }
+  const instance = destination.instances?.[item.instanceId];
+  if (instance) return instance.driver === item.driver ? "unknown" : "collision";
+  return "missing";
+}
+
+/**
+ * The instance a destination link may name. States other than a confirmed
+ * exact instance return null, so a link can only open that machine's provider
+ * list instead of guessing which account it will land on.
+ */
+export function destinationInstanceLink(
+  item: ProviderSyncDeliveryItem,
+  state: DeliveryDestinationState,
+): ProviderInstanceId | null {
+  return state === "ready" ||
+    state === "signed-out" ||
+    state === "not-installed" ||
+    state === "disabled"
+    ? item.instanceId
+    : null;
+}
+
+// Receipts that say the sign-in could not be tied to the synced account there.
+// A sign-in existing there now does not settle those, whoever it belongs to.
+const IDENTITY_REASONS: ReadonlySet<ProviderSyncReason> = new Set([
+  "other-account",
+  "shared-sign-in",
+  "custom-sign-in",
+  "vault-reference",
+  "instance-mismatch",
+]);
+
+export function groupDeliveryLive(
+  providers: ReadonlyArray<ProviderSyncDeliveryItem>,
+  stateOf: (item: ProviderSyncDeliveryItem) => DeliveryDestinationState,
+) {
+  const groups = {
+    verified: [] as ProviderSyncDeliveryItem[],
+    syncedEarlier: [] as ProviderSyncDeliveryItem[],
+    installing: [] as ProviderSyncDeliveryItem[],
+    issues: [] as ProviderSyncDeliveryItem[],
+    skipped: [] as ProviderSyncDeliveryItem[],
+  };
+  for (const item of providers) {
+    const reason = deliveryReason(item);
+    const state = stateOf(item);
+    const settledHere =
+      state === "ready" &&
+      !(reason !== undefined && IDENTITY_REASONS.has(reason)) &&
+      (item.outcome === "synced" || deliveryNeedsAction(item) || reason === "installing") &&
+      !(reason !== undefined && CHOSEN_REASONS.has(reason));
+    if (settledHere) groups.verified.push(item);
+    else if (reason === "installing") groups.installing.push(item);
+    else if (deliveryNeedsAction(item)) groups.issues.push(item);
+    else if (item.outcome === "synced") groups.syncedEarlier.push(item);
+    else groups.skipped.push(item);
+  }
+  return groups;
 }
 
 export function accountSharingReceipt(

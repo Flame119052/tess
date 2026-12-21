@@ -1,0 +1,169 @@
+import {
+  ProviderDriverKind,
+  ProviderInstanceId,
+  type ProviderSyncDeliveryItem,
+} from "@t3tools/contracts";
+import { describe, expect, it } from "vite-plus/test";
+
+import {
+  deliveryDestinationState,
+  destinationInstanceLink,
+  groupDeliveryLive,
+  type DeliveryDestinationSnapshot,
+} from "./providerDelivery";
+
+const item = (
+  instanceId: string,
+  outcome: ProviderSyncDeliveryItem["outcome"],
+  reason?: string,
+  driver = "codex",
+): ProviderSyncDeliveryItem => ({
+  driver: ProviderDriverKind.make(driver),
+  instanceId: ProviderInstanceId.make(instanceId),
+  outcome,
+  ...(reason === undefined ? {} : { reason }),
+});
+
+const provider = (overrides: {
+  readonly instanceId?: string;
+  readonly driver?: string;
+  readonly installed?: boolean;
+  readonly enabled?: boolean;
+  readonly auth?: "authenticated" | "unauthenticated" | "unknown";
+  readonly checkIssue?: "transient" | "invalid";
+}) => ({
+  instanceId: ProviderInstanceId.make(overrides.instanceId ?? "codex"),
+  driver: ProviderDriverKind.make(overrides.driver ?? "codex"),
+  installed: overrides.installed ?? true,
+  enabled: overrides.enabled ?? true,
+  auth: { status: overrides.auth ?? "authenticated" },
+  ...(overrides.checkIssue === undefined ? {} : { checkIssue: overrides.checkIssue }),
+});
+
+const destination = (
+  overrides: Partial<DeliveryDestinationSnapshot> = {},
+): DeliveryDestinationSnapshot => ({
+  connected: true,
+  providers: [],
+  instances: {},
+  ...overrides,
+});
+
+describe("delivery destination state", () => {
+  it("verifies only an installed, enabled, authenticated exact instance", () => {
+    const ready = destination({ providers: [provider({})] });
+    expect(deliveryDestinationState(item("codex", "synced"), ready)).toBe("ready");
+    expect(
+      deliveryDestinationState(
+        item("codex", "synced"),
+        destination({ providers: [provider({ auth: "unauthenticated" })] }),
+      ),
+    ).toBe("signed-out");
+    expect(
+      deliveryDestinationState(
+        item("codex", "synced"),
+        destination({ providers: [provider({ installed: false })] }),
+      ),
+    ).toBe("not-installed");
+    expect(
+      deliveryDestinationState(
+        item("codex", "synced"),
+        destination({ providers: [provider({ enabled: false })] }),
+      ),
+    ).toBe("disabled");
+    // A failed check says nothing verified, so it can neither pass nor fail the account.
+    expect(
+      deliveryDestinationState(
+        item("codex", "synced"),
+        destination({ providers: [provider({ checkIssue: "transient" })] }),
+      ),
+    ).toBe("unknown");
+    expect(
+      deliveryDestinationState(
+        item("codex", "synced"),
+        destination({ providers: [provider({ auth: "unknown" })] }),
+      ),
+    ).toBe("unknown");
+  });
+
+  it("never verifies an offline destination, a missing old instance, or a name collision", () => {
+    expect(
+      deliveryDestinationState(
+        item("codex", "synced"),
+        destination({ connected: false, providers: [provider({})] }),
+      ),
+    ).toBe("unknown");
+    expect(deliveryDestinationState(item("codex_old", "synced"), destination())).toBe("missing");
+    expect(
+      deliveryDestinationState(
+        item("codex", "synced"),
+        destination({ providers: [provider({ driver: "cursor" })] }),
+      ),
+    ).toBe("collision");
+    expect(
+      deliveryDestinationState(
+        item("codex", "synced"),
+        destination({ instances: { codex: { driver: ProviderDriverKind.make("cursor") } } }),
+      ),
+    ).toBe("collision");
+    // A configured instance whose provider has not reported yet is still unverified.
+    expect(
+      deliveryDestinationState(
+        item("codex", "pending", "installing"),
+        destination({ instances: { codex: { driver: ProviderDriverKind.make("codex") } } }),
+      ),
+    ).toBe("unknown");
+    expect(deliveryDestinationState(item("codex", "synced"), null)).toBe("unknown");
+    expect(
+      deliveryDestinationState(item("codex", "synced"), destination({ providers: undefined })),
+    ).toBe("unknown");
+  });
+
+  it("deep-links only to a confirmed exact instance, never to a colliding or missing one", () => {
+    const readyItem = item("codex", "pending", "sign-in-here");
+    expect(destinationInstanceLink(readyItem, "ready")).toBe(readyItem.instanceId);
+    expect(destinationInstanceLink(readyItem, "signed-out")).toBe(readyItem.instanceId);
+    expect(destinationInstanceLink(readyItem, "not-installed")).toBe(readyItem.instanceId);
+    expect(destinationInstanceLink(readyItem, "collision")).toBeNull();
+    expect(destinationInstanceLink(readyItem, "missing")).toBeNull();
+    expect(destinationInstanceLink(readyItem, "unknown")).toBeNull();
+  });
+});
+
+describe("live delivery groups", () => {
+  it("replaces a stale sign-in-there receipt once the destination is signed in", () => {
+    const stale = item("codex", "pending", "sign-in-here");
+    const installing = item("muse", "pending", "installing", "muse");
+    const groups = groupDeliveryLive([stale, installing], (entry) =>
+      entry.instanceId === stale.instanceId
+        ? "ready"
+        : deliveryDestinationState(
+            entry,
+            destination({ providers: [provider({ instanceId: "muse", driver: "muse" })] }),
+          ),
+    );
+    expect(groups.verified).toEqual([stale, installing]);
+    expect(groups.installing).toEqual([]);
+    expect(groups.syncedEarlier).toEqual([]);
+  });
+
+  it("keeps a synced receipt historical until the destination verifies it", () => {
+    const synced = item("codex", "synced");
+    expect(groupDeliveryLive([synced], () => "signed-out").syncedEarlier).toEqual([synced]);
+    expect(groupDeliveryLive([synced], () => "unknown").syncedEarlier).toEqual([synced]);
+    expect(groupDeliveryLive([synced], () => "ready").verified).toEqual([synced]);
+  });
+
+  it("does not let a ready destination settle an identity-blocked receipt", () => {
+    for (const reason of ["other-account", "shared-sign-in", "custom-sign-in"]) {
+      const blocked = item("codex", "pending", reason);
+      const groups = groupDeliveryLive([blocked], () => "ready");
+      expect(groups.verified).toEqual([]);
+      expect(groups.issues).toEqual([blocked]);
+    }
+    const declined = item("codex", "declined", "kept-newer-local");
+    const groups = groupDeliveryLive([declined], () => "ready");
+    expect(groups.verified).toEqual([]);
+    expect(groups.skipped).toEqual([declined]);
+  });
+});
