@@ -1424,6 +1424,9 @@ def main(argv):
         rest = argv[2:]
         if rest and rest[0] == "--timeout":
             rest = rest[2:]
+        if rest and rest[0] == "--stdin":
+            assert rest[1:5] == ["--", "python3", "-I", "-"]
+            return subprocess.run([sys.executable, os.path.join(ROOT, "native.py"), *rest[5:]]).returncode
         if rest and rest[0] == "--":
             rest = rest[1:]
         command = " ".join(rest)
@@ -1436,6 +1439,8 @@ def main(argv):
         env = dict(os.environ)
         env["PATH"] = os.path.join(ROOT, "fake-bin") + os.pathsep + env.get("PATH", "")
         env["FAKE_SANDBOX_ROOT"] = root
+        env["HOME"] = root + "/data/home"
+        command = command.replace("/etc/machine-id", root + "/machine-id")
         proc = subprocess.run(["bash", "-c", translate(command, root)], env=env)
         return proc.returncode
     print("fake instabox: unhandled command " + cmd, file=sys.stderr)
@@ -1834,6 +1839,122 @@ exec t3 serve --port 3774' >"$box/data/home/.local/share/t3-instabox/start"
   return 0
 }
 
+run_instabox_native_case() {
+  local name="instabox-native-update-preserves-identity"
+  local root="$TEST_ROOT/$name" box="$TEST_ROOT/$name/sandboxes/native"
+  local id="123456789abcdef0123456789abcdef0"
+  mkdir -p "$root/home" "$box/data/home/.local/share/tess-sandbox" "$box/data/home/.t3-instabox/$id/userdata"
+  print -r -- "$id" >"$box/machine-id"
+  make_fake_instabox "$root"
+  make_fake_tess_cli "$root/tess-cli" "$INSTABOX_TEST_VERSION"
+  make_fake_release "$root/releases" "$INSTABOX_TEST_VERSION" x64 ok
+  print -r -- '[{"name":"native","id":"native","state":"running"}]' >"$root/registry.json"
+  make_recorder_setup "$root/recorder.sh"
+  env HOME="$root/home" TESS_SHIP_STATE="$root/state" INSTABOX_BIN="$root/fake-bin/instabox" \
+    TESS_SHIP_INSTABOX_SETUP="$root/recorder.sh" INSTABOX_SETUP_CALLS="$root/calls" \
+    FAKE_INSTABOX_ROOT="$root" /bin/zsh -c 'source "$1"; plant_all_running_instaboxes "$2"' \
+    zsh "$SCRIPT" "$INSTABOX_TEST_VERSION" >"$root/output-hook" 2>&1 || return 1
+  [[ "$(cat "$root/calls")" == native ]] || { case_failed "$root" "$name" "native box skipped"; return 1; }
+  cat >"$root/native.py" <<'FAKE_NATIVE'
+import hashlib, json, os, select, shutil, signal, sqlite3, subprocess, sys, types
+from pathlib import Path
+from unittest.mock import Mock
+box = Path(os.environ["FAKE_SANDBOX_DIR"])
+os.environ["HOME"] = str(box/"data/home")
+mode = os.environ["FAKE_NATIVE_MODE"]
+stage = Path.home()/".local/share/tess-sandbox"
+v = "0.1.14-nightly.20261207.1732" if mode != "newer" else "9.0.0-nightly.20301210.905"
+pid = 7777
+uid = (box/"machine-id").read_text().strip()
+data = Path.home()/".t3-instabox"/uid
+proc = box/"proc"/str(pid)
+proc.mkdir(exist_ok=True, parents=True)
+for n, value in [("cwd", "/wrong" if mode == "foreign" else "/data/workspace"), ("exe", stage/v/"tess")]:
+    (proc/n).unlink(missing_ok=True)
+    (proc/n).symlink_to(value)
+(proc/"cmdline").write_bytes(b"\0".join(os.fsencode(x) for x in [stage/v/"tess","serve","--host","0.0.0.0","--port","3774","--base-dir",data if mode!="wrongbase" else stage,"/data/workspace",""]))
+(proc/"environ").write_bytes(b"T3CODE_SANDBOX_PUBLIC_ORIGIN=https://3774-native.instabox.tech\0HOME="+os.fsencode(Path.home())+b"\0MINIMAX_PROFILE=isolated\0LISTEN_FDS=9\0")
+if mode == "wrongorigin":
+    (proc/"environ").write_bytes((proc/"environ").read_bytes().replace(b"3774-native",b"3774-foreign"))
+with sqlite3.connect(data/"userdata/statev2.sqlite") as conn:
+    conn.execute("CREATE TABLE IF NOT EXISTS orchestration_v2_projection_runs(status TEXT)")
+    conn.execute("DELETE FROM orchestration_v2_projection_runs")
+    conn.execute("INSERT INTO orchestration_v2_projection_runs VALUES (?)", ("running" if mode=="busy" else "completed",))
+os.pidfd_open = lambda p: 111
+def stop(fd, sig):
+    assert fd == 111 and sig == signal.SIGTERM
+    (box/"stopped").touch()
+stopped = Mock(side_effect=stop)
+signal.pidfd_send_signal = stopped
+watch = Mock()
+watch.poll.side_effect = ([[], []] if mode == "slow" else []) + [[(111, select.POLLIN)]]
+select.poll = Mock(return_value=watch)
+release = Path(os.environ["FAKE_INSTABOX_ROOT"])/"releases"/("v"+sys.argv[1])
+def read(cmd, **kwargs):
+    if cmd[0] == "ss":
+        if stopped.called and mode == "taken":
+            return "LISTEN 0 511 0.0.0.0:3774 0.0.0.0:* users:((other,pid=1001,fd=27))"
+        if stopped.called and (pid == 7777 or (mode == "rollback" and pid == 7778)):
+            return ""
+        return "LISTEN 0 511 0.0.0.0:3774 0.0.0.0:* users:((\"t3\",pid=%d,fd=25))\n" % pid
+    if cmd[-1].endswith("SHA256SUMS"):
+        return "" if mode=="badsum" else (release/"SHA256SUMS").read_text()
+    return json.dumps({"serverVersion":v,"environmentId":"e"})
+def run(cmd, **kwargs):
+    if cmd[0] == "curl":
+        shutil.copyfile(release/Path(cmd[-1]).name, cmd[-2])
+    elif cmd[0] == "tar":
+        (cmd[-1]/"tess").touch(mode=0o700)
+    else:
+        assert cmd[0] == "cmp"
+    return types.SimpleNamespace(returncode=0)
+def start(command, **opts):
+    global pid, v
+    watch.register.assert_called_once_with(111, select.POLLIN)
+    stopped.assert_called_once_with(111, signal.SIGTERM)
+    assert watch.poll.call_count == (3 if mode == "slow" else 1)
+    assert opts["env"]["T3CODE_SANDBOX_PUBLIC_ORIGIN"] == "https://3774-native.instabox.tech"
+    assert command[-2] == str(data)
+    assert opts["env"]["MINIMAX_PROFILE"] == "isolated" and "LISTEN_FDS" not in opts["env"]
+    v = command[0].parent.name
+    pid += 1
+    with (box/"started").open("a") as f: print(v, file=f)
+    return types.SimpleNamespace(pid=pid,poll=lambda: 1 if mode == "rollback" and v == sys.argv[1] else None)
+subprocess.check_output, subprocess.run, subprocess.Popen = read, run, start
+os.uname = lambda: types.SimpleNamespace(machine="x86_64")
+if not hasattr(hashlib, "file_digest"):
+    hashlib.file_digest = lambda f, algo: hashlib.sha256(f.read())
+program = sys.stdin.read().replace('"/etc/machine-id"',repr(str(box/"machine-id"))).replace('"/proc"',repr(str(box/"proc")))
+exec(compile(program,"native","exec"), {})
+FAKE_NATIVE
+  local mode
+  for mode in foreign wrongbase wrongorigin busy newer badsum taken slow rollback ok; do
+    local result=0
+    FAKE_NATIVE_MODE="$mode" run_real_plant "$root" native "$root/output-$mode" unused || result=$?
+    if [[ "$mode" == busy && "$result" != 75 ]]; then
+      case_failed "$root" "$name" "busy box did not request deferral"; return 1
+    fi
+    if [[ "$mode" == taken ]]; then
+      (( result != 0 )) && [[ -f "$box/stopped" && ! -f "$box/started" ]] &&
+        grep -Fq "claimed during shutdown" "$root/output-$mode" ||
+        { case_failed "$root" "$name" "should refuse a new port owner"; return 1; }
+    elif [[ "$mode" == slow ]]; then
+      (( result == 0 )) && [[ "$(cat "$box/started")" == "$INSTABOX_TEST_VERSION" ]] ||
+        { case_failed "$root" "$name" "slow shutdown failed to relaunch once"; return 1; }
+    elif [[ "$mode" == ok ]]; then
+      (( result == 0 )) && [[ "$(tail -1 "$box/started")" == "$INSTABOX_TEST_VERSION" ]] ||
+        { case_failed "$root" "$name" "native restart failed"; return 1; }
+    elif [[ "$mode" == rollback ]]; then
+      (( result != 0 )) && [[ "$(tail -1 "$box/started")" == "$INSTABOX_TEST_OLD" ]] ||
+        { case_failed "$root" "$name" "previous server was not relaunched"; return 1; }
+    else
+      (( result != 0 )) && [[ ! -f "$box/stopped" ]] ||
+        { case_failed "$root" "$name" "should refuse $mode before stop"; return 1; }
+    fi
+  done
+  print -r -- "ok - $name"
+}
+
 run_instabox_hook_case() {
   local name="instabox-after-update-hook-plants-running-skips-stopped"
   local root="$TEST_ROOT/$name"
@@ -1924,6 +2045,19 @@ run_instabox_hook_failure_case() {
     { case_failed "$root" "$name" "the failing plant was not attempted"; return 1; }
   grep -Fq "plant in box-a failed" "$root/state/instabox.log" ||
     { case_failed "$root" "$name" "the plant failure was not logged with the sandbox name"; return 1; }
+
+  local busy_env=(
+    HOME="$root/home" TESS_SHIP_STATE="$root/state-busy" INSTABOX_BIN="$root/fake-bin/instabox"
+    TESS_SHIP_INSTABOX_SETUP="$root/failing-recorder.sh" TESS_SHIP_INSTABOX_SYNC=1
+    INSTABOX_SETUP_CALLS="$root/calls-busy" FAKE_INSTABOX_ROOT="$root"
+  )
+  for rc in 75 0 0; do
+    env "${busy_env[@]}" INSTABOX_SETUP_EXIT="$rc" \
+      /bin/zsh -c 'source "$1"; schedule_instabox_plants_after_update "$2"' \
+      zsh "$SCRIPT" "$INSTABOX_TEST_VERSION" >>"$root/output-busy" 2>&1 || return 1
+  done
+  [[ "$(line_count "$root/calls-busy")" == 2 ]] ||
+    { case_failed "$root" "$name" "a busy sandbox should retry once, then deduplicate"; return 1; }
 
   # finish_install (the path the waiter and 'recover' share) still records the
   # install when every plant fails.
@@ -2107,6 +2241,7 @@ run_instabox_already_planted_case || failed=1
 run_instabox_fallback_case || failed=1
 run_instabox_service_restart_case || failed=1
 run_instabox_wrapper_service_case || failed=1
+run_instabox_native_case || failed=1
 run_instabox_hook_case || failed=1
 run_instabox_hook_failure_case || failed=1
 run_instabox_subcommand_case || failed=1

@@ -16,7 +16,11 @@ import {
   QODER_SUPPORTED_RUNTIME_MODES,
 } from "./acpSupport.ts";
 import { resolveQoderExecutable } from "./executable.ts";
-import { qoderAuthFromStatus, qoderLoginKeyFromStatus } from "./status.ts";
+import {
+  buildInitialQoderProviderSnapshot,
+  qoderAuthFromStatus,
+  qoderLoginKeyFromStatus,
+} from "./status.ts";
 
 const cwd = "/work/project";
 const editRequest: EffectAcpSchema.RequestPermissionRequest = {
@@ -26,6 +30,16 @@ const editRequest: EffectAcpSchema.RequestPermissionRequest = {
 };
 
 describe("QoderDriver", () => {
+  it.effect("waits for discovery before offering a model", () =>
+    Effect.gen(function* () {
+      const provider = yield* buildInitialQoderProviderSnapshot({
+        enabled: true,
+        binaryPath: "",
+        customModels: [],
+      });
+      assert.deepEqual(provider.models, []);
+    }),
+  );
   it("reads only the sign-in state and plan from qodercli status -o json", () => {
     const signedIn = JSON.stringify({
       logged_in: true,

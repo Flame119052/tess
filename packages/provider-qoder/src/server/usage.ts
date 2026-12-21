@@ -121,17 +121,20 @@ function bucketWindow(
 ): ServerProviderUsageWindow | undefined {
   if (bucket === undefined || bucket.available === false) return undefined;
   const total = bucket.total ?? bucket.cap;
-  // used/total is unambiguous; `percentage` is the fallback (0-100 on the CLI's panel).
-  // A pool with no credits has nothing left, whatever percentage Qoder reports.
+  const remaining =
+    bucket.remaining !== undefined && bucket.remaining >= 0 ? bucket.remaining : undefined;
+  const used =
+    bucket.used ??
+    (total !== undefined && remaining !== undefined && remaining <= total
+      ? total - remaining
+      : undefined);
   const usedPercent =
-    total !== undefined && total > 0 && bucket.used !== undefined
-      ? (bucket.used / total) * 100
+    total !== undefined && total > 0 && used !== undefined
+      ? (used / total) * 100
       : total === 0
         ? 100
         : bucket.percentage;
   if (usedPercent === undefined || !Number.isFinite(usedPercent)) return undefined;
-  const remaining =
-    bucket.remaining !== undefined && bucket.remaining >= 0 ? bucket.remaining : undefined;
   const credits = {
     ...(total === undefined ? {} : { total }),
     ...(bucket.used === undefined ? {} : { used: bucket.used }),

@@ -1186,12 +1186,8 @@ finish_install() {
 
 # --- InstaADE / instabox plants -------------------------------------------------
 # After every Mac update, running instabox sandboxes should run the new Tess.
-# The planter (scripts/fork/instabox-setup.sh) downloads this fork's published
-# release for the exact version into /opt/t3/<version>/ in the sandbox, so
-# InstaADE never downloads upstream T3 Code for a Tess version (upstream has
-# no such release and answers 404). Plants run detached, log to
-# $STATE/instabox.log, skip stopped sandboxes and sandboxes without the
-# t3-instabox service, and must never block or fail a Mac update.
+# The planter handles both SandboxConnection's per-user server and InstaADE's
+# systemd service. Never wake a stopped box or delay the Mac update.
 
 instabox_log_line() { # $1=message; best effort, never fails
   mkdir -p "$STATE" 2>/dev/null || return 0
@@ -1236,8 +1232,9 @@ instabox_sandbox_list() { # $1=bin
   "$1" ls --json 2>/dev/null | /usr/bin/python3 -c "$INSTABOX_LS_PARSE"
 }
 
-instabox_sandbox_has_t3_service() { # $1=bin $2=sandbox
-  "$1" exec "$2" --timeout 30 -- "systemctl cat t3-instabox.service >/dev/null 2>&1" >/dev/null 2>&1
+instabox_sandbox_has_tess() { # $1=bin $2=sandbox
+  "$1" exec "$2" --timeout 30 -- 'systemctl cat t3-instabox.service >/dev/null 2>&1 ||
+    { test -d "$HOME/.local/share/tess-sandbox" && test -d "$HOME/.t3-instabox/$(cat /etc/machine-id)/userdata"; }' >/dev/null 2>&1
 }
 
 plant_instabox_sandbox() { # $1=setup script $2=sandbox $3=version (may be empty)
@@ -1250,7 +1247,7 @@ plant_instabox_sandbox() { # $1=setup script $2=sandbox $3=version (may be empty
   fi
 }
 
-# Plants every running sandbox that has the t3-instabox service. Stopped
+# Plants running native Tess and InstaADE sandboxes. Stopped
 # sandboxes are skipped (the aftermath of an update must not resurrect a box
 # Krish stopped). Returns nonzero when any plant failed, for the manual
 # subcommand; the background hook ignores the result.
@@ -1282,13 +1279,20 @@ plant_all_running_instaboxes() { # $1=version or empty
       skipped=$(( skipped + 1 ))
       continue
     fi
-    if ! instabox_sandbox_has_t3_service "$bin" "$name"; then
+    if ! instabox_sandbox_has_tess "$bin" "$name"; then
       say "skipping sandbox $name (no t3-instabox service)"
       skipped=$(( skipped + 1 ))
       continue
     fi
     attempted=$(( attempted + 1 ))
-    if ! plant_instabox_sandbox "$setup" "$name" "$version"; then
+    if plant_instabox_sandbox "$setup" "$name" "$version"; then
+      continue
+    elif [[ $? == 75 && -n "$version" && -f "$INSTABOX_MARKER" && "$(<"$INSTABOX_MARKER")" == "$version" ]]; then
+      # Active work deferred an update. Release this schedule so the next Mac check retries.
+      /bin/rm -f "$INSTABOX_MARKER"
+      instabox_log_line "sandbox $name busy, retrying on next check"
+      failures=$(( failures + 1 ))
+    else
       failures=$(( failures + 1 ))
       say "planting in $name failed (continuing with the rest)"
       instabox_log_line "plant in $name failed for ${version:-current version}"

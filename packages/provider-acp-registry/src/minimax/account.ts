@@ -132,8 +132,8 @@ export function accountEnvironment(environment: NodeJS.ProcessEnv, settings: Min
 
 // Both billing routes can advertise exactly the same minimax/<model> id. The
 // OAuth row in `provider list --json` is active even when signed out.
-// The quota fields ride the same account-status payload mcode builds for its
-// Token Plan account; they stay optional because older CLIs omit them.
+// mcode 0.8.9 shows these fields in its interactive /usage screen but omits
+// them from provider list. Only consume a reported quota from the selected account.
 const quotaWindow = Schema.Struct({
   remainingPercent: Schema.optional(Schema.Number),
   resetAtMs: Schema.optional(Schema.Number),
@@ -228,6 +228,17 @@ export function miniMaxUsageLimits(
   if (billingProblem(output, "subscription")) return undefined;
   const snapshot = Option.getOrUndefined(readQuota(output));
   if (!snapshot || snapshot.tokenPlanQuotaState === "unavailable") return undefined;
+  if (snapshot.tokenPlanQuotaState === undefined && snapshot.tokenPlanQuota === undefined) {
+    return {
+      checkedAt: checkedAt as ServerProviderUsageLimits["checkedAt"],
+      windows: [],
+      unavailable: {
+        reason: "unsupported",
+        message:
+          "For plan limits, open mcode on this machine with the same account and enter /usage.",
+      },
+    };
+  }
   if (snapshot.tokenPlanQuotaState === "not-subscribed") {
     return {
       checkedAt: checkedAt as ServerProviderUsageLimits["checkedAt"],

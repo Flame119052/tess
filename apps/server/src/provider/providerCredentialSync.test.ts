@@ -4313,6 +4313,138 @@ describe("ProviderCredentialSyncService instance identity", () => {
         input.answer ?? (() => Effect.die(new Error("direct peer receive must not use peer HTTP"))),
     });
 
+  it.effect(
+    "mirrors local sign-in profiles without transferring accounts or enabling API billing",
+    () =>
+      Effect.gen(function* () {
+        const root = tempDir();
+        const mini = ProviderDriverKind.make("minimaxCode");
+        const nexus = ProviderDriverKind.make("nexus");
+        const miniId = ProviderInstanceId.make("minimax-cn");
+        const qoder = ProviderDriverKind.make("qoder");
+        const qoderId = ProviderInstanceId.make("local-qoder");
+        const nexusId = ProviderInstanceId.make("nexus");
+        try {
+          writeExecutable(NodePath.join(root, "bin", "mcode"));
+          writeExecutable(NodePath.join(root, "bin", "opencode"));
+          writeExecutable(NodePath.join(root, "bin", "qodercli"));
+          const receiver = yield* makeReceiveHarness({ root, settings: codexSettings({}) });
+          const service = yield* buildProviderSyncService(receiver);
+          const source = codexSettings({
+            [miniId]: {
+              driver: mini,
+              enabled: true,
+              config: { region: "cn", billing: "api", binaryPath: "/local/mcode" },
+            },
+            [nexusId]: { driver: nexus, enabled: true },
+            [qoderId]: { driver: qoder, enabled: true },
+          });
+          for (const [driver, instanceId] of [
+            [mini, miniId],
+            [nexus, nexusId],
+            [qoder, qoderId],
+          ] as const) {
+            const payload = yield* pullPayloadForSettings({
+              driver,
+              instanceId,
+              settings: { ...source, homeEnvironmentIds: [EnvironmentId.make("receiver")] },
+              homeDir: NodePath.join(root, "sender"),
+            });
+            expect(payload?.providers).toEqual([
+              {
+                driver,
+                instance: {
+                  driver,
+                  instanceId,
+                  enabled: true,
+                  ...(driver === mini ? { miniMaxRegion: "cn" } : {}),
+                },
+                files: [],
+                keychain: [],
+              },
+            ]);
+            if (!payload) return;
+            const response = yield* receivePayload(service, {
+              ...payload,
+              sourceEnvironmentId: senderEnvironmentId,
+            });
+            expect(response.results[0]).toMatchObject({
+              status: "sign-in-here",
+              installed: true,
+              installAttempted: false,
+            });
+          }
+          expect((yield* Ref.get(receiver.settingsRef)).providerInstances).toMatchObject({
+            [miniId]: {
+              driver: mini,
+              enabled: true,
+              config: { region: "cn", billing: "subscription" },
+            },
+            [nexusId]: { driver: nexus, enabled: true },
+            [qoderId]: { driver: qoder, enabled: true },
+          });
+        } finally {
+          cleanup(root);
+        }
+      }).pipe(Effect.scoped),
+  );
+
+  it.effect(
+    "keeps local account settings and refuses conflicting or credential-bearing profiles",
+    () =>
+      Effect.gen(function* () {
+        const root = tempDir();
+        try {
+          writeExecutable(NodePath.join(root, "bin", "mcode"));
+          const driver = ProviderDriverKind.make("minimaxCode");
+          const existingId = ProviderInstanceId.make("existing-account");
+          const blockedId = ProviderInstanceId.make("disabled-account");
+          const local = { driver, enabled: true, config: { region: "global", billing: "api" } };
+          const settings = codexSettings({
+            [existingId]: local,
+            [blockedId]: { ...local, enabled: false },
+            [codexWorkInstanceId]: { driver: codexDriver, enabled: true },
+          });
+          const receiver = yield* makeReceiveHarness({ root, settings });
+          const service = yield* buildProviderSyncService(receiver);
+          const request = (instanceId: ProviderInstanceId) => ({
+            driver,
+            instance: { instanceId, driver, enabled: true, miniMaxRegion: "cn" as const },
+            files: [],
+            keychain: [],
+          });
+          const credentials = request(ProviderInstanceId.make("bad-profile"));
+          const response = yield* receivePayload(service, {
+            action: "sync",
+            sourceEnvironmentId: senderEnvironmentId,
+            sourceLabel: "Sender",
+            providers: [
+              request(existingId),
+              request(blockedId),
+              request(codexWorkInstanceId),
+              request(codexInstanceId),
+              {
+                ...credentials,
+                instance: { ...credentials.instance, secretEnvironment: ["API_KEY"] },
+              },
+            ],
+          });
+          expect(response.results.map((result) => result.reason)).toEqual([
+            "sign-in-here",
+            "turned-off-here",
+            "instance-mismatch",
+            "instance-mismatch",
+            "instance-mismatch",
+          ]);
+          expect((yield* Ref.get(receiver.settingsRef)).providerInstances).toEqual(
+            settings.providerInstances,
+          );
+        } finally {
+          cleanup(root);
+        }
+      }).pipe(Effect.scoped),
+  );
+
   const writeLegacyCodexProvenance = (input: {
     readonly stateBaseDir: string;
     readonly credentialPath: string;

@@ -13,7 +13,6 @@ export const QODER_MODEL_CONFIG_ID = "model";
 /** Qoder 1.1.114 `reasoning_effort` select, category `thought_level`, offered per model. */
 export const QODER_EFFORT_CONFIG_ID = "reasoning_effort";
 /** Qoder's documented default tier (`qodercli --model auto`). */
-const QODER_FALLBACK_MODEL = "auto";
 
 const EMPTY_CAPABILITIES: ModelCapabilities = createModelCapabilities({ optionDescriptors: [] });
 
@@ -49,16 +48,6 @@ export function qoderEffortCapabilities(
     ],
   });
 }
-
-export const QODER_BUILT_IN_MODELS: ReadonlyArray<ServerProviderModel> = [
-  {
-    slug: QODER_FALLBACK_MODEL,
-    name: "Auto",
-    isCustom: false,
-    isDefault: true,
-    capabilities: EMPTY_CAPABILITIES,
-  },
-];
 
 /**
  * Reads `qodercli --list-models`: a `MODEL` header line, then one model id per line.
@@ -253,7 +242,6 @@ export function qoderModelsFromIds(ids: ReadonlyArray<string>): ReadonlyArray<Se
     slug,
     name: slug,
     isCustom: false,
-    ...(slug === QODER_FALLBACK_MODEL ? { isDefault: true } : {}),
     capabilities: EMPTY_CAPABILITIES,
   }));
 }

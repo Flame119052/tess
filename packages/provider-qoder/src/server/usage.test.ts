@@ -139,6 +139,26 @@ describe("Qoder usage", () => {
     assert.isUndefined(readQoderPromptQuota(undefined));
   });
 
+  it("keeps a plan balance reported without a used count and skips incomplete pools", () => {
+    const limits = qoderUsageLimits(
+      {
+        userQuota: { total: 200, remaining: 50 },
+        addOnQuota: { cap: 100, remaining: -1 },
+        orgResourcePackage: { remaining: 20 },
+      },
+      checkedAt,
+    );
+    assert.deepEqual(limits.windows, [
+      {
+        id: "qoder-plan-credits",
+        kind: "monthly",
+        label: "Plan credits",
+        usedPercent: 75,
+        credits: { total: 200, remaining: 50 },
+      },
+    ]);
+  });
+
   it("maps get_usage_info onto credit windows without a reset time", () => {
     const info = readQoderUsageInfo(usageInfoResponse);
     if (info === undefined) return assert.fail("usage info was not read");
