@@ -439,6 +439,27 @@ describe("provider sync install orchestration", () => {
     }),
   );
 
+  it("never installs MiniMax Code over PATH or shares its sign-in", () => {
+    const entry = providerSyncEntryFor("minimaxCode");
+    expect(entry.binaries).toEqual(["mcode"]);
+    expect(entry.installer.kind).toBe("manual");
+    expect(entry.support).toBe("sign-in-here");
+    expect(entry.credentialFiles).toEqual([]);
+    expect(entry.keychain).toEqual([]);
+    expect(
+      resolveProviderInstall({
+        entry,
+        instance: undefined,
+        hooks: {
+          runCommand: () => Effect.succeed(true),
+          runTessManaged: () => Effect.succeed(true),
+          runAcpRegistry: () => Effect.succeed(true),
+          runManagedPeerCli: () => Effect.succeed(true),
+        },
+      }),
+    ).toBeNull();
+  });
+
   it.effect("installs Qoder with npm and Vibe with uv, and a missing uv fails the install", () =>
     Effect.gen(function* () {
       const root = tempDir();

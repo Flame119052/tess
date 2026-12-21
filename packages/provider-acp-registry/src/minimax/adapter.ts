@@ -15,7 +15,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import { normalizeAcpRegistryLiveConfiguration } from "../server/probe.ts";
-import { accountEnvironment } from "./account.ts";
+import { accountEnvironment, isBuiltInMiniMaxModel } from "./account.ts";
 import { miniMaxDriverKind, type MiniMaxCodeSettings } from "./settings.ts";
 
 const isRequestError = Schema.is(AcpRequestError);
@@ -23,7 +23,7 @@ const requiresLogin = (cause: unknown) => isRequestError(cause) && cause.code ==
 
 // mcode also lists unrelated BYOK providers. Keep the complete native ID,
 // including #variant, and never resolve an ambiguous bare name by list order.
-const builtIn = (id: string) => id.startsWith("minimax/") && id.length > "minimax/".length;
+const builtIn = isBuiltInMiniMaxModel;
 export function resolveModel(requested: string, current: string, offered: readonly string[]) {
   const id = requested.trim();
   const candidates = offered.filter(builtIn);

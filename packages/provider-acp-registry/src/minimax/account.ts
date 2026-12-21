@@ -1,4 +1,8 @@
-import type { ProviderAuthMethod } from "@t3tools/contracts";
+import type {
+  ProviderAuthMethod,
+  ResolvedProviderInstanceEnvironment,
+  ServerProvider,
+} from "@t3tools/contracts";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import type { MiniMaxCodeSettings } from "./settings.ts";
@@ -28,11 +32,96 @@ export function loginArgs(settings: MiniMaxCodeSettings, methodId?: string) {
     : undefined;
 }
 
+const AMBIENT_KEY_PATTERN = /^(?:MCODE_PROVIDER_API_KEY|MINIMAX_API_KEY|MINIMAX_TOKEN_PLAN_KEY)$/i;
+const AMBIENT_KEYS = [
+  "MCODE_PROVIDER_API_KEY",
+  "MINIMAX_API_KEY",
+  "MINIMAX_TOKEN_PLAN_KEY",
+] as const;
+
+/**
+ * The instance variables the status probe must run with so it sees the same
+ * account as login and a turn: no ambient billing key, and the chosen region.
+ * Empty values override a host key during the merge; a missing entry would
+ * let the host value stand.
+ */
+export function accountInstanceEnvironment(
+  environment: ResolvedProviderInstanceEnvironment,
+  settings: MiniMaxCodeSettings,
+): ResolvedProviderInstanceEnvironment {
+  const explicitRegion = settings.region !== "existing";
+  const kept = environment.filter((variable) => {
+    if (AMBIENT_KEY_PATTERN.test(variable.name)) return false;
+    if (explicitRegion && variable.name.toUpperCase() === "MAVIS_REGION") return false;
+    return true;
+  });
+  return [
+    ...kept,
+    ...AMBIENT_KEYS.map((name) => ({ name, value: "", sensitive: false })),
+    ...(explicitRegion
+      ? [
+          {
+            name: "MAVIS_REGION",
+            value: settings.region === "global" ? "en" : "cn",
+            sensitive: false,
+          },
+        ]
+      : []),
+  ];
+}
+
+export const isBuiltInMiniMaxModel = (slug: string) =>
+  slug.startsWith("minimax/") && slug.length > "minimax/".length;
+
+function signInGuidance(settings: MiniMaxCodeSettings): string {
+  if (settings.billing === "api") {
+    return "MiniMax Code has no usable model yet. Configure API billing in mcode, then refresh.";
+  }
+  const region =
+    settings.region === "global"
+      ? "International"
+      : settings.region === "cn"
+        ? "China"
+        : "International or China";
+  return `Sign in to MiniMax Code (${region}) in provider settings, then refresh.`;
+}
+
+// Only positive login-required evidence may call a snapshot signed out.
+export function applyMiniMaxSnapshotGuards(
+  snapshot: ServerProvider,
+  settings: MiniMaxCodeSettings,
+): ServerProvider {
+  // Never present the CLI's synthetic "default" placeholder as a model.
+  const models = snapshot.models.filter(
+    (model) => !model.isCustom && isBuiltInMiniMaxModel(model.slug),
+  );
+  if (!snapshot.enabled || !snapshot.installed) {
+    return { ...snapshot, models };
+  }
+  if (snapshot.auth.status === "unauthenticated") {
+    return {
+      ...snapshot,
+      models,
+      status: "warning",
+      message: signInGuidance(settings),
+    };
+  }
+  if (models.length > 0 || snapshot.status !== "ready") {
+    return { ...snapshot, models };
+  }
+  return {
+    ...snapshot,
+    models,
+    status: "warning",
+    message:
+      snapshot.message ?? "MiniMax Code reported no usable model yet. Refresh to check again.",
+  };
+}
+
 export function accountEnvironment(environment: NodeJS.ProcessEnv, settings: MiniMaxCodeSettings) {
   const env = { ...environment };
   for (const key of Object.keys(env)) {
-    if (/^(?:MCODE_PROVIDER_API_KEY|MINIMAX_API_KEY|MINIMAX_TOKEN_PLAN_KEY)$/i.test(key))
-      delete env[key];
+    if (AMBIENT_KEY_PATTERN.test(key)) delete env[key];
   }
   if (settings.region !== "existing") env.MAVIS_REGION = settings.region === "global" ? "en" : "cn";
   return env;
