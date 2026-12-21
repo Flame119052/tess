@@ -204,8 +204,8 @@ export function NexusMachineStatusView({
         )}
         <p className="text-xs text-muted-foreground">
           <T>
-            Nexus sign-in is per machine and separate from Fireworks Platform access. Tess does not
-            copy the key between machines. Nexus Pro includes Nexus Auto, not direct model choice.
+            Sign in to Nexus on each machine. Some listed models may require a different plan or
+            charge a connected account.
           </T>{" "}
           <T>Signing in alone does not prove an active Pro plan.</T>
         </p>

@@ -6,8 +6,11 @@ import type { UsageProviderKind } from "@t3tools/contracts";
  * never assumes the user has a subscription or what it costs.
  */
 
-/** OpenCode's Nexus Auto model, exactly as reported. Its underlying model is not guaranteed. */
-export const NEXUS_AUTO_MODEL = "nexus-fireworks/auto" as const;
+/**
+ * Exact model-ID namespace for attested Nexus rows (`nexus-fireworks/<id>`,
+ * nested ids included). Their underlying models are not guaranteed.
+ */
+const NEXUS_MODEL_PREFIX = "nexus-fireworks/" as const;
 
 /** Minimax Code driver kind; its usage rows carry this as their driver kind. */
 const MINIMAX_CODE_DRIVER_KIND = "minimaxCode" as const;
@@ -33,6 +36,8 @@ export interface UsageSubscriptionPlan {
   readonly provider?: UsageProviderKind;
   /** Exact model ID, matched after trimming; never a bare-name or family alias. */
   readonly model?: string;
+  /** Exact model-ID prefix, matched after trimming the row model (e.g. `nexus-fireworks/`). */
+  readonly modelPrefix?: string;
 }
 
 /** A merged (already deduplicated) usage row: one provider/model, optionally one day. */
@@ -121,24 +126,34 @@ export function calendarMonthDays(month: string): {
   };
 }
 
-/** True only for OpenCode rows whose exact model is Nexus Auto. */
-export function isNexusAutoModel(provider: UsageProviderKind, model: string): boolean {
-  return provider === "opencode" && model.trim() === NEXUS_AUTO_MODEL;
+/** True only for OpenCode rows in the exact `nexus-fireworks/` namespace (any nested id). */
+export function isNexusModel(provider: UsageProviderKind, model: string): boolean {
+  const trimmed = model.trim();
+  return (
+    provider === "opencode" &&
+    trimmed.length > NEXUS_MODEL_PREFIX.length &&
+    trimmed.startsWith(NEXUS_MODEL_PREFIX)
+  );
 }
 
 function planMatchesRow(plan: UsageSubscriptionPlan, row: UsageSubscriptionRow): boolean {
   if (plan.model !== undefined && row.model.trim() !== plan.model.trim()) return false;
+  if (plan.modelPrefix !== undefined) {
+    const prefix = plan.modelPrefix.trim();
+    const model = row.model.trim();
+    if (!prefix || !model.startsWith(prefix) || !model.slice(prefix.length).trim()) return false;
+  }
   if (plan.provider !== undefined && row.provider !== plan.provider) return false;
   if (plan.driverKind !== undefined && row.driverKind !== plan.driverKind) return false;
-  return plan.model !== undefined || plan.provider !== undefined || plan.driverKind !== undefined;
+  return (
+    plan.model !== undefined ||
+    plan.modelPrefix !== undefined ||
+    plan.provider !== undefined ||
+    plan.driverKind !== undefined
+  );
 }
 
-/**
- * Built-in candidate plans. Nexus Pro's $8 is only a suggestion: the plan
- * carries no fee until the user enters one, so matching Nexus Auto usage
- * never assumes a subscription. MiniMax Code has no published fee here, so
- * its fee stays manual.
- */
+// Usage alone never activates a plan. The suggested fee needs explicit confirmation.
 export const BUILT_IN_USAGE_SUBSCRIPTION_PLANS: readonly UsageSubscriptionPlan[] = [
   {
     id: "nexus-pro",
@@ -147,7 +162,7 @@ export const BUILT_IN_USAGE_SUBSCRIPTION_PLANS: readonly UsageSubscriptionPlan[]
     feeSource: "none",
     suggestedMonthlyFeeUsd: NEXUS_PRO_SUGGESTED_MONTHLY_FEE_USD,
     provider: "opencode",
-    model: NEXUS_AUTO_MODEL,
+    modelPrefix: NEXUS_MODEL_PREFIX,
   },
   {
     id: "minimax-code",

@@ -24748,7 +24748,6 @@
   "2ac970a688ff6f2e": "auf diesem Gerät und schließe die Anmeldung dort ab.",
   "12307b276913b1da": "Anmeldung abgeschlossen. Aktualisiere, um dieses Gerät als angemeldet zu sehen.",
   "7749004390aa75bd": "Dieses Gerät wird geprüft…",
-  "5f234e6ef5d6f16f": "Die Nexus-Anmeldung gilt pro Gerät und ist getrennt vom Zugriff auf die Fireworks-Plattform. Tess kopiert den Schlüssel nicht zwischen Geräten. Nexus Pro umfasst Nexus Auto, nicht die freie Modellwahl.",
   "8cf65bffe6983f9d": "Die Anmeldung allein beweist keinen aktiven Pro-Plan.",
   "e43afa8b20962f0a": "Monatsgebühr",
   "9e7e7424ecc62e20": ["Monatsgebühr für ", ["label"], " in USD"],
@@ -24772,18 +24771,9 @@
     },
     " werden nur die geladenen Tage berücksichtigt."
   ],
-  "f826becfe698054f": "Enthaltener Wert",
   "b153f1661ebc8e43": "Wert abzüglich Gebühr",
   "116bbbf742691ce9": "Tokens mit Preis",
   "adec2b590f3fcc3a": "Tokens ohne Preis",
-  "b7bc4353dfadc741": [
-    "Lege für ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " einen eigenen Preis fest, um die API-Kosten zu schätzen."
-  ],
   "d3cd409be8803c43": [
     "Installiere auf ",
     ["machine"],
@@ -24794,6 +24784,10 @@
     ["machine"],
     ", führe „mcode login“ aus und aktualisiere den Status."
   ],
-  "d47a1acc187aede5": "Zählt Nexus-Auto-Anfragen im OpenCode-Verlauf.",
-  "ea73326a9e20989d": "Liest Tokenzahlen und Modellnamen aus MiniMax Code."
+  "ea73326a9e20989d": "Liest Tokenzahlen und Modellnamen aus MiniMax Code.",
+  "3f37892096a855a2": "Melde dich auf jedem Rechner bei Nexus an. Einige aufgeführte Modelle erfordern einen anderen Tarif oder können ein verbundenes Konto belasten.",
+  "7422473c0cb813da": "Zählt Nexus-Anfragen im OpenCode-Verlauf.",
+  "88e6f46cb30993d2": "Lege eigene Preise fest, um die API-Kosten für Modelle ohne Preisangabe zu schätzen.",
+  "44a248957343be43": "Geschätzter API-Wert",
+  "905ae7d64231a60b": "Verwende eine OpenCode-Modell-ID, die mit opencode/ oder opencode-go/ beginnt."
 }

@@ -112,7 +112,7 @@ const makeOpenCode2ProjectInstance = (
     const projectModels = [
       ...machineModels,
       openCode2Model("uni", "medium-gpt", "Medium GPT"),
-      openCode2Model("uni", "large-gpt", "Large GPT"),
+      openCode2Model("opencode", "large-gpt", "Large GPT"),
     ];
     const replay = replayOpenCodeServer(
       { ...OPENCODE_2_RESPONSES, ...OPENCODE_2_WORKSPACE_RESPONSES },
@@ -550,8 +550,7 @@ it.layer(layer)("OpenCodeDriver runtime selection", (it) => {
       const projectSnapshot = yield* snapshotFor(openCode2Project);
       assert.deepStrictEqual(projectSnapshot.models.map((entry) => entry.slug).toSorted(), [
         "opencode/big-pickle",
-        "uni/large-gpt",
-        "uni/medium-gpt",
+        "opencode/large-gpt",
       ]);
       const otherSnapshot = yield* snapshotFor("/work/other-project");
       assert.deepStrictEqual(
@@ -850,7 +849,12 @@ const openCode1UnreadableProject = "/work/unreadable-project";
 const openCode1Providers = (directory: string) => {
   const all = [
     openCode1Provider("opencode", ["big-pickle"]),
-    ...(directory === openCode1Project ? [openCode1Provider("uni", ["medium-gpt"])] : []),
+    ...(directory === openCode1Project
+      ? [
+          openCode1Provider("uni", ["medium-gpt"]),
+          openCode1Provider("opencode-go", ["local-choice"]),
+        ]
+      : []),
   ];
   return { all, connected: all.map((provider) => provider.id), default: {} };
 };
@@ -895,8 +899,8 @@ it.layer(Layer.mergeAll(layer, Layer.succeed(OpenCodeRuntime.OpenCodeRuntime, op
           snapshot.models.map((model) => model.slug).toSorted();
 
         assert.deepStrictEqual(slugsOf(yield* instance.snapshotForCwd!(openCode1Project)), [
+          "opencode-go/local-choice",
           "opencode/big-pickle",
-          "uni/medium-gpt",
         ]);
         const otherSnapshot = yield* instance.snapshotForCwd!("/work/other-project");
         assert.deepStrictEqual(slugsOf(otherSnapshot), ["opencode/big-pickle"]);

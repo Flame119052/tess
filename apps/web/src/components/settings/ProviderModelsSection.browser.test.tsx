@@ -73,7 +73,28 @@ it("keeps custom model drafts until they save, so a failed save can be retried",
   await expect.element(displayName).not.toBeInTheDocument();
 });
 
-it("does not offer custom models for Nexus Auto", async () => {
+it("does not offer custom models for Nexus", async () => {
   await using screen = await render(section({ driverKind: ProviderDriverKind.make("nexus") }));
   expect(screen.container.textContent).not.toContain("Add custom model");
+});
+
+it("rejects an unrelated model before saving an OpenCode custom model", async () => {
+  const saved: string[] = [];
+  await using screen = await render(
+    section({
+      driverKind: ProviderDriverKind.make("opencode"),
+      onChange: async (models) => {
+        saved.push(...models.map((m) => m.slug));
+        return true;
+      },
+    }),
+  );
+  await userEvent.click(screen.getByRole("button", { name: "Add custom model" }));
+  const input = screen.getByRole("textbox");
+  await userEvent.type(input, "nexus-fireworks/example{Enter}");
+  await expect.element(screen.getByText(/Use an OpenCode model ID/)).toBeInTheDocument();
+  expect(saved).toEqual([]);
+  await userEvent.fill(input, "opencode-go/discovered");
+  await userEvent.click(screen.getByRole("button", { name: "Add", exact: true }));
+  expect(saved).toEqual(["opencode-go/discovered"]);
 });

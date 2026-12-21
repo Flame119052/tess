@@ -9,13 +9,19 @@ import {
 import { NexusSettings, OpenCodeSettings, OpenDesignSettings } from "../settings.ts";
 import {
   filterNexusSnapshot,
-  guardNexusAdapter,
-  guardNexusTextGeneration,
-  isNexusAutoSlug,
-  isNexusCatalogModel,
+  guardScopedAdapter,
+  guardScopedTextGeneration,
   probeNexusRoute,
   type NexusRouteVerdict,
 } from "./nexus.ts";
+import {
+  NEXUS_CATALOG_SCOPE,
+  OPENCODE_CATALOG_SCOPE,
+  OPEN_DESIGN_CATALOG_SCOPE,
+  filterCatalogModels,
+  filterScopedModels,
+  scopeCatalogDraft,
+} from "./catalogScope.ts";
 import { openDesignEnvironment, readOpenDesignModels } from "./openDesign.ts";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
@@ -303,6 +309,12 @@ export const OpenCodeDriver = {
       : openDesign === undefined
         ? DRIVER_KIND
         : OPENDESIGN_DRIVER_KIND;
+    // Each flavor lists only its own OpenCode providers; model IDs stay unchanged.
+    const catalogScope = nexus
+      ? NEXUS_CATALOG_SCOPE
+      : openDesign === undefined
+        ? OPENCODE_CATALOG_SCOPE
+        : OPEN_DESIGN_CATALOG_SCOPE;
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
     const fileSystem = yield* FileSystem.FileSystem;
     const pathService = yield* Path.Path;
@@ -397,11 +409,7 @@ export const OpenCodeDriver = {
     const v1Environment = runtimeEnvironment("v1");
     const v2Environment = runtimeEnvironment("v2");
     const providerModels = (models: ReadonlyArray<OpenCode2Model>) =>
-      nexus
-        ? models.filter(isNexusCatalogModel)
-        : openDesign === undefined
-          ? models
-          : models.filter((model) => model.providerID === driverKind);
+      filterCatalogModels(catalogScope, models);
     const continuationIdentity = defaultProviderContinuationIdentity({
       driverKind,
       instanceId,
@@ -535,9 +543,12 @@ export const OpenCodeDriver = {
         Effect.provideService(OpenCode2Server.OpenCode2Server, openCode2Server),
       ),
     });
-    const orchestrationAdapter = nexus
-      ? guardNexusAdapter(driverKind, selectedAdapter, currentNexusRoute)
-      : selectedAdapter;
+    const orchestrationAdapter = guardScopedAdapter(
+      driverKind,
+      selectedAdapter,
+      currentNexusRoute,
+      catalogScope,
+    );
     const catalogWatch = yield* makeOpenCode2CatalogWatch(processEnv);
     // An external server may not have the host's cwd; without a location it uses its own default.
     const machineDirectory = (connection: OpenCode2Server.OpenCode2Connection) =>
@@ -694,9 +705,11 @@ export const OpenCodeDriver = {
         Effect.provideService(OpenCode2Server.OpenCode2Server, openCode2Server),
       ),
     );
-    const textGeneration = nexus
-      ? guardNexusTextGeneration(selectedTextGeneration, currentNexusRoute)
-      : selectedTextGeneration;
+    const textGeneration = guardScopedTextGeneration(
+      selectedTextGeneration,
+      currentNexusRoute,
+      catalogScope,
+    );
 
     // Reads OpenCode's auth.json and credential table for the Go key.
     const legacyUsageLimits = withUsageAccess(
@@ -776,7 +789,7 @@ export const OpenCodeDriver = {
         ...(installedVersion === undefined ? {} : { installedVersion }),
       })),
       Effect.zipWith(refreshNexusRoute, (draft, verdict) =>
-        nexus ? filterNexusSnapshot(draft, verdict) : draft,
+        nexus ? filterNexusSnapshot(draft, verdict) : scopeCatalogDraft(catalogScope, draft),
       ),
       Effect.map(stampIdentity),
       Effect.provideService(OpenCodeServerOwner.OpenCodeServerOwner, serverOwner),
@@ -898,7 +911,9 @@ export const OpenCodeDriver = {
         snapshot.status !== "ready" &&
         snapshot.auth.status === "unknown",
       initialSnapshot: (settings) =>
-        makePendingOpenCodeProvider(settings.provider).pipe(Effect.map(stampIdentity)),
+        makePendingOpenCodeProvider(settings.provider).pipe(
+          Effect.map((draft) => stampIdentity(scopeCatalogDraft(catalogScope, draft))),
+        ),
       checkProvider,
       ...(openDesign === undefined && !nexus
         ? {
@@ -919,12 +934,16 @@ export const OpenCodeDriver = {
         // Each publication replaces the whole snapshot, so both sources publish their combination.
         const publishing = Semaphore.makeUnsafe(1);
         const publish = publishing.withPermit(
-          Effect.suspend(() =>
-            publishSnapshot(
-              catalog === undefined
-                ? enriched
-                : withOpenCode2Catalog(enriched, effectiveConfig, catalog),
-            ),
+          currentNexusRoute.pipe(
+            Effect.flatMap((verdict) => {
+              const next =
+                catalog === undefined
+                  ? enriched
+                  : withOpenCode2Catalog(enriched, effectiveConfig, catalog);
+              return publishSnapshot(
+                nexus ? filterNexusSnapshot(next, verdict) : scopeCatalogDraft(catalogScope, next),
+              );
+            }),
           ),
         );
         return Effect.all(
@@ -1024,7 +1043,10 @@ export const OpenCodeDriver = {
                           Effect.orElseSucceed(() => Option.none<ReadonlyArray<OpenCode2Model>>()),
                           Effect.map(
                             Option.map((catalog) =>
-                              openCode2ProviderModels(effectiveConfig, catalog),
+                              filterScopedModels(
+                                catalogScope,
+                                openCode2ProviderModels(effectiveConfig, catalog),
+                              ),
                             ),
                           ),
                         ),
@@ -1073,11 +1095,9 @@ export const OpenCodeDriver = {
                         ...machineSnapshot,
                         ...workspaceModelsFor(
                           machineSnapshot.models,
-                          nexus
-                            ? Option.map(workspaceModels, (list) =>
-                                list.filter((model) => isNexusAutoSlug(model.slug)),
-                              )
-                            : workspaceModels,
+                          Option.map(workspaceModels, (list) =>
+                            filterScopedModels(catalogScope, list),
+                          ),
                         ),
                         skills: openCodeSkillsToServerProviderSkills(skills),
                         slashCommands: openCodeCommandsToServerProviderSlashCommands(commands),
@@ -1097,7 +1117,9 @@ export const OpenCodeDriver = {
                 }),
               ),
               Effect.zipWith(currentNexusRoute, (snap, verdict) =>
-                nexus ? { ...snap, ...filterNexusSnapshot(snap, verdict) } : snap,
+                nexus
+                  ? { ...snap, ...filterNexusSnapshot(snap, verdict) }
+                  : { ...snap, ...scopeCatalogDraft(catalogScope, snap) },
               ),
             ),
       workspaceRescans: Stream.merge(catalogWatch.rescans, Stream.fromQueue(skillRescans)),
@@ -1145,9 +1167,10 @@ export const OpenDesignDriver: ProviderDriver<OpenDesignSettings, OpenCodeDriver
 };
 
 /**
- * Nexus Auto through the person's own OpenCode `nexus-fireworks` route (set up with
+ * Nexus through the person's own OpenCode `nexus-fireworks` provider (set up with
  * `nexus opencode` on that machine). No key, route, or model is added by Tess: the catalog
- * is filtered to `nexus-fireworks/auto` and every send is refused unless it is that slug.
+ * keeps every listed `nexus-fireworks` model unchanged, and every send is refused unless the
+ * selection is one of those models and the Nexus route check allows spending.
  */
 export const NexusDriver: ProviderDriver<NexusSettings, OpenCodeDriverEnv, OpenCodeUsageReaderEnv> =
   {

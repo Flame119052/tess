@@ -2,7 +2,7 @@
 
 Use OpenCode 1.14.19 or later on 1.x, or 2.0.18 or later on 2.x. Install and sign in on the host, then enable the provider. [Provider setup](./install.md#providers)
 
-To use your OpenDesign Go subscription with OpenCode, add the separate [OpenDesign provider](./opendesign.md). For Nexus Auto, add the separate [Nexus provider](./nexus.md) after running `nexus opencode`.
+OpenCode lists its own Zen and Go models. For [OpenDesign](./opendesign.md) or [Nexus](./nexus.md), add that provider separately, even if you use the same OpenCode installation.
 
 ## OpenCode 1.x vs. 2.x
 

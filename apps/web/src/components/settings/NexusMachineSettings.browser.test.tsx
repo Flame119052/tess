@@ -42,7 +42,7 @@ describe("NexusMachineStatusView", () => {
     expect(screen.getByText("Not signed in to Nexus on this machine.")).toBeVisible();
     expect(screen.getByText("nexus login --paste-code")).toBeVisible();
     expect(screen.getByRole("button", { name: "Sign in" })).toBeVisible();
-    expect(page.getByText(/per machine/)).toBeVisible();
+    expect(page.getByText(/on each machine/)).toBeVisible();
     expect(page.getByText(/does not prove an active Pro plan/)).toBeVisible();
   });
 

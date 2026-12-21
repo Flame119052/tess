@@ -3,7 +3,7 @@ import * as Schema from "effect/Schema";
 import { TrimmedNonEmptyString } from "./baseSchemas.ts";
 
 /** Per-machine Nexus sign-in from the local CLI; separate from Fireworks Platform API keys.
- * Pro/Team include Nexus Auto, not direct model choice; signed-in does not prove an active plan. */
+ * Sign-in does not establish plan coverage for a model. */
 export const NexusMachineState = Schema.Literals([
   "signed-in",
   "signed-out",

@@ -19,7 +19,7 @@ export function UsageAccessReads({ driver }: { readonly driver: ProviderDriverKi
         </T>
       );
     case "nexus":
-      return <T>Counts Nexus Auto turns in OpenCode history.</T>;
+      return <T>Counts Nexus turns in OpenCode history.</T>;
     case "minimaxCode":
       return <T>Reads token counts and model names from MiniMax Code.</T>;
     case "opencode":
