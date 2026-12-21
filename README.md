@@ -6,6 +6,8 @@
 
 Tess is a voice-first assistant built into a desktop and browser app for coding agents. Ask her out loud to check on your threads, open a page, draw a diagram, or start an agent on the right repo. The coding itself is done by the agents you already use, such as Codex, Claude Code and OpenCode, running on the computer that holds your projects. You sign in with your own provider accounts, and nothing about you is sent to us.
 
+Contributions are voluntary. Tess offers no payment for issues unless a maintainer explicitly announces a reward. References to another project’s rewards apply only to that project.
+
 ## What Tess adds
 
 - **An assistant with her own agent loop.** Tess runs on the server, keeps a traced record of every turn, and uses tools: list and read threads, start and steer coding agents, browse in her own Chromium, and draw live Excalidraw diagrams while you talk.

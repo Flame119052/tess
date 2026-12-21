@@ -3,6 +3,8 @@
 Thanks for wanting to help. Tess is a fork of [T3 Code](https://github.com/pingdotgg/t3code) that adds a local,
 voice-first assistant on top of a multi-agent coding GUI. Issues, ideas and pull requests are all welcome.
 
+Contributions are voluntary. Tess offers no payment for issues unless a maintainer explicitly announces a reward. References to another project’s rewards apply only to that project.
+
 ## Where to start
 
 - Read the [roadmap](./ROADMAP.md) to see what's being built and why.
