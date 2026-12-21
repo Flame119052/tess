@@ -1553,6 +1553,59 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
     }).pipe(Effect.provide(layerServerSettings())),
   );
 
+  it.effect(
+    "keeps a legacy-only Qoder CLI profile continuous on the native qoder instance",
+    () =>
+      Effect.gen(function* () {
+        const config = yield* ServerConfig.ServerConfig;
+        const fs = yield* FileSystem.FileSystem;
+        const service = yield* ServerSettingsModule.ServerSettingsService;
+        const legacyQoder = ProviderInstanceId.make("acpRegistry_qoder_cli");
+        const qoder = ProviderInstanceId.make("qoder");
+        yield* fs.writeFileString(
+          config.settingsPath,
+          JSON.stringify({
+            projectSettingsFolded: true,
+            defaultModelSelection: { instanceId: legacyQoder, model: "qoder-pro" },
+            providerInstances: {
+              [legacyQoder]: {
+                driver: "acpRegistry",
+                displayName: "My Qoder CLI",
+                enabled: true,
+                environment: [
+                  {
+                    name: "QODER_PERSONAL_ACCESS_TOKEN",
+                    value: "fake-pat-for-alias-test",
+                    sensitive: false,
+                  },
+                ],
+                config: { agentId: "qoder", source: "registry", commandPath: "/tools/qodercli" },
+              },
+            },
+          }),
+        );
+        yield* service.start;
+        const settings = yield* service.getSettings;
+        const migrated = settings.providerInstances[qoder];
+        assert.equal(migrated?.driver, ProviderDriverKind.make("qoder"));
+        assert.equal(migrated?.displayName, "My Qoder CLI");
+        assert.deepEqual(migrated?.config, { binaryPath: "/tools/qodercli" });
+        assert.deepEqual(migrated?.environment, [
+          {
+            name: "QODER_PERSONAL_ACCESS_TOKEN",
+            value: "fake-pat-for-alias-test",
+            sensitive: false,
+          },
+        ]);
+        assert.isUndefined(settings.providerInstances[legacyQoder]);
+        assert.include(settings.removedProviderInstanceIds, legacyQoder);
+        assert.equal(settings.defaultModelSelection?.instanceId, qoder);
+        assert.equal(settings.defaultModelSelection?.model, "qoder-pro");
+        // A second read is stable: the fold happens once, not on every load.
+        assert.deepEqual(yield* service.getSettings, settings);
+      }).pipe(Effect.provide(layerServerSettings())),
+  );
+
   it.effect("folds retired ids out of references even after the instance fold already ran", () =>
     Effect.gen(function* () {
       const config = yield* ServerConfig.ServerConfig;
