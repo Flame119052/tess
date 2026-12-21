@@ -24346,5 +24346,19 @@
   "223833e0dab26f27": "not answering right now. Retry",
   "38aaa96acb5714ed": "not signed in here, so there is nothing to send",
   "878b23a8b46b1e8d": "Signed in there now",
-  "a06c45df2ef1efa1": "Synced earlier"
+  "a06c45df2ef1efa1": "Synced earlier",
+  "31d08d53dc5ce236": "Signed in to Nexus on this machine.",
+  "2c18382146d74b3b": [" Nexus CLI ", ["version"], "."],
+  "20549dd7adae6d7a": [" This machine's key expired on ", ["day"], "."],
+  "5fb93fbbee8beb75": [" This machine's key expires on ", ["day"], "."],
+  "d4df68d269358ebb": [" Key stored in ", ["backend"], "."],
+  "a785b02f1ae405b7": "Nexus sign-in",
+  "a666ceef9a565762": "If the browser page opens somewhere else, approve it there, then paste the code in a terminal on this machine:",
+  "18789e363112e05a": "Waiting for sign-in on this machine.",
+  "0838429cb8f0c5f1": "Open the sign-in page",
+  "2ac970a688ff6f2e": "on this machine, then finish there.",
+  "12307b276913b1da": "Sign-in finished. Refresh to see this machine signed in.",
+  "7749004390aa75bd": "Checking this machine…",
+  "5f234e6ef5d6f16f": "Nexus sign-in is per machine and separate from Fireworks Platform access. Tess does not copy the key between machines. Nexus Pro includes Nexus Auto, not direct model choice.",
+  "8cf65bffe6983f9d": "Signing in alone does not prove an active Pro plan."
 }

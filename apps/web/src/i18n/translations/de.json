@@ -24735,5 +24735,19 @@
   "223833e0dab26f27": "antwortet gerade nicht. Erneut versuchen",
   "38aaa96acb5714ed": "hier nicht angemeldet, daher gibt es nichts zu senden",
   "878b23a8b46b1e8d": "Dort jetzt angemeldet",
-  "a06c45df2ef1efa1": "Früher synchronisiert"
+  "a06c45df2ef1efa1": "Früher synchronisiert",
+  "31d08d53dc5ce236": "Auf diesem Gerät bei Nexus angemeldet.",
+  "2c18382146d74b3b": [" Nexus CLI ", ["version"], "."],
+  "20549dd7adae6d7a": [" Der Schlüssel dieses Geräts lief ab am ", ["day"], "."],
+  "5fb93fbbee8beb75": [" Der Schlüssel dieses Geräts läuft ab am ", ["day"], "."],
+  "d4df68d269358ebb": [" Schlüssel gespeichert in ", ["backend"], "."],
+  "a785b02f1ae405b7": "Nexus-Anmeldung",
+  "a666ceef9a565762": "Wenn sich die Anmeldeseite anderswo öffnet, genehmige sie dort und füge den Code in einem Terminal auf diesem Gerät ein:",
+  "18789e363112e05a": "Wird auf die Anmeldung auf diesem Gerät gewartet.",
+  "0838429cb8f0c5f1": "Anmeldeseite öffnen",
+  "2ac970a688ff6f2e": "auf diesem Gerät und schließe die Anmeldung dort ab.",
+  "12307b276913b1da": "Anmeldung abgeschlossen. Aktualisiere, um dieses Gerät als angemeldet zu sehen.",
+  "7749004390aa75bd": "Dieses Gerät wird geprüft…",
+  "5f234e6ef5d6f16f": "Die Nexus-Anmeldung gilt pro Gerät und ist getrennt vom Zugriff auf die Fireworks-Plattform. Tess kopiert den Schlüssel nicht zwischen Geräten. Nexus Pro umfasst Nexus Auto, nicht die freie Modellwahl.",
+  "8cf65bffe6983f9d": "Die Anmeldung allein beweist keinen aktiven Pro-Plan."
 }

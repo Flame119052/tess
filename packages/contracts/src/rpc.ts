@@ -56,6 +56,7 @@ import {
   PeerLinkThreadItemInput,
   PeerLinkThreadReadError,
 } from "./peerLink.ts";
+import { NexusMachineSignInStartResult, NexusMachineStatus } from "./nexusMachine.ts";
 import {
   ProviderCredentialSyncStatus,
   ProviderSyncDeliveryItem,
@@ -793,6 +794,9 @@ export const WS_METHODS = {
   providerCredentialSyncRemove: "providerCredentialSync.remove",
   providerCredentialSyncFromLinkedMachines: "providerCredentialSync.fromLinkedMachines",
   providerCredentialSyncPushToLinkedMachine: "providerCredentialSync.pushToLinkedMachine",
+  nexusMachineStatus: "nexusMachine.status",
+  nexusMachineStartSignIn: "nexusMachine.startSignIn",
+  nexusMachineCancelSignIn: "nexusMachine.cancelSignIn",
   serverGetSettings: "server.getSettings",
   serverUpdateSettings: "server.updateSettings",
   serverDiscoverSourceControl: "server.discoverSourceControl",
@@ -1342,6 +1346,26 @@ const WsProviderCredentialSyncRemoveRpc = Rpc.make(WS_METHODS.providerCredential
     /** One row per linked machine; a `pending` row is retried on the next sync. */
     machines: Schema.optionalKey(ProviderRemovalMachineResults),
   }),
+  error: Schema.Union([EnvironmentAuthorizationError]),
+});
+
+/** This machine's local Nexus sign-in state; sanitized fields only, never the raw CLI payload. */
+const WsNexusMachineStatusRpc = Rpc.make(WS_METHODS.nexusMachineStatus, {
+  payload: Schema.Struct({}),
+  success: Schema.Struct({ status: NexusMachineStatus }),
+  error: Schema.Union([EnvironmentAuthorizationError]),
+});
+
+/** Starts `nexus login --browser` on this machine; a remote approver may still need the paste-code step. */
+const WsNexusMachineStartSignInRpc = Rpc.make(WS_METHODS.nexusMachineStartSignIn, {
+  payload: Schema.Struct({}),
+  success: NexusMachineSignInStartResult,
+  error: Schema.Union([EnvironmentAuthorizationError]),
+});
+
+const WsNexusMachineCancelSignInRpc = Rpc.make(WS_METHODS.nexusMachineCancelSignIn, {
+  payload: Schema.Struct({}),
+  success: Schema.Struct({ status: NexusMachineStatus }),
   error: Schema.Union([EnvironmentAuthorizationError]),
 });
 
@@ -3265,6 +3289,9 @@ export const WsRpcGroup = RpcGroup.make(
   WsProviderCredentialSyncRemoveRpc,
   WsProviderCredentialSyncFromLinkedMachinesRpc,
   WsProviderCredentialSyncPushToLinkedMachineRpc,
+  WsNexusMachineStatusRpc,
+  WsNexusMachineStartSignInRpc,
+  WsNexusMachineCancelSignInRpc,
   WsPeerLinksNamesRpc,
   WsThreadHandoffOptionsRpc,
   WsThreadHandoffStartRpc,

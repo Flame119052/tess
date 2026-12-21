@@ -27,6 +27,10 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.usageLimitSourceRemoveAccount]: AuthProvidersManageScope,
   // An MCP sign-in stores a credential for the agent, as an account sign-in does.
   [WS_METHODS.providerMcpSignInStart]: AuthProvidersManageScope,
+  [WS_METHODS.nexusMachineStatus]: AuthOrchestrationReadScope,
+  // Starting Nexus browser sign-in runs the local CLI and returns its page URL; the server strips that URL for read-only callers.
+  [WS_METHODS.nexusMachineStartSignIn]: AuthProvidersManageScope,
+  [WS_METHODS.nexusMachineCancelSignIn]: AuthProvidersManageScope,
   [WS_METHODS.mcpGatewaySignInStart]: AuthProvidersManageScope,
   [WS_METHODS.mcpGatewaySignInComplete]: AuthProvidersManageScope,
   [WS_METHODS.mcpGatewaySignOut]: AuthProvidersManageScope,

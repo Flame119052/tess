@@ -33,6 +33,15 @@ export const peerLinkEnvironment = createPeerLinkEnvironmentAtoms(
   ),
 );
 
+/** This machine's local Nexus sign-in status for its settings. */
+export function useNexusMachineStatus(environmentId: EnvironmentId | null) {
+  return useEnvironmentQuery(
+    environmentId === null
+      ? null
+      : peerLinkEnvironment.nexusMachineStatus({ environmentId, input: {} }),
+  );
+}
+
 /** Per-provider linked-machine sync status for `environmentId`'s settings. */
 export function useProviderCredentialSyncStatus(environmentId: EnvironmentId | null) {
   const status = useEnvironmentQuery(

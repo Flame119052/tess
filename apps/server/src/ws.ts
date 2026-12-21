@@ -238,6 +238,7 @@ import * as ProviderAuthService from "./provider/ProviderAuthService.ts";
 import * as ProviderInstallation from "./provider/providerInstallation.ts";
 import * as ProviderLifecycleService from "./provider/ProviderLifecycleService.ts";
 import * as ProviderCredentialSyncService from "./provider/ProviderCredentialSyncService.ts";
+import * as NexusMachineService from "./provider/NexusMachineService.ts";
 import * as ServerSelfUpdate from "./cloud/selfUpdate.ts";
 import * as NpmRelease from "./cloud/npmRelease.ts";
 import * as ServerLifecycleEvents from "./serverLifecycleEvents.ts";
@@ -2070,6 +2071,7 @@ export const layerWsRpc = (
       const providerCredentialSync = yield* Effect.serviceOption(
         ProviderCredentialSyncService.ProviderCredentialSync,
       );
+      const nexusMachine = yield* Effect.serviceOption(NexusMachineService.NexusMachine);
       const serverSelfUpdate = yield* ServerSelfUpdate.ServerSelfUpdate;
       const npmRelease = yield* NpmRelease.NpmRelease;
       const config = yield* ServerConfig.ServerConfig;
@@ -3741,6 +3743,45 @@ export const layerWsRpc = (
           Option.isSome(providerCredentialSync)
             ? providerCredentialSync.value.status
             : Effect.succeed({ providers: [], machines: [] }),
+        [WS_METHODS.nexusMachineStatus]: () =>
+          Option.isSome(nexusMachine)
+            ? nexusMachine.value.status.pipe(
+                Effect.map((status) => ({
+                  status: canManageProviders
+                    ? status
+                    : NexusMachineService.stripNexusAuthorizationUrl(status),
+                })),
+              )
+            : Effect.succeed({
+                status: {
+                  state: "error" as const,
+                  checkedAt: "1970-01-01T00:00:00.000Z",
+                  message: "Nexus status is not available on this server.",
+                },
+              }),
+        [WS_METHODS.nexusMachineStartSignIn]: () =>
+          Option.isSome(nexusMachine)
+            ? nexusMachine.value.startSignIn
+            : Effect.succeed({
+                outcome: "guidance" as const,
+                status: {
+                  state: "error" as const,
+                  checkedAt: "1970-01-01T00:00:00.000Z",
+                  signInCommand: "nexus login",
+                  pasteCodeCommand: "nexus login --paste-code",
+                  message: "Sign in to Nexus in a terminal on this machine.",
+                },
+              }),
+        [WS_METHODS.nexusMachineCancelSignIn]: () =>
+          Option.isSome(nexusMachine)
+            ? nexusMachine.value.cancelSignIn.pipe(Effect.map((status) => ({ status })))
+            : Effect.succeed({
+                status: {
+                  state: "error" as const,
+                  checkedAt: "1970-01-01T00:00:00.000Z",
+                  message: "Nexus status is not available on this server.",
+                },
+              }),
         [WS_METHODS.providerCredentialSyncNow]: () =>
           Option.isSome(providerCredentialSync)
             ? providerCredentialSync.value.syncNow
@@ -4983,6 +5024,7 @@ export const layer = Layer.unwrap(
     const reviewGuides = yield* PullRequestReviewGuideService.PullRequestReviewGuideService;
     const peerLinks = yield* PeerLinks.PeerLinks;
     const providerCredentialSync = yield* ProviderCredentialSyncService.ProviderCredentialSync;
+    const nexusMachine = yield* NexusMachineService.NexusMachine;
     const sandboxes = yield* SandboxManagement.SandboxManagement;
     const tessActiveHost = yield* TessActiveHostProxy;
     const tessSettingsOutbox = yield* TessSettingsOutbox;
@@ -5101,6 +5143,7 @@ export const layer = Layer.unwrap(
                     ProviderCredentialSyncService.ProviderCredentialSync,
                     providerCredentialSync,
                   ),
+                  Layer.succeed(NexusMachineService.NexusMachine, nexusMachine),
                   Layer.succeed(SandboxManagement.SandboxManagement, sandboxes),
                   Layer.succeed(PeerLinkRequests.PeerLinkRequests, peerLinkRequests),
                   Layer.succeed(PeerThreadRelay.PeerThreadRelay, peerThreadRelay),

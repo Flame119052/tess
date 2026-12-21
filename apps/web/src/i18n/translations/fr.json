@@ -24804,5 +24804,19 @@
   "223833e0dab26f27": "ne répond pas pour le moment. Réessayer",
   "38aaa96acb5714ed": "aucune session ouverte ici à envoyer",
   "878b23a8b46b1e8d": "Connecté sur cette machine maintenant",
-  "a06c45df2ef1efa1": "Synchronisé plus tôt"
+  "a06c45df2ef1efa1": "Synchronisé plus tôt",
+  "31d08d53dc5ce236": "Connecté à Nexus sur cet appareil.",
+  "2c18382146d74b3b": [" Nexus CLI ", ["version"], "."],
+  "20549dd7adae6d7a": [" La clé de cet appareil a expiré le ", ["day"], "."],
+  "5fb93fbbee8beb75": [" La clé de cet appareil expire le ", ["day"], "."],
+  "d4df68d269358ebb": [" Clé stockée dans ", ["backend"], "."],
+  "a785b02f1ae405b7": "Connexion Nexus",
+  "a666ceef9a565762": "Si la page de connexion s'ouvre ailleurs, approuve-la là-bas, puis colle le code dans un terminal sur cet appareil :",
+  "18789e363112e05a": "En attente de la connexion sur cet appareil.",
+  "0838429cb8f0c5f1": "Ouvrir la page de connexion",
+  "2ac970a688ff6f2e": "sur cet appareil, puis terminez là-bas.",
+  "12307b276913b1da": "Connexion terminée. Actualisez pour voir cet appareil connecté.",
+  "7749004390aa75bd": "Vérification de cet appareil…",
+  "5f234e6ef5d6f16f": "La connexion Nexus est propre à chaque appareil et distincte de l'accès à la plateforme Fireworks. Tess ne copie pas la clé entre appareils. Nexus Pro inclut Nexus Auto, pas le choix direct du modèle.",
+  "8cf65bffe6983f9d": "La connexion seule ne prouve pas un plan Pro actif."
 }
