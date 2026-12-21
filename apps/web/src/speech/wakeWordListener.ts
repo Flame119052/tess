@@ -215,10 +215,12 @@ export async function startUtteranceCapture(input: {
       await context.resume();
     }
   } catch (error) {
+    const lossReported = trackLossReported;
     stopCapture();
     // Track loss already reported once via onError; a close-induced resume
-    // rejection after that must not surface as a second failure signal.
-    throw stopped ? microphoneStartupLostError() : error;
+    // rejection after that must not surface as a second failure signal. Keyed on
+    // trackLossReported, not stopped: stopCapture sets stopped unconditionally.
+    throw lossReported ? microphoneStartupLostError() : error;
   }
   // Track loss during startup already ran stopCapture and reported via onError.
   // Reject instead of resolving a dead handle, so no caller can mistake this
