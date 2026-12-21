@@ -10,6 +10,7 @@ import { page, userEvent } from "vite-plus/test/browser";
 import "~/index.css";
 import { render } from "../../../test/render";
 import { SettingsPageContainer } from "./settingsLayout";
+import { ProviderDeliveryDetails } from "./ProviderDeliveryDetails";
 import { SignInSourceSettings, SignInMachineRow } from "./SignInSourceSettings";
 import { sourceOption, type SignInMachine } from "./signInSource.logic";
 const home = EnvironmentId.make("home");
@@ -113,7 +114,7 @@ describe("Sign-in sources", () => {
       options,
     );
   });
-  it("links only failed accounts to the exact machine and keeps intentional skips separate", async () => {
+  it("links failed and earlier-synced accounts to the machine and keeps intentional skips separate", async () => {
     const { row, deliver } = fixture();
     const providers: ProviderSyncDeliveryItem[] = [
       {
@@ -145,12 +146,64 @@ describe("Sign-in sources", () => {
     const url = new URL(link.element().getAttribute("href")!, window.location.origin);
     expect(url.pathname).toBe("/settings/providers");
     expect(url.searchParams.get("environmentId")).toBe("worker");
-    expect(url.searchParams.get("instanceId")).toBe("claude_work");
+    // No live destination state here, so no instance is deep-linked on a guess.
+    expect(url.searchParams.get("instanceId")).toBeNull();
     expect(screen.getByRole("status").element().textContent).toContain("Codex");
+    expect(screen.getByRole("status").element().textContent).toContain("Synced earlier");
     expect(screen.getByRole("status").element().textContent).toContain("Keychain");
-    expect(screen.getByRole("status").element().querySelectorAll("a")).toHaveLength(1);
+    // Synced-earlier, failed and skipped names all link to the machine.
+    expect(screen.getByRole("status").element().querySelectorAll("a")).toHaveLength(3);
     await userEvent.click(screen.getByText("Skipped (1)"));
     await expect.element(screen.getByText(/removed there/)).toBeVisible();
+    const skippedLink = screen.getByRole("link", { name: /OpenCode/ });
+    const skippedUrl = new URL(skippedLink.element().getAttribute("href")!, window.location.origin);
+    expect(skippedUrl.searchParams.get("environmentId")).toBe("worker");
+    expect(skippedUrl.searchParams.get("instanceId")).toBeNull();
+  });
+  it("stops saying sign in there once the destination verifies, and never deep-links a collision", async () => {
+    const receipt = (driver: string): ProviderSyncDeliveryItem => ({
+      driver: ProviderDriverKind.make(driver),
+      instanceId: ProviderInstanceId.make("codex"),
+      outcome: "pending",
+      reason: "sign-in-here",
+    });
+    const liveProvider = (driver: string, auth: "authenticated" | "unauthenticated") => ({
+      instanceId: ProviderInstanceId.make("codex"),
+      driver: ProviderDriverKind.make(driver),
+      installed: true,
+      enabled: true,
+      // Production snapshots always carry the provider's own status.
+      status: "ready" as const,
+      auth: { status: auth },
+    });
+    const details = (
+      liveDriver: string,
+      auth: "authenticated" | "unauthenticated",
+      receiptDriver = "codex",
+    ) => (
+      <ProviderDeliveryDetails
+        environmentId={worker}
+        providers={[receipt(receiptDriver)]}
+        destination={{
+          connected: true,
+          providers: [liveProvider(liveDriver, auth)],
+          instances: {},
+        }}
+      />
+    );
+    await using screen = await render(details("codex", "unauthenticated"));
+    await expect.element(screen.getByText(/sign in there/)).toBeVisible();
+    const exact = screen.getByRole("link", { name: /Codex/ });
+    const exactUrl = new URL(exact.element().getAttribute("href")!, window.location.origin);
+    expect(exactUrl.searchParams.get("instanceId")).toBe("codex");
+    await screen.rerender(details("codex", "authenticated"));
+    await expect.element(screen.getByText(/Signed in there now/)).toBeVisible();
+    expect(screen.container.textContent).not.toContain("sign in there");
+    await screen.rerender(details("codex", "authenticated", "cursor"));
+    const colliding = screen.getByRole("link", { name: /sign in there/ });
+    const collidingUrl = new URL(colliding.element().getAttribute("href")!, window.location.origin);
+    expect(collidingUrl.searchParams.get("environmentId")).toBe("worker");
+    expect(collidingUrl.searchParams.get("instanceId")).toBeNull();
   });
   it("leaves an intentional Off quiet until the user elects to set up a home", async () => {
     const { row, deliver } = fixture();

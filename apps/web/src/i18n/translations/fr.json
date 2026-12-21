@@ -18444,7 +18444,6 @@
   ],
   "a11d2816a2b3106c": "Chargement du terminal de connexion…",
   "b2f7638eb3def111": "Si la dernière page localhost ne se charge pas, collez son URL complète ici.",
-  "bc8a80b073b7c898": "Synchronisés",
   "fabd1e9c76a3b35a": "Installation en cours",
   "82234799563f9fcf": ["Ignorés (", ["count"], ")"],
   "c47139011d99f0e2": "Mise à jour",
@@ -24803,5 +24802,7 @@
   "be408b287c02ecf4": "la connexion de l’autre compte a été remplacée",
   "4b80658d17132e0c": "récupérée depuis cet appareil",
   "223833e0dab26f27": "ne répond pas pour le moment. Réessayer",
-  "38aaa96acb5714ed": "aucune session ouverte ici à envoyer"
+  "38aaa96acb5714ed": "aucune session ouverte ici à envoyer",
+  "878b23a8b46b1e8d": "Connecté sur cette machine maintenant",
+  "a06c45df2ef1efa1": "Synchronisé plus tôt"
 }

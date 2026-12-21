@@ -18418,7 +18418,6 @@
   ],
   "a11d2816a2b3106c": "Anmeldeterminal wird geladen…",
   "b2f7638eb3def111": "Falls die abschließende localhost-Seite nicht lädt, füge hier ihre vollständige URL ein.",
-  "bc8a80b073b7c898": "Synchronisiert",
   "fabd1e9c76a3b35a": "Installation läuft",
   "82234799563f9fcf": ["Übersprungen (", ["count"], ")"],
   "c47139011d99f0e2": "Wird aktualisiert",
@@ -24734,5 +24733,7 @@
   "be408b287c02ecf4": "Anmeldung des anderen Kontos ersetzt",
   "4b80658d17132e0c": "von diesem Gerät abgerufen",
   "223833e0dab26f27": "antwortet gerade nicht. Erneut versuchen",
-  "38aaa96acb5714ed": "hier nicht angemeldet, daher gibt es nichts zu senden"
+  "38aaa96acb5714ed": "hier nicht angemeldet, daher gibt es nichts zu senden",
+  "878b23a8b46b1e8d": "Dort jetzt angemeldet",
+  "a06c45df2ef1efa1": "Früher synchronisiert"
 }

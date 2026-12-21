@@ -18383,7 +18383,6 @@
   ],
   "a11d2816a2b3106c": "Cargando la terminal de inicio de sesión…",
   "b2f7638eb3def111": "Si la última página de localhost no carga, pega aquí su URL completa.",
-  "bc8a80b073b7c898": "Sincronizados",
   "fabd1e9c76a3b35a": "Instalando",
   "82234799563f9fcf": ["Omitidos (", ["count"], ")"],
   "c47139011d99f0e2": "Actualizando",
@@ -24709,5 +24708,7 @@
   "be408b287c02ecf4": "se sustituyó la sesión de la otra cuenta",
   "4b80658d17132e0c": "se obtuvo de este equipo",
   "223833e0dab26f27": "no responde ahora. Reintentar",
-  "38aaa96acb5714ed": "no hay ninguna sesión iniciada aquí para enviar"
+  "38aaa96acb5714ed": "no hay ninguna sesión iniciada aquí para enviar",
+  "878b23a8b46b1e8d": "Sesión iniciada en ese equipo ahora",
+  "a06c45df2ef1efa1": "Sincronizado antes"
 }
