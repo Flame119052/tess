@@ -14,8 +14,14 @@ Dollar figures estimate equivalent API costs. Your subscription invoice can diff
 - **Usage access** lets Tess read the agent's local usage history and request supported account limits. Adding or enabling a provider in Settings turns this on unless you already declined. To change it for an account, open **Settings → Providers → Usage access** on web or desktop. If an older account has no answer yet, choose **Review usage access** in Usage. Turning access off also disables Grok Build, OpenCode Go, Antigravity and Qoder limit checks, Claude reset credits and matching Claude limits to your account.
 - **Retention**: Servers keep scanned usage history for **92 days** by default (preserving Claude history after Claude's 30-day cleanup). Change `usageHistoryRetentionDays` in `<t3-home>/userdata/settings.json` (e.g. `365` or `"unlimited"`; views show up to 90 days).
 - **Legacy Grok Build ACP**: Usage history stays visible for instances previously granted usage access.
-- **Custom data directories**: Honors `CODEX_HOME`, `CLAUDE_CONFIG_DIR`, `GROK_HOME`, `PI_CODING_AGENT_DIR` / `PI_CODING_AGENT_SESSION_DIR`, `OPENCODE_DATA_DIR`, `ANTIGRAVITY_DATA_DIR`, and `XDG_DATA_HOME` (Muse). Use absolute or `~/` paths. Set `T3CODE_HOST_ID` to pin a container's host identity.
+- **Custom data directories**: Honors `CODEX_HOME`, `CLAUDE_CONFIG_DIR`, `GROK_HOME`, `PI_CODING_AGENT_DIR` / `PI_CODING_AGENT_SESSION_DIR`, `OPENCODE_DATA_DIR`, `MINIMAX_DATA_DIR` or `MAVIS_DATA_DIR`, `MINIMAX_PROFILE`, `ANTIGRAVITY_DATA_DIR`, and `XDG_DATA_HOME` (Muse). Use absolute or `~/` paths. Set `T3CODE_HOST_ID` to pin a container's host identity.
 - **Exclusions**: Codex and Claude Code 2.0.63+ text-generation runs (titles, commits, PR text, review guides) are not included.
+
+## Subscription plans
+
+The **Subscription plans** section on the Usage page compares a plan's monthly fee with the per-token value of the usage it covers for a selected calendar month. Enter a plan's monthly fee to enable it: matching usage alone never assumes you have a subscription. Nexus Pro's published $8/month is offered as a suggestion you can apply or replace. MiniMax Code fees are manual.
+
+Each plan shows known, partial, or unknown cost. Partial means some usage has no price, so the value shown is the known part only. Unknown means none of it is priced — for example Nexus Auto (`nexus-fireworks/auto`), which has no direct price and no guaranteed underlying model until you set a price for it under **Custom model prices**. A plan's fee and usage are counted once, however many machines the usage came from. Fees are stored in this browser.
 
 ## Custom model prices and filtering
 

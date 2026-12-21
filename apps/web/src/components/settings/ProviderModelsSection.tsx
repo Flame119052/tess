@@ -2,6 +2,7 @@ import { ArrowDownIcon, ArrowUpIcon, PencilIcon, PlusIcon, StarIcon, XIcon } fro
 import { msg, T, useGT, useMessages, plural, part } from "gt-react";
 import { memo, useEffect, useRef, useState } from "react";
 import {
+  NEXUS_DRIVER_KIND,
   OPENDESIGN_DRIVER_KIND,
   ProviderDriverKind,
   type ProviderInstanceId,
@@ -208,7 +209,10 @@ export function ProviderModelsSection({
   const allBuiltInModelsHidden =
     builtInModels.length > 0 && builtInModels.every((model) => hiddenModels.includes(model.slug));
   const canAddCustomModel =
-    canManageCustomModels && driverKind !== "antigravity" && driverKind !== OPENDESIGN_DRIVER_KIND;
+    canManageCustomModels &&
+    driverKind !== "antigravity" &&
+    driverKind !== OPENDESIGN_DRIVER_KIND &&
+    driverKind !== NEXUS_DRIVER_KIND;
 
   const handleAdd = async () => {
     if (!canAddCustomModel || isSaving) return;
@@ -415,7 +419,7 @@ export function ProviderModelsSection({
               : ""}
           </span>
         </div>
-        {driverKind !== "antigravity" && !isAdding ? (
+        {canAddCustomModel && !isAdding ? (
           <Button
             type="button"
             size="xs"

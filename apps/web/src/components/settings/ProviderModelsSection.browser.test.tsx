@@ -72,3 +72,8 @@ it("keeps custom model drafts until they save, so a failed save can be retried",
   await act(() => saves[4]!(true));
   await expect.element(displayName).not.toBeInTheDocument();
 });
+
+it("does not offer custom models for Nexus Auto", async () => {
+  await using screen = await render(section({ driverKind: ProviderDriverKind.make("nexus") }));
+  expect(screen.container.textContent).not.toContain("Add custom model");
+});

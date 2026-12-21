@@ -150,3 +150,9 @@ describe("resolveProviderSharing", () => {
     ).toBe("checking");
   });
 });
+
+it.each(["nexus", "minimaxCode"])("keeps %s local before the sync status arrives", (driver) => {
+  expect(
+    resolveProviderSyncCopy({ driver, syncToLinkedMachines: true, syncStatus: undefined }).kind,
+  ).toBe("signInHere");
+});

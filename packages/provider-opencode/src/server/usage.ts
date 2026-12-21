@@ -21,7 +21,7 @@ import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as SqlClient from "effect/sql/SqlClient";
 
-import type { OpenCodeSettings } from "../settings.ts";
+import type { NexusSettings } from "../settings.ts";
 
 function object(value: unknown): Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
@@ -60,8 +60,10 @@ function parseOpenCodeMessage(
   const usage = object(message.tokens);
   const cache = object(usage.cache);
   const modelReference = object(message.model);
-  const model = text(modelReference.id) || text(modelReference.modelID) || text(message.modelID);
+  const modelId = text(modelReference.id) || text(modelReference.modelID) || text(message.modelID);
   const providerId = text(modelReference.providerID) || text(message.providerID);
+  const model =
+    providerId === "nexus-fireworks" && modelId === "auto" ? "nexus-fireworks/auto" : modelId;
   const timestampMs = object(message.time).created ?? fallback.timestampMs;
   if (!model || typeof timestampMs !== "number" || !Number.isFinite(timestampMs)) return null;
   const reasoningTokens = tokens(usage.reasoning);
@@ -125,7 +127,7 @@ interface CachedRootScan {
 }
 
 const OPENCODE_CACHE_FILE_NAME = "usage-opencode-cache-v1.json";
-const OPENCODE_CACHE_VERSION = 1 as const;
+const OPENCODE_CACHE_VERSION = 2 as const;
 const OPENCODE_DB_NAME_PATTERN = /^opencode(?:-[a-zA-Z0-9_-]+)?\.db$/;
 const PERSIST_DEBOUNCE_MS = 2_000;
 
@@ -830,7 +832,10 @@ const resolveOpenCodeDataDirs = Effect.fn("resolveOpenCodeDataDirs")(function* (
 ) {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const homeDirectory = yield* HostProcess.HomeDirectory;
+  const homeDirectory =
+    environment["HOME"]?.trim() ||
+    environment["USERPROFILE"]?.trim() ||
+    (yield* HostProcess.HomeDirectory);
   const roots = environment["OPENCODE_DATA_DIR"]
     ?.split(",")
     .map((value) => value.trim())
@@ -854,7 +859,7 @@ const resolveOpenCodeDataDirs = Effect.fn("resolveOpenCodeDataDirs")(function* (
 
 export type OpenCodeUsageReaderEnv = FileSystem.FileSystem | Path.Path;
 
-export const openCodeUsageReader: ProviderUsageReader<OpenCodeSettings, OpenCodeUsageReaderEnv> = {
+export const openCodeUsageReader: ProviderUsageReader<unknown, OpenCodeUsageReaderEnv> = {
   kind: "scan",
   provider: "opencode",
   awaitPersisted: awaitOpenCodeUsageCachePersisted,
@@ -983,5 +988,25 @@ export const openCodeUsageReader: ProviderUsageReader<OpenCodeSettings, OpenCode
         }),
       { concurrency: "unbounded" },
     );
+  }),
+};
+
+// Nexus shares OpenCode storage. Only Nexus Auto rows belong to a Nexus-only
+// grant. Retain OpenCode message IDs so overlapping grants count each turn once.
+export const nexusUsageReader: ProviderUsageReader<NexusSettings, OpenCodeUsageReaderEnv> = {
+  kind: "scan",
+  provider: "opencode",
+  scan: Effect.fn("NexusUsage.scan")(function* (input) {
+    if (openCodeUsageReader.kind !== "scan" || !input.instances.length) return [];
+    const { stateDir: _stateDir, ...query } = input;
+    const sources = yield* openCodeUsageReader.scan(query);
+    return sources.map((source) => ({
+      ...source,
+      files:
+        source.files?.map((file) => ({
+          ...file,
+          records: file.records.filter((record) => record.model === "nexus-fireworks/auto"),
+        })) ?? null,
+    }));
   }),
 };

@@ -12,6 +12,7 @@ import { DevinDriver, type DevinDriverEnv } from "@t3tools/provider-devin/server
 import { FxDriver, type FxDriverEnv } from "@t3tools/provider-fx/server";
 import { MistralDriver, type MistralDriverEnv } from "@t3tools/provider-mistral/server";
 import {
+  NexusDriver,
   OpenCodeDriver,
   OpenDesignDriver,
   type OpenCodeDriverEnv,
@@ -48,6 +49,7 @@ export const BUILT_IN_DRIVERS: ReadonlyArray<AnyProviderDriver<BuiltInDriversEnv
   FxDriver,
   OpenCodeDriver,
   OpenDesignDriver,
+  NexusDriver,
   AntigravityDriver,
   KiroDriver,
   QoderDriver,
@@ -62,6 +64,7 @@ export const BUILT_IN_DRIVERS: ReadonlyArray<AnyProviderDriver<BuiltInDriversEnv
 export type BuiltInUsageReadersEnv =
   | ProviderUsageReaderEnv<typeof ClaudeDriver>
   | ProviderUsageReaderEnv<typeof CodexDriver>
+  | ProviderUsageReaderEnv<typeof NexusDriver>
   | ProviderUsageReaderEnv<typeof OpenCodeDriver>
   | ProviderUsageReaderEnv<typeof AntigravityDriver>
   | ProviderUsageReaderEnv<typeof CursorDriver>
@@ -69,6 +72,7 @@ export type BuiltInUsageReadersEnv =
   | ProviderUsageReaderEnv<typeof MuseDriver>
   | ProviderUsageReaderEnv<typeof QoderDriver>
   | ProviderUsageReaderEnv<typeof DevinDriver>
+  | ProviderUsageReaderEnv<typeof MiniMaxCodeDriver>
   | ProviderUsageReaderEnv<typeof MistralDriver>;
 
 /** Order matters: aggregation keeps the first duplicate record. */
@@ -79,10 +83,12 @@ export const BUILT_IN_USAGE_DRIVERS: ReadonlyArray<
   CodexDriver,
   PiDriver,
   OpenCodeDriver,
+  NexusDriver,
   MuseDriver,
   AntigravityDriver,
   CursorDriver,
   DevinDriver,
   QoderDriver,
   MistralDriver,
+  MiniMaxCodeDriver,
 ];

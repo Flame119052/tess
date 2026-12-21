@@ -145,6 +145,17 @@ const PROVIDER_SYNC_MAP: Readonly<Record<string, ProviderSyncEntry>> = {
     installer: { kind: "command", argv: ["npm", "install", "-g", "opencode-ai"] },
     support: "synced",
   },
+  nexus: {
+    driver: "nexus",
+    binaries: ["opencode"],
+    ownInstallDirs: ["tools/opencode"],
+    credentialFiles: [],
+    keychain: [],
+    installer: { kind: "command", argv: ["npm", "install", "-g", "opencode-ai"] },
+    support: "sign-in-here",
+    signInReason:
+      "Nexus sign-in and the `nexus opencode` route live in the Nexus CLI's own store on this machine; Tess never copies or reads them.",
+  },
   antigravity: {
     driver: "antigravity",
     binaries: ["agy", "antigravity"],
@@ -178,12 +189,10 @@ const PROVIDER_SYNC_MAP: Readonly<Record<string, ProviderSyncEntry>> = {
     ownInstallDirs: [],
     credentialFiles: [],
     keychain: [],
-    installer: {
-      kind: "manual",
-      reason: "Install MiniMax Code (mcode) with its official installer.",
-    },
+    installer: { kind: "command", argv: ["npm", "install", "-g", "@minimax-ai/code"] },
     support: "sign-in-here",
-    signInReason: "MiniMax Code keeps its account login and API keys in its own CLI configuration.",
+    signInReason:
+      "MiniMax Code keeps its account login and API keys in its own CLI configuration, so Tess installs mcode here but never copies a sign-in. Sign in on this machine with `mcode login` (or in provider settings), then refresh.",
   },
   kiro: {
     driver: "kiro",

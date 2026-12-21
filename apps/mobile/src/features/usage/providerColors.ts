@@ -12,6 +12,7 @@ export function providerColors(scheme: "light" | "dark"): Record<UsageProviderKi
     muse: "#0866ff",
     devin: "#12b886",
     mistral: "#f26a21",
+    minimax: "#d74a67",
     qoder: scheme === "dark" ? "#6bd9a6" : "#207858",
   };
 }

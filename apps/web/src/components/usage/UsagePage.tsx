@@ -100,6 +100,7 @@ import {
 import { UsageLimitsSection } from "./UsageLimits";
 import { UsagePriceOverrides } from "./UsagePriceOverrides";
 import { UsageProviderChart } from "./UsageProviderChart";
+import { UsageSubscriptionPanel } from "./UsageSubscriptionPanel";
 import { SpeedPremium, UsageModelDialog } from "./UsageModelDialog";
 import { UsageShareBar } from "./UsageShareBar";
 import {
@@ -1005,6 +1006,12 @@ function UsageOverview({
           />
         </dl>
       </section>
+
+      <UsageSubscriptionPanel
+        merged={merged}
+        shownWindow={shownWindow}
+        hiddenProviders={hiddenProviders}
+      />
 
       {merged.totalTokens > 0 ? (
         <section

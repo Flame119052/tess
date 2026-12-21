@@ -2465,6 +2465,7 @@ const DEFAULT_DISABLED_PROVIDER_DRIVERS: ReadonlySet<ProviderDriverKind> = new S
     "pi",
     "opencode",
     "opendesign",
+    "nexus",
     "antigravity",
     "devin",
     "mistral",

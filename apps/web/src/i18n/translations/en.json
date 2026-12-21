@@ -24360,5 +24360,51 @@
   "12307b276913b1da": "Sign-in finished. Refresh to see this machine signed in.",
   "7749004390aa75bd": "Checking this machine…",
   "5f234e6ef5d6f16f": "Nexus sign-in is per machine and separate from Fireworks Platform access. Tess does not copy the key between machines. Nexus Pro includes Nexus Auto, not direct model choice.",
-  "8cf65bffe6983f9d": "Signing in alone does not prove an active Pro plan."
+  "8cf65bffe6983f9d": "Signing in alone does not prove an active Pro plan.",
+  "e43afa8b20962f0a": "Monthly fee",
+  "9e7e7424ecc62e20": [["label"], " monthly fee in USD"],
+  "8664c0c89fed1c5a": ["Use ", ["amount"]],
+  "3222e88a8df1d5ac": "Enter a fee of 0 or more.",
+  "ec72b6d250d064d8": "Subscription plans",
+  "555f02bb788b8327": "Unknown cost",
+  "13735941dd5db34c": " · partial",
+  "6e828b66e4ef5d60": ["No usage in ", ["month"]],
+  "717c1f5ceba527c3": "Known cost",
+  "2f66f40c1181a299": "Partial cost",
+  "f6988bb67c617c04": "No usage",
+  "2747bbfbe21cb241": "Subscription plans",
+  "1e38c2cbccf1b0aa": "Month",
+  "177dfee960431c28": "Compare estimated API costs with your monthly fee. Fees stay in this browser.",
+  "e3e08a19ae91a7da": [
+    "Only the loaded days in ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " are included."
+  ],
+  "f826becfe698054f": "Included value",
+  "b153f1661ebc8e43": "Value minus fee",
+  "116bbbf742691ce9": "Priced tokens",
+  "adec2b590f3fcc3a": "Unpriced tokens",
+  "b7bc4353dfadc741": [
+    "Set a custom price for ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " to estimate its API cost."
+  ],
+  "d3cd409be8803c43": [
+    "On ",
+    ["machine"],
+    ", install OpenCode and the Nexus CLI, sign in under Sharing & access, then run \"nexus opencode\" and refresh."
+  ],
+  "8def428f47b55abc": [
+    "On ",
+    ["machine"],
+    ", install MiniMax Code if needed, run \"mcode login\" and refresh."
+  ],
+  "d47a1acc187aede5": "Counts Nexus Auto turns in OpenCode history.",
+  "ea73326a9e20989d": "Reads token counts and model names from MiniMax Code."
 }

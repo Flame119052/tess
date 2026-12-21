@@ -26358,5 +26358,51 @@
   "12307b276913b1da": "Logowanie zakończone. Odśwież, aby zobaczyć to urządzenie jako zalogowane.",
   "7749004390aa75bd": "Sprawdzanie tego urządzenia…",
   "5f234e6ef5d6f16f": "Logowanie do Nexusa działa osobno na każdym urządzeniu i jest niezależne od dostępu do platformy Fireworks. Tess nie kopiuje klucza między urządzeniami. Nexus Pro obejmuje Nexus Auto, a nie bezpośredni wybór modelu.",
-  "8cf65bffe6983f9d": "Samo zalogowanie nie dowodzi aktywnego planu Pro."
+  "8cf65bffe6983f9d": "Samo zalogowanie nie dowodzi aktywnego planu Pro.",
+  "e43afa8b20962f0a": "Opłata miesięczna",
+  "9e7e7424ecc62e20": ["Miesięczna opłata za ", ["label"], " w USD"],
+  "8664c0c89fed1c5a": ["Użyj ", ["amount"]],
+  "3222e88a8df1d5ac": "Wpisz kwotę równą 0 lub większą.",
+  "ec72b6d250d064d8": "Plany subskrypcji",
+  "555f02bb788b8327": "Nieznany koszt",
+  "13735941dd5db34c": " · częściowo",
+  "6e828b66e4ef5d60": ["Brak użycia w miesiącu ", ["month"]],
+  "717c1f5ceba527c3": "Znany koszt",
+  "2f66f40c1181a299": "Częściowy koszt",
+  "f6988bb67c617c04": "Brak użycia",
+  "2747bbfbe21cb241": "Plany subskrypcji",
+  "1e38c2cbccf1b0aa": "Miesiąc",
+  "177dfee960431c28": "Porównaj szacowane koszty API z miesięczną opłatą. Opłaty są zapisywane tylko w tej przeglądarce.",
+  "e3e08a19ae91a7da": [
+    "Uwzględniono tylko wczytane dni z miesiąca ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "."
+  ],
+  "f826becfe698054f": "Wartość w ramach planu",
+  "b153f1661ebc8e43": "Wartość po odjęciu opłaty",
+  "116bbbf742691ce9": "Tokeny z ceną",
+  "adec2b590f3fcc3a": "Tokeny bez ceny",
+  "b7bc4353dfadc741": [
+    "Ustaw własną cenę dla ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ", aby oszacować koszt API."
+  ],
+  "d3cd409be8803c43": [
+    "Na urządzeniu ",
+    ["machine"],
+    " zainstaluj OpenCode i CLI Nexus, zaloguj się w sekcji Udostępnianie i dostęp, a następnie uruchom „nexus opencode” i odśwież."
+  ],
+  "8def428f47b55abc": [
+    "Na urządzeniu ",
+    ["machine"],
+    " w razie potrzeby zainstaluj MiniMax Code, uruchom „mcode login” i odśwież."
+  ],
+  "d47a1acc187aede5": "Zlicza tury Nexus Auto w historii OpenCode.",
+  "ea73326a9e20989d": "Odczytuje liczbę tokenów i nazwy modeli z MiniMax Code."
 }

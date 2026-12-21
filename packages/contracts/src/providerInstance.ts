@@ -21,6 +21,8 @@ export const isProviderDriverKind = Schema.is(ProviderDriverKind);
 
 export const OPENDESIGN_DRIVER_KIND = ProviderDriverKind.make("opendesign");
 
+export const NEXUS_DRIVER_KIND = ProviderDriverKind.make("nexus");
+
 export function nativeDriverForAcpRegistryAgent(
   agentId: unknown,
 ): "devin" | "mistral" | "qoder" | "minimaxCode" | undefined {
