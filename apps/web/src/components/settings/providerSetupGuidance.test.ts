@@ -51,3 +51,17 @@ describe("providerSetupGuidance", () => {
     );
   });
 });
+
+it.each([
+  ["nexus", "nexus opencode"],
+  ["minimaxCode", "mcode login"],
+])("shows the local setup for %s", (driver, command) => {
+  const guidance = providerSetupGuidance({
+    driver,
+    providerName: driver,
+    machine: "Dell",
+    installed: true,
+  });
+  expect(guidance).toContain(command);
+  expect(guidance).toContain("Dell");
+});

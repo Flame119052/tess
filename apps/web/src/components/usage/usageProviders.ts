@@ -62,6 +62,11 @@ export const PROVIDER_PRESENTATION = {
     color: "#149b77",
     driverKind: ProviderDriverKind.make("qoder"),
   },
+  minimax: {
+    label: PROVIDER_DISPLAY_NAMES[ProviderDriverKind.make("minimaxCode")] ?? "MiniMax",
+    color: "#d74a67",
+    driverKind: ProviderDriverKind.make("minimaxCode"),
+  },
   mistral: {
     label: "Mistral",
     color: "#f26a21",

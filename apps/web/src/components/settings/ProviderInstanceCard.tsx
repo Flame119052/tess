@@ -1033,9 +1033,11 @@ export function ProviderInstanceCard({
     });
   };
 
-  const readsUsage = Object.values(PROVIDER_PRESENTATION).some(
-    (presentation) => presentation.driverKind === instance.driver,
-  );
+  const readsUsage =
+    instance.driver === "nexus" ||
+    Object.values(PROVIDER_PRESENTATION).some(
+      (presentation) => presentation.driverKind === instance.driver,
+    );
   const updateUsageAccess = (allowed: boolean) =>
     onUpdate({ ...instance, usageAccess: allowed ? "allowed" : "denied" });
   const needsQoderToken =
@@ -1069,6 +1071,7 @@ export function ProviderInstanceCard({
     return saved;
   };
   const syncCopy = resolveProviderSyncCopy({
+    driver: instance.driver,
     syncToLinkedMachines: instance.syncToLinkedMachines,
     syncStatus: credentialSyncStatus,
   });

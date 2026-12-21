@@ -46,12 +46,17 @@ export type ProviderSyncCopy =
  * it stays local, where it came from, or the default sharing promise.
  */
 export function resolveProviderSyncCopy(input: {
+  readonly driver?: string;
   readonly syncToLinkedMachines: boolean | undefined;
   readonly syncStatus: ProviderCredentialSyncStatusItem | undefined;
 }): ProviderSyncCopy {
   const { syncStatus, syncToLinkedMachines } = input;
-  if (syncStatus?.support === "sign-in-here") {
-    return { kind: "signInHere", reason: syncStatus.signInReason };
+  if (
+    input.driver === "nexus" ||
+    input.driver === "minimaxCode" ||
+    syncStatus?.support === "sign-in-here"
+  ) {
+    return { kind: "signInHere", reason: syncStatus?.signInReason };
   }
   if (syncToLinkedMachines === false || syncStatus?.syncEnabled === false) {
     return { kind: "localOnly" };

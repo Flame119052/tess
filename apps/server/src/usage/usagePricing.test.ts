@@ -53,6 +53,37 @@ describe("usage pricing", () => {
     expect(cacheSavingsUsd(table, record("example-model"), overrides)).toBe(1.5);
   });
 
+  it("never prices Nexus Auto from the catalog, only from a user override", () => {
+    const table = parseRateTable({
+      "nexus-fireworks/auto": rate(1),
+      auto: rate(2),
+    });
+    const nexus = { ...record("nexus-fireworks/auto"), provider: "opencode" as const };
+    expect(priceUsage(table, nexus)).toMatchObject({ costUsd: 0, costSource: "unpriced" });
+    expect(priceUsage(table, { ...nexus, reportedCostUsd: 4 })).toMatchObject({
+      costUsd: 4,
+      costSource: "providerReported",
+    });
+
+    const overrides = createOverrideRateTable({
+      "nexus-fireworks/auto": {
+        inputCostPerMillionTokens: 2,
+        outputCostPerMillionTokens: 8,
+        cacheReadCostPerMillionTokens: 0.5,
+        cacheWriteCostPerMillionTokens: 3,
+      },
+    });
+    expect(priceUsage(table, nexus, overrides)).toMatchObject({
+      costUsd: 13.5,
+      costSource: "modelPriced",
+    });
+
+    // The guard is scoped to the exact OpenCode model, not the name alone.
+    expect(priceUsage(table, { ...record("nexus-fireworks/auto"), provider: "pi" })).toMatchObject({
+      costSource: "modelPriced",
+    });
+  });
+
   it("splits cost by category and prices the speed premium", () => {
     const table = parseRateTable({
       "claude-opus-5-5": {

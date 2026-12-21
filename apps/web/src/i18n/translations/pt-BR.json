@@ -24693,5 +24693,51 @@
   "12307b276913b1da": "Login concluído. Atualize para ver esta máquina conectada.",
   "7749004390aa75bd": "Verificando esta máquina…",
   "5f234e6ef5d6f16f": "O login no Nexus é por máquina e separado do acesso à plataforma Fireworks. O Tess não copia a chave entre máquinas. O Nexus Pro inclui o Nexus Auto, não a escolha direta de modelo.",
-  "8cf65bffe6983f9d": "Entrar sozinho não prova um plano Pro ativo."
+  "8cf65bffe6983f9d": "Entrar sozinho não prova um plano Pro ativo.",
+  "e43afa8b20962f0a": "Mensalidade",
+  "9e7e7424ecc62e20": ["Mensalidade de ", ["label"], " em USD"],
+  "8664c0c89fed1c5a": ["Usar ", ["amount"]],
+  "3222e88a8df1d5ac": "Digite um valor igual ou superior a 0.",
+  "ec72b6d250d064d8": "Planos de assinatura",
+  "555f02bb788b8327": "Custo desconhecido",
+  "13735941dd5db34c": " · parcial",
+  "6e828b66e4ef5d60": ["Sem uso em ", ["month"]],
+  "717c1f5ceba527c3": "Custo conhecido",
+  "2f66f40c1181a299": "Custo parcial",
+  "f6988bb67c617c04": "Sem uso",
+  "2747bbfbe21cb241": "Planos de assinatura",
+  "1e38c2cbccf1b0aa": "Mês",
+  "177dfee960431c28": "Compare os custos estimados da API com a mensalidade. Os valores ficam salvos apenas neste navegador.",
+  "e3e08a19ae91a7da": [
+    "Só os dias carregados de ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " estão incluídos."
+  ],
+  "f826becfe698054f": "Valor incluído",
+  "b153f1661ebc8e43": "Valor menos mensalidade",
+  "116bbbf742691ce9": "Tokens com preço",
+  "adec2b590f3fcc3a": "Tokens sem preço",
+  "b7bc4353dfadc741": [
+    "Defina um preço personalizado para ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " para estimar o custo da API."
+  ],
+  "d3cd409be8803c43": [
+    "Em ",
+    ["machine"],
+    ", instale o OpenCode e a CLI do Nexus, entre em Compartilhamento e acesso, execute “nexus opencode” e atualize."
+  ],
+  "8def428f47b55abc": [
+    "Em ",
+    ["machine"],
+    ", instale o MiniMax Code se necessário, execute “mcode login” e atualize."
+  ],
+  "d47a1acc187aede5": "Conta os turnos do Nexus Auto no histórico do OpenCode.",
+  "ea73326a9e20989d": "Lê a contagem de tokens e os nomes dos modelos do MiniMax Code."
 }

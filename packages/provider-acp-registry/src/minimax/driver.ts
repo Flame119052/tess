@@ -14,6 +14,8 @@ import * as Schema from "effect/Schema";
 import { AcpRequestError } from "effect-acp/errors";
 
 import { makeAcpAdapterV2 } from "@t3tools/provider-acp/server/adapter";
+import { ProviderAgentUsageLimitsReaders } from "@t3tools/provider-core/server/agentUsageLimits";
+import { makeMiniMaxCodeUsageLimitsReader, readMiniMaxProviderList } from "./usage.ts";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import {
   defaultProviderContinuationIdentity,
@@ -41,6 +43,7 @@ import {
   loginArgs,
   loginMethods,
 } from "./account.ts";
+import { miniMaxUsageReader, type MiniMaxUsageReaderEnv } from "./history.ts";
 import { makeMiniMaxFlavor } from "./adapter.ts";
 import { MiniMaxCodeSettings } from "./settings.ts";
 
@@ -163,7 +166,12 @@ function makeAuth(input: {
   });
 }
 
-export const MiniMaxCodeDriver: ProviderDriver<MiniMaxCodeSettings, MiniMaxCodeDriverEnv> = {
+export const MiniMaxCodeDriver: ProviderDriver<
+  MiniMaxCodeSettings,
+  MiniMaxCodeDriverEnv,
+  MiniMaxUsageReaderEnv
+> = {
+  usage: miniMaxUsageReader,
   driverKind: DRIVER_KIND,
   metadata: {
     displayName: "MiniMax Code",
@@ -204,6 +212,12 @@ export const MiniMaxCodeDriver: ProviderDriver<MiniMaxCodeSettings, MiniMaxCodeD
       distribution: "auto",
       customModels: effectiveConfig.customModels,
     };
+    const providerList = (cwd: string) =>
+      readMiniMaxProviderList({ command, cwd, env: processEnvironment, spawner });
+    const quota = makeMiniMaxCodeUsageLimitsReader({
+      billing: effectiveConfig.billing,
+      readProviderList: providerList(host.paths.cwd),
+    });
     const base = yield* AcpRegistryDriver.create({
       instanceId,
       displayName,
@@ -214,6 +228,9 @@ export const MiniMaxCodeDriver: ProviderDriver<MiniMaxCodeSettings, MiniMaxCodeD
       enabled,
       config: acpConfig,
     }).pipe(
+      Effect.provideService(ProviderAgentUsageLimitsReaders, {
+        forAgent: () => Effect.succeed(quota),
+      }),
       Effect.provideService(
         ProviderContinuationRequests.ProviderContinuationRequests,
         continuationRequests,
@@ -269,22 +286,7 @@ export const MiniMaxCodeDriver: ProviderDriver<MiniMaxCodeSettings, MiniMaxCodeD
       onChanged: snapshot.refresh.pipe(Effect.asVoid),
     });
     const verifyBilling = Effect.fn("MiniMaxCode.verifyBilling")(function* (cwd: string) {
-      const result = yield* spawnAndCollect(
-        command,
-        ChildProcess.make(command, ["provider", "list", "--json"], {
-          cwd,
-          env: processEnvironment,
-          forceKillAfter: "2 seconds",
-        }),
-      ).pipe(
-        Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
-        Effect.timeout("10 seconds"),
-        Effect.orElseSucceed(() => ({ stdout: "", stderr: "", code: 1 })),
-      );
-      const problem = billingProblem(
-        result.code === 0 ? result.stdout : "",
-        effectiveConfig.billing,
-      );
+      const problem = billingProblem(yield* providerList(cwd), effectiveConfig.billing);
       if (problem) return yield* AcpRequestError.invalidRequest(problem);
     });
     const orchestrationAdapter = yield* makeAcpAdapterV2({

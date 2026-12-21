@@ -14,7 +14,7 @@ import { fxClient } from "@t3tools/provider-fx/client";
 import { kiroClient } from "@t3tools/provider-kiro/client";
 import { mistralClient } from "@t3tools/provider-mistral/client";
 import { museClient } from "@t3tools/provider-muse/client";
-import { openCodeClient, openDesignClient } from "@t3tools/provider-opencode/client";
+import { nexusClient, openCodeClient, openDesignClient } from "@t3tools/provider-opencode/client";
 import { piClient } from "@t3tools/provider-pi/client";
 import { qoderClient } from "@t3tools/provider-qoder/client";
 
@@ -69,6 +69,7 @@ export const providerClients = makeProviderClientRegistry([
   fxClient,
   openCodeClient,
   openDesignClient,
+  nexusClient,
   {
     driverKind: ProviderDriverKind.make("antigravity"),
     label: "Antigravity",

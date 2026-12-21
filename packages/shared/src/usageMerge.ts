@@ -97,6 +97,18 @@ export interface DailyTotals {
   readonly byProvider: ReadonlyMap<UsageProviderKind, PeriodProviderTotals>;
 }
 
+/** One deduplicated day/provider/model cell, for calendar-month views such as subscription plans. */
+export interface UsageModelDay {
+  readonly day: string;
+  readonly provider: UsageProviderKind;
+  readonly model: string;
+  readonly costUsd: number;
+  readonly totalTokens: number;
+  readonly records: number;
+  readonly unpricedRecords: number;
+  readonly unpricedTokens: number;
+}
+
 export interface HourlyTotals {
   readonly day: string;
   readonly hourStart: string;
@@ -145,6 +157,7 @@ export interface MergedUsage {
   readonly sessions: number;
   readonly providers: readonly ProviderTotals[];
   readonly models: readonly ModelTotals[];
+  readonly modelDays: readonly UsageModelDay[];
   readonly daily: readonly DailyTotals[];
   readonly hourly: readonly HourlyTotals[];
   readonly costQuality: CostQuality;
@@ -365,6 +378,7 @@ const EMPTY_MERGED: MergedUsage = {
   sessions: 0,
   providers: [],
   models: [],
+  modelDays: [],
   daily: [],
   hourly: [],
   costQuality: {
@@ -453,6 +467,19 @@ export function mergeUsage(
       costUsd: number;
       totalTokens: number;
       byProvider: Map<UsageProviderKind, PeriodProviderTotals>;
+    }
+  >();
+  const modelDayAccumulator = new Map<
+    string,
+    {
+      provider: UsageProviderKind;
+      model: string;
+      day: string;
+      costUsd: number;
+      totalTokens: number;
+      records: number;
+      unpricedRecords: number;
+      unpricedTokens: number;
     }
   >();
   const hourlyAccumulator = new Map<
@@ -557,6 +584,28 @@ export function mergeUsage(
       }
       modelAccumulator.set(modelKey, model);
 
+      const modelDayKey = `${bucket.day} ${modelKey}`;
+      const modelDay = modelDayAccumulator.get(modelDayKey) ?? {
+        provider: bucket.provider,
+        model: bucket.model,
+        day: bucket.day,
+        costUsd: 0,
+        totalTokens: 0,
+        records: 0,
+        unpricedRecords: 0,
+        unpricedTokens: 0,
+      };
+      modelDay.costUsd += bucket.costUsd;
+      modelDay.totalTokens += tokens;
+      modelDay.records += bucket.records;
+      modelDay.unpricedRecords += bucket.unpricedRecords;
+      if (bucket.unpricedTokens !== undefined) {
+        modelDay.unpricedTokens += bucket.unpricedTokens;
+      } else if (bucket.records > 0) {
+        modelDay.unpricedTokens += (tokens * bucket.unpricedRecords) / bucket.records;
+      }
+      modelDayAccumulator.set(modelDayKey, modelDay);
+
       const day = dailyAccumulator.get(bucket.day) ?? {
         costUsd: 0,
         totalTokens: 0,
@@ -651,6 +700,12 @@ export function mergeUsage(
     sessions,
     providers,
     models,
+    modelDays: [...modelDayAccumulator.values()].sort(
+      (left, right) =>
+        left.day.localeCompare(right.day) ||
+        left.provider.localeCompare(right.provider) ||
+        left.model.localeCompare(right.model),
+    ),
     daily,
     hourly,
     costQuality: {

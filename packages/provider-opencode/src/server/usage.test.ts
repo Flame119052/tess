@@ -23,6 +23,7 @@ import {
 import {
   awaitOpenCodeUsageCachePersisted,
   openCodeUsageReader,
+  nexusUsageReader,
   readOpenCodeUsage,
 } from "./usage.ts";
 
@@ -104,6 +105,53 @@ const recordedForkDatabase = Effect.fn(function* (
 });
 
 describe("readOpenCodeUsage", () => {
+  it.effect("keeps Nexus Auto distinct from other providers' auto models", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "usage-nexus-" });
+      const db = yield* openDatabase(path.join(dir, "opencode.db"));
+      yield* db.unsafe("CREATE TABLE message (id TEXT, session_id TEXT, data TEXT)");
+      for (const providerID of ["nexus-fireworks", "other"]) {
+        const data = JSON.stringify({
+          providerID,
+          modelID: "auto",
+          time: { created: 1780000000000 },
+          tokens: { input: 1, output: 1 },
+        });
+        yield* db.unsafe("INSERT INTO message VALUES (?, ?, ?)", [providerID, "test", data]);
+      }
+      if (nexusUsageReader.kind !== "scan") throw new Error("scan reader expected");
+      const nexus = yield* nexusUsageReader.scan({
+        instances: [
+          {
+            instanceId: ProviderInstanceId.make("only-nexus"),
+            configured: true,
+            config: undefined,
+            environment: { OPENCODE_DATA_DIR: dir },
+          },
+        ],
+        settings: DEFAULT_SERVER_SETTINGS,
+        windowStartMs: 0,
+        retentionCutoffMs: 0,
+        awaitRefresh: true,
+      });
+      const nexusRows = nexus.flatMap(
+        (source) => source.files?.flatMap((file) => file.records) ?? [],
+      );
+      assert.deepStrictEqual(
+        nexusRows.map((row) => row.model),
+        ["nexus-fireworks/auto"],
+      );
+      assert.strictEqual(nexusRows[0]?.dedupeKey, "opencode:nexus-fireworks");
+      const result = yield* readOpenCodeUsage(dir, 0);
+      assert.sameMembers(
+        result.files.flatMap((file) => file.records.map((row) => row.model)),
+        ["nexus-fireworks/auto", "auto"],
+      );
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
   it.effect("counts migrated OpenCode messages once and sees subsequent WAL writes", () =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;

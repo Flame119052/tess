@@ -2,7 +2,10 @@ import type {
   ProviderAuthMethod,
   ResolvedProviderInstanceEnvironment,
   ServerProvider,
+  ServerProviderUsageLimits,
+  ServerProviderUsageWindow,
 } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import type { MiniMaxCodeSettings } from "./settings.ts";
@@ -129,21 +132,122 @@ export function accountEnvironment(environment: NodeJS.ProcessEnv, settings: Min
 
 // Both billing routes can advertise exactly the same minimax/<model> id. The
 // OAuth row in `provider list --json` is active even when signed out.
-const readSource = Schema.decodeUnknownOption(
+// The quota fields ride the same account-status payload mcode builds for its
+// Token Plan account; they stay optional because older CLIs omit them.
+const quotaWindow = Schema.Struct({
+  remainingPercent: Schema.optional(Schema.Number),
+  resetAtMs: Schema.optional(Schema.Number),
+  unlimited: Schema.optional(Schema.Boolean),
+});
+const quotaCountWindow = Schema.Struct({
+  remainingCount: Schema.optional(Schema.Number),
+  totalCount: Schema.optional(Schema.Number),
+  resetAtMs: Schema.optional(Schema.Number),
+  unlimited: Schema.optional(Schema.Boolean),
+});
+const providerListSchema = Schema.Struct({
+  minimaxModelSource: Schema.Literals(["token_plan", "minimax_api_key"]),
+  providers: Schema.Array(
+    Schema.Struct({
+      providerId: Schema.String,
+      active: Schema.Boolean,
+      enabled: Schema.Boolean,
+      hasApiKey: Schema.Boolean,
+    }),
+  ),
+});
+const readSource = Schema.decodeUnknownOption(Schema.fromJsonString(providerListSchema));
+const readQuota = Schema.decodeUnknownOption(
   Schema.fromJsonString(
     Schema.Struct({
-      minimaxModelSource: Schema.Literals(["token_plan", "minimax_api_key"]),
-      providers: Schema.Array(
+      tokenPlanQuotaState: Schema.optional(
+        Schema.Literals(["available", "not-subscribed", "unavailable"]),
+      ),
+      tokenPlanQuota: Schema.optional(
         Schema.Struct({
-          providerId: Schema.String,
-          active: Schema.Boolean,
-          enabled: Schema.Boolean,
-          hasApiKey: Schema.Boolean,
+          fiveHour: Schema.optional(quotaWindow),
+          weekly: Schema.optional(quotaWindow),
+          video: Schema.optional(quotaCountWindow),
         }),
       ),
     }),
   ),
 );
+
+const resetField = (ms: number | undefined) =>
+  ms !== undefined && ms > 0 && ms <= 8.64e15
+    ? {
+        resetsAt: DateTime.formatIso(DateTime.makeUnsafe(ms)) as NonNullable<
+          ServerProviderUsageWindow["resetsAt"]
+        >,
+      }
+    : {};
+
+const percentWindow = (
+  id: string,
+  kind: ServerProviderUsageWindow["kind"],
+  label: string,
+  quota: typeof quotaWindow.Type | undefined,
+): ServerProviderUsageWindow | undefined => {
+  const remaining = quota?.remainingPercent;
+  if (!quota || quota.unlimited || remaining === undefined || !(remaining >= 0 && remaining <= 100))
+    return undefined;
+  return { id, kind, label, usedPercent: 100 - remaining, ...resetField(quota.resetAtMs) };
+};
+
+const videoWindow = (
+  quota: typeof quotaCountWindow.Type | undefined,
+): ServerProviderUsageWindow | undefined => {
+  if (!quota || quota.unlimited) return undefined;
+  const { remainingCount: remaining, totalCount: total } = quota;
+  if (
+    remaining === undefined ||
+    total === undefined ||
+    !Number.isSafeInteger(remaining) ||
+    !Number.isSafeInteger(total) ||
+    remaining < 0 ||
+    total <= 0 ||
+    total < remaining
+  )
+    return undefined;
+  const used = total - remaining;
+  return {
+    id: "minimax-video",
+    kind: "other",
+    label: "Video limit",
+    usedPercent: (used * 100) / total,
+    credits: { total, remaining, used },
+    ...resetField(quota.resetAtMs),
+  };
+};
+
+export function miniMaxUsageLimits(
+  output: string,
+  checkedAt: string,
+): ServerProviderUsageLimits | undefined {
+  if (billingProblem(output, "subscription")) return undefined;
+  const snapshot = Option.getOrUndefined(readQuota(output));
+  if (!snapshot || snapshot.tokenPlanQuotaState === "unavailable") return undefined;
+  if (snapshot.tokenPlanQuotaState === "not-subscribed") {
+    return {
+      checkedAt: checkedAt as ServerProviderUsageLimits["checkedAt"],
+      windows: [],
+      unavailable: {
+        reason: "unsupported",
+        message: "No MiniMax Token Plan subscription on this account.",
+      },
+    };
+  }
+  const quota = snapshot.tokenPlanQuota;
+  const windows = [
+    percentWindow("minimax-five-hour", "session", "5 hour limit", quota?.fiveHour),
+    percentWindow("minimax-weekly", "weekly", "Weekly limit", quota?.weekly),
+    videoWindow(quota?.video),
+  ].filter((window): window is ServerProviderUsageWindow => window !== undefined);
+  return windows.length > 0
+    ? { checkedAt: checkedAt as ServerProviderUsageLimits["checkedAt"], windows }
+    : undefined;
+}
 
 export function billingProblem(output: string, billing: MiniMaxCodeSettings["billing"]) {
   const snapshot = Option.getOrUndefined(readSource(output));

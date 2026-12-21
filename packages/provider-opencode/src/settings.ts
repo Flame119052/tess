@@ -92,3 +92,15 @@ export const OpenDesignSettings = makeProviderSettingsSchema(
   { order: ["apiKey", "modelId", "binaryPath"] },
 );
 export type OpenDesignSettings = typeof OpenDesignSettings.Type;
+
+// Nexus settings carry no key and no custom models: the person signs in with the Nexus CLI
+// (Settings → Sharing & access on that machine) and runs `nexus opencode` there, which writes
+// the `nexus-fireworks` route into their own OpenCode config. Tess only ever exposes Nexus Auto.
+export const NexusSettings = makeProviderSettingsSchema(
+  {
+    enabled: OpenCodeSettings.fields.enabled,
+    binaryPath: OpenCodeSettings.fields.binaryPath,
+  },
+  { order: ["binaryPath"] },
+);
+export type NexusSettings = typeof NexusSettings.Type;

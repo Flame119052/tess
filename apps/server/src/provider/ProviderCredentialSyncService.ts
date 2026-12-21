@@ -201,6 +201,7 @@ const DRIVERS_WITHOUT_DEFAULT_INSTANCE: ReadonlySet<string> = new Set([
   "acpRegistry",
   "opencode",
   "opendesign",
+  "nexus",
 ]);
 
 type LogicalInstanceEntries = ReadonlyArray<readonly [ProviderInstanceId, ProviderInstanceConfig]>;

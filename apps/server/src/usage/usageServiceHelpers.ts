@@ -31,6 +31,7 @@ const VALID_PROVIDERS = new Set<string>([
   "devin",
   "qoder",
   "mistral",
+  "minimax",
 ]);
 
 const VALID_COST_SOURCES = new Set<string>(["providerReported", "modelPriced", "unpriced"]);

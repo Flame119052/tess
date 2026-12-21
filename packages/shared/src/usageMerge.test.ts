@@ -147,6 +147,55 @@ describe("mergeUsage", () => {
     expect(merged.sessions).toBe(1);
     expect(merged.duplicateSources).toHaveLength(1);
     expect(merged.contributingEnvironments).toEqual(["env-a"]);
+    // Per-day model cells follow the same ownership: the shared directory counts once.
+    expect(merged.modelDays).toEqual([
+      {
+        day: "2026-08-07",
+        provider: "claude",
+        model: "claude-fable-5",
+        costUsd: 10,
+        totalTokens: 1160,
+        records: 5,
+        unpricedRecords: 0,
+        unpricedTokens: 0,
+      },
+    ]);
+  });
+
+  it("keeps unpriced tokens on per-day model cells for partial subscription values", () => {
+    const shared = { provider: "opencode" as const, hostId: "mac", homePath: "/opencode" };
+    const merged = mergeUsage(
+      [
+        environment(
+          "env-a",
+          summary(
+            [
+              bucket({
+                provider: "opencode",
+                model: "nexus-fireworks/auto",
+                costUsd: 2,
+                records: 4,
+                unpricedRecords: 1,
+                costSource: "modelPriced",
+              }),
+            ],
+            [shared],
+          ),
+        ),
+      ],
+      USAGE_CONTRACT_VERSION,
+    );
+    expect(merged.modelDays).toEqual([
+      expect.objectContaining({
+        provider: "opencode",
+        model: "nexus-fireworks/auto",
+        costUsd: 2,
+        records: 4,
+        unpricedRecords: 1,
+        // No exact unpricedTokens on the bucket: estimated from the unpriced record share.
+        unpricedTokens: 290,
+      }),
+    ]);
   });
 
   it("drops only the duplicated provider, keeping the environment's other one", () => {

@@ -439,26 +439,115 @@ describe("provider sync install orchestration", () => {
     }),
   );
 
-  it("never installs MiniMax Code over PATH or shares its sign-in", () => {
-    const entry = providerSyncEntryFor("minimaxCode");
-    expect(entry.binaries).toEqual(["mcode"]);
-    expect(entry.installer.kind).toBe("manual");
-    expect(entry.support).toBe("sign-in-here");
-    expect(entry.credentialFiles).toEqual([]);
-    expect(entry.keychain).toEqual([]);
-    expect(
-      resolveProviderInstall({
-        entry,
-        instance: undefined,
-        hooks: {
-          runCommand: () => Effect.succeed(true),
-          runTessManaged: () => Effect.succeed(true),
-          runAcpRegistry: () => Effect.succeed(true),
-          runManagedPeerCli: () => Effect.succeed(true),
-        },
+  it.effect(
+    "installs MiniMax Code with npm only when mcode is missing, and never shares its sign-in",
+    () =>
+      Effect.gen(function* () {
+        const entry = providerSyncEntryFor("minimaxCode");
+        expect(entry.binaries).toEqual(["mcode"]);
+        expect(entry.installer).toEqual({
+          kind: "command",
+          argv: ["npm", "install", "-g", "@minimax-ai/code"],
+        });
+        expect(entry.support).toBe("sign-in-here");
+        expect(entry.credentialFiles).toEqual([]);
+        expect(entry.keychain).toEqual([]);
+        expect(entry.secretEnvironment).toBeUndefined();
+        expect(entry.signInReason).toContain("Sign in on this machine");
+        expect(
+          resolveProviderInstall({
+            entry,
+            instance: undefined,
+            hooks: {
+              runCommand: () => Effect.succeed(true),
+              runTessManaged: () => Effect.succeed(true),
+              runAcpRegistry: () => Effect.succeed(true),
+              runManagedPeerCli: () => Effect.succeed(true),
+            },
+          })?.installKey,
+        ).toBe("cli:mcode");
+
+        // Missing everywhere: the npm install runs (the mock installs nothing, so the
+        // verified retry reports the failed attempt).
+        const missingRoot = tempDir();
+        try {
+          const paths = pathsFor(missingRoot);
+          const { hooks, seen } = recordingHooks(() => Effect.succeed(true));
+          yield* withInstaller(missingRoot, (installer) =>
+            Effect.gen(function* () {
+              const outcome = yield* installer.ensure({
+                entry,
+                detection: paths,
+                resolved: resolveFor(entry, hooks),
+              });
+              yield* installer.settled;
+              expect(outcome).toEqual({
+                installed: false,
+                installAttempted: true,
+                installFailed: false,
+              });
+              expect(seen).toEqual([["npm", "install", "-g", "@minimax-ai/code"]]);
+              const retry = yield* installer.ensure({
+                entry,
+                detection: paths,
+                resolved: resolveFor(entry, hooks),
+              });
+              expect(retry).toEqual({
+                installed: false,
+                installAttempted: true,
+                installFailed: true,
+              });
+              yield* installer.settled;
+              // The retry is a second attempt; it still installs nothing in this mock.
+              expect(seen).toEqual([
+                ["npm", "install", "-g", "@minimax-ai/code"],
+                ["npm", "install", "-g", "@minimax-ai/code"],
+              ]);
+            }),
+          );
+        } finally {
+          cleanup(missingRoot);
+        }
+
+        // An existing system mcode is preserved: detection finds it and no installer runs.
+        const root = tempDir();
+        try {
+          const bin = NodePath.join(root, "bin");
+          writeExecutable(NodePath.join(bin, "mcode"));
+          const paths = pathsFor(root, { pathEnv: bin });
+          const { hooks, seen } = recordingHooks(() =>
+            Effect.die(new Error("must not install over an existing mcode")),
+          );
+          const outcome = yield* withInstaller(root, (installer) =>
+            installer.ensure({ entry, detection: paths, resolved: resolveFor(entry, hooks) }),
+          );
+          expect(outcome).toEqual({
+            installed: true,
+            installAttempted: false,
+            installFailed: false,
+          });
+          expect(seen).toEqual([]);
+        } finally {
+          cleanup(root);
+        }
+
+        // Discovery also sees an npm-global mcode that is not on PATH yet, with no
+        // shell dotfile edit: the npm prefix bin is a detection candidate.
+        const prefixRoot = tempDir();
+        try {
+          const prefixBin = NodePath.join(prefixRoot, "npm-prefix", "bin");
+          writeExecutable(NodePath.join(prefixBin, "mcode"));
+          const paths = pathsFor(prefixRoot, {
+            env: { npm_config_prefix: NodePath.join(prefixRoot, "npm-prefix") },
+          });
+          expect(detectProviderBinary(entry, paths, rootedFs(prefixRoot)).found).toBe(
+            NodePath.join(prefixBin, "mcode"),
+          );
+        } finally {
+          cleanup(prefixRoot);
+        }
       }),
-    ).toBeNull();
-  });
+  );
 
   it.effect("installs Qoder with npm and Vibe with uv, and a missing uv fails the install", () =>
     Effect.gen(function* () {

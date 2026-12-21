@@ -2,7 +2,11 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as SchemaTransformation from "effect/SchemaTransformation";
 import { ForwardCompatibleArray, TrimmedNonEmptyString } from "./baseSchemas.ts";
-import { OPENDESIGN_DRIVER_KIND, ProviderDriverKind } from "./providerInstance.ts";
+import {
+  NEXUS_DRIVER_KIND,
+  OPENDESIGN_DRIVER_KIND,
+  ProviderDriverKind,
+} from "./providerInstance.ts";
 
 export const ProviderOptionDescriptorType = Schema.Literals(["select", "boolean"]);
 export type ProviderOptionDescriptorType = typeof ProviderOptionDescriptorType.Type;
@@ -225,6 +229,7 @@ export const PROVIDER_DISPLAY_NAMES: Partial<Record<ProviderDriverKind, string>>
   [PI_DRIVER_KIND]: "Pi",
   [OPENCODE_DRIVER_KIND]: "OpenCode",
   [OPENDESIGN_DRIVER_KIND]: "OpenDesign",
+  [NEXUS_DRIVER_KIND]: "Nexus",
   [ProviderDriverKind.make("devin")]: "Devin",
   [ProviderDriverKind.make("mistral")]: "Mistral",
 };

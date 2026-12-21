@@ -35,6 +35,7 @@ function needsRoutingWorkspace(provider: ServerProvider, model: string) {
   return (
     provider.driver === "opencode" ||
     provider.driver === "opendesign" ||
+    provider.driver === "nexus" ||
     (provider.driver === "fx" && model === "default")
   );
 }

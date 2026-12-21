@@ -20,6 +20,14 @@ export function providerSetupGuidance(
 ): string {
   const { driver, providerName, machine, installed } = input;
   switch (driver) {
+    case "nexus":
+      return resolve(
+        msg`On ${{ machine }}, install OpenCode and the Nexus CLI, sign in under Sharing & access, then run "nexus opencode" and refresh.`,
+      );
+    case "minimaxCode":
+      return resolve(
+        msg`On ${{ machine }}, install MiniMax Code if needed, run "mcode login" and refresh.`,
+      );
     case "opencode":
       return installed
         ? resolve(msg`Run "opencode auth login" on ${{ machine }} to sign in or switch accounts.`)
