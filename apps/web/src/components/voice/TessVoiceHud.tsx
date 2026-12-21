@@ -290,8 +290,7 @@ export function TessVoiceHud({ hidden = false }: { readonly hidden?: boolean }) 
     tess.state.wakeMicBlocked && phase !== "listening" && phase !== "speaking";
   const micUnavailable = tess.state.micBlocked || wakeUnavailable;
   const micLive =
-    (phase === "listening" && !tess.state.micBlocked) ||
-    (phase === "standby" && !micUnavailable);
+    (phase === "listening" && !tess.state.micBlocked) || (phase === "standby" && !micUnavailable);
   const statusLabel = micUnavailable
     ? gt`Microphone unavailable`
     : phase === "listening"
@@ -691,9 +690,7 @@ export function TessVoiceHud({ hidden = false }: { readonly hidden?: boolean }) 
         <div className="pointer-events-auto w-80 max-w-full rounded-xl border border-border/80 bg-popover/95 p-3 shadow-xl backdrop-blur-md">
           {panelBody}
         </div>
-      ) : tess.state.micBlocked ||
-        tess.state.wakeMicBlocked ||
-        tess.state.pendingConfirmation ? (
+      ) : tess.state.micBlocked || tess.state.wakeMicBlocked || tess.state.pendingConfirmation ? (
         <div className="pointer-events-auto flex max-w-full items-center gap-1.5 rounded-full border border-border/80 bg-popover/95 px-2.5 py-1 text-xs shadow-lg backdrop-blur-md">
           {tess.state.micBlocked || tess.state.wakeMicBlocked ? (
             <>

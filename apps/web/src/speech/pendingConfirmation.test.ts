@@ -1,9 +1,6 @@
 import { describe, expect, it, vi } from "vite-plus/test";
 
-import {
-  createPendingConfirmationOwnership,
-  postApprovalWhenOwned,
-} from "./pendingConfirmation";
+import { createPendingConfirmationOwnership, postApprovalWhenOwned } from "./pendingConfirmation";
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
