@@ -1,6 +1,7 @@
 ## Tess updates
 
-- **MiniMax Code** now shows live commands and skills and can open Advisor in a separate terminal. **Nexus** shows whether OpenCode is connected and how to fix it.
+- **MiniMax Code** now shows live commands and skills and can open Advisor in a separate terminal.
+- **Nexus** Check the OpenCode connection in Sharing & access and see how to fix it.
 
 ## How to use the new controls
 
