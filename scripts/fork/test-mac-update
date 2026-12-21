@@ -123,10 +123,71 @@ make_zip() { # $1=version, $2=extra resource file name ("" for none), $3=its con
   rm -rf "$source"
 }
 
+[[ "$(stage_required_kb 1073741824 536870912)" == 3670016 ]] || die "a partial download was counted twice"
+print 'PASS disk checks count only the remaining download'
+
+# Recover an interrupted transfer without switching to a second copy of the archive.
+(
+  version=0.1.12-nightly.20261205.1
+  dir="$tmp/resume"
+  mkdir "$dir"
+  asset="Tess-$version-arm64.zip"
+  asset_curl() {
+    local args="$*" output=""
+    while (( $# )); do
+      [[ "$1" != --output ]] || output="$2"
+      shift
+    done
+    [[ "$args" != *T3-Code-* ]] || die "a slow download retried the same build under its legacy name"
+    if [[ "$args" == *.sha256 ]]; then
+      : >"$output"
+      return
+    fi
+    [[ "$args" == "--ipv4 "* && "$args" == *"--continue-at -"* ]] || die "missing IPv4 preference or resume"
+    if [[ ! -e "$output" ]]; then
+      print -n 'abc' >"$output"
+      return 18
+    fi
+    [[ "$(<"$output")" == abc ]] || die "the download lost its progress"
+    print -n 'defgh' >>"$output"
+  }
+  if download_release "$version" "$dir" 8; then die "an incomplete archive was accepted"; fi
+  (
+    asset_curl() { print '429 0'; return 22; }
+    if download_release "$version" "$dir" 8; then die "a missing checksum was accepted"; fi
+    [[ "$(<"$dir/$asset")" == abc ]] || die "a transient error deleted the partial zip"
+  )
+  download_release "$version" "$dir" 8 || die "could not resume the download"
+  [[ "$(<"$dir/$asset")" == abcdefgh ]] || die "the resumed download lost bytes"
+  asset_curl() {
+    [[ "$1" == --ipv4 ]] || return 0
+    print "000 0"
+    return 28
+  }
+  fetch_asset url || die "a stalled IPv4 connection did not retry the normal route"
+  asset_curl() { [[ "$1" == --ipv4 ]] || return 0; print "206 3"; return 28; }
+  if fetch_asset url; then die "a partially delivered download ran a second full timeout"; fi
+  asset_curl() {
+    [[ "$*" == *.sha256 ]] || die "attempted to resume a complete cached file at EOF"
+    (cd "$dir" && /usr/bin/shasum -a 256 "$asset" >"$asset.sha256")
+  }
+  download_release "$version" "$dir" 0 || die "could not reuse a complete zip without a known size"
+)
+print 'PASS interrupted downloads resume, preferring IPv4 with a fallback'
+
+(
+  daily_github() { print -n 'partial'; return 1; }
+  public_release_api() { print "public:$1"; }
+  [[ "$(api_releases)" == 'public:releases?per_page=30' ]] || die "partial API output contaminated the feed"
+  daily_github() { print "$1:$2"; }
+  [[ "$(api_tag test)" == "api:repos/$GH_REPO/git/ref/tags/vtest" ]] || die "authenticated tag lookup was skipped"
+)
+print 'PASS GitHub CLI authenticates release checks with a public fallback'
+
 # The real downloader chooses Tess first and falls back to T3 Code; this stub only serves the bytes.
 download_asset_pair() { cp "$fixtures/$1" "$fixtures/$1.sha256" "$3/"; }
 staged_version() { kv "$STAGED/info" version; }
-downloads() { print -rl -- "$STATE"/download.*(N); }
+downloads() { print -rl -- "$STAGE_ROOT"/nightly-download/*(N/) "$STATE"/download.*(N); }
 
 releases_json() { # $@=version,version,...
   local entry first=1
@@ -198,6 +259,20 @@ cmd_check >>"$tmp/check.log" 2>&1
 [[ -d "$STAGED/$APP_NAME" ]] || die "the staged bundle is missing"
 [[ -z "$(downloads)" ]] || die "a download directory was left behind"
 print 'PASS a verified zip stages and leaves no download directory'
+
+(
+  rm -rf "$STAGED"
+  api_releases() { [[ ! -d "$STATE/lock" ]] || return 1; releases_json "$good"; }
+  download_asset_pair() {
+    [[ ! -d "$STATE/lock" ]] || die "download blocked installs"
+    cp "$fixtures/$1" "$fixtures/$1.sha256" "$3/"
+    : >"$STATE/hold"
+  }
+  cmd_check >>"$tmp/check.log" 2>&1
+  [[ -f "$STATE/hold" && ! -e "$STAGED" && ! -d "$STATE/lock" ]] || die "download ignored a new hold or kept the install lock"
+  rm -f "$STATE/hold"
+)
+print 'PASS a concurrent hold prevents staging during an unlocked download'
 
 # A checksum that does not match the zip stages nothing.
 rm -rf "$STAGED"
