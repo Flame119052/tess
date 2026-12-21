@@ -4,6 +4,7 @@ import {
   requestTessEntityAuthChallenge,
 } from "@t3tools/client-runtime/tess-runtime";
 import type { TessRuntimeConfirmResponse } from "@t3tools/contracts";
+import { postApprovalWhenOwned } from "./pendingConfirmation";
 
 const base64 = (buffer: ArrayBuffer): string =>
   btoa(String.fromCharCode(...new Uint8Array(buffer)));
@@ -45,23 +46,24 @@ export const confirmTessActionWithPasskey = async (
     },
   })) as PublicKeyCredential | null;
   if (credential === null) throw new Error("Passkey verification was cancelled.");
-  if (input.canApprove && !input.canApprove()) {
-    throw new Error("Confirmation is no longer pending.");
-  }
   const response = credential.response as AuthenticatorAssertionResponse;
-  return confirmTessRuntimeAction(prepared, {
-    confirmationId: input.confirmationId,
-    approved: true,
-    fallback: {
-      challengeId: challenge.challengeId,
-      method: "passkey",
-      relyingPartyId: window.location.hostname,
-      passkeyAssertion: {
-        credentialId: credential.id,
-        clientDataJSON: base64(response.clientDataJSON),
-        authenticatorData: base64(response.authenticatorData),
-        signature: base64(response.signature),
-      },
-    },
+  return postApprovalWhenOwned({
+    canApprove: input.canApprove ?? (() => true),
+    post: () =>
+      confirmTessRuntimeAction(prepared, {
+        confirmationId: input.confirmationId,
+        approved: true,
+        fallback: {
+          challengeId: challenge.challengeId,
+          method: "passkey",
+          relyingPartyId: window.location.hostname,
+          passkeyAssertion: {
+            credentialId: credential.id,
+            clientDataJSON: base64(response.clientDataJSON),
+            authenticatorData: base64(response.authenticatorData),
+            signature: base64(response.signature),
+          },
+        },
+      }),
   });
 };

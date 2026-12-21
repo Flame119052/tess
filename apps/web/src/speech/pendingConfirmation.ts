@@ -13,6 +13,18 @@ export type PendingConfirmationOwnership = {
   readonly cancel: (confirmationId?: string) => void;
 };
 
+/**
+ * Runs `post` only when `canApprove` consumes the pending claim at that moment;
+ * this is the gate every approval POST sits behind, passkey included.
+ */
+export async function postApprovalWhenOwned<T>(input: {
+  readonly canApprove: () => boolean;
+  readonly post: () => Promise<T>;
+}): Promise<T> {
+  if (!input.canApprove()) throw new Error("Confirmation is no longer pending.");
+  return input.post();
+}
+
 export function createPendingConfirmationOwnership(): PendingConfirmationOwnership {
   let pendingId: string | null = null;
   return {

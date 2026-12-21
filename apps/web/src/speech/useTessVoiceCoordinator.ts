@@ -1316,13 +1316,8 @@ export function useTessVoiceCoordinator() {
     }
   });
 
-  /**
-   * Visible cancel for a pending confirmation. There is deliberately no visible
-   * approve: approval must go through the spoken answer plus the required
-   * passkey/biometric verification, never a bare button press. Cancelling ends
-   * the server generation first, so a late approval (e.g. a passkey ceremony
-   * already in flight) can never complete the action afterwards.
-   */
+  // Visible cancel only — no visible approve bypassing passkey/biometric verification.
+  // Aborts the server turn first so a late in-flight approval cannot complete it.
   const cancelPendingConfirmation = useStableCallback(() => {
     const awaitingId = pendingConfirmationRef.current.peek();
     if (awaitingId === null) return;
