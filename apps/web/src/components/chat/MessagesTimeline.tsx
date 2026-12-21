@@ -263,11 +263,11 @@ interface MessagesTimelineProps {
   citationRequest?: AssistantCitationRequest | null;
   citationHistory?: CitedHistory;
   onCiteAssistantText?: (
-    citation: AssistantCitation,
-    sourceAnchor: AssistantCitationSourceAnchor,
+    citations: AssistantCitation[],
+    sourceAnchors: AssistantCitationSourceAnchor[],
   ) => boolean;
   getShortcutContext?: (target?: EventTarget | null) => ShortcutMatchContext;
-  onAskAssistantTextInSideChat?: (citation: AssistantCitation) => boolean;
+  onAskAssistantTextInSideChat?: (citations: AssistantCitation[]) => boolean;
   onReplyToResponse?: TimelineRowSharedState["onReplyToResponse"];
   isWorking: boolean;
   /** The thread is catching up from a cached copy, whose working state may be stale. */

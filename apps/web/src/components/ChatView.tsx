@@ -854,10 +854,10 @@ export default function ChatView(props: ChatViewProps) {
   const composerTerminalContextsRef = useRef<TerminalContextDraft[]>([]);
   const branchToolbarRef = useRef<BranchToolbarHandle>(null);
   const citeAssistantText = (
-    citation: AssistantCitation,
-    sourceAnchor: AssistantCitationSourceAnchor,
+    citations: AssistantCitation[],
+    sourceAnchors: AssistantCitationSourceAnchor[],
   ) => {
-    const inserted = composerRef.current?.citeAssistantText(citation, sourceAnchor) ?? false;
+    const inserted = composerRef.current?.citeAssistantText(citations, sourceAnchors) ?? false;
     if (!inserted) {
       toastManager.add({
         type: "warning",
@@ -3474,8 +3474,10 @@ export default function ChatView(props: ChatViewProps) {
                   : null;
   const openSideChatStable = useStableCallback(() => void sideChat.open());
   // The citation goes to the side chat's own draft, unsent; this thread's draft stays as it is.
-  const askInSideChatStable = useStableCallback((citation: AssistantCitation) =>
-    sideChat.openDraft(formatAssistantCitationForComposer(citation)),
+  const askInSideChatStable = useStableCallback((citations: AssistantCitation[]) =>
+    sideChat.openDraft(
+      citations.map((citation) => formatAssistantCitationForComposer(citation)).join(""),
+    ),
   );
   const openSurfaceInMainView = useOpenSurfaceInMainView(activeThreadRef);
   const sendSideChatStable = useStableCallback(sideChat.open);

@@ -11,7 +11,7 @@ import { use, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } fro
 import { createPortal } from "react-dom";
 import { resolveShortcutCommand, type ShortcutMatchContext } from "~/keybindings";
 import {
-  captureAssistantTextSelection,
+  captureAssistantTextSelections,
   type AssistantCitationSourceAnchor,
 } from "~/lib/assistantTextSelection";
 import { isEditableFocused } from "~/lib/editableFocus";
@@ -37,10 +37,13 @@ export function AssistantSelectionToolbar({
 }: {
   viewport: HTMLElement | null;
   threadRef: ScopedThreadRef;
-  onCite?: (citation: AssistantCitation, sourceAnchor: AssistantCitationSourceAnchor) => boolean;
+  onCite?: (
+    citations: AssistantCitation[],
+    sourceAnchors: AssistantCitationSourceAnchor[],
+  ) => boolean;
   getShortcutContext?: ((target?: EventTarget | null) => ShortcutMatchContext) | undefined;
   /** Starts a side chat whose unsent draft cites the selection; false keeps the selection. */
-  onAskInSideChat?: (citation: AssistantCitation) => boolean;
+  onAskInSideChat?: (citations: AssistantCitation[]) => boolean;
   /** Reads a reply aloud from the start of the selection. */
   readFromHere?: {
     readonly canRead: (messageId: MessageId) => boolean;
@@ -48,12 +51,12 @@ export function AssistantSelectionToolbar({
   };
 }) {
   const [selection, setSelection] = useState<{
-    citation: AssistantCitation;
+    citations: AssistantCitation[];
     placement: Pick<
       Parameters<typeof resolveSelectionToolbarPosition>[0],
       "bounds" | "selection" | "anchorLeft"
     >;
-    sourceAnchor: AssistantCitationSourceAnchor;
+    sourceAnchors: AssistantCitationSourceAnchor[];
   } | null>(null);
   const toolbarRef = useRef<HTMLDivElement>(null);
   const citeButtonRef = useRef<HTMLButtonElement>(null);
@@ -76,7 +79,7 @@ export function AssistantSelectionToolbar({
         resolveShortcutCommand(event, keybindings, { context }) === "chat.citeSelection" &&
         // Screen readers can select reply text while focus stays in the composer.
         (!context.editableFocus ||
-          (viewport !== null && captureAssistantTextSelection(viewport, view.getSelection())))
+          (viewport !== null && captureAssistantTextSelections(viewport, view.getSelection())))
       ) {
         event.preventDefault();
         event.stopPropagation();
@@ -126,9 +129,24 @@ export function AssistantSelectionToolbar({
     const clear = () => setSelection(null);
     const update = () => {
       const nativeSelection = view.getSelection();
-      const captured = captureAssistantTextSelection(viewport, nativeSelection);
-      const messageId = captured?.source.dataset.assistantCitationSource;
-      if (!captured || !messageId) {
+      const captured = captureAssistantTextSelections(viewport, nativeSelection);
+      const first = captured?.selections[0];
+      const messageIds = captured?.selections.map(
+        (entry) => entry.source.dataset.assistantCitationSource,
+      );
+      if (
+        !captured ||
+        !first ||
+        !messageIds ||
+        !messageIds.every(Boolean) ||
+        captured.selections.some(
+          ({ source }) =>
+            (source.dataset.assistantCitationThread &&
+              source.dataset.assistantCitationThread !== threadRef.threadId) ||
+            (source.dataset.assistantCitationEnvironment &&
+              source.dataset.assistantCitationEnvironment !== threadRef.environmentId),
+        )
+      ) {
         clear();
         return;
       }
@@ -185,18 +203,22 @@ export function AssistantSelectionToolbar({
         return;
       }
       setSelection({
-        sourceAnchor: { source: captured.source, range: captured.range, viewport },
-        citation: {
-          version: 1,
+        sourceAnchors: captured.selections.map((entry) => ({
+          source: entry.source,
+          range: entry.range,
+          viewport,
+        })),
+        citations: captured.selections.map((entry, index) => ({
+          version: 1 as const,
           ...threadRef,
-          messageId: MessageId.make(messageId),
-          ...captured.selector,
-        },
+          messageId: MessageId.make(messageIds[index]!),
+          ...entry.selector,
+        })),
         placement: {
           bounds: viewportRect,
           selection: rect,
           // The message's own edge, so every selection in it shows the actions in one column.
-          anchorLeft: captured.source.getBoundingClientRect().left,
+          anchorLeft: first.source.getBoundingClientRect().left,
         },
       });
     };
@@ -221,26 +243,28 @@ export function AssistantSelectionToolbar({
   }, [hiddenThread, threadRef, view, viewport]);
 
   if (!selection) return null;
-  const tooLong = selection.citation.text.length > ASSISTANT_CITATION_MAX_TEXT_LENGTH;
+  const tooLong = selection.citations.some(
+    (citation) => citation.text.length > ASSISTANT_CITATION_MAX_TEXT_LENGTH,
+  );
   const dismiss = () => {
     actionsRef.current?.cancel();
     setSelection(null);
   };
   const cite = () => {
-    if (tooLong || !onCite?.(selection.citation, selection.sourceAnchor)) return false;
+    if (tooLong || !onCite?.(selection.citations, selection.sourceAnchors)) return false;
     view.getSelection()?.removeAllRanges();
     dismiss();
     return true;
   };
   const askInSideChat = () => {
-    if (tooLong || !onAskInSideChat?.(selection.citation)) return;
+    if (tooLong || !onAskInSideChat?.(selection.citations)) return;
     view.getSelection()?.removeAllRanges();
     dismiss();
   };
-  const { messageId } = selection.citation;
+  const { messageId } = selection.citations[0]!;
   const readable = readFromHere?.canRead(messageId) === true;
   const read = () => {
-    const { range } = selection.sourceAnchor;
+    const { range } = selection.sourceAnchors[0]!;
     readFromHere?.read(messageId, range.startContainer, range.startOffset);
     view.getSelection()?.removeAllRanges();
     dismiss();
