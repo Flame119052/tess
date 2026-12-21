@@ -32,7 +32,14 @@ import type { ProviderTextGeneration } from "@t3tools/provider-core/server/textG
 
 import { AcpRegistrySettings } from "../settings.ts";
 import { AcpRegistryDriver, type AcpRegistryDriverEnv } from "../server/driver.ts";
-import { accountEnvironment, billingProblem, loginArgs, loginMethods } from "./account.ts";
+import {
+  accountEnvironment,
+  accountInstanceEnvironment,
+  applyMiniMaxSnapshotGuards,
+  billingProblem,
+  loginArgs,
+  loginMethods,
+} from "./account.ts";
 import { makeMiniMaxFlavor } from "./adapter.ts";
 import { MiniMaxCodeSettings } from "./settings.ts";
 
@@ -203,7 +210,9 @@ export const MiniMaxCodeDriver: ProviderDriver<MiniMaxCodeSettings, MiniMaxCodeD
       instanceId,
       displayName,
       accentColor,
-      environment,
+      // Status probing must see the same region and key-free account as
+      // login and a turn; the raw instance env would read the host instead.
+      environment: accountInstanceEnvironment(environment, effectiveConfig),
       enabled,
       config: acpConfig,
     }).pipe(
@@ -221,23 +230,31 @@ export const MiniMaxCodeDriver: ProviderDriver<MiniMaxCodeSettings, MiniMaxCodeD
           }),
       ),
     );
-    const wrapSnapshot = (snapshot: ServerProvider): ServerProvider => ({
-      ...snapshot,
-      driver: DRIVER_KIND,
-      ...(displayName === undefined ? {} : { displayName }),
-      setup: {
-        ...snapshot.setup,
-        canInstall: snapshot.setup?.canInstall ?? false,
-        canAuthenticate: enabled && snapshot.enabled && loginMethods(effectiveConfig).length > 0,
-      },
-      models: providerModelsFromSettings(
-        snapshot.models
-          .filter((model) => isBuiltInModel(model.slug))
-          .map((model) => ({ ...model, isCustom: false })),
-        effectiveConfig.customModels,
-        null,
-      ).filter((model) => !model.isCustom),
-    });
+    const wrapSnapshot = (snapshot: ServerProvider): ServerProvider => {
+      const guarded = applyMiniMaxSnapshotGuards(
+        {
+          ...snapshot,
+          models: providerModelsFromSettings(
+            snapshot.models
+              .filter((model) => isBuiltInModel(model.slug))
+              .map((model) => ({ ...model, isCustom: false })),
+            effectiveConfig.customModels,
+            null,
+          ).filter((model) => !model.isCustom),
+        },
+        effectiveConfig,
+      );
+      return {
+        ...guarded,
+        driver: DRIVER_KIND,
+        ...(displayName === undefined ? {} : { displayName }),
+        setup: {
+          ...guarded.setup,
+          canInstall: guarded.setup?.canInstall ?? false,
+          canAuthenticate: enabled && guarded.enabled && loginMethods(effectiveConfig).length > 0,
+        },
+      };
+    };
     const snapshot = {
       ...base.snapshot,
       getSnapshot: base.snapshot.getSnapshot.pipe(Effect.map(wrapSnapshot)),
