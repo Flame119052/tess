@@ -36,10 +36,19 @@ type FakeWorklet = {
   connect(target: unknown): unknown;
 };
 
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((res) => {
+    resolve = res;
+  });
+  return { promise, resolve };
+}
+
 function installFakeAudio(
   options: {
     readonly failRequestedSampleRate?: boolean;
     readonly initialState?: AudioContextState;
+    readonly resumeGate?: Promise<void>;
   } = {},
 ) {
   const constructorCalls: Array<AudioContextOptions | undefined> = [];
@@ -78,6 +87,11 @@ function installFakeAudio(
 
     resume() {
       this.resumeCalls += 1;
+      if (options.resumeGate) {
+        return options.resumeGate.then(() => {
+          if (this.state !== "closed") this.state = "running";
+        });
+      }
       this.state = "running";
       return Promise.resolve();
     }
@@ -236,6 +250,36 @@ describe("startUtteranceCapture", () => {
     fireEnded();
     expect(onError).toHaveBeenCalledOnce();
     expect(onError.mock.calls[0]?.[0]).toContain("revoked");
+
+    handle.stop();
+    fireEnded();
+    expect(onError).toHaveBeenCalledOnce();
+  });
+
+  it("cleans up when the track ends during startup and never signals success afterwards", async () => {
+    const resumeGate = deferred<void>();
+    const audio = installFakeAudio({ resumeGate: resumeGate.promise });
+    const { fireEnded } = installMicrophoneWithTrackListener();
+    const onError = vi.fn();
+
+    const starting = startUtteranceCapture({
+      getGate: () => 0.1,
+      isPaused: () => false,
+      onLevel: vi.fn(),
+      onUtterance: vi.fn(),
+      onError,
+    });
+    await vi.waitFor(() => expect(audio.contexts[0]?.resumeCalls).toBe(1));
+
+    // Track ends while resume() is still pending: cleanup must not throw, defer,
+    // or leave the interval/worklet-start behind once the await settles.
+    expect(() => fireEnded()).not.toThrow();
+    expect(onError).toHaveBeenCalledOnce();
+    resumeGate.resolve(undefined);
+
+    const handle = await starting;
+    expect(audio.worklets[0]!.port.postMessage).not.toHaveBeenCalledWith("start");
+    expect(audio.contexts[0]?.state).toBe("closed");
 
     handle.stop();
     fireEnded();

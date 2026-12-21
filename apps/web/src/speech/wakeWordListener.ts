@@ -172,6 +172,7 @@ export async function startUtteranceCapture(input: {
   };
 
   let trackLossReported = false;
+  let pauseTimer: ReturnType<typeof setInterval> | undefined;
   const stopWatchingTracks = watchMicrophoneTracks(stream, () => {
     if (trackLossReported || stopped) return;
     trackLossReported = true;
@@ -190,9 +191,12 @@ export async function startUtteranceCapture(input: {
     discardBufferedAudio();
     if (context.state === "running") await context.suspend().catch(() => undefined);
   } else {
-    await context.resume();
+    await context.resume().catch(() => undefined);
   }
-  const pauseTimer = setInterval(syncPaused, PAUSE_POLL_MS);
+  // Track loss during startup already ran stopCapture; never start the worklet
+  // or create the pause interval for a capture that is already stopped.
+  if (stopped) return { stop: stopCapture };
+  pauseTimer = setInterval(syncPaused, PAUSE_POLL_MS);
   // oxlint-disable-next-line unicorn/require-post-message-target-origin -- AudioWorklet MessagePorts do not accept a target origin
   node.port.postMessage("start");
 
@@ -200,7 +204,7 @@ export async function startUtteranceCapture(input: {
     if (stopped) return;
     stopped = true;
     stopWatchingTracks();
-    clearInterval(pauseTimer);
+    if (pauseTimer !== undefined) clearInterval(pauseTimer);
     controller.abort();
     source.disconnect();
     node.disconnect();

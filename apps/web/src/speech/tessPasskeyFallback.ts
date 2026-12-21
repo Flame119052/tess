@@ -26,7 +26,7 @@ export const confirmTessActionWithPasskey = async (
      * answered by voice, or a newer confirmation replaced this one — a ceremony
      * that finishes after any of those must approve nothing.
      */
-    readonly canApprove?: () => boolean;
+    readonly canApprove: () => boolean;
   },
 ): Promise<TessRuntimeConfirmResponse> => {
   if (typeof PublicKeyCredential === "undefined") {
@@ -48,7 +48,7 @@ export const confirmTessActionWithPasskey = async (
   if (credential === null) throw new Error("Passkey verification was cancelled.");
   const response = credential.response as AuthenticatorAssertionResponse;
   return postApprovalWhenOwned({
-    canApprove: input.canApprove ?? (() => true),
+    canApprove: input.canApprove,
     post: () =>
       confirmTessRuntimeAction(prepared, {
         confirmationId: input.confirmationId,
