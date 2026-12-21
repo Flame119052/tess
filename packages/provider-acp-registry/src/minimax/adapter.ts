@@ -33,19 +33,56 @@ export function resolveModel(requested: string, current: string, offered: readon
   return matches.length === 1 ? matches[0] : undefined;
 }
 
+export function validMiniMaxAdvisor(value: unknown) {
+  return typeof value === "string" && (value === "off" || builtIn(value));
+}
+
+// Cold registry snapshots and live updates can both carry instance-wide options.
+export function scopeMiniMaxModel(model: ServerProviderModel): ServerProviderModel {
+  const capabilities = model.capabilities;
+  if (!capabilities?.optionDescriptors?.some((option) => option.id === "advisor")) return model;
+  return {
+    ...model,
+    capabilities: {
+      ...capabilities,
+      optionDescriptors: capabilities.optionDescriptors.flatMap(
+        (option): typeof capabilities.optionDescriptors => {
+          if (option.id !== "advisor") return [option];
+          if (
+            !model.isDefault ||
+            option.type !== "select" ||
+            (option.currentValue !== undefined && !validMiniMaxAdvisor(option.currentValue))
+          )
+            return [];
+          const options = option.options.filter(({ id }) => validMiniMaxAdvisor(id));
+          if (
+            !options.length ||
+            (option.currentValue !== undefined &&
+              !options.some(({ id }) => id === option.currentValue))
+          )
+            return [];
+          return [{ ...option, options }];
+        },
+      ),
+    },
+  };
+}
+
 export function miniMaxModels(
   settings: MiniMaxCodeSettings,
   options: readonly Acp.SessionConfigOption[],
   models?: Acp.SessionModelState | null,
 ): readonly ServerProviderModel[] {
   const discovery = normalizeAcpRegistryLiveConfiguration(
-    options.filter((option) => ["model", "thinkingEffort", "contextWindow"].includes(option.id)),
+    options.filter((option) =>
+      ["model", "thinkingEffort", "contextWindow", "advisor"].includes(option.id),
+    ),
     undefined,
     models,
   );
   const catalog = discovery.models
     .filter((model) => builtIn(model.id))
-    .map((model) => {
+    .map((model): ServerProviderModel => {
       const selected = model.id === discovery.currentModelId;
       return {
         slug: model.id,
@@ -56,7 +93,8 @@ export function miniMaxModels(
           optionDescriptors: selected ? discovery.configOptions : [],
         }),
       };
-    });
+    })
+    .map(scopeMiniMaxModel);
   // A configured name can relabel a real choice, never introduce another billing route.
   return providerModelsFromSettings(catalog, settings.customModels, null).filter(
     (model) => !model.isCustom,
@@ -130,6 +168,10 @@ export function makeMiniMaxFlavor(input: {
     sessionConfigForPolicy: (policy) => [{ id: "permissionMode", value: permissionMode(policy) }],
     permissionDisposition: () => "ask",
     applyModelSelection: Effect.fnUntraced(function* ({ runtime, modelSelection }) {
+      const requested = modelSelection.options?.filter(({ id }) => id === "advisor") ?? [];
+      if (requested.length > 1 || requested.some(({ value }) => !validMiniMaxAdvisor(value))) {
+        return yield* AcpRequestError.invalidParams("Choose an available MiniMax advisor.");
+      }
       const option = findModelConfigOption(yield* runtime.getConfigOptions);
       const id =
         option &&
@@ -148,6 +190,19 @@ export function makeMiniMaxFlavor(input: {
         return yield* AcpRequestError.invalidParams(
           "MiniMax Code did not confirm the selected model.",
         );
+      }
+      if (requested.length) {
+        const advisor = result.configOptions.find((option) => option.id === "advisor");
+        if (
+          advisor?.type !== "select" ||
+          !flattenSelectChoices(advisor.options).some(
+            (choice) => choice.value === requested[0]?.value,
+          )
+        ) {
+          return yield* AcpRequestError.invalidParams(
+            "The requested MiniMax advisor is unavailable.",
+          );
+        }
       }
       return id;
     }),
@@ -188,6 +243,15 @@ export function makeMiniMaxFlavor(input: {
           if (!model || !builtIn(model.currentValue)) {
             return yield* AcpRequestError.invalidRequest(
               "MiniMax Code is not using a built-in model.",
+            );
+          }
+          if (
+            config.some(
+              (option) => option.id === "advisor" && !validMiniMaxAdvisor(option.currentValue),
+            )
+          ) {
+            return yield* AcpRequestError.invalidRequest(
+              "MiniMax Code is using an unsupported advisor.",
             );
           }
           yield* input.verifyBilling(options.cwd);

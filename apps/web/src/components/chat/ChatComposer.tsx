@@ -456,6 +456,12 @@ export interface ChatComposerHandle {
 }
 
 export interface ChatComposerProps {
+  nativeTerminal?:
+    | {
+        instances: import("@t3tools/contracts/settings").ServerSettings["providerInstances"];
+        run: (command: string) => void;
+      }
+    | undefined;
   composerDraftTarget: ScopedThreadRef | DraftId;
   environmentId: EnvironmentId;
   canOperateThread: boolean;
@@ -3188,6 +3194,13 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         showProviderUnavailable={showProviderUnavailable}
         providerSetupInstanceId={providerSetupInstanceId}
         onOpenProviderSetup={onOpenProviderSetup}
+        nativeTerminal={
+          canManageProviders &&
+          (!managedPolicy?.limits?.providers?.allowedDrivers ||
+            managedPolicy.limits.providers.allowedDrivers.includes(selectedProvider))
+            ? props.nativeTerminal
+            : undefined
+        }
         onAddProvider={canAddProvider ? openAddProvider : undefined}
         providerCatalogPending={providerCatalogPending}
         isSendBusy={isSendBusy}

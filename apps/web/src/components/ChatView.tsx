@@ -96,6 +96,7 @@ import {
   AuthSourceControlWriteScope,
   AuthPreviewOperateScope,
   AuthTerminalOperateScope,
+  AuthTerminalReadScope,
   missingWorkspacePath,
   WORKSPACE_MISSING_ERROR_CODE,
   type AssistantCitation,
@@ -615,6 +616,7 @@ export default function ChatView(props: ChatViewProps) {
   const poppedOut = !embedded && view !== window;
   const panelHostShell = useQuietThreadShell(parentPanel?.hostRef ?? null);
   const canOperateThread = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
+  const canReadTerminal = useEnvironmentScope(environmentId, AuthTerminalReadScope);
   const canOperateTerminal = useEnvironmentScope(environmentId, AuthTerminalOperateScope);
   const draftId = routeKind === "draft" ? props.draftId : null;
   const handleNewThread = useNewThreadHandler();
@@ -4540,6 +4542,33 @@ export default function ChatView(props: ChatViewProps) {
                                 }
                                 onProviderModelSelect={onProviderModelSelectStable}
                                 onOpenProviderSetup={openProviderSetupStable}
+                                nativeTerminal={
+                                  activeProject &&
+                                  !runsOutsideHostCheckout &&
+                                  canOperateTerminal &&
+                                  canReadTerminal &&
+                                  (serverConfig?.environment.platform.os === "darwin" ||
+                                    serverConfig?.environment.platform.os === "linux")
+                                    ? {
+                                        instances: serverConfig.settings.providerInstances,
+                                        run: (command) =>
+                                          void runProjectScriptStable(
+                                            {
+                                              id: "provider-terminal",
+                                              name: "CLI",
+                                              command,
+                                              icon: "play",
+                                              runOnWorktreeCreate: false,
+                                            },
+                                            {
+                                              preferNewTerminal: true,
+                                              rememberAsLastInvoked: false,
+                                              shellHistory: "suppress",
+                                            },
+                                          ),
+                                      }
+                                    : undefined
+                                }
                                 getModelDisabledReason={getModelDisabledReason}
                                 handleRuntimeModeChange={handleRuntimeModeChangeStable}
                                 focusComposer={focusComposerStable}

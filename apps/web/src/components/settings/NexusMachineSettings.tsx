@@ -1,5 +1,9 @@
 import { useAtomValue } from "@effect/atom-react";
-import type { EnvironmentId, NexusMachineStatus } from "@t3tools/contracts";
+import type {
+  EnvironmentId,
+  NexusMachineOpencodeRouting,
+  NexusMachineStatus,
+} from "@t3tools/contracts";
 import { T, useGT } from "gt-react";
 import { useEffect, useState } from "react";
 
@@ -13,6 +17,32 @@ function CommandBlock({ command }: { readonly command: string }) {
     <code className="block overflow-x-auto rounded-md bg-muted px-2.5 py-2 font-mono text-xs break-all select-all">
       {command}
     </code>
+  );
+}
+
+function OpencodeRoutingDetails({ routing }: { readonly routing: NexusMachineOpencodeRouting }) {
+  const gt = useGT();
+  const messages = {
+    current: gt`Nexus is connected to OpenCode. To restore your previous settings, run this command.`,
+    "missing-or-disabled": gt`Connect OpenCode on this machine, then refresh.`,
+    "stale-key": gt`OpenCode has an old Nexus key. Reconnect it, then refresh.`,
+    "unsupported-residency": gt`Nexus cannot use OpenCode in this data region.`,
+    exhausted: gt`Nexus reports that your included usage has run out.`,
+    unknown: gt`Check the Nexus connection in a terminal on this machine.`,
+  };
+  const command =
+    routing === "current"
+      ? "nexus opencode off"
+      : routing === "missing-or-disabled" || routing === "stale-key"
+        ? "nexus opencode"
+        : routing === "unknown"
+          ? "nexus opencode status"
+          : null;
+  return (
+    <div className="space-y-2">
+      <p className="text-sm">{messages[routing]}</p>
+      {command ? <CommandBlock command={command} /> : null}
+    </div>
   );
 }
 
@@ -52,6 +82,9 @@ function NexusStatusDetails({ status }: { readonly status: NexusMachineStatus })
           </p>
           <CommandBlock command={status.pasteCodeCommand} />
         </div>
+      ) : null}
+      {status.state === "signed-in" && status.opencodeRouting ? (
+        <OpencodeRoutingDetails routing={status.opencodeRouting} />
       ) : null}
     </div>
   );

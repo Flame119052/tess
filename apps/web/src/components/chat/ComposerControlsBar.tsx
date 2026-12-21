@@ -5,6 +5,7 @@ import { type AppModelOption } from "../../modelSelection";
 import { useGT, useMessages } from "gt-react";
 import { CircleAlertIcon } from "lucide-react";
 import { CompactComposerControlsMenu } from "./CompactComposerControlsMenu";
+import { NativeProviderControls } from "./NativeProviderControls";
 import { ComposerControl } from "./ComposerControl";
 import {
   ComposerFooterModeControls,
@@ -66,6 +67,7 @@ export function ComposerControlsBar(props: {
   iconOnlyBlockCount: number;
   showProviderUnavailable: boolean;
   providerSetupInstanceId: ProviderInstanceId | undefined;
+  nativeTerminal?: ChatComposerProps["nativeTerminal"];
   onOpenProviderSetup: ChatComposerProps["onOpenProviderSetup"];
   onAddProvider: (() => void) | undefined;
   providerCatalogPending: boolean;
@@ -264,6 +266,28 @@ export function ComposerControlsBar(props: {
   ) : (
     <>
       {composerModelPicker}
+      {!composerControlsHidden &&
+      !multipleModelSelections &&
+      props.nativeTerminal &&
+      providerInstanceEntries.some(
+        (entry) =>
+          entry.instanceId === selectedInstanceId &&
+          entry.driverKind === selectedProvider &&
+          entry.enabled &&
+          entry.installed,
+      ) &&
+      (selectedProvider === "minimaxCode" || selectedProvider === "nexus") ? (
+        <NativeProviderControls
+          key={JSON.stringify([environmentId, selectedInstanceId, selectedModel])}
+          provider={selectedProvider === "nexus" ? "nexus" : "minimaxCode"}
+          instance={props.nativeTerminal.instances[selectedInstanceId]}
+          model={selectedModel}
+          models={selectedProviderModels}
+          size={controlSize}
+          disabled={providerCatalogPending || isSendBusy}
+          run={props.nativeTerminal.run}
+        />
+      ) : null}
       {traitsInput ? (
         <TraitsPicker
           key={JSON.stringify([selectedInstanceId, selectedModel])}

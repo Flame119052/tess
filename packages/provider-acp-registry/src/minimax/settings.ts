@@ -42,7 +42,7 @@ export const MiniMaxCodeSettings = makeProviderSettingsSchema(
       Schema.annotateKey({
         title: "Billing",
         description:
-          "Must match the active source in mcode. M Plan shares quota across tools and may use purchased Credits after quota runs out; official M Plan includes M4, DeepSeek V4.1 Flash (weekly only), M3.1 Flash (five hours + week), H3 Image and speech, with no video. API usage may incur separate charges.",
+          "Must match the active source in mcode. M Plan shares quota across tools. Models can have different limits. MiniMax may use purchased credits after quota runs out. API usage may incur separate charges.",
         providerSettingsForm: {
           control: "select",
           options: [
