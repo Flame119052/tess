@@ -88,6 +88,7 @@ import {
   requestPinsSessionOpen,
 } from "@t3tools/shared/tessSessionReply";
 import { createPartialTranscriptionScheduler } from "./partialTranscription";
+import { createPendingConfirmationOwnership } from "./pendingConfirmation";
 import { playWakeChime, TtsPlaybackController, type TtsSentenceStream } from "./ttsPlayback";
 import { useVoiceTranscriptionDestination } from "./useEnvironmentSpeechInput";
 import { chooseAudioDestination, useAudioChoice } from "./voiceConsent";
@@ -552,8 +553,15 @@ export function useTessVoiceCoordinator() {
   const pendingSessionEndRef = useRef<string | null>(null);
   const fastSpeechRef = useRef<TtsSentenceStream | null>(null);
   const fastStatusRef = useRef<TessRuntimeStatus | null>(null);
-  // A destructive action Tess asked about; the next yes or no answers it.
-  const fastConfirmationRef = useRef<{ readonly confirmationId: string } | null>(null);
+  // A destructive action Tess asked about; the next yes or no answers it. Ownership
+  // is claimed on arrival and must be consumed atomically before any approval POST,
+  // so delayed passkey/biometric completions cannot approve after a cancel.
+  const pendingConfirmationRef = useRef(createPendingConfirmationOwnership());
+  const consumePendingConfirmation = useStableCallback((confirmationId: string) => {
+    if (!pendingConfirmationRef.current.consume(confirmationId)) return false;
+    dispatch({ type: "CONFIRMATION_RESOLVED" });
+    return true;
+  });
   // One passkey prompt per pending confirmation — a cancelled ceremony must not re-pop on retry.
   const passkeyAttemptsRef = useRef<Set<string>>(new Set());
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- publishes latest HUD state and settings to async voice callbacks
@@ -651,10 +659,13 @@ export function useTessVoiceCoordinator() {
     (connection: PreparedConnection, input: { confirmationId: string; action: string }) => {
       if (typeof PublicKeyCredential === "undefined") return;
       // Never start a ceremony for a confirmation the user already resolved or cancelled.
-      if (fastConfirmationRef.current?.confirmationId !== input.confirmationId) return;
+      if (!pendingConfirmationRef.current.matches(input.confirmationId)) return;
       if (passkeyAttemptsRef.current.has(input.confirmationId)) return;
       passkeyAttemptsRef.current.add(input.confirmationId);
-      void confirmTessActionWithPasskey(connection, input).catch(() => undefined);
+      void confirmTessActionWithPasskey(connection, {
+        ...input,
+        canApprove: () => consumePendingConfirmation(input.confirmationId),
+      }).catch(() => undefined);
     },
   );
 
@@ -710,7 +721,7 @@ export function useTessVoiceCoordinator() {
         push: (sentence) => speech.push(sentence),
         direction: (direction) => speech.setDirection(direction),
         confirmation: (event) => {
-          fastConfirmationRef.current = { confirmationId: event.confirmationId };
+          pendingConfirmationRef.current.claim(event.confirmationId);
           dispatch({ type: "CONFIRMATION_REQUIRED", summary: event.summary });
           const callerCanAttest =
             callingDevice?.face === true ||
@@ -748,6 +759,7 @@ export function useTessVoiceCoordinator() {
             },
           }).then((result) => {
             if (result._tag === "Success" && result.value.verified) {
+              if (!consumePendingConfirmation(event.confirmationId)) return;
               void confirmTessRuntimeAction(connection, {
                 confirmationId: event.confirmationId,
                 approved: true,
@@ -816,16 +828,18 @@ export function useTessVoiceCoordinator() {
       }
 
       // A spoken yes or no answers the destructive action Tess paused on.
-      const awaitingConfirmation = fastConfirmationRef.current;
-      if (awaitingConfirmation !== null) {
+      const awaitingConfirmationId = pendingConfirmationRef.current.peek();
+      if (awaitingConfirmationId !== null) {
         const decision = matchTessConfirmation(command);
-        if (decision !== null && runtimeConnection !== null) {
-          fastConfirmationRef.current = null;
-          dispatch({ type: "CONFIRMATION_RESOLVED" });
+        if (
+          decision !== null &&
+          runtimeConnection !== null &&
+          consumePendingConfirmation(awaitingConfirmationId)
+        ) {
           if (decision === "deny") abortFastTurn();
           dispatch({ type: "COMMAND_CAPTURED", command });
           void confirmTessRuntimeAction(runtimeConnection, {
-            confirmationId: awaitingConfirmation.confirmationId,
+            confirmationId: awaitingConfirmationId,
             approved: decision === "approve",
           }).catch(() => undefined);
           return;
@@ -991,7 +1005,7 @@ export function useTessVoiceCoordinator() {
       onPartial: (text) => dispatch({ type: "PARTIAL_COMMAND", text }),
       onMicLost: (message) => {
         commandCaptureRef.current = null;
-        dispatch({ type: "MIC_BLOCKED", message });
+        dispatch({ type: "COMMAND_MIC_LOST", message });
       },
       onResult: (command, emotionCue, speakerSubject) => {
         commandCaptureRef.current = null;
@@ -1009,7 +1023,7 @@ export function useTessVoiceCoordinator() {
         (error as { readonly name?: unknown }).name === "NotAllowedError";
       if (denied) {
         dispatch({
-          type: "MIC_BLOCKED",
+          type: "COMMAND_MIC_LOST",
           message: m(msg("Microphone permission was denied. Allow it, then retry.")),
         });
       } else {
@@ -1067,6 +1081,7 @@ export function useTessVoiceCoordinator() {
           disposed ||
           stateRef.current.muted ||
           stateRef.current.micBlocked ||
+          stateRef.current.wakeMicBlocked ||
           stateRef.current.wakeAttempt !== wakeAttempt
         )
           return;
@@ -1082,7 +1097,7 @@ export function useTessVoiceCoordinator() {
       },
       onError: (message) => {
         if (!disposed && stateRef.current.wakeAttempt === wakeAttempt) {
-          dispatch({ type: "MIC_BLOCKED", message });
+          dispatch({ type: "WAKE_MIC_FAILED", message });
         }
       },
     })
@@ -1092,11 +1107,12 @@ export function useTessVoiceCoordinator() {
           return;
         }
         wakeListenerRef.current = handle;
+        dispatch({ type: "WAKE_LISTENER_STARTED" });
       })
       .catch((error: unknown) => {
         if (!disposed && stateRef.current.wakeAttempt === wakeAttempt) {
           dispatch({
-            type: "MIC_BLOCKED",
+            type: "WAKE_MIC_FAILED",
             message:
               typeof error === "object" &&
               error !== null &&
@@ -1287,23 +1303,36 @@ export function useTessVoiceCoordinator() {
     }
   });
 
+  /**
+   * Retry targets whichever microphone path actually failed: wake listening when only
+   * that failed (and the wake word is on), otherwise a fresh manual capture — retrying
+   * wake while it is off would silently do nothing.
+   */
   const retryWakeWord = useStableCallback(() => {
-    dispatch({ type: "RETRY_WAKE_WORD" });
+    if (settingsRef.current.tessWakeWordEnabled && stateRef.current.wakeMicBlocked) {
+      dispatch({ type: "RETRY_WAKE_WORD" });
+    } else {
+      void startCommandCapture();
+    }
   });
 
-  /** Visible approve/cancel for a pending confirmation, so it never depends on speech alone. */
-  const resolvePendingConfirmation = useStableCallback((approved: boolean) => {
-    const awaiting = fastConfirmationRef.current;
-    if (awaiting === null) return;
-    fastConfirmationRef.current = null;
+  /**
+   * Visible cancel for a pending confirmation. There is deliberately no visible
+   * approve: approval must go through the spoken answer plus the required
+   * passkey/biometric verification, never a bare button press. Cancelling ends
+   * the server generation first, so a late approval (e.g. a passkey ceremony
+   * already in flight) can never complete the action afterwards.
+   */
+  const cancelPendingConfirmation = useStableCallback(() => {
+    const awaitingId = pendingConfirmationRef.current.peek();
+    if (awaitingId === null) return;
+    pendingConfirmationRef.current.cancel(awaitingId);
     dispatch({ type: "CONFIRMATION_RESOLVED" });
-    // A cancel ends the server generation first, so a late approval (e.g. a passkey
-    // ceremony already in flight) can never complete the action afterwards.
-    if (!approved) abortFastTurn();
+    abortFastTurn();
     if (runtimeConnection !== null) {
       void confirmTessRuntimeAction(runtimeConnection, {
-        confirmationId: awaiting.confirmationId,
-        approved,
+        confirmationId: awaitingId,
+        approved: false,
       }).catch(() => undefined);
     }
   });
@@ -1357,7 +1386,7 @@ export function useTessVoiceCoordinator() {
     stopSpeaking,
     toggleMute,
     retryWakeWord,
-    resolvePendingConfirmation,
+    cancelPendingConfirmation,
     toggleWakeWord,
     openTessThread,
     selectCoordinatorThread,

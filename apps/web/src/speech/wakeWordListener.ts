@@ -175,6 +175,9 @@ export async function startUtteranceCapture(input: {
   const stopWatchingTracks = watchMicrophoneTracks(stream, () => {
     if (trackLossReported || stopped) return;
     trackLossReported = true;
+    // A dead track ends the whole capture: context, stream, and pause timer all stop,
+    // so nothing keeps polling a microphone that no longer exists.
+    stopCapture();
     input.onError(m(msg("Microphone permission was revoked or the device disconnected.")));
   });
 
@@ -193,21 +196,22 @@ export async function startUtteranceCapture(input: {
   // oxlint-disable-next-line unicorn/require-post-message-target-origin -- AudioWorklet MessagePorts do not accept a target origin
   node.port.postMessage("start");
 
-  return {
-    stop: () => {
-      stopped = true;
-      stopWatchingTracks();
-      clearInterval(pauseTimer);
-      controller.abort();
-      source.disconnect();
-      node.disconnect();
-      gain.disconnect();
-      node.port.close();
-      stream.getTracks().forEach((track) => track.stop());
-      void context.close().catch(() => undefined);
-      input.onLevel(0);
-    },
-  };
+  function stopCapture() {
+    if (stopped) return;
+    stopped = true;
+    stopWatchingTracks();
+    clearInterval(pauseTimer);
+    controller.abort();
+    source.disconnect();
+    node.disconnect();
+    gain.disconnect();
+    node.port.close();
+    stream.getTracks().forEach((track) => track.stop());
+    void context.close().catch(() => undefined);
+    input.onLevel(0);
+  }
+
+  return { stop: stopCapture };
 }
 
 /** Runs one captured segment through Silero VAD and Parakeet; null when it held no speech. */

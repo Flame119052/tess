@@ -11,8 +11,10 @@ export type TessHudState = {
   readonly error: string | null;
   /** Latest interim transcript while a command is being captured; "" when none. */
   readonly partialCommand: string;
-  /** Microphone is unavailable (denied/revoked); wake listening is not actually armed. */
+  /** Manual command capture lost its microphone; no capture is live. */
   readonly micBlocked: boolean;
+  /** Wake-word listening lost its microphone; manual capture may still work. */
+  readonly wakeMicBlocked: boolean;
   /** Bumped to restart wake-word listening after the user asks to retry the microphone. */
   readonly wakeAttempt: number;
   /** Summary of a destructive/screen action waiting for approval; null when none is pending. */
@@ -34,7 +36,9 @@ export type TessHudEvent =
   | { readonly type: "BARGE_IN" }
   | { readonly type: "CONFIRMATION_REQUIRED"; readonly summary: string }
   | { readonly type: "CONFIRMATION_RESOLVED" }
-  | { readonly type: "MIC_BLOCKED"; readonly message: string }
+  | { readonly type: "WAKE_MIC_FAILED"; readonly message: string }
+  | { readonly type: "COMMAND_MIC_LOST"; readonly message: string }
+  | { readonly type: "WAKE_LISTENER_STARTED" }
   | { readonly type: "RETRY_WAKE_WORD" }
   | { readonly type: "ERROR"; readonly message: string }
   | { readonly type: "CLEAR_ERROR" };
@@ -48,6 +52,7 @@ export const INITIAL_TESS_HUD_STATE: TessHudState = {
   error: null,
   partialCommand: "",
   micBlocked: false,
+  wakeMicBlocked: false,
   wakeAttempt: 0,
   pendingConfirmation: null,
 };
@@ -87,9 +92,7 @@ export function transitionTessHudState(state: TessHudState, event: TessHudEvent)
         ...state,
         wakeWordArmed: true,
         muted: false,
-        micBlocked: false,
         phase: state.phase === "idle" || state.phase === "muted" ? "standby" : state.phase,
-        error: null,
       };
     case "DISARM_WAKE_WORD":
       return {
@@ -111,7 +114,7 @@ export function transitionTessHudState(state: TessHudState, event: TessHudEvent)
         phase: state.wakeWordArmed ? "standby" : "idle",
       };
     case "WAKE_TRIGGERED":
-      if (state.muted || state.micBlocked) return state;
+      if (state.muted || state.micBlocked || state.wakeMicBlocked) return state;
       return {
         ...state,
         error: null,
@@ -124,6 +127,7 @@ export function transitionTessHudState(state: TessHudState, event: TessHudEvent)
         ...state,
         muted: false,
         micBlocked: false,
+        wakeMicBlocked: false,
         error: null,
         partialCommand: "",
         phase: "listening",
@@ -162,6 +166,7 @@ export function transitionTessHudState(state: TessHudState, event: TessHudEvent)
         ...state,
         muted: false,
         micBlocked: false,
+        wakeMicBlocked: false,
         error: null,
         partialCommand: "",
         phase: "listening",
@@ -171,22 +176,46 @@ export function transitionTessHudState(state: TessHudState, event: TessHudEvent)
     case "CONFIRMATION_RESOLVED":
       if (state.pendingConfirmation === null) return state;
       return { ...state, pendingConfirmation: null };
-    case "MIC_BLOCKED":
+    case "WAKE_MIC_FAILED":
+      return {
+        ...state,
+        wakeMicBlocked: true,
+        error: event.message,
+        // Wake capture is paused during manual listening/speaking on its own stream;
+        // only the wake path is dead, so a live manual capture keeps its phase.
+        phase:
+          state.phase === "listening" || state.phase === "speaking"
+            ? state.phase
+            : restingPhase(state),
+      };
+    case "COMMAND_MIC_LOST":
       return {
         ...state,
         micBlocked: true,
         error: event.message,
         partialCommand: "",
-        // A wake-stream failure landing mid-capture must not hide that capture is live.
-        phase: state.phase === "listening" ? "listening" : restingPhase(state),
+        phase: restingPhase(state),
+      };
+    case "WAKE_LISTENER_STARTED":
+      if (!state.wakeMicBlocked) return state;
+      return {
+        ...state,
+        wakeMicBlocked: false,
+        error: null,
+        phase:
+          state.phase === "listening" || state.phase === "speaking"
+            ? state.phase
+            : restingPhase(state),
       };
     case "RETRY_WAKE_WORD":
       return {
         ...state,
-        micBlocked: false,
         error: null,
         wakeAttempt: state.wakeAttempt + 1,
-        phase: restingPhase(state),
+        phase:
+          state.phase === "listening" || state.phase === "speaking"
+            ? state.phase
+            : restingPhase(state),
       };
     case "ERROR":
       return {

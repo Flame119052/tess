@@ -16,7 +16,17 @@ const base64 = (buffer: ArrayBuffer): string =>
  */
 export const confirmTessActionWithPasskey = async (
   prepared: PreparedConnection,
-  input: { readonly confirmationId: string; readonly action: string },
+  input: {
+    readonly confirmationId: string;
+    readonly action: string;
+    /**
+     * Ownership check run immediately before the approval POST. It must atomically
+     * consume the pending confirmation and return false when the user cancelled,
+     * answered by voice, or a newer confirmation replaced this one — a ceremony
+     * that finishes after any of those must approve nothing.
+     */
+    readonly canApprove?: () => boolean;
+  },
 ): Promise<TessRuntimeConfirmResponse> => {
   if (typeof PublicKeyCredential === "undefined") {
     throw new Error("This browser does not support passkeys.");
@@ -35,6 +45,9 @@ export const confirmTessActionWithPasskey = async (
     },
   })) as PublicKeyCredential | null;
   if (credential === null) throw new Error("Passkey verification was cancelled.");
+  if (input.canApprove && !input.canApprove()) {
+    throw new Error("Confirmation is no longer pending.");
+  }
   const response = credential.response as AuthenticatorAssertionResponse;
   return confirmTessRuntimeAction(prepared, {
     confirmationId: input.confirmationId,

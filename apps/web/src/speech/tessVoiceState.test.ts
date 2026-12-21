@@ -78,29 +78,62 @@ describe("transitionTessHudState", () => {
     expect(state.muted).toBe(false);
   });
 
-  it("tracks microphone loss as blocked-not-standby and retries via a fresh wake attempt", () => {
+  it("tracks wake-microphone failure separately and clears it only when listening restarts", () => {
     let state = transitionTessHudState(INITIAL_TESS_HUD_STATE, { type: "ARM_WAKE_WORD" });
     state = transitionTessHudState(state, {
-      type: "MIC_BLOCKED",
+      type: "WAKE_MIC_FAILED",
       message: "Microphone permission was denied. Allow it, then retry.",
     });
-    expect(state.micBlocked).toBe(true);
+    expect(state.wakeMicBlocked).toBe(true);
+    expect(state.micBlocked).toBe(false);
     expect(state.error).toContain("permission was denied");
 
-    // Wake triggers cannot fire through a blocked microphone.
+    // Wake triggers cannot fire through a blocked wake microphone.
     const blocked = transitionTessHudState(state, { type: "WAKE_TRIGGERED", command: "hi" });
     expect(blocked.phase).toBe("standby");
-    expect(blocked.micBlocked).toBe(true);
+    expect(blocked.wakeMicBlocked).toBe(true);
 
+    // Retry bumps the attempt but stays blocked until the listener actually starts;
+    // dismissing the error text alone never pretends the microphone recovered.
+    state = transitionTessHudState(state, { type: "CLEAR_ERROR" });
+    expect(state.wakeMicBlocked).toBe(true);
     state = transitionTessHudState(state, { type: "RETRY_WAKE_WORD" });
-    expect(state.micBlocked).toBe(false);
-    expect(state.error).toBeNull();
     expect(state.wakeAttempt).toBe(1);
+    expect(state.wakeMicBlocked).toBe(true);
 
-    // Re-arming wake word (Settings toggle) also clears the blocked flag.
-    state = transitionTessHudState(state, { type: "MIC_BLOCKED", message: "lost" });
-    state = transitionTessHudState(state, { type: "ARM_WAKE_WORD" });
+    state = transitionTessHudState(state, { type: "WAKE_LISTENER_STARTED" });
+    expect(state.wakeMicBlocked).toBe(false);
+    expect(state.phase).toBe("standby");
+  });
+
+  it("exits listening and clears the partial when the command microphone is lost", () => {
+    let state = transitionTessHudState(INITIAL_TESS_HUD_STATE, { type: "ARM_WAKE_WORD" });
+    state = transitionTessHudState(state, { type: "START_LISTENING" });
+    state = transitionTessHudState(state, { type: "PARTIAL_COMMAND", text: "half heard" });
+
+    // A wake-stream failure during manual capture does not kill the live capture.
+    const wakeFailed = transitionTessHudState(state, {
+      type: "WAKE_MIC_FAILED",
+      message: "wake mic lost",
+    });
+    expect(wakeFailed.phase).toBe("listening");
+    expect(wakeFailed.partialCommand).toBe("half heard");
+    expect(wakeFailed.wakeMicBlocked).toBe(true);
+
+    // Losing the command microphone itself ends listening immediately.
+    state = transitionTessHudState(state, {
+      type: "COMMAND_MIC_LOST",
+      message: "Microphone permission was revoked or the device disconnected.",
+    });
+    expect(state.micBlocked).toBe(true);
+    expect(state.phase).toBe("standby");
+    expect(state.partialCommand).toBe("");
+
+    // A fresh manual capture attempt clears the blocked state.
+    state = transitionTessHudState(state, { type: "START_LISTENING" });
     expect(state.micBlocked).toBe(false);
+    expect(state.wakeMicBlocked).toBe(false);
+    expect(state.phase).toBe("listening");
   });
 
   it("carries partial transcripts only while listening and clears them when capture ends", () => {
