@@ -1,0 +1,144 @@
+name: Private sealed build
+on:
+  push:
+    branches: [build/private-updates]
+permissions:
+  contents: read
+concurrency:
+  group: private-sealed-build
+  cancel-in-progress: false
+env:
+  VERSION: "0.1.17-nightly.20261222.1841"
+  SOURCE: "9e3f791a53c95a645c7348e258c9b95d97c999b6"
+  TREE: "c5f8a6b68a6e27fb96e620260bc416f188376692"
+  RECIPIENT: "age1ch8nfcwntactfqt7cwc4jlzv6nedk7vwqk2ejqajvcjs9ya6ughsu9yrgt"
+  T3CODE_TELEMETRY_CHANNEL: dev
+  NODE_OPTIONS: --max-old-space-size=6144
+jobs:
+  typecheck:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - &checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: "9e3f791a53c95a645c7348e258c9b95d97c999b6"
+          persist-credentials: false
+          sparse-checkout: |
+            /*
+            !/.repos/
+          sparse-checkout-cone-mode: false
+      - &verify_tree
+        name: Verify source tree
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$TREE"
+      - uses: ./.github/actions/setup-ci-deps
+        with:
+          save-pnpm-store: 'false'
+      - run: vp run -r typecheck
+  linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, arch: x64 }
+          - { runner: ubuntu-24.04-arm, arch: arm64 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    env:
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - *checkout
+      - *verify_tree
+      - name: Prepare host
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y age patchelf libatomic1 libsecret-1-dev
+      - &deps
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          install-args: --filter=t3... --filter=@t3tools/web... --filter=@t3tools/scripts... --filter=@t3tools/desktop...
+          save-pnpm-store: 'false'
+      - name: Compile
+        run: |
+          node scripts/update-release-package-versions.ts "$VERSION"
+          vp run --filter t3 build
+          node apps/server/scripts/cli.ts build-exe --verbose
+          cargo build --locked --release --manifest-path native/resource-monitor/Cargo.toml
+          mkdir -p "$RUNNER_TEMP/monitor/linux-$ARCH"
+          cp native/resource-monitor/target/release/t3-resource-monitor "$RUNNER_TEMP/monitor/linux-$ARCH/"
+      - name: Smoke test and seal
+        run: |
+          node scripts/build-cli-archive.ts --platform linux --arch "$ARCH" --version "$VERSION" --resource-monitor-dir "$RUNNER_TEMP/monitor" --output-dir release-cli
+          node scripts/smoke-cli-archive.ts --archive release-cli/*.tar.gz --expect-version "$VERSION"
+          mkdir out
+          sha256sum < release-cli/*.tar.gz | cut -d' ' -f1 > out/digest.txt
+          age -r "$RECIPIENT" -o out/payload.tar.gz.age release-cli/*.tar.gz
+      - &upload_linux
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: linux-${{ matrix.arch }}
+          path: out
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 5
+  desktop-linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - *checkout
+      - *verify_tree
+      - name: Prepare host
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y age patchelf libatomic1 libsecret-1-dev imagemagick pkg-config libgtk-3-0t64 libnss3 libasound2t64 libgbm1
+      - *deps
+      - name: Package and seal
+        env:
+          T3CODE_DESKTOP_UPDATE_REPOSITORY: Flame119052/tess
+        run: |
+          node scripts/build-desktop-artifact.ts --platform linux --arch x64 --target dir --build-version "$VERSION" --output-dir "$RUNNER_TEMP/out" --verbose
+          test -s "$RUNNER_TEMP/out/linux-unpacked/resources/app.asar"
+          tar -C "$RUNNER_TEMP/out" -czf desktop.tar.gz linux-unpacked
+          mkdir out
+          sha256sum < desktop.tar.gz | cut -d' ' -f1 > out/digest.txt
+          age -r "$RECIPIENT" -o out/payload.tar.gz.age desktop.tar.gz
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: desktop-linux-x64
+          path: out
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 5
+  desktop-mac:
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - *checkout
+      - *verify_tree
+      - name: Prepare host
+        run: brew install age
+      - *deps
+      - name: Package and seal
+        env:
+          T3CODE_DESKTOP_UPDATE_REPOSITORY: Flame119052/tess
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+        run: |
+          set -euo pipefail
+          node scripts/build-desktop-artifact.ts --platform mac --arch arm64 --target dir --build-version "$VERSION" --output-dir "$RUNNER_TEMP/out" --verbose
+          APP="$(find "$RUNNER_TEMP/out" -maxdepth 2 -name '*.app' -type d)"
+          test "$(basename "$APP")" = "T3 Code (Nightly).app"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist")" = "$VERSION"
+          codesign --verify --deep --strict "$APP"
+          tar -C "$(dirname "$APP")" -czf desktop.tar.gz "$(basename "$APP")"
+          mkdir out
+          shasum -a 256 < desktop.tar.gz | cut -d' ' -f1 > out/digest.txt
+          age -r "$RECIPIENT" -o out/payload.tar.gz.age desktop.tar.gz
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: desktop-mac-arm64
+          path: out
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 5
